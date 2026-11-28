@@ -36,7 +36,7 @@ const LABEL = {
   MARGIN_FEES_TO_LPS: 'Margin Fees To ZLP Holders',
   SWAP_FEES_TO_LPS: 'Swap Fees To ZLP Holders',
   MINT_REDEEM_FEES_TO_LPS: 'Mint/Redeem Fees To ZLP Holders',
-  LIQUIDATION_FEES_TO_KEEPER: 'Liquidation Fees To Liquidation Keeper',
+  LIQUIDATION_FEES_TO_PROTOCOL: 'Liquidation Fees To Protocol',
   COLLATERAL_FEES_TO_PROTOCOL: 'Collateral Fees To Protocol',
   VAULT_FEES_TO_RISK_RESERVE: 'Vault Fees To Risk Reserve',
   VAULT_FEES_TO_OPERATING_TREASURY: 'Vault Fees To Operating Treasury',
@@ -69,9 +69,9 @@ const fetch = async (options: FetchOptions) => {
     addAmount(dailyRevenue, token, treasuryShare, LABEL.VAULT_FEES_TO_OPERATING_TREASURY)
   }
 
-  const addDirectFee = (recipient: typeof dailyFees, token: string | null, amount: bigint, source: string, destination: string) => {
+  const addProtocolFee = (token: string | null, amount: bigint, source: string, destination: string) => {
     addAmount(dailyFees, token, amount, source)
-    addAmount(recipient, token, amount, destination)
+    addAmount(dailyRevenue, token, amount, destination)
   }
 
   // Position fee (0.1% of the size change when a keeper executes) plus the
@@ -103,13 +103,14 @@ const fetch = async (options: FetchOptions) => {
     addVaultFee(log.blockNumber, log.token, fee, METRIC.MINT_REDEEM_FEES, LABEL.MINT_REDEEM_FEES_TO_LPS)
   })
 
-  // Flat liquidation fee (liquidationFeeUsd, $5 since launch) paid out of the
-  // liquidated collateral to the fee receiver of the ZEUS liquidation keeper.
+  // ZEUS operates the production liquidation keeper and retains this fixed
+  // fee in its own wallet. ZEUS pays transaction gas separately.
+  // https://basescan.org/tx/0x3ac788dd1bcb66e86f581a1e4cf9fad79bdce204110e759ea00f987de9cb8a6b
   const liquidations = await options.getLogs({ target: VAULT, eventAbi: EVENTS.liquidatePosition })
   if (liquidations.length) {
     const liquidationFeeUsd = await options.toApi.call({ target: VAULT, abi: 'uint256:liquidationFeeUsd' })
-    const keeperFees = BigInt(liquidationFeeUsd) * BigInt(liquidations.length)
-    addDirectFee(dailySupplySideRevenue, null, keeperFees, METRIC.LIQUIDATION_FEES, LABEL.LIQUIDATION_FEES_TO_KEEPER)
+    const liquidationFees = BigInt(liquidationFeeUsd) * BigInt(liquidations.length)
+    addProtocolFee(null, liquidationFees, METRIC.LIQUIDATION_FEES, LABEL.LIQUIDATION_FEES_TO_PROTOCOL)
   }
 
   // Collateral fees accrue in each manager's feeReserves. WithdrawFees reports
@@ -142,7 +143,7 @@ const fetch = async (options: FetchOptions) => {
     const withdrawn = withdrawnByReserve.get(reserve) ?? 0n
     const accrued = BigInt(after[i]) - BigInt(before[i]) + withdrawn
     if (accrued < 0n) throw new Error(`ZEUS collateral fee accrual is negative for ${reserve}`)
-    if (accrued > 0n) addDirectFee(dailyRevenue, token, accrued, LABEL.COLLATERAL_FEES, LABEL.COLLATERAL_FEES_TO_PROTOCOL)
+    if (accrued > 0n) addProtocolFee(token, accrued, LABEL.COLLATERAL_FEES, LABEL.COLLATERAL_FEES_TO_PROTOCOL)
   })
 
   return {
@@ -165,9 +166,9 @@ const adapter: SimpleAdapter = {
   start: '2026-04-27T13:15:51Z',
   methodology: {
     Fees: 'Margin fees (position and borrow fees), Vault swap fees, ZLP mint and redeem fees, liquidation fees and PositionRouter and PositionManager collateral fees charged to traders and liquidity providers. Keeper execution fees in ETH are gas refunds and are not counted. Swaps that convert collected fees into USDC are excluded.',
-    SupplySideRevenue: 'The adapter attributes 100% of Vault fee accruals to ZLP holders before the V2 cutover and 70% from the cutover onward. It also includes liquidation fees paid to the keeper. USDC settlements can include earlier accruals.',
-    Revenue: 'The risk reserve and operating treasury shares of V2 Vault fee accruals and collateral fees held by the PositionRouter and PositionManager.',
-    ProtocolRevenue: 'The risk reserve and operating treasury shares of V2 Vault fee accruals and collateral fees held by the PositionRouter and PositionManager.',
+    SupplySideRevenue: 'The adapter attributes 100% of Vault fee accruals to ZLP holders before the V2 cutover and 70% from the cutover onward. USDC settlements can include earlier accruals.',
+    Revenue: 'The risk reserve and operating treasury shares of V2 Vault fee accruals, collateral fees accrued by the PositionRouter and PositionManager, and liquidation fees retained in the ZEUS-owned production keeper wallet.',
+    ProtocolRevenue: 'The risk reserve and operating treasury shares of V2 Vault fee accruals, collateral fees accrued by the PositionRouter and PositionManager, and liquidation fees retained in the ZEUS-owned production keeper wallet.',
     HoldersRevenue: 'No fees go to ZUS token holders.',
   },
   breakdownMethodology: {
@@ -189,14 +190,15 @@ const adapter: SimpleAdapter = {
       [LABEL.MARGIN_FEES_TO_LPS]: '100% of margin fees before the cutover and 70% from the cutover onward.',
       [LABEL.SWAP_FEES_TO_LPS]: '100% of user swap fees before the cutover and 70% from the cutover onward.',
       [LABEL.MINT_REDEEM_FEES_TO_LPS]: '100% of mint and redeem fees before the cutover and 70% from the cutover onward.',
-      [LABEL.LIQUIDATION_FEES_TO_KEEPER]: 'Liquidation fees go to the fee receiver of the ZEUS liquidation keeper, which pays the gas.',
     },
     Revenue: {
+      [LABEL.LIQUIDATION_FEES_TO_PROTOCOL]: 'ZEUS retains the fixed liquidation fee in its own production liquidator wallet and pays gas separately.',
       [LABEL.COLLATERAL_FEES_TO_PROTOCOL]: 'Collateral fees stay in the PositionRouter and PositionManager until the admin Safe withdraws them.',
       [LABEL.VAULT_FEES_TO_RISK_RESERVE]: '10% of margin, user swap, mint and redeem fees from the V2 cutover.',
       [LABEL.VAULT_FEES_TO_OPERATING_TREASURY]: 'The remaining 20% of Vault fees from the V2 cutover, including rounding remainders.',
     },
     ProtocolRevenue: {
+      [LABEL.LIQUIDATION_FEES_TO_PROTOCOL]: 'ZEUS retains the fixed liquidation fee in its own production liquidator wallet and pays gas separately.',
       [LABEL.COLLATERAL_FEES_TO_PROTOCOL]: 'Collateral fees stay in the PositionRouter and PositionManager until the admin Safe withdraws them.',
       [LABEL.VAULT_FEES_TO_RISK_RESERVE]: '10% of margin, user swap, mint and redeem fees from the V2 cutover.',
       [LABEL.VAULT_FEES_TO_OPERATING_TREASURY]: 'The remaining 20% of Vault fees from the V2 cutover, including rounding remainders.',
