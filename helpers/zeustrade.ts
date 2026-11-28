@@ -14,5 +14,6 @@ export const EVENTS = {
   collectMarginFees: 'event CollectMarginFees(address token, uint256 feeUsd, uint256 feeTokens)',
   swap: 'event Swap(address account, address tokenIn, address tokenOut, uint256 amountIn, uint256 amountOut, uint256 amountOutAfterFees, uint256 feeBasisPoints)',
   buyUSDG: 'event BuyUSDG(address account, address token, uint256 tokenAmount, uint256 usdgAmount, uint256 feeBasisPoints)',
+  withdrawFees: 'event WithdrawFees(address token, address receiver, uint256 amount)',
   sellUSDG: 'event SellUSDG(address account, address token, uint256 usdgAmount, uint256 tokenAmount, uint256 feeBasisPoints)',
 }

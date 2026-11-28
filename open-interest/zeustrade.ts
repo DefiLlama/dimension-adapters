@@ -44,7 +44,9 @@ const fetch = async (options: FetchOptions) => {
 
 const adapter: SimpleAdapter = {
   version: 2,
-  pullHourly: false, // OI is a snapshot at the window end.
+  // The hourly runner sums all 24 snapshots into the daily value, counting a
+  // position open all day 24 times. Read OI once at the daily window end.
+  pullHourly: false,
   fetch,
   chains: [CHAIN.BASE],
   start: '2026-05-05',

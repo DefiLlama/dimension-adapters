@@ -69,9 +69,9 @@ const fetch = async (options: FetchOptions) => {
     addAmount(dailyRevenue, token, treasuryShare, LABEL.VAULT_FEES_TO_OPERATING_TREASURY)
   }
 
-  const addProtocolFee = (token: string | null, amount: bigint, source: string, destination: string) => {
+  const addDirectFee = (recipient: typeof dailyFees, token: string | null, amount: bigint, source: string, destination: string) => {
     addAmount(dailyFees, token, amount, source)
-    addAmount(dailyRevenue, token, amount, destination)
+    addAmount(recipient, token, amount, destination)
   }
 
   // Position fee (0.1% of the size change when a keeper executes) plus the
@@ -108,24 +108,41 @@ const fetch = async (options: FetchOptions) => {
   const liquidations = await options.getLogs({ target: VAULT, eventAbi: EVENTS.liquidatePosition })
   if (liquidations.length) {
     const liquidationFeeUsd = await options.toApi.call({ target: VAULT, abi: 'uint256:liquidationFeeUsd' })
-    addProtocolFee(null, BigInt(liquidationFeeUsd) * BigInt(liquidations.length), METRIC.LIQUIDATION_FEES, LABEL.LIQUIDATION_FEES_TO_KEEPER)
+    const keeperFees = BigInt(liquidationFeeUsd) * BigInt(liquidations.length)
+    addDirectFee(dailySupplySideRevenue, null, keeperFees, METRIC.LIQUIDATION_FEES, LABEL.LIQUIDATION_FEES_TO_KEEPER)
   }
 
-  // Collateral fee (depositFee, 0.3% on the PositionRouter) when collateral is
-  // added without a matching size increase. There is no event for it, so it is
-  // the growth of feeReserves over the period. withdrawFees by the admin emits no
-  // event either: a window with a withdrawal undercounts the fees of that window.
-  const tokens: string[] = await options.toApi.fetchList({
+  // Collateral fees accrue in each manager's feeReserves. WithdrawFees reports
+  // reserves paid out during the window, which must be added back to the delta.
+  const listedTokens: string[] = await options.toApi.fetchList({
     target: VAULT,
     lengthAbi: 'uint256:allWhitelistedTokensLength',
     itemAbi: 'function allWhitelistedTokens(uint256) view returns (address)',
   })
-  const calls = POSITION_MANAGERS.flatMap((target) => tokens.map((token: string) => ({ target, params: [token] })))
+  const tokens = new Set(listedTokens.map((token) => token.toLowerCase()))
+  const withdrawals = await options.getLogs({
+    targets: POSITION_MANAGERS,
+    eventAbi: EVENTS.withdrawFees,
+    onlyArgs: false,
+  })
+  const withdrawnByReserve = new Map<string, bigint>()
+  for (const { address, args } of withdrawals) {
+    const token = args.token.toLowerCase()
+    const reserve = `${address.toLowerCase()}:${token}`
+    const previous = withdrawnByReserve.get(reserve) ?? 0n
+    withdrawnByReserve.set(reserve, previous + BigInt(args.amount))
+    tokens.add(token)
+  }
+
+  const calls = POSITION_MANAGERS.flatMap((target) => Array.from(tokens, (token) => ({ target, params: [token] })))
   const before = await options.fromApi.multiCall({ abi: 'function feeReserves(address) view returns (uint256)', calls })
   const after = await options.toApi.multiCall({ abi: 'function feeReserves(address) view returns (uint256)', calls })
-  calls.forEach((call, i) => {
-    const growth = BigInt(after[i]) - BigInt(before[i])
-    if (growth > 0n) addProtocolFee(call.params[0], growth, LABEL.COLLATERAL_FEES, LABEL.COLLATERAL_FEES_TO_PROTOCOL)
+  calls.forEach(({ target, params: [token] }, i) => {
+    const reserve = `${target.toLowerCase()}:${token}`
+    const withdrawn = withdrawnByReserve.get(reserve) ?? 0n
+    const accrued = BigInt(after[i]) - BigInt(before[i]) + withdrawn
+    if (accrued < 0n) throw new Error(`ZEUS collateral fee accrual is negative for ${reserve}`)
+    if (accrued > 0n) addDirectFee(dailyRevenue, token, accrued, LABEL.COLLATERAL_FEES, LABEL.COLLATERAL_FEES_TO_PROTOCOL)
   })
 
   return {
@@ -147,11 +164,10 @@ const adapter: SimpleAdapter = {
   // https://basescan.org/tx/0x28f0c7fa86f87d47511b90e63a827a137538bef05658bd8d84f52b3bfe546a3a
   start: '2026-04-27T13:15:51Z',
   methodology: {
-    Fees: 'Margin fees (position and borrow fees), Vault swap fees, ZLP mint and redeem fees, liquidation fees and PositionRouter collateral fees paid by users. Keeper execution fees in ETH are gas refunds and are not counted. Swaps that convert collected fees into USDC are excluded.',
-    UserFees: 'All fees are paid by traders and liquidity providers.',
-    SupplySideRevenue: 'The adapter attributes 100% of Vault fee accruals to ZLP holders before the V2 cutover and 70% from the cutover onward. USDC settlements can include earlier accruals.',
-    Revenue: 'The risk reserve and operating treasury shares of V2 Vault fee accruals, liquidation fees paid to the ZEUS liquidation keeper, and collateral fees held by the PositionRouter and PositionManager.',
-    ProtocolRevenue: 'The risk reserve and operating treasury shares of V2 Vault fee accruals, liquidation fees paid to the ZEUS liquidation keeper, and collateral fees held by the PositionRouter and PositionManager.',
+    Fees: 'Margin fees (position and borrow fees), Vault swap fees, ZLP mint and redeem fees, liquidation fees and PositionRouter and PositionManager collateral fees charged to traders and liquidity providers. Keeper execution fees in ETH are gas refunds and are not counted. Swaps that convert collected fees into USDC are excluded.',
+    SupplySideRevenue: 'The adapter attributes 100% of Vault fee accruals to ZLP holders before the V2 cutover and 70% from the cutover onward. It also includes liquidation fees paid to the keeper. USDC settlements can include earlier accruals.',
+    Revenue: 'The risk reserve and operating treasury shares of V2 Vault fee accruals and collateral fees held by the PositionRouter and PositionManager.',
+    ProtocolRevenue: 'The risk reserve and operating treasury shares of V2 Vault fee accruals and collateral fees held by the PositionRouter and PositionManager.',
     HoldersRevenue: 'No fees go to ZUS token holders.',
   },
   breakdownMethodology: {
@@ -160,7 +176,7 @@ const adapter: SimpleAdapter = {
       [METRIC.SWAP_FEES]: 'Fee of Vault swaps by users, taken from the output token.',
       [METRIC.MINT_REDEEM_FEES]: 'Fee paid when liquidity providers mint or redeem ZLP.',
       [METRIC.LIQUIDATION_FEES]: 'Flat liquidation fee per liquidated position.',
-      [LABEL.COLLATERAL_FEES]: 'PositionRouter and PositionManager fee on collateral added without a matching size increase, read as the growth of their feeReserves (a window in which the admin withdraws them is undercounted).',
+      [LABEL.COLLATERAL_FEES]: 'PositionRouter and PositionManager fee on collateral added without a matching size increase, measured as the change in feeReserves plus WithdrawFees amounts during the same window.',
     },
     UserFees: {
       [METRIC.MARGIN_FEES]: 'Position and borrow fees paid by traders.',
@@ -173,15 +189,14 @@ const adapter: SimpleAdapter = {
       [LABEL.MARGIN_FEES_TO_LPS]: '100% of margin fees before the cutover and 70% from the cutover onward.',
       [LABEL.SWAP_FEES_TO_LPS]: '100% of user swap fees before the cutover and 70% from the cutover onward.',
       [LABEL.MINT_REDEEM_FEES_TO_LPS]: '100% of mint and redeem fees before the cutover and 70% from the cutover onward.',
+      [LABEL.LIQUIDATION_FEES_TO_KEEPER]: 'Liquidation fees go to the fee receiver of the ZEUS liquidation keeper, which pays the gas.',
     },
     Revenue: {
-      [LABEL.LIQUIDATION_FEES_TO_KEEPER]: 'Liquidation fees go to the fee receiver of the ZEUS liquidation keeper, which pays the gas.',
       [LABEL.COLLATERAL_FEES_TO_PROTOCOL]: 'Collateral fees stay in the PositionRouter and PositionManager until the admin Safe withdraws them.',
       [LABEL.VAULT_FEES_TO_RISK_RESERVE]: '10% of margin, user swap, mint and redeem fees from the V2 cutover.',
       [LABEL.VAULT_FEES_TO_OPERATING_TREASURY]: 'The remaining 20% of Vault fees from the V2 cutover, including rounding remainders.',
     },
     ProtocolRevenue: {
-      [LABEL.LIQUIDATION_FEES_TO_KEEPER]: 'Liquidation fees go to the fee receiver of the ZEUS liquidation keeper, which pays the gas.',
       [LABEL.COLLATERAL_FEES_TO_PROTOCOL]: 'Collateral fees stay in the PositionRouter and PositionManager until the admin Safe withdraws them.',
       [LABEL.VAULT_FEES_TO_RISK_RESERVE]: '10% of margin, user swap, mint and redeem fees from the V2 cutover.',
       [LABEL.VAULT_FEES_TO_OPERATING_TREASURY]: 'The remaining 20% of Vault fees from the V2 cutover, including rounding remainders.',
