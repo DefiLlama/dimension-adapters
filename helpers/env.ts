@@ -11,6 +11,10 @@ const DEFAULTS: any = {
   // eth_getLogs: full archive, 10,000-block ranges. evm.cronos.org caps ranges at 2,000 blocks, so hourly windows fell
   // back to a random SDK RPC, and cronos-evm-rpc.publicnode.com is pruned: it answers older ranges with [] instead of an error.
   CRONOS_ARCHIVAL_RPC: 'https://cronos.rpc.sentio.xyz',
+  // the SDK batches only 10 calls per multicall request on cronos. 300 returns the same results (7,500 calls on
+  // mm-finance pairs at a 12h old block: 750 requests -> 25, same checksum) and a batch that is too heavy is split
+  // and retried by the SDK. The uni-v2 forks here (mm-finance, cronaswap, crodex, ebisus-bay) sent 500-3,500 requests per run.
+  CRONOS_MULTICALL_CHUNK_SIZE: '300',
   CRONOS_ZKEVM_ARCHIVAL_RPC: 'https://mainnet.zkevm.cronos.org', // eth_getLogs: cronos-zkevm.drpc.org answers 400 and 388.rpc.thirdweb.com 429s
   // eth_getLogs: sentry is the only endpoint with complete logs; polkachu and thirdweb answer [] for ranges that hold logs.
   INJECTIVE_ARCHIVAL_RPC: 'https://sentry.evm-rpc.injective.network',
@@ -78,12 +82,16 @@ const DEFAULTS: any = {
   // drpc therefore leads, and is also the fastest of the three at the latest block.
   ARC_RPC: 'https://rpc.drpc.mainnet.arc.io,https://rpc.mainnet.arc.io,https://rpc.blockdaemon.mainnet.arc.io',
   ARC_RPC_CHAIN_ID: '5042',
+  // same value and reasoning as DefiLlama-Adapters projects/helper/env.js: 300 calls per batch return the same results
+  // as the SDK default of 50 on drpc, rpc.mainnet.arc.io and blockdaemon, with 6x fewer requests (uniswap-v3 alone sent ~900 per run on arc)
+  ARC_MULTICALL_CHUNK_SIZE: '300',
   ARC_ARCHIVAL_RPC: 'https://rpc.arc-scan.org,https://rpc.blockdaemon.mainnet.arc.io,https://rpc.nodeflare.app/arc/public', // public archive fallbacks; use <=100k-block log ranges
   ELYSIUM_RPC: 'https://rpc.elysium.kinetiq.xyz',
   ELYSIUM_RPC_CHAIN_ID: '99901',
   ELYSIUM_RPC_MAX_PARALLEL: '5',
   ELYSIUM_RPC_GET_LOGS_CONCURRENCY_LIMIT: '1',
   ELYSIUM_RPC_MULTICALL_V3: '0xcA11bde05977b3631167028862bE2a173976CA11',
+  QUAI_RPC_GET_LOGS_CONCURRENCY_LIMIT: '5', // rpc.quai.network answers "too many concurrent log queries" between 10 and 20 parallel getLogs
   RISE_ARCHIVAL_RPC: 'https://explorer.risechain.com/api/eth-rpc', // public rpc.risechain.com caps eth_getLogs at 5000 blocks
   STY_RPC: 'https://rpc.ankr.com/story_mainnet,https://1514.rpc.thirdweb.com', // storyrpc.io / datarpc.io prune state after ~5000 blocks; these two answer historical eth_call
   STRATO_RPC: 'https://app.strato.nexus/rpc', // noderpc.strato.nexus/rpc (SDK default) stalls hours behind head
@@ -103,7 +111,8 @@ const DEFAULTS: any = {
   NEAR_RPC: "https://free.rpc.fastnear.com,https://rpc.mainnet.near.org", // near.lava.build answers 410 (discontinued)
   STARKNET_RPC: "https://api.zan.top/public/starknet-mainnet",
   VIRTUS_BACKEND_BASE: 'https://back.virtus-protocol.com/api',
-  BLOCKFROST_PROJECT_ID: 'mai'+'nnetBfkdsCOvb4BS'+'VA6pb1D43ptQ7t3cLt06',
+  // the previous default token is rejected by Blockfrost ("Invalid project token", 403); this is the one the TVL adapters repo uses
+  BLOCKFROST_PROJECT_ID: 'mai'+'nnetkI9zWvNxCmBGj2o3'+'afH8b0MYqkmX4xJS',
   SAUCERSWAP_API_KEY: 'api262369f52fef0cf082bc1a24d89c5',
   HYDRADX_BLOCK_LOW: '7036666',
   DERIVE_API_KEY: '0485a970adfdf963bca' + '126b3ddbc52eb6570aa3' + '5169fa6a2157dd76cbfacd1bb',
@@ -114,7 +123,6 @@ const DEFAULTS: any = {
 export const ENV_KEYS = new Set([
   ...BOOL_KEYS,
   ...Object.keys(DEFAULTS),
-  'INDEXA_DB',
   'DUNE_API_KEYS',
   'DUNE_RESTRICTED_MODE',
   'ALLIUM_API_KEY',
@@ -171,6 +179,18 @@ export const ENV_KEYS = new Set([
 
 // This is done to support both ZEROx_API_KEY and ZEROX_API_KEY
 if (!process.env.ZEROX_API_KEY) process.env.ZEROX_API_KEY = process.env.ZEROx_API_KEY
+
+// RPC providers that shut down for good. A url on one of these hosts fails every call (Blast API answers 403 "no longer available"),
+// and the sdk still tries it first, so it is dropped from any <CHAIN>_RPC / <CHAIN>_ARCHIVAL_RPC the runner env still carries.
+const DEAD_RPC_HOSTS = ['blastapi.io']
+Object.keys(process.env).forEach(key => {
+  if (!key.endsWith('_RPC')) return
+  const urls = String(process.env[key]).split(',')
+  const alive = urls.filter(url => !DEAD_RPC_HOSTS.some(host => url.includes(host)))
+  if (alive.length === urls.length) return
+  if (alive.length) process.env[key] = alive.join(',')
+  else delete process.env[key] // falls back to DEFAULTS below, then to the sdk's own list
+})
 
 Object.keys(DEFAULTS).forEach(i => {
   if (!process.env[i]) process.env[i] = DEFAULTS[i] // this is done to set the chain RPC details in @defillama/sdk

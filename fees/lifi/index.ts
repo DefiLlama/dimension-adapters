@@ -1,6 +1,6 @@
 import ADDRESSES from '../../helpers/coreAssets.json'
 import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types";
-import { LifiFeeCollectors } from "../../helpers/aggregators/lifi";
+import { LifiDiamonds, LifiFeeCollectors } from "../../helpers/aggregators/lifi";
 import { CHAIN } from "../../helpers/chains";
 import { getDefaultDexTokensBlacklisted } from "../../helpers/lists"
 import { FeeCollectedEvent, FeesForwardedEvent, getFeeForwarders, getFeeTransactions, getSolanaBridgeFees, isJumperTransaction, JumperFeeStart, JumperIntegrators, LifiRecipient } from './feeSources'
@@ -88,7 +88,7 @@ export const createLifiFeeAdapter = (category: 'swap' | 'bridge'): SimpleAdapter
 	// copy per adapter: the runner writes fetch onto each chain entry, so a shared object makes
 	// lifi-dex-aggregator run the bridge fetch (or vice versa)
 	adapter: Object.fromEntries([
-		...Object.entries(LifiFeeCollectors).map(([chain, config]) => [chain, { ...config }]),
+		...Object.entries(LifiFeeCollectors).map(([chain, config]) => [chain, { ...config, deadFrom: config.deadFrom ?? LifiDiamonds[chain]?.deadFrom }]),
 		// first Solana bridge fee of the LI.FI API over a dollar
 		...(category === 'bridge' ? [[CHAIN.SOLANA, { start: '2024-09-03' }]] : []),
 	]),
