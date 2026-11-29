@@ -50,6 +50,8 @@ const TREASURY_SAFE = '0xf1e958db7d1e4c074377946018ad645db4fb158e'; // Safe 3-of
 // (12,498 USDC in, 435M $aeon out to the hot wallet)
 const BUYBACK_WALLET = '0x82c3ed288b20ff6007caf174712a58f22e08afbb';
 const AEON_WALLETS = [DEPLOYER_WALLET, TREASURY_SAFE];
+// standard burn address: $aeon sent here is out of supply for good
+const DEAD_ADDRESS = '0x000000000000000000000000000000000000dEaD';
 // Dedicated wallet that only receives client payments for Aeon's paid
 // security work (audits). Every USDC/USDT/WETH transfer into it is client
 // revenue, except transfers from Aeon's own wallets.
@@ -214,9 +216,20 @@ async function fetch(options: FetchOptions) {
   });
   dailyHoldersRevenue.addBalances(buybacks, "Token Buy Back");
 
-  // buybacks are paid out of treasury income, so ProtocolRevenue = Revenue - HoldersRevenue
+  // fee burns: Aeon burns the $aeon it earns as swap fees (the fees paid in $aeon) by sending it
+  // from the Aeon wallets to the dead address. Funded by fee revenue, so it is holders revenue.
+  const burns = await addTokensReceived({
+    options,
+    target: DEAD_ADDRESS,
+    token: AEON_TOKEN,
+    fromAdddesses: AEON_WALLETS,
+  });
+  dailyHoldersRevenue.addBalances(burns, "Token Burn");
+
+  // buybacks and burns are paid out of treasury income, so ProtocolRevenue = Revenue - HoldersRevenue
   const dailyProtocolRevenue = dailyRevenue.clone();
-  dailyProtocolRevenue.subtract(dailyHoldersRevenue, "Token Swap Fees to Treasury");
+  dailyProtocolRevenue.subtract(buybacks, "Token Swap Fees to Treasury");
+  dailyProtocolRevenue.subtract(burns, "AEON-Paid Swap Fees to Treasury");
 
   return {
     dailyFees,
@@ -243,7 +256,7 @@ const adapter: SimpleAdapter = {
     Revenue: '57% of swap fees routed to the Aeon treasury per the on-chain beneficiary split, 100% of the swap fees paid in $aeon since 2026-11-24, when Bankr routed its seat through a splitter that pays all $aeon to Aeon, plus all outside revenue.',
     ProtocolRevenue: 'Aeon treasury share of swap fees (57%, 100% of fees paid in $aeon since 2026-11-24) plus all outside revenue, minus what the treasury spends on $aeon buybacks.',
     SupplySideRevenue: 'Swap fees going to the launch platform beneficiaries (Bankr/Doppler & interface): 43% before 2026-11-24, then 43% of fees paid in WETH and none of the fees paid in $aeon.',
-    HoldersRevenue: '$aeon bought back on the market by the Aeon wallets (deployer wallet, treasury Safe and buyback wallet) and kept by the treasury. Fee payouts and moves between Aeon wallets are not counted.',
+    HoldersRevenue: '$aeon bought back on the market by the Aeon wallets (deployer wallet, treasury Safe and buyback wallet) and kept by the treasury. Fee payouts and moves between Aeon wallets are not counted. Also the $aeon swap fees Aeon burns by sending them to the dead address.',
   },
   breakdownMethodology: {
     Fees: {
@@ -267,7 +280,7 @@ const adapter: SimpleAdapter = {
     },
     ProtocolRevenue: {
       "Token Swap Fees to Treasury": '57% treasury share of swap fees paid in WETH, per the on-chain beneficiary split, minus $aeon buybacks.',
-      "AEON-Paid Swap Fees to Treasury": 'Treasury share of swap fees paid in $aeon: 57%, 100% since 2026-11-24.',
+      "AEON-Paid Swap Fees to Treasury": 'Treasury share of swap fees paid in $aeon: 57%, 100% since 2026-11-24, minus the $aeon Aeon burns.',
       "Security Audit Fees To Treasury": 'Client payments for security audits, kept in full by Aeon.',
       "API Fees To Treasury": 'Off-chain payments for Aeon API usage, kept in full by Aeon.',
       "Other Revenue To Treasury": 'Other outside payments, kept in full by Aeon.',
@@ -278,6 +291,7 @@ const adapter: SimpleAdapter = {
     },
     HoldersRevenue: {
       "Token Buy Back": '$aeon bought on the market by the Aeon wallets through swap routers.',
+      "Token Burn": '$aeon earned as swap fees and burned by the Aeon wallets (sent to the dead address).',
     },
   },
   doublecounted: true, // uniswap
