@@ -4,7 +4,7 @@ import { CHAIN } from "../helpers/chains";
 import { queryDuneSql } from "../helpers/dune";
 import { assertDuneSolanaIndexed } from "../helpers/duneSolanaDex";
 import { METRIC } from "../helpers/metrics";
-import { CONFIGS_CREATED, LAUNCH_CONFIGS, LAUNCH_POOL_PAYER, LAUNCH_POOL_PAYER_BEFORE_KMS } from "./ryntra-launch";
+import { CONFIGS_CREATED, LAUNCH_CONFIGS, LAUNCH_POOL_PAYERS } from "./ryntra-launch";
 
 // Ryntra (https://ryntra.io) is a trading terminal on Solana. It charges its own fee inside the swap's transaction, and
 // a swap is Ryntra's when it paid that fee. Every address below is in Ryntra's public attribution registry
@@ -50,7 +50,7 @@ const query = ({ startTimestamp, endTimestamp }: FetchOptions) => {
       JOIN meteora_solana.dynamic_bonding_curve_evt_evtinitializepool p ON p.pool = s.pool
       WHERE ${window("s.evt_block_time")}
         AND p.config IN (${quoted(LAUNCH_CONFIGS)})
-        AND p.evt_tx_signer IN ('${LAUNCH_POOL_PAYER}', '${LAUNCH_POOL_PAYER_BEFORE_KMS}')
+        AND p.evt_tx_signer IN (${quoted(LAUNCH_POOL_PAYERS)})
         AND p.evt_block_time >= TIMESTAMP '${CONFIGS_CREATED}'
     ),
     trades AS (
@@ -137,10 +137,10 @@ const fetchSolana = async (options: FetchOptions) => {
 
 const methodology = {
   Volume: "One side of each swap on Solana that paid Ryntra's fee, gross of the fee. Swaps on the bonding curve of a token launched with Ryntra are counted under Ryntra Launch. Double counted: Jupiter and DFlow already list this volume.",
-  Fees: "Ryntra's swap fee, paid inside the swap into its fee wallet or its Jupiter referral account.",
+  Fees: "Ryntra's fee on swaps made through it (routed by Jupiter or DFlow), paid inside the swap into its fee wallet or its Jupiter referral account. Plain transfers into these accounts are not counted.",
   UserFees: "Ryntra's swap fee, paid by the trader.",
   Revenue: "The swap fee less Jupiter's 20% share of referral fees. Cashback and invite rewards, paid later, are not deducted.",
-  ProtocolRevenue: "All of the revenue: Ryntra has no token.",
+  ProtocolRevenue: "Ryntra's swap fee less Jupiter's 20% share of referral fees, all kept by the protocol: Ryntra has no token and distributes nothing to holders.",
   SupplySideRevenue: "Jupiter's 20% share of the fees paid into Ryntra's referral account.",
 };
 
