@@ -2,14 +2,28 @@ import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { addTokensReceived } from "../helpers/token";
 
-//https://docs.merkl.xyz/merkl-mechanisms/technical-overview
+// https://docs.merkl.xyz/merkl-mechanisms/technical-overview
 const DISTRIBUTION_CREATOR = "0x8BB4C975Ff3c250e0ceEA271728547f3802B36Fd";
 const NEW_CAMPAIGN_EVENT = "event NewCampaign((bytes32 campaignId, address creator, address rewardToken, uint256 amount, uint32 campaignType, uint32 startTimestamp, uint32 duration, bytes campaignData) campaign)";
+const NEW_DISTRIBUTION_EVENT = "event NewDistribution((bytes32 rewardId, address uniV3Pool, address rewardToken, uint256 amount, address[] positionWrappers, uint32[] wrapperTypes, uint32 propToken0, uint32 propToken1, uint32 propFees, uint32 epochStart, uint32 numEpoch, uint32 isOutOfRangeIncentivized, uint32 boostedReward, address boostingAddress, bytes additionalData) distribution, address indexed sender)";
+// the 2024-02-14 upgrade replaced NewDistribution with NewCampaign; no NewDistribution after it
+const DISTRIBUTIONS_END = Date.UTC(2024, 1, 15) / 1e3;
 
 const CAMPAIGN_FEES = "Campaign Fees";
 const CAMPAIGN_FEES_TO_MERKL = "Campaign Fees To Merkl";
 
 const feePaymentKey = (txHash: string, token: string) => `${txHash}-${token.toLowerCase()}`;
+
+const getFeePayments = async (options: FetchOptions) => {
+  const campaigns = await options.getLogs({ target: DISTRIBUTION_CREATOR, eventAbi: NEW_CAMPAIGN_EVENT, onlyArgs: false });
+  const distributions = options.startTimestamp < DISTRIBUTIONS_END
+    ? await options.getLogs({ target: DISTRIBUTION_CREATOR, eventAbi: NEW_DISTRIBUTION_EVENT, onlyArgs: false })
+    : [];
+  return [
+    ...campaigns.map((log: any) => ({ txHash: log.transactionHash, rewardToken: log.args.campaign.rewardToken })),
+    ...distributions.map((log: any) => ({ txHash: log.transactionHash, rewardToken: log.args.distribution.rewardToken })),
+  ];
+};
 
 // Merkl wrapper tokens stand in 1:1 for a real token and have no price of their own
 const getWrappedTokens = async (options: FetchOptions, rewardTokens: string[]) => {
@@ -21,11 +35,11 @@ const getWrappedTokens = async (options: FetchOptions, rewardTokens: string[]) =
 
 const fetch = async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
-  const campaignLogs = await options.getLogs({ target: DISTRIBUTION_CREATOR, eventAbi: NEW_CAMPAIGN_EVENT, onlyArgs: false });
+  const feePayments = await getFeePayments(options);
 
-  if (campaignLogs.length) {
-    const campaignFeePayments = new Set(campaignLogs.map((log: any) => feePaymentKey(log.transactionHash, log.args.campaign.rewardToken)));
-    const rewardTokens = [...new Set<string>(campaignLogs.map((log: any) => log.args.campaign.rewardToken.toLowerCase()))];
+  if (feePayments.length) {
+    const campaignFeePayments = new Set(feePayments.map(({ txHash, rewardToken }) => feePaymentKey(txHash, rewardToken)));
+    const rewardTokens = [...new Set<string>(feePayments.map(({ rewardToken }) => rewardToken.toLowerCase()))];
     const wrappedTokens = await getWrappedTokens(options, rewardTokens);
     const feeRecipient = await options.api.call({ target: DISTRIBUTION_CREATOR, abi: "function feeRecipient() view returns (address)" });
     const campaignFees = await addTokensReceived({
@@ -67,12 +81,12 @@ const adapter: SimpleAdapter = {
   pullHourly: true,
   fetch,
   adapter: {
-    [CHAIN.ETHEREUM]: { start: "2024-02-15" },
-    [CHAIN.BASE]: { start: "2024-02-14" },
-    [CHAIN.ARBITRUM]: { start: "2024-02-14" },
-    [CHAIN.POLYGON]: { start: "2024-02-14" },
-    [CHAIN.XDAI]: { start: "2024-02-22" },
-    [CHAIN.OPTIMISM]: { start: "2024-02-27" },
+    [CHAIN.OPTIMISM]: { start: "2023-02-22" },
+    [CHAIN.POLYGON]: { start: "2023-03-31" },
+    [CHAIN.ARBITRUM]: { start: "2023-04-13" },
+    [CHAIN.ETHEREUM]: { start: "2023-04-17" },
+    [CHAIN.BASE]: { start: "2023-08-29" },
+    [CHAIN.XDAI]: { start: "2024-01-02" },
     [CHAIN.MODE]: { start: "2024-03-14" },
     [CHAIN.SCROLL]: { start: "2024-03-29" },
     [CHAIN.BSC]: { start: "2024-04-08" },
