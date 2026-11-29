@@ -1,9 +1,9 @@
-import { PromisePool } from "@supercharge/promise-pool";
+import * as sdk from "@defillama/sdk";
 import { FetchOptions } from "../../adapters/types";
 import ADDRESSES from "../../helpers/coreAssets.json";
-import { fetchTransfersFromLIFIAPI, LifiDiamonds, LifiTransfer } from "../../helpers/aggregators/lifi";
+import { fetchTransfersFromLIFIAPI, LifiDiamonds } from "../../helpers/aggregators/lifi";
+import { queryAllium } from "../../helpers/allium";
 import { CHAIN } from "../../helpers/chains";
-import { getTransaction } from "../../helpers/solana";
 
 export const FeeCollectedEvent = "event FeesCollected(address indexed _token, address indexed _integrator, uint256 _integratorFee, uint256 _lifiFee)";
 export const FeesForwardedEvent = "event FeesForwarded(address indexed token, (address recipient, uint256 amount)[] fees)";
@@ -89,63 +89,54 @@ export const getFeeTransactions = async (options: FetchOptions): Promise<Map<str
 
 // LI.FI API fee names on Solana; the other feeCosts belong to the bridges
 const SolanaFeeNames = ['LIFI Fee', 'LIFI Fixed Fee', 'LIFI Shared Fee'];
-// LI.FI's fee wallet on Solana, as listed in fees/jumper-exchange
 const SolanaFeeWallet = '34FKjAdVcTax2DHqV2XnbXa9J3zmyKcFuFKWbcmgxjgm';
 const SolanaNative = '11111111111111111111111111111111';
-// 'LIFI Fee' legs list only LI.FI's own amount. The integrator is paid by the next transfer in the same token,
-// unless that transfer is the amount being bridged (more than half of the amount sent) or goes back to a signer.
-const getSolanaIntegratorFee = async (signature: string, token: string, sending: LifiTransfer['sending']): Promise<bigint> => {
-  const transaction: any = await getTransaction({ signature, encoding: 'jsonParsed', maxSupportedTransactionVersion: 1 });
-  if (!transaction?.meta) throw new Error(`lifi: solana rpc returned no transaction ${signature}`);
-  const accounts = transaction.transaction.message.accountKeys.map((key: any) => key.pubkey);
-  const signers = transaction.transaction.message.accountKeys.filter((key: any) => key.signer).map((key: any) => key.pubkey);
-  const tokenAccounts = new Map<string, any>([...(transaction.meta.preTokenBalances ?? []), ...(transaction.meta.postTokenBalances ?? [])]
-    .map((balance: any) => [accounts[balance.accountIndex], balance]));
-  // LI.FI's transfer is a plain instruction, or one inside a program call: look in the list it sits in
-  const lists: any[][] = [transaction.transaction.message.instructions, ...(transaction.meta.innerInstructions ?? []).map((inner: any) => inner.instructions)];
-  for (const list of lists) {
-    const transfers = list
-      .filter((instruction: any) => ['transfer', 'transferChecked', 'transferCheckedWithFee'].includes(instruction.parsed?.type))
-      .map(({ parsed: { info } }: any) => info.lamports !== undefined
-        ? { to: info.destination, mint: SolanaNative, amount: BigInt(info.lamports) }
-        : {
-          to: tokenAccounts.get(info.destination)?.owner,
-          mint: info.mint ?? tokenAccounts.get(info.destination)?.mint,
-          amount: BigInt(info.amount ?? info.tokenAmount.amount),
-        });
-    const index = transfers.findIndex((transfer: any) => transfer.to === SolanaFeeWallet && transfer.mint === token);
-    if (index < 0) continue;
-    const next = transfers[index + 1];
-    const isDeposit = next?.mint === sending.token.address && next.amount * 2n > BigInt(sending.amount);
-    return next?.mint === token && !isDeposit && !signers.includes(next.to) ? next.amount : 0n;
-  }
-  throw new Error(`lifi: no LI.FI fee transfer in solana transaction ${signature}`);
+
+// per transfer into LI.FI's fee wallet in `txns`: the transfer right after it, when it pays another wallet in the same mint
+const getTransfersAfterLifiFee = async (options: FetchOptions, txns: string[]): Promise<Map<string, string>> => {
+  const order = 'PARTITION BY txn_id ORDER BY instruction_index, COALESCE(inner_instruction_index, -1)';
+  // Allium caps query text at 100k characters: 1,000 signatures per query
+  const rows = await Promise.all(sdk.util.sliceIntoChunks([...new Set(txns)], 1000).map((chunk) => queryAllium(`
+    WITH transfers AS (
+      SELECT txn_id, mint, to_address, signer,
+        LEAD(to_address) OVER (${order}) AS next_to,
+        LEAD(mint) OVER (${order}) AS next_mint,
+        LEAD(raw_amount_str) OVER (${order}) AS next_amount
+      FROM solana.assets.transfers
+      WHERE block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp}) AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
+        AND txn_id IN (${chunk.map((txn) => `'${txn}'`).join(',')})
+    )
+    SELECT txn_id, mint, IFF(next_mint = mint AND next_to NOT IN (signer, '${SolanaFeeWallet}'), next_amount, '0') AS next_amount
+    FROM transfers
+    WHERE to_address = '${SolanaFeeWallet}'`)));
+  return new Map(rows.flat().map((row: any) => [`${row.txn_id}:${row.mint}`, row.next_amount]));
 };
 
-export type SolanaFee = { token: string; integratorFee: string | bigint; lifiFee: string; integrator: string };
+export type SolanaFee = { token: string; integratorFee: string; lifiFee: string; integrator: string };
 
 // LI.FI fees on bridges sent from Solana; refunded bridges report Solana as receiving chain
 export const getSolanaBridgeFees = async (options: FetchOptions): Promise<SolanaFee[]> => {
   const transfers = await fetchTransfersFromLIFIAPI(options.startTimestamp, options.endTimestamp, [], CHAIN.SOLANA);
-  const legs = [];
-  for (const { sending, receiving, substatus, metadata, feeCosts } of transfers) {
-    if (receiving.chainId === sending.chainId && substatus !== 'REFUNDED') continue;
-    for (const { name, token, feeSplit } of feeCosts ?? []) {
+  const legs = transfers.flatMap(({ sending, receiving, substatus, metadata, feeCosts }) =>
+    receiving.chainId === sending.chainId && substatus !== 'REFUNDED' ? [] : (feeCosts ?? [])
       // legs without a split are not paid in the transaction
-      if (!SolanaFeeNames.includes(name) || token.chainId !== sending.chainId || !feeSplit) continue;
-      legs.push({ sending, integrator: metadata.integrator, name, token, feeSplit });
+      .filter(({ name, token, feeSplit }) => SolanaFeeNames.includes(name) && token.chainId === sending.chainId && feeSplit)
+      .map(({ name, token, feeSplit }) => ({
+        sending, integrator: metadata.integrator, token: token.address, ...feeSplit!,
+        // 'LIFI Fee' legs list only LI.FI's share; the integrator is paid in the same transaction
+        isLifiShareOnly: name === 'LIFI Fee' && Number(feeSplit!.integratorFee) === 0 && Number(feeSplit!.lifiFee) > 0,
+      })));
+  const transfersAfterLifiFee = await getTransfersAfterLifiFee(options, legs.filter((leg) => leg.isLifiShareOnly).map((leg) => leg.sending.txHash));
+
+  return legs.map(({ sending, integrator, token, integratorFee, lifiFee, isLifiShareOnly }) => {
+    const mint = token === SolanaNative ? ADDRESSES.solana.SOL : token;
+    if (isLifiShareOnly) {
+      const next = transfersAfterLifiFee.get(`${sending.txHash}:${mint}`);
+      if (next === undefined) throw new Error(`lifi: Allium has no LI.FI fee transfer in ${sending.txHash}`);
+      // the next transfer is the bridge deposit when it moves more than half of the amount sent
+      const isDeposit = token === sending.token.address && Number(next) * 2 > Number(sending.amount);
+      integratorFee = isDeposit ? '0' : next;
     }
-  }
-  const fees: SolanaFee[] = [];
-  await PromisePool.withConcurrency(5).for(legs).handleError((error) => { throw error; }).process(async ({ sending, integrator, name, token, feeSplit }) => {
-    const isListedByLifiOnly = name === 'LIFI Fee' && Number(feeSplit.integratorFee) === 0 && Number(feeSplit.lifiFee) > 0;
-    const integratorFee = isListedByLifiOnly ? await getSolanaIntegratorFee(sending.txHash, token.address, sending) : feeSplit.integratorFee;
-    fees.push({
-      token: token.address === SolanaNative ? ADDRESSES.solana.SOL : token.address,
-      integratorFee,
-      lifiFee: feeSplit.lifiFee,
-      integrator,
-    });
+    return { token: mint, integratorFee, lifiFee, integrator };
   });
-  return fees;
 };

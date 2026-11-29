@@ -1,5 +1,5 @@
 import ADDRESSES from '../../helpers/coreAssets.json'
-import { FetchOptions, SimpleAdapter } from "../../adapters/types";
+import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { LifiFeeCollectors } from "../../helpers/aggregators/lifi";
 import { CHAIN } from "../../helpers/chains";
 import { getDefaultDexTokensBlacklisted } from "../../helpers/lists"
@@ -81,9 +81,10 @@ const fetch = (category: 'swap' | 'bridge') => async (options: FetchOptions) => 
 };
 
 export const createLifiFeeAdapter = (category: 'swap' | 'bridge'): SimpleAdapter => ({
-	version: 2,
-	pullHourly: false, // each run scans the LI.FI diamond for every swap/bridge event on 40+ chains; hourly pulls would 24x that load
+	// v1: Solana reads Allium transfers (10-40 min behind), so hourly slices fetched minutes after the hour closes would throw
+	version: 1,
 	fetch: fetch(category),
+	...(category === 'bridge' && { dependencies: [Dependencies.ALLIUM] }),
 	// copy per adapter: the runner writes fetch onto each chain entry, so a shared object makes
 	// lifi-dex-aggregator run the bridge fetch (or vice versa)
 	adapter: Object.fromEntries([
