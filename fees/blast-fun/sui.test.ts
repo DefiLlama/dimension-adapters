@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readAftermathReceipt } from "./sui";
 import test from "node:test";
+import { Balances } from "@defillama/sdk";
+import { sumReceiptBalances } from "./index";
 
 const receiver = "0x" + "a".repeat(64);
 const other = "0x" + "b".repeat(64);
@@ -43,4 +45,19 @@ test("Aftermath counts the exact swap output split without rounding", () => {
   assert.deepEqual(readAftermathReceipt(tx(false,false,other), "test", receiver), []);
   assert.deepEqual(readAftermathReceipt(tx(true,false,receiver,1), "test", receiver), []);
   assert.throws(()=>readAftermathReceipt(tx(),"wrong",receiver),/mismatched/);
+});
+
+test("uses canonical Sui price keys and keeps gross fees when attribution is unknown", () => {
+  const token = "sui:0x2::sui::SUI";
+  const createBalances = () => new Balances({ chain: "sui", timestamp: 1795651200 });
+  const fee = { source: "curve_swaps" as const, token, retained: 23n, supply: 19n };
+  const complete = sumReceiptBalances([fee], createBalances);
+  assert.deepEqual(complete.dailyFees.getBalances(), { [token]: "42" });
+  assert.ok("dailyRevenue" in complete);
+
+  assert.deepEqual(complete.dailyRevenue?.getBalances(), { [token]: "23" });
+  assert.deepEqual(complete.dailySupplySideRevenue?.getBalances(), { [token]: "19" });
+  const partial = sumReceiptBalances([{ ...fee, unresolved: true }], createBalances);
+  assert.deepEqual(partial.dailyFees.getBalances(), { [token]: "42" });
+  assert.deepEqual(Object.keys(partial).sort(), ["dailyFees", "dailyUserFees"]);
 });

@@ -39,16 +39,20 @@ function withRecipient(
 }
 
 async function fetch({ startTimestamp, endTimestamp, createBalances }: FetchOptions) {
-  const receipts = await readBlastFees(startTimestamp, endTimestamp);
+  return sumReceiptBalances(await readBlastFees(startTimestamp, endTimestamp), createBalances);
+}
+
+export function sumReceiptBalances(receipts: Awaited<ReturnType<typeof readBlastFees>>, createBalances: FetchOptions["createBalances"]) {
   const dailyFees = createBalances();
   const dailyRevenue = createBalances();
   const dailySupplySideRevenue = createBalances();
   let attributionComplete = true;
 
   for (const { source, token, retained, supply, unresolved } of receipts) {
-    dailyFees.add(token, retained + supply, feeLabels.get(source)!);
-    if (retained) dailyRevenue.add(token, retained, revenue.labels.get(source)!);
-    if (supply) dailySupplySideRevenue.add(token, supply, supplySideRevenue.labels.get(source)!);
+    // These are already chain-qualified price keys; add() would prepend sui again.
+    dailyFees.addBalances({ [token]: (retained + supply).toString() }, feeLabels.get(source)!);
+    if (retained) dailyRevenue.addBalances({ [token]: retained.toString() }, revenue.labels.get(source)!);
+    if (supply) dailySupplySideRevenue.addBalances({ [token]: supply.toString() }, supplySideRevenue.labels.get(source)!);
     attributionComplete &&= !unresolved;
   }
 
