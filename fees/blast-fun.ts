@@ -1,74 +1,126 @@
-import type { FetchOptions, SimpleAdapter } from "../adapters/types";
+import { Balances } from "@defillama/sdk";
+import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
-import { httpGet } from "../utils/fetchURL";
+import { getCheckpointBeforeWindow, graphqlCall, queryEventNodesInWindow } from "../helpers/sui";
 
-// Sui mainnet launchpad package 0x9c2cef371c0e80648136f7ae65378ac9476e3fdb860538d00290e6e4f975b192
-// Sui mainnet presale package 0x1f44a8e9fab4380228fe9c1bcc27d99b7f6ea76a8e18b5c178ca18cd46fb33c4
-// Deployment record https://github.com/interest-protocol/blast-v2-contracts/blob/main/deployments/sui/mainnet/2026-11-06-canonical-launch-stack.json
-// Cetus router package 0xffd4058af7d6f6d66c335930cced8c91e38ec943e2392232aee27e8127e684e9
-// Aftermath DAO swap package 0x5ad6890968efcf3d20899e0cec735214f1067b96e77e77d86408989998468bb2
-// Frontend fee recipients
-// 0x818d6d7026632f82367a9ca2413a5bb28aeec2a1b8dedca919ef812577b4d0a2
-// 0x9420f27f4c8b33563eade002658e4c6dbe9437bd5ae1bececd61f8e91dc2c951
-// Checkpoint-scoped frontend_fee_policy https://www.blast.fun/api/v1/defillama/metrics?date=2026-11-21
-const dailyFeesUrl = "https://www.blast.fun/api/v1/defillama/fees";
+// Launchpad, core and presale packages: https://github.com/interest-protocol/blast-v2-contracts/blob/main/deployments/sui/mainnet/2026-11-06-canonical-launch-stack.json
+const LAUNCHPAD = "0x9c2cef371c0e80648136f7ae65378ac9476e3fdb860538d00290e6e4f975b192";
+const CORE = "0xd70a8d11582fd1997380bc59bfd56a2f9028ebe11da74514ea3d386258d932fc";
+const PRESALE_WITNESS = "1f44a8e9fab4380228fe9c1bcc27d99b7f6ea76a8e18b5c178ca18cd46fb33c4::blast_presale_package::PackageWitness";
+const CETUS_SWAP_EVENT = "0xffd4058af7d6f6d66c335930cced8c91e38ec943e2392232aee27e8127e684e9::router::ConfirmSwapEventV3";
+// Blast treasury (deployment manifest above), the fee_recipient of Cetus route frontend fees
+const TREASURY = "0x818d6d7026632f82367a9ca2413a5bb28aeec2a1b8dedca919ef812577b4d0a2";
 
-const launchpadLabels = {
+const LABELS = {
   creation: "Launch creation fees",
-  curve_swaps: "Bonding curve swap fees",
+  curve: "Bonding curve swap fees",
   migration: "Launch migration fees",
-  presale_raise: "Presale raise fees",
-} as const;
-
-const frontendLabels = {
+  presale: "Presale raise fees",
   cetus: "Cetus route frontend fees",
-  aftermath: "Aftermath route frontend fees",
-} as const;
+};
+const CREATOR_LABEL = "Bonding curve swap fees to creators";
+const PARTNER_LABEL = "Launchpad fees to partners";
+const toBlast = (label: string) => `${label} to Blast`;
 
-const feeLabels = new Map(Object.entries({ ...launchpadLabels, ...frontendLabels }));
-const revenue = withRecipient(feeLabels, "Blast", (label) => `Blast's retained share of ${label}.`);
-const supplySideRevenue = withRecipient(
-  Object.entries(launchpadLabels),
-  "creators and partners",
-  (label) => `Creator and partner shares of ${label}.`,
-);
+const coinTypes = (eventType: string) => eventType.slice(eventType.indexOf("<") + 1, -1).split(",");
 
-/** Build both the labels and methodology for a fee recipient. */
-function withRecipient(
-  sourceLabels: Iterable<[string, string]>,
-  recipient: string,
-  describe: (label: string) => string,
-) {
-  const labels = new Map<string, string>();
-  const methodology: Record<string, string> = {};
-  for (const [source, feeLabel] of sourceLabels) {
-    const label = `${feeLabel} to ${recipient}`;
-    labels.set(source, label);
-    methodology[label] = describe(feeLabel.toLowerCase());
+async function getObjectsJson(ids: string[]): Promise<any[]> {
+  const objects: any[] = [];
+  for (let i = 0; i < ids.length; i += 50) {
+    const keys = ids.slice(i, i + 50).map((address) => ({ address }));
+    const { multiGetObjects } = await graphqlCall(`query ($keys: [ObjectKey!]!) { multiGetObjects(keys: $keys) { asMoveObject { contents { json } } } }`, { keys });
+    multiGetObjects.forEach((object: any, j: number) => {
+      const json = object?.asMoveObject?.contents?.json;
+      if (!json) throw new Error(`blast-fun: object ${keys[j].address} not found`);
+      objects.push(json);
+    });
   }
-  return { labels, methodology };
+  return objects;
 }
 
-/** Read Blast's published fees and revenue for the requested UTC day. */
-async function fetch({ dateString, createBalances }: FetchOptions) {
-  const summary: unknown = await httpGet(dailyFeesUrl, {
-    params: { date: dateString },
-    // Blast's relay allows 5s for its backend. Allow 10s more for cold starts and transit.
-    timeout: 15_000,
-    maxRedirects: 0,
-  });
+// Partner share of a launch's protocol fees, read from the launch's Partner object (share changes apply after a 7-day delay)
+async function getPartnerShares(launchIds: string[]): Promise<Record<string, number>> {
+  const ids = [...new Set(launchIds)];
+  const launches = await getObjectsJson(ids);
+  const partnerIds = [...new Set(launches.map((launch) => launch.partner_id).filter(Boolean))] as string[];
+  const partners = await getObjectsJson(partnerIds);
+  const shareByPartner = Object.fromEntries(partnerIds.map((id, i) => [id, Number(partners[i].share_bps.value) / 1e4]));
+  return Object.fromEntries(ids.map((id, i) => [id, shareByPartner[launches[i].partner_id] ?? 0]));
+}
 
-  if (!isRecord(summary) || summary.date !== dateString) {
-    throw new Error(`Invalid Blast fee summary for ${dateString}`);
+async function addFrontendFees(options: FetchOptions, dailyFees: Balances, dailyRevenue: Balances) {
+  const { sequenceNumber } = await getCheckpointBeforeWindow(options.startTimestamp);
+  let after: string | null = null;
+  while (true) {
+    const { transactions } = await graphqlCall(`query ($filter: TransactionFilter!, $after: String) {
+      transactions(first: 20, after: $after, filter: $filter) {
+        pageInfo { hasNextPage endCursor }
+        nodes { effects { status timestamp events(first: 50) { nodes { contents { type { repr } json } } } } }
+      }
+    }`, { filter: { affectedAddress: TREASURY, afterCheckpoint: sequenceNumber }, after });
+    for (const { effects } of transactions.nodes) {
+      const timestamp = Date.parse(effects.timestamp) / 1e3;
+      if (timestamp >= options.endTimestamp) return;
+      if (timestamp < options.startTimestamp || effects.status !== "SUCCESS") continue;
+      for (const { contents } of effects.events.nodes) {
+        if (contents.type.repr !== CETUS_SWAP_EVENT || contents.json.fee_recipient !== TREASURY) continue;
+        const coin = "0x" + contents.json.target.replace(/^0x/, "");
+        dailyFees.add(coin, contents.json.fee_amount, LABELS.cetus);
+        dailyRevenue.add(coin, contents.json.fee_amount, toBlast(LABELS.cetus));
+      }
+    }
+    if (!transactions.pageInfo.hasNextPage) return;
+    after = transactions.pageInfo.endCursor;
+  }
+}
+
+async function fetch(options: FetchOptions) {
+  const dailyFees = options.createBalances();
+  const dailyRevenue = options.createBalances();
+  const dailySupplySideRevenue = options.createBalances();
+
+  const [created, bought, sold, migrated, payments] = await Promise.all([
+    `${LAUNCHPAD}::events::LaunchCreated`,
+    `${LAUNCHPAD}::events::Bought`,
+    `${LAUNCHPAD}::events::Sold`,
+    `${LAUNCHPAD}::events::ProtocolFeesAccrued`,
+    `${CORE}::blast_core_events::ProtocolFeesPaid`,
+  ].map((eventType) => queryEventNodesInWindow(eventType, options)));
+
+  const partnerShares = await getPartnerShares([...created, ...bought, ...sold, ...migrated].map((e) => e.json.launch_id));
+
+  const addLaunchFees = (launchId: string, coin: string, protocolFee: string, creatorFee: string, label: string) => {
+    const protocol = Number(protocolFee);
+    const creator = Number(creatorFee);
+    const partner = protocol * partnerShares[launchId];
+    dailyFees.add(coin, protocol + creator, label);
+    dailyRevenue.add(coin, protocol - partner, toBlast(label));
+    dailySupplySideRevenue.add(coin, partner, PARTNER_LABEL);
+    dailySupplySideRevenue.add(coin, creator, CREATOR_LABEL);
+  };
+
+  for (const { json } of created)
+    addLaunchFees(json.launch_id, "0x2::sui::SUI", json.creation_fee, "0", LABELS.creation);
+
+  for (const { json, type } of [...bought, ...sold]) {
+    const [meme, quote] = coinTypes(type);
+    addLaunchFees(json.launch_id, meme, json.protocol_meme_fee, json.creator_meme_fee, LABELS.curve);
+    addLaunchFees(json.launch_id, quote, json.protocol_quote_fee, json.creator_quote_fee, LABELS.curve);
   }
 
-  const dailyFees = toBalances(summary.dailyFees, feeLabels, createBalances);
-  const dailyRevenue = toBalances(summary.dailyRevenue, revenue.labels, createBalances);
-  const dailySupplySideRevenue = toBalances(
-    summary.dailySupplySideRevenue,
-    supplySideRevenue.labels,
-    createBalances,
-  );
+  // the meme leg of the migration fee is newly issued supply, not paid by users
+  for (const { json, type } of migrated)
+    addLaunchFees(json.launch_id, coinTypes(type)[1], json.quote_amount, "0", LABELS.migration);
+
+  for (const { json, type } of payments) {
+    if (json.package_witness !== PRESALE_WITNESS) continue;
+    const quote = coinTypes(type)[1];
+    dailyFees.add(quote, Number(json.quote_amount) + Number(json.partner_quote_amount), LABELS.presale);
+    dailyRevenue.add(quote, json.quote_amount, toBlast(LABELS.presale));
+    dailySupplySideRevenue.add(quote, json.partner_quote_amount, PARTNER_LABEL);
+  }
+
+  await addFrontendFees(options, dailyFees, dailyRevenue);
 
   return {
     dailyFees,
@@ -79,76 +131,44 @@ async function fetch({ dateString, createBalances }: FetchOptions) {
   };
 }
 
-/** Convert a published fee breakdown into labeled token balances. */
-function toBalances(
-  breakdown: unknown,
-  labels: ReadonlyMap<string, string>,
-  createBalances: FetchOptions["createBalances"],
-) {
-  if (!isRecord(breakdown)) {
-    throw new Error("Invalid Blast fee breakdown");
-  }
+const feesMethodology = {
+  [LABELS.creation]: "Fees paid to create a Blast launch.",
+  [LABELS.curve]: "Protocol and creator fees paid on Blast bonding curve buys and sells.",
+  [LABELS.migration]: "Quote-token fee charged when a launch graduates to a DEX pool.",
+  [LABELS.presale]: "Fees charged on Blast presale proceeds.",
+  [LABELS.cetus]: "Frontend fees Blast charges on swaps routed through Cetus, excluding Cetus pool fees.",
+};
 
-  const balances = createBalances();
-  for (const [source, amounts] of Object.entries(breakdown)) {
-    const label = labels.get(source);
-    if (!label) {
-      throw new Error(`Unrecognized Blast fee source: ${source}`);
-    }
-    if (!isTokenAmounts(amounts)) {
-      throw new Error(`Invalid Blast fee amounts for ${source}`);
-    }
-    balances.addBalances(amounts, label);
-  }
-  return balances;
-}
-
-/** Check the JSON object shape used for fee breakdowns and token maps. */
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** Check that amounts are exact strings in the smallest token unit. */
-function isTokenAmounts(value: unknown): value is Record<string, string> {
-  return (
-    isRecord(value) &&
-    Object.values(value).every(
-      (amount) => typeof amount === "string" && /^(0|[1-9][0-9]*)$/.test(amount),
-    )
-  );
-}
-
-const feeDescriptions = {
-  [launchpadLabels.creation]: "Fees paid to create Blast launches.",
-  [launchpadLabels.curve_swaps]: "Fees paid on swaps against Blast bonding curves.",
-  [launchpadLabels.migration]: "Fees charged when a launch graduates to an external pool.",
-  [launchpadLabels.presale_raise]: "Fees charged on Blast presale proceeds.",
-  [frontendLabels.cetus]: "Settled fees paid to Blast on Cetus routes, excluding pool fees.",
-  [frontendLabels.aftermath]:
-    "Settled fees paid to Blast on Aftermath routes, excluding DEX and DAO fees.",
+const revenueMethodology = {
+  [toBlast(LABELS.creation)]: "Launch creation fees kept by Blast after the partner share.",
+  [toBlast(LABELS.curve)]: "Protocol share of bonding curve swap fees kept by Blast after the partner share.",
+  [toBlast(LABELS.migration)]: "Launch migration fees kept by Blast after the partner share.",
+  [toBlast(LABELS.presale)]: "Presale raise fees kept by Blast after the partner share.",
+  [toBlast(LABELS.cetus)]: "All Cetus route frontend fees, paid to the Blast treasury.",
 };
 
 const adapter: SimpleAdapter = {
-  // Blast publishes completed UTC days. Its hourly feed accepts only UTC-hour-aligned windows.
-  version: 1,
+  version: 2,
+  pullHourly: true,
   chains: [CHAIN.SUI],
-  start: "2026-11-07",
+  start: "2026-11-19",
   fetch,
   methodology: {
-    Fees:
-      "Blast launchpad fees and settled frontend fees paid to Blast on Cetus and Aftermath. " +
-      "Excludes external DEX fees and vault LP yield.",
-    UserFees: "Launchpad fees and frontend route fees paid by Blast users.",
-    Revenue: "Blast fees after deducting creator and partner shares.",
-    ProtocolRevenue: "The portion of launchpad and frontend fees retained by Blast.",
-    SupplySideRevenue: "Shares of Blast launchpad fees owed to creators and partners.",
+    Fees: "Launch creation, bonding curve swap, launch migration and presale raise fees, plus frontend fees on Cetus routes. Excludes DEX pool fees and vault LP yield.",
+    UserFees: "Launch creation, bonding curve swap, launch migration and presale raise fees, plus Cetus route frontend fees, all paid by Blast users.",
+    Revenue: "Blast's share of launchpad and presale fees after creator and partner shares, plus all Cetus route frontend fees.",
+    ProtocolRevenue: "Blast's share of launchpad and presale fees after creator and partner shares, plus all Cetus route frontend fees, paid to the Blast treasury.",
+    SupplySideRevenue: "Creator share of bonding curve swap fees, and the partner share (the partner's share_bps) of protocol fees on partner launches and presales.",
   },
   breakdownMethodology: {
-    Fees: feeDescriptions,
-    UserFees: feeDescriptions,
-    Revenue: revenue.methodology,
-    ProtocolRevenue: revenue.methodology,
-    SupplySideRevenue: supplySideRevenue.methodology,
+    Fees: feesMethodology,
+    UserFees: feesMethodology,
+    Revenue: revenueMethodology,
+    ProtocolRevenue: revenueMethodology,
+    SupplySideRevenue: {
+      [CREATOR_LABEL]: "Creator share of bonding curve swap fees.",
+      [PARTNER_LABEL]: "Partner share of protocol fees on partner launches and presales, at the partner's share_bps.",
+    },
   },
 };
 
