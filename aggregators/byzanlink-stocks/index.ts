@@ -30,17 +30,30 @@ const isByzanlink = (clientData: string) => {
   }
 };
 
+// wash legs land minutes apart; look past the window edges to pair legs split across fetch windows
+const ROUND_TRIP_WINDOW = 60 * 60;
+
 const addKyberVolume = async (options: FetchOptions, dailyVolume: any, router: string) => {
+  const [windowFrom, windowTo, fromBlock, toBlock] = await Promise.all([
+    options.getFromBlock(),
+    options.getToBlock(),
+    options.getBlock(options.fromTimestamp - ROUND_TRIP_WINDOW, options.chain, {}),
+    options.getBlock(Math.min(options.toTimestamp + ROUND_TRIP_WINDOW, Math.floor(Date.now() / 1000) - 60), options.chain, {}),
+  ]);
   const swaps = await options.getLogs({
     target: router,
     eventAbi:
       "event Swapped(address sender, address srcToken, address dstToken, address dstReceiver, uint256 spentAmount, uint256 returnAmount)",
     onlyArgs: false,
+    fromBlock,
+    toBlock: Math.max(toBlock, windowTo),
   });
   const clientData = await options.getLogs({
     target: router,
     eventAbi: "event ClientData(bytes clientData)",
     onlyArgs: false,
+    fromBlock,
+    toBlock: Math.max(toBlock, windowTo),
   });
 
   const byTx = new Map<string, any[]>();
@@ -49,33 +62,71 @@ const addKyberVolume = async (options: FetchOptions, dailyVolume: any, router: s
     byTx.set(tx, [...(byTx.get(tx) ?? []), log]);
   }
 
+  const kept: any[] = [];
   for (const logs of byTx.values()) {
     logs.sort((a, b) => a.logIndex - b.logIndex);
     const tagged: any[] = [];
     let pending: any = null;
     for (const log of logs) {
       if (log.args.spentAmount !== undefined) {
-        pending = log.args;
+        pending = log;
         continue;
       }
       if (pending && isByzanlink(log.args.clientData)) tagged.push(pending);
       pending = null;
     }
     // skip wash trades
-    const key = (t: string) => t.toLowerCase();
     for (const swap of tagged) {
-      const isRoundTrip = tagged.some((other) => other !== swap && key(other.srcToken) === key(swap.dstToken) && key(other.dstToken) === key(swap.srcToken));
-      if (isRoundTrip) continue;
-      addOneToken({
-        balances: dailyVolume,
-        token0: swap.srcToken,
-        amount0: swap.spentAmount,
-        token1: swap.dstToken,
-        amount1: swap.returnAmount,
-        label: "KyberSwap",
-      });
+      const isRoundTrip = tagged.some((other) => other !== swap && key(other.args.srcToken) === key(swap.args.dstToken) && key(other.args.dstToken) === key(swap.args.srcToken));
+      if (!isRoundTrip) kept.push(swap);
     }
   }
+
+  const washes = findCrossTxRoundTrips(kept, windowFrom - fromBlock);
+  const inWindow = (log: any) => log.blockNumber >= windowFrom && log.blockNumber <= windowTo;
+  for (const { args: swap } of kept.filter((log) => inWindow(log) && !washes.has(log))) {
+    addOneToken({
+      balances: dailyVolume,
+      token0: swap.srcToken,
+      amount0: swap.spentAmount,
+      token1: swap.dstToken,
+      amount1: swap.returnAmount,
+      label: "KyberSwap",
+    });
+  }
+};
+
+const key = (t: string) => t.toLowerCase();
+
+// Round trips split across transactions: a wallet buys a token, then sells the same amount back in a later tx.
+// Pairs a swap with a later opposite swap by the same receiver, within maxBlockGap, when the amount sold matches the amount bought
+// and the round trip returns about what was spent (near-zero profit).
+export const findCrossTxRoundTrips = (swaps: any[], maxBlockGap: number) => {
+  const ordered = [...swaps].sort((a, b) => a.blockNumber - b.blockNumber || a.logIndex - b.logIndex);
+  const matched = new Set<any>();
+  ordered.forEach((buy, i) => {
+    if (matched.has(buy)) return;
+    const bought = BigInt(buy.args.returnAmount);
+    const spent = BigInt(buy.args.spentAmount);
+    const sell = ordered.slice(i + 1).find((other) =>
+      !matched.has(other) &&
+      other.blockNumber - buy.blockNumber <= maxBlockGap &&
+      key(other.args.dstReceiver) === key(buy.args.dstReceiver) &&
+      key(other.args.srcToken) === key(buy.args.dstToken) &&
+      key(other.args.dstToken) === key(buy.args.srcToken) &&
+      isSameAmount(BigInt(other.args.spentAmount), bought) &&
+      isSameAmount(BigInt(other.args.returnAmount), spent));
+    if (!sell) return;
+    matched.add(buy);
+    matched.add(sell);
+  });
+  return matched;
+};
+
+const ROUND_TRIP_TOLERANCE_BPS = 100n;
+const isSameAmount = (a: bigint, b: bigint) => {
+  const diff = a > b ? a - b : b - a;
+  return diff * 10_000n <= (a > b ? a : b) * ROUND_TRIP_TOLERANCE_BPS;
 };
 
 export const addDzapVolume = async (options: FetchOptions, dailyVolume: any, router: string = DZAP_ROUTER) => {
@@ -117,11 +168,11 @@ const adapter: SimpleAdapter = {
   adapter: chainConfig,
   doublecounted: true,
   methodology: {
-    Volume: "Value of token swaps made on Byzanlink, routed through KyberSwap or DZap, priced on one side of each swap. Wash trades through KyberSwap are excluded.",
+    Volume: "Value of token swaps made on Byzanlink, routed through KyberSwap or DZap, priced on one side of each swap. Wash trades through KyberSwap (round trips by the same wallet, within or across transactions) are excluded.",
   },
   breakdownMethodology: {
     Volume: {
-      KyberSwap: "Swaps routed through the KyberSwap MetaAggregationRouterV2 with the Byzanlink source, excluding wash trades.",
+      KyberSwap: "Swaps routed through the KyberSwap MetaAggregationRouterV2 with the Byzanlink source, excluding wash trades (a wallet buying a token and selling the same amount back).",
       DZap: "Swaps routed through the DZap router with the Byzanlink integrator.",
     },
   },
