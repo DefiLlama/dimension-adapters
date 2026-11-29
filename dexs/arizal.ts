@@ -1,9 +1,13 @@
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import ADDRESSES from "../helpers/coreAssets.json";
+import { METRIC } from "../helpers/metrics";
 
 const ARIZAL_EXCHANGE = "0xdAafA03dE2D4aC854AbB7Ec7b3D05060F3f6cb3d";
 const USDC = ADDRESSES.arbitrum.USDC_CIRCLE;
+const PRICE_SCALE = 1000n;
+const TAKER_SIDE_YES = 0;
+const TRADING_FEES_TO_PROTOCOL = "Trading Fees To Protocol";
 
 const ABI = {
   FILL_SETTLED:
@@ -16,53 +20,60 @@ async function fetch(options: FetchOptions) {
   const dailyVolume = options.createBalances();
   const dailyNotionalVolume = options.createBalances();
   const dailyFees = options.createBalances();
+  const dailyRevenue = options.createBalances();
 
   const [fillLogs, closeLogs] = await Promise.all([
-    options.getLogs({
-      target: ARIZAL_EXCHANGE,
-      eventAbi: ABI.FILL_SETTLED,
-    }),
-    options.getLogs({
-      target: ARIZAL_EXCHANGE,
-      eventAbi: ABI.CLOSE_SETTLED,
-    }),
+    options.getLogs({ target: ARIZAL_EXCHANGE, eventAbi: ABI.FILL_SETTLED }),
+    options.getLogs({ target: ARIZAL_EXCHANGE, eventAbi: ABI.CLOSE_SETTLED }),
   ]);
 
+  const addTakerFee = (takerFee: bigint) => {
+    dailyFees.add(USDC, takerFee, METRIC.TRADING_FEES);
+    dailyRevenue.add(USDC, takerFee, TRADING_FEES_TO_PROTOCOL);
+  };
+
   for (const log of fillLogs) {
-    // Minting fill: YES buyer pays yesPrice*size/1000 and NO buyer pays noPrice*size/1000 (sum = size in USDC 1e6).
-    dailyVolume.add(USDC, log.size);
+    const makerPrice = Number(log.takerSide) === TAKER_SIDE_YES ? log.noPrice : log.yesPrice;
+    const takerPaid = BigInt(log.size) * (PRICE_SCALE - BigInt(makerPrice)) / PRICE_SCALE;
+    dailyVolume.add(USDC, takerPaid);
     dailyNotionalVolume.add(USDC, log.size);
-    dailyFees.add(USDC, log.takerFee);
+    addTakerFee(log.takerFee);
   }
 
   for (const log of closeLogs) {
-    // Inventory transfer: buyer pays `proceeds` USDC to seller for `size` outcome shares.
     dailyVolume.add(USDC, log.proceeds);
     dailyNotionalVolume.add(USDC, log.size);
-    dailyFees.add(USDC, log.takerFee);
+    addTakerFee(log.takerFee);
   }
 
   return {
     dailyVolume,
     dailyNotionalVolume,
     dailyFees,
-    dailyRevenue: dailyFees,
-    dailyProtocolRevenue: dailyFees,
-    dailySupplySideRevenue: 0,
-    dailyHoldersRevenue: 0,
+    dailyRevenue,
+    dailyProtocolRevenue: dailyRevenue,
   };
 }
 
 const methodology = {
   Volume:
-    "Total USDC value traded on Arizal Exchange: `size` USDC on minting fills (FillSettled, where YES + NO legs sum to $1 per share) plus `proceeds` USDC on inventory closes (CloseSettled).",
-  NotionalVolume:
-    "Face value ($1 per outcome share) of all shares traded across FillSettled and CloseSettled events.",
-  Fees: "Taker trading fees paid in USDC on FillSettled and CloseSettled events. Makers pay 0%.",
-  Revenue: "100% of taker trading fees accrue to the protocol fee account.",
-  ProtocolRevenue: "100% of taker trading fees accrue to the protocol fee account.",
-  SupplySideRevenue: "Makers pay 0% fees and no portion of taker fees is distributed to LPs on-chain.",
-  HoldersRevenue: "Zero on-chain fee distribution to token holders today.",
+    "USDC paid by takers for outcome shares: on new YES/NO matches the taker's payment at the resting order's price, and on trades of existing shares the USDC the buyer pays the seller.",
+  NotionalVolume: "Face value ($1 per share) of the outcome shares bought by takers and of existing shares traded.",
+  Fees: "Trading fees paid in USDC by takers on every matched trade; makers pay no fee.",
+  Revenue: "All taker trading fees, kept by the protocol.",
+  ProtocolRevenue: "All taker trading fees, sent to the protocol fee account.",
+};
+
+const breakdownMethodology = {
+  Fees: {
+    [METRIC.TRADING_FEES]: "Fees paid in USDC by takers on every matched trade.",
+  },
+  Revenue: {
+    [TRADING_FEES_TO_PROTOCOL]: "All taker trading fees, kept by the protocol.",
+  },
+  ProtocolRevenue: {
+    [TRADING_FEES_TO_PROTOCOL]: "All taker trading fees, sent to the protocol fee account.",
+  },
 };
 
 const adapter: SimpleAdapter = {
@@ -72,6 +83,7 @@ const adapter: SimpleAdapter = {
   chains: [CHAIN.ARBITRUM],
   start: "2026-11-27",
   methodology,
+  breakdownMethodology,
 };
 
 export default adapter;
