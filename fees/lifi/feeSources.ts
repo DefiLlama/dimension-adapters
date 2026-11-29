@@ -1,5 +1,8 @@
+import * as sdk from "@defillama/sdk";
 import { FetchOptions } from "../../adapters/types";
-import { LifiDiamonds } from "../../helpers/aggregators/lifi";
+import ADDRESSES from "../../helpers/coreAssets.json";
+import { fetchTransfersFromLIFIAPI, LifiDiamonds } from "../../helpers/aggregators/lifi";
+import { queryAllium } from "../../helpers/allium";
 import { CHAIN } from "../../helpers/chains";
 
 export const FeeCollectedEvent = "event FeesCollected(address indexed _token, address indexed _integrator, uint256 _integratorFee, uint256 _lifiFee)";
@@ -82,4 +85,58 @@ export const getFeeTransactions = async (options: FetchOptions): Promise<Map<str
     transactions.set(hash, transaction);
   }
   return transactions;
+};
+
+// LI.FI API fee names on Solana; the other feeCosts belong to the bridges
+const SolanaFeeNames = ['LIFI Fee', 'LIFI Fixed Fee', 'LIFI Shared Fee'];
+const SolanaFeeWallet = '34FKjAdVcTax2DHqV2XnbXa9J3zmyKcFuFKWbcmgxjgm';
+const SolanaNative = '11111111111111111111111111111111';
+
+// per transfer into LI.FI's fee wallet in `txns`: the transfer right after it, when it pays another wallet in the same mint
+const getTransfersAfterLifiFee = async (options: FetchOptions, txns: string[]): Promise<Map<string, string>> => {
+  const order = 'PARTITION BY txn_id ORDER BY instruction_index, COALESCE(inner_instruction_index, -1)';
+  // Allium caps query text at 100k characters: 1,000 signatures per query
+  const rows = await Promise.all(sdk.util.sliceIntoChunks([...new Set(txns)], 1000).map((chunk) => queryAllium(`
+    WITH transfers AS (
+      SELECT txn_id, mint, to_address, signer,
+        LEAD(to_address) OVER (${order}) AS next_to,
+        LEAD(mint) OVER (${order}) AS next_mint,
+        LEAD(raw_amount_str) OVER (${order}) AS next_amount
+      FROM solana.assets.transfers
+      WHERE block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp}) AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
+        AND txn_id IN (${chunk.map((txn) => `'${txn}'`).join(',')})
+    )
+    SELECT txn_id, mint, IFF(next_mint = mint AND next_to NOT IN (signer, '${SolanaFeeWallet}'), next_amount, '0') AS next_amount
+    FROM transfers
+    WHERE to_address = '${SolanaFeeWallet}'`)));
+  return new Map(rows.flat().map((row: any) => [`${row.txn_id}:${row.mint}`, row.next_amount]));
+};
+
+export type SolanaFee = { token: string; integratorFee: string; lifiFee: string; integrator: string };
+
+// LI.FI fees on bridges sent from Solana; refunded bridges report Solana as receiving chain
+export const getSolanaBridgeFees = async (options: FetchOptions): Promise<SolanaFee[]> => {
+  const transfers = await fetchTransfersFromLIFIAPI(options.startTimestamp, options.endTimestamp, [], CHAIN.SOLANA);
+  const legs = transfers.flatMap(({ sending, receiving, substatus, metadata, feeCosts }) =>
+    receiving.chainId === sending.chainId && substatus !== 'REFUNDED' ? [] : (feeCosts ?? [])
+      // legs without a split are not paid in the transaction
+      .filter(({ name, token, feeSplit }) => SolanaFeeNames.includes(name) && token.chainId === sending.chainId && feeSplit)
+      .map(({ name, token, feeSplit }) => ({
+        sending, integrator: metadata.integrator, token: token.address, ...feeSplit!,
+        // 'LIFI Fee' legs list only LI.FI's share; the integrator is paid in the same transaction
+        isLifiShareOnly: name === 'LIFI Fee' && Number(feeSplit!.integratorFee) === 0 && Number(feeSplit!.lifiFee) > 0,
+      })));
+  const transfersAfterLifiFee = await getTransfersAfterLifiFee(options, legs.filter((leg) => leg.isLifiShareOnly).map((leg) => leg.sending.txHash));
+
+  return legs.map(({ sending, integrator, token, integratorFee, lifiFee, isLifiShareOnly }) => {
+    const mint = token === SolanaNative ? ADDRESSES.solana.SOL : token;
+    if (isLifiShareOnly) {
+      const next = transfersAfterLifiFee.get(`${sending.txHash}:${mint}`);
+      if (next === undefined) throw new Error(`lifi: Allium has no LI.FI fee transfer in ${sending.txHash}`);
+      // the next transfer is the bridge deposit when it moves more than half of the amount sent
+      const isDeposit = token === sending.token.address && Number(next) * 2 > Number(sending.amount);
+      integratorFee = isDeposit ? '0' : next;
+    }
+    return { token: mint, integratorFee, lifiFee, integrator };
+  });
 };
