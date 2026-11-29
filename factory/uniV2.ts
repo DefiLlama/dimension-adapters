@@ -263,7 +263,7 @@ const configs: Record<string, Record<string, any>> = {
     [CHAIN.BOT_CHAIN]: { factory: '0x117115f3B72C8d1989178089A67D0C26f8EE0AA3', start: '2026-06-02', userFeesRatio: 1, revenueRatio: 0, protocolRevenueRatio: 0 },
   },
   "melegaswap": {
-    [CHAIN.BSC]: { factory: '0xb7E5848e1d0CB457f2026670fCb9BbdB7e9E039C', start: '2022-08-10', fees: 0.003, userFeesRatio: 1, revenueRatio: 0, protocolRevenueRatio: 0 },
+    [CHAIN.BSC]: { factory: '0xb7E5848e1d0CB457f2026670fCb9BbdB7e9E039C', start: '2022-08-10', fees: 0.0025, userFeesRatio: 1, revenueRatio: 0, protocolRevenueRatio: 0 },
   },
   "ebisus-bay-dex": {
     [CHAIN.CRONOS]: {
@@ -1422,8 +1422,8 @@ const methodologyMap: Record<string, any> = {
   },
   "melegaswap": {
     Volume: 'Swap volume from MelegaSwap V2 liquidity pairs on BNB Smart Chain.',
-    Fees: 'A 0.3% fee is charged on each swap.',
-    UserFees: 'Users pay the 0.3% swap fee.',
+    Fees: 'A 0.25% fee is charged on each swap.',
+    UserFees: 'Users pay the 0.25% swap fee.',
     Revenue: 'The factory fee recipient is disabled, so the protocol receives no swap-fee revenue.',
     ProtocolRevenue: 'The factory fee recipient is disabled, so protocol revenue is zero.',
     SupplySideRevenue: 'Swap fees accrue to liquidity providers.',
@@ -2437,8 +2437,8 @@ protocols['potatoswap'].breakdownMethodology = {
 }
 
 protocols['melegaswap'].breakdownMethodology = {
-  Fees: { 'Token Swap Fees': 'The 0.3% fee charged on each token swap.' },
-  UserFees: { 'Trading fees': 'The full 0.3% swap fee paid by users.' },
+  Fees: { 'Token Swap Fees': 'The 0.25% fee charged on each token swap.' },
+  UserFees: { 'Trading fees': 'The full 0.25% swap fee paid by users.' },
   Revenue: { 'Protocol fees': 'Protocol-retained swap fees; zero while the factory fee recipient is disabled.' },
   ProtocolRevenue: { 'Protocol fees': 'Protocol-retained swap fees; zero while the factory fee recipient is disabled.' },
   SupplySideRevenue: { 'LP fees': 'Swap fees accruing to liquidity providers.' },
