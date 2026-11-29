@@ -14,6 +14,9 @@
 // the fee transfer). Each leg is looked for only between the swap and the next HadronFi
 // instruction in the same outer instruction, so two swaps on one pool in one route never share a
 // transfer.
+// Volume is gross of the protocol fee: the input side uses the instruction's amount_in (data bytes
+// 2..9, u64 LE), which equals the input transfer plus the fee transfer; the matched input transfer
+// only supplies the input mint.
 
 import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
@@ -36,6 +39,7 @@ const fetch = async (options: FetchOptions) => {
         outer_instruction_index,
         COALESCE(inner_instruction_index, 0) AS ix_inner,
         bytearray_substring(data, 1, 1) AS tag,
+        data,
         account_arguments
       FROM solana.instruction_calls
       WHERE executing_account IN (${PROGRAM_IDS.map((p) => `'${p}'`).join(", ")})
@@ -55,6 +59,9 @@ const fetch = async (options: FetchOptions) => {
         account_arguments[10] AS vault_source,
         account_arguments[11] AS vault_dest,
         account_arguments[12] AS user_dest,
+        -- gross amount the trader put in (u64 LE at data bytes 2..9), before the protocol fee;
+        -- the vault receives this minus the fee, which goes to the fee recipient first
+        IF(tag = 0x03, CAST(bytearray_to_uint256(bytearray_reverse(bytearray_substring(data, 3, 8))) AS DOUBLE)) AS amount_in_gross,
         tag
       FROM hadron_ixs
     ),
@@ -77,7 +84,7 @@ const fetch = async (options: FetchOptions) => {
         s.ix_inner AS swap_ix,
         IF(t.to_token_account = s.vault_source, 'in', 'out') AS leg,
         t.token_mint_address AS mint,
-        t.amount,
+        IF(t.to_token_account = s.vault_source, s.amount_in_gross, CAST(t.amount AS DOUBLE)) AS amount,
         ROW_NUMBER() OVER (
           PARTITION BY s.tx_id, s.outer_instruction_index, s.ix_inner,
                        IF(t.to_token_account = s.vault_source, 'in', 'out')
@@ -147,7 +154,7 @@ const adapter: SimpleAdapter = {
   isExpensiveAdapter: true,
   methodology: {
     Volume:
-      "Every successful SwapExactIn on the HadronFi programs, decoded on-chain from Dune (solana.instruction_calls joined to tokens_solana.transfers). Each swap's input and output transfers are matched by the swap's own vault and user accounts, so the protocol-fee transfer is not counted. Each swap counts once, valued on its core-asset side (SOL, USDC, USDT...) when it has one, otherwise on its output token.",
+      "Every successful SwapExactIn on the HadronFi programs, decoded on-chain from Dune (solana.instruction_calls joined to tokens_solana.transfers). Each swap's input and output transfers are matched by the swap's own vault and user accounts. Each swap counts once, valued on its core-asset side (SOL, USDC, USDT...) when it has one, otherwise on its output token. The input side is the gross amount the trader put in (the swap instruction's amount_in, before the protocol fee).",
   },
 };
 
