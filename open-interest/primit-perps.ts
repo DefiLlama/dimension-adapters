@@ -1,4 +1,3 @@
-import PromisePool from "@supercharge/promise-pool";
 import { SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { httpGet } from "../utils/fetchURL";
@@ -25,28 +24,24 @@ const fetch = async () => {
 
   if (!symbols.length) throw new Error("Primit exchangeInfo returned no tradable symbols");
 
-  const { results, errors } = await PromisePool.withConcurrency(5)
-    .for(symbols)
-    .process(async (symbol: string) => {
-      const { openInterest } = await httpGet(`${API_BASE}/fapi/v1/openInterest?symbol=${symbol}`, { timeout: REQUEST_TIMEOUT });
-      const notional = Number(openInterest);
-      if (!Number.isFinite(notional)) throw new Error(`Primit returned a non-numeric open interest for ${symbol}`);
-      return notional;
-    });
-
-  // Open interest is a sum across every market, so dropping a failed symbol would
-  // silently understate the headline figure. Fail the run instead and let the next
-  // one pick it up.
-  if (errors.length) throw new Error(`Primit open interest failed for ${errors.length}/${symbols.length} symbols: ${errors[0].message}`);
-
   // `openInterest` is already the USD notional of open positions (the venue sums
   // position size in USD server-side), so no mark-price conversion is applied.
-  const openInterestAtEnd = results.reduce((sum: number, notional: number) => sum + notional, 0);
+  //
+  // Open interest is a sum across every market, so dropping a failed symbol would
+  // silently understate the headline figure. Any failure throws and fails the run;
+  // the next one picks it up.
+  let openInterestAtEnd = 0;
+  for (const symbol of symbols) {
+    const { openInterest } = await httpGet(`${API_BASE}/fapi/v1/openInterest?symbol=${symbol}`, { timeout: REQUEST_TIMEOUT });
+    // The venue sends a numeric string. Number() would turn null or "" into 0, and this
+    // live-only snapshot cannot be refilled, so anything else is rejected.
+    if (typeof openInterest !== "string" || openInterest.trim() === "") throw new Error(`Primit returned no open interest for ${symbol}: ${JSON.stringify(openInterest)}`);
+    const notional = Number(openInterest);
+    if (!Number.isFinite(notional) || notional < 0) throw new Error(`Primit returned an invalid open interest for ${symbol}: ${openInterest}`);
+    openInterestAtEnd += notional;
+  }
 
-  // The endpoint answers 200 with "0" for a symbol it does not know, so a market
-  // list that drifts out of sync would zero the sum without raising anything.
-  if (!openInterestAtEnd) throw new Error("Primit reported zero open interest across all markets");
-
+  // A zero total is accepted: the symbols come from the venue's own exchangeInfo in the same run.
   return { openInterestAtEnd };
 };
 

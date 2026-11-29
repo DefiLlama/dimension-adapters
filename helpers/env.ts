@@ -111,7 +111,8 @@ const DEFAULTS: any = {
   NEAR_RPC: "https://free.rpc.fastnear.com,https://rpc.mainnet.near.org", // near.lava.build answers 410 (discontinued)
   STARKNET_RPC: "https://api.zan.top/public/starknet-mainnet",
   VIRTUS_BACKEND_BASE: 'https://back.virtus-protocol.com/api',
-  BLOCKFROST_PROJECT_ID: 'mai'+'nnetBfkdsCOvb4BS'+'VA6pb1D43ptQ7t3cLt06',
+  // the previous default token is rejected by Blockfrost ("Invalid project token", 403); this is the one the TVL adapters repo uses
+  BLOCKFROST_PROJECT_ID: 'mai'+'nnetkI9zWvNxCmBGj2o3'+'afH8b0MYqkmX4xJS',
   SAUCERSWAP_API_KEY: 'api262369f52fef0cf082bc1a24d89c5',
   HYDRADX_BLOCK_LOW: '7036666',
   DERIVE_API_KEY: '0485a970adfdf963bca' + '126b3ddbc52eb6570aa3' + '5169fa6a2157dd76cbfacd1bb',
@@ -122,7 +123,6 @@ const DEFAULTS: any = {
 export const ENV_KEYS = new Set([
   ...BOOL_KEYS,
   ...Object.keys(DEFAULTS),
-  'INDEXA_DB',
   'DUNE_API_KEYS',
   'DUNE_RESTRICTED_MODE',
   'ALLIUM_API_KEY',
@@ -179,6 +179,18 @@ export const ENV_KEYS = new Set([
 
 // This is done to support both ZEROx_API_KEY and ZEROX_API_KEY
 if (!process.env.ZEROX_API_KEY) process.env.ZEROX_API_KEY = process.env.ZEROx_API_KEY
+
+// RPC providers that shut down for good. A url on one of these hosts fails every call (Blast API answers 403 "no longer available"),
+// and the sdk still tries it first, so it is dropped from any <CHAIN>_RPC / <CHAIN>_ARCHIVAL_RPC the runner env still carries.
+const DEAD_RPC_HOSTS = ['blastapi.io']
+Object.keys(process.env).forEach(key => {
+  if (!key.endsWith('_RPC')) return
+  const urls = String(process.env[key]).split(',')
+  const alive = urls.filter(url => !DEAD_RPC_HOSTS.some(host => url.includes(host)))
+  if (alive.length === urls.length) return
+  if (alive.length) process.env[key] = alive.join(',')
+  else delete process.env[key] // falls back to DEFAULTS below, then to the sdk's own list
+})
 
 Object.keys(DEFAULTS).forEach(i => {
   if (!process.env[i]) process.env[i] = DEFAULTS[i] // this is done to set the chain RPC details in @defillama/sdk
