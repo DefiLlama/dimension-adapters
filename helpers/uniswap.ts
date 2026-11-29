@@ -633,7 +633,7 @@ export const getUniV2LogAdapter: any = (v2Config: UniV2Config): FetchV2 => {
     const dailyFees = swapFees.clone(1, 'Token Swap Fees');
 
     if (voter) {
-      const dailyBribesRevenue = createBalances()
+      const forwardedSwapFees = createBalances()
       const bribeContracts: string[] = await api.multiCall({ abi: 'function gauges(address) view returns (address)', calls: pairIds, target: voter })
       let feesVotingReward: string[] = await api.multiCall({ abi: 'address:feesVotingReward', calls: bribeContracts, permitFailure: true })
       if (feesVotingReward.filter((e: any) => e).length === 0) {
@@ -645,12 +645,10 @@ export const getUniV2LogAdapter: any = (v2Config: UniV2Config): FetchV2 => {
       const logs = await getLogs({ targets: feesVotingReward.filter(i => i !== ZERO_ADDRESS), eventAbi: notifyRewardEvent, })
 
       logs.map((e: any) => {
-        dailyBribesRevenue.add(e.reward, e.amount)
+        forwardedSwapFees.add(e.reward, e.amount, 'Token Swap Fees')
       })
 
-      dailyFees.add(dailyBribesRevenue, 'Bribes Rewards')
-
-      return { dailyVolume, dailyFees, dailyRevenue: dailyFees, dailyHoldersRevenue: dailyFees }
+      return { dailyVolume, dailyFees, dailyRevenue: forwardedSwapFees, dailyHoldersRevenue: forwardedSwapFees }
     }
 
     const response: any = { dailyVolume, dailyFees }
