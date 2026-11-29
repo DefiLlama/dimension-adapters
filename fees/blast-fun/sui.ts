@@ -1,18 +1,35 @@
 import { getCheckpointBeforeWindow, graphqlCall } from "../../helpers/sui";
 
-// Sui mainnet deployment: https://github.com/interest-protocol/blast-v2-contracts/blob/main/deployments/sui/mainnet/2026-11-06-canonical-launch-stack.json
+// Canonical Blast launchpad, core, presale and treasury deployment: https://github.com/interest-protocol/blast-v2-contracts/blob/main/deployments/sui/mainnet/2026-11-06-canonical-launch-stack.json
 const LAUNCHPAD = "0x9c2cef371c0e80648136f7ae65378ac9476e3fdb860538d00290e6e4f975b192";
 const CORE = "0xd70a8d11582fd1997380bc59bfd56a2f9028ebe11da74514ea3d386258d932fc";
 const PRESALE = "0x1f44a8e9fab4380228fe9c1bcc27d99b7f6ea76a8e18b5c178ca18cd46fb33c4";
+// Cetus package and both recognized receipt type names are documented by Blast's reference decoder:
+// https://github.com/interest-protocol/blast-fun/blob/8563d50b836559b2a83a3cc74f2c5b085022f612/packages/core/src/modules/defillama/frontend-fees.ts#L10-L13
 const CETUS = "0xffd4058af7d6f6d66c335930cced8c91e38ec943e2392232aee27e8127e684e9";
+// Reviewed Aftermath DAO swap package:
+// https://github.com/interest-protocol/blast-fun/blob/8563d50b836559b2a83a3cc74f2c5b085022f612/packages/core/src/modules/sponsor/aftermath-dao.ts#L18-L24
 const AFTERMATH = "0x5ad6890968efcf3d20899e0cec735214f1067b96e77e77d86408989998468bb2";
+// Canonical treasury recipient in the Blast deployment manifest above.
 const TREASURY = "0x818d6d7026632f82367a9ca2413a5bb28aeec2a1b8dedca919ef812577b4d0a2";
+// Published receiver policy evidence only (never fetched by the adapter):
+// https://www.blast.fun/api/v1/defillama/metrics?date=2026-11-21
+// https://www.blast.fun/api/v1/defillama/metrics?date=2026-11-22
 const PREVIOUS_RECIPIENT = "0x9420f27f4c8b33563eade002658e4c6dbe9437bd5ae1bececd61f8e91dc2c951";
-// This recipient stops being eligible at the first Nov 22 UTC checkpoint.
+// Sui checkpoint 347804859 was 2026-11-22T00:00:00.082Z; its predecessor was
+// 2026-11-21T23:59:59.842Z. This is the first checkpoint of the new policy day.
+// https://suiscan.xyz/mainnet/checkpoint/347804859
 const RECIPIENT_CHANGE = 347804859;
+// Sui mainnet chainIdentifier equals checkpoint zero's digest on graphql.mainnet.sui.io.
+// https://suiscan.xyz/mainnet/checkpoint/0
 const MAINNET = "4btiuiMPvEENsttpZC7CZ53DruC3MAgfznDbASZ7DR6S";
+// Lower bound for creation-receipt fallback, not a deployment checkpoint.
+// Sui checkpoint 341000000 (Nov 2, 22:44:12.916 UTC) precedes the Nov 6 manifest.
+// https://suiscan.xyz/mainnet/checkpoint/341000000
 const BEFORE_DEPLOYMENT = 341000000;
 const SUI = "sui:0x2::sui::SUI";
+// Operational bound per cursor stream (up to 25,000 events or 10,000 receiver
+// transactions at the configured page sizes). Exceeding it aborts, never truncates totals.
 const PAGE_CAP = 500;
 const LAUNCH_EVENTS = LAUNCHPAD + "::events::";
 const LAUNCH_CREATED = LAUNCH_EVENTS + "LaunchCreated";
@@ -263,6 +280,10 @@ type Tx = {
   } };
 };
 
+// In swap::swap_exact_in<Lp, CoinIn, CoinOut> the first seven arguments are
+// the shared pool, version, registry, fee vault, treasury, insurance and referral vault.
+// The pool varies; the other six and the 10-argument function shape are pinned here:
+// https://github.com/interest-protocol/blast-fun/blob/8563d50b836559b2a83a3cc74f2c5b085022f612/packages/core/src/modules/sponsor/aftermath-dao.ts#L18-L64
 const DAO_OBJECTS = [
   null,
   "0xb4bfb0f917f12ad2a772bea9b4f22431f6f5f9653162c3ae6fae5b99b21392b7",
@@ -304,6 +325,9 @@ export function readAftermathReceipt(tx: Tx, digest: string, receiver: string): 
     else if (out.package === CETUS && target(out) === "router::confirm_swap_v3") {
       const c = result(out.arguments[0]);
       const ctx = c !== undefined && c < i - 2 ? commands[c]?.moveCall : undefined;
+      // Cetus new_swap_context_v3: index 5 is the input coin; index 6 is
+      // the fee-rate u32. Four zero BCS bytes mean no second frontend fee.
+      // https://github.com/interest-protocol/blast-fun/blob/8563d50b836559b2a83a3cc74f2c5b085022f612/packages/core/src/modules/sponsor/cetus-router.ts#L1-L18
       const d = result(ctx?.arguments[5]);
       const dao = d !== undefined && c !== undefined && d < c ? commands[d]?.moveCall : undefined;
       if (ctx?.package === CETUS && target(ctx) === "router::new_swap_context_v3" &&
@@ -321,6 +345,8 @@ export function readAftermathReceipt(tx: Tx, digest: string, receiver: string): 
 
 const CETUS_EVENTS = new Set([
   CETUS + "::router::ConfirmSwapEventV3",
+  // Legacy, pre-V3 receipt type in the reference decoder linked above.
+  // This recognizes the type, not an approved legacy emitting package.
   "0x33ec64e9bb369bf045ddc198c81adbf2acab424da37465d95296ee02045d2b17::router::ConfirmSwapEvent",
 ]);
 
