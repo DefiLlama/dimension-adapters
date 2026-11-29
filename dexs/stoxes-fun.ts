@@ -1,15 +1,26 @@
+import { ChainApi } from "@defillama/sdk";
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 
-// Bonding-curve Portals from the stoxes.fun frontend deployment registry
+// Bonding-curve Portals. Tokens keep trading on the Portal they launched with, so every release is included.
+// Registry: https://github.com/stoxesfun/stoxes-fun/blob/a1d224519849fd2961874b76412bf92f0d6d6683/deployments/bsc-mainnet.json
+// and deployments/bsc-mainnet-previous.json at the same commit.
+// The Nov 28 BNB router (0xfc357aff988e96e3ba857209c89c6525aa59ee78) emits BoughtWithNative / SoldToNative
+// for the same Portal fill. Those router events are not counted.
+// Curve tax is still TaxRouted on the Portal (protocol share included). The tax processor's Processed
+// event is a later PancakeSwap-phase harvest, not a curve trade, so it is not counted.
 const PORTALS = [
-  "0xbe446b5baaaa003121b1196b01a1476a1ccaacc0", // legacy, from 2026-10-20
-  "0x5515ec89047e91ed6f639f23fddf784293cdfcb5", // current, from 2026-11-12
+  "0xbe446b5baaaa003121b1196b01a1476a1ccaacc0", // 2026-10-07 release (factory block 126154254)
+  "0x5515ec89047e91ed6f639f23fddf784293cdfcb5", // 2026-11-12 audited release (factory block 133111865)
+  "0x7e22b0f25712ca3a7993bf137aa9b506ff40410b", // 2026-11-28 integrator release, from block 136211366
 ];
 
-// 1% curve fee and protocol tax share min(tax, 0.3% of trade) go to the treasury: https://sourcify.dev/server/v2/contract/56/0x5515ec89047e91ed6f639f23fddf784293cdfcb5
+// Same event types on the Nov 12 and Nov 28 Portals (third Bought indexed arg is `origin`).
+// October Sold and TaxRouted use the same topics (tx 0x5a03b67d9c495df96c66627cf154ad5b6153640d7c38f815049b0c00f0a281e4).
+// 1% curve fee (CURVE_FEE_BPS = 100) and protocol tax share min(tax, 0.3% of trade) go to the treasury.
+// Nov 28 source: src/bnb/StoxesBnbIntegratorPortal.sol at the commit above.
 const eventAbis = {
-  bought: "event Bought(address indexed token, address indexed buyer, address indexed caller, uint256 quoteSpent, uint256 fee, uint256 tax, uint256 tokensOut, uint256 refund)",
+  bought: "event Bought(address indexed token, address indexed buyer, address indexed origin, uint256 quoteSpent, uint256 fee, uint256 tax, uint256 tokensOut, uint256 refund)",
   sold: "event Sold(address indexed token, address indexed seller, uint256 tokensIn, uint256 grossQuote, uint256 fee, uint256 tax, uint256 quoteOut)",
   taxRouted: "event TaxRouted(address indexed token, uint256 protocolAmount, uint256 commissionAmount, uint256 vaultAmount, uint256 creatorAmount, uint256 burnAmount, uint256 liquidityAmount)",
 };
@@ -42,9 +53,14 @@ const fetch = async (options: FetchOptions) => {
     const tokens = new Set([...buys[i], ...sells[i], ...taxes[i]].map((l: any) => l.token.toLowerCase()));
     return [...tokens].map((token) => ({ target: portal, params: [token] }));
   });
-  const states = await options.api.multiCall({ abi: tokenStateAbi, calls });
+  // Quote is chosen once at registration and does not change, so the latest block is enough.
+  // A historical eth_call fails on public BSC nodes that keep logs but prune state.
   const quoteOf: Record<string, string> = {};
-  calls.forEach((c, i) => { quoteOf[`${c.target}-${c.params[0]}`] = states[i].quoteToken; });
+  if (calls.length) {
+    const latestApi = new ChainApi({ chain: options.chain });
+    const states = await latestApi.multiCall({ abi: tokenStateAbi, calls });
+    calls.forEach((c, i) => { quoteOf[`${c.target}-${c.params[0]}`] = states[i].quoteToken; });
+  }
 
   PORTALS.forEach((portal, i) => {
     const quote = (l: any) => quoteOf[`${portal}-${l.token.toLowerCase()}`];
@@ -85,7 +101,7 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Volume: "Buys and sells on the Stoxes.fun bonding curves, in each token's quote asset (BNB or a Binance tokenized stock). Trades after a token graduates to PancakeSwap are excluded.",
+  Volume: "Buys and sells on the Stoxes.fun bonding curves, including the October 2026, November 12, and November 28 Portals, in each token's quote asset (BNB or a Binance tokenized stock). Trades after a token graduates to PancakeSwap are excluded.",
   Fees: "1% curve fee on every bonding-curve buy and sell, plus the creator-set buy/sell tax on tax tokens.",
   UserFees: "1% curve fee and the creator-set buy/sell tax, paid by traders on every bonding-curve buy and sell.",
   Revenue: "1% curve fee plus the protocol share of token tax (up to 0.3% of trade size), both sent to the Stoxes treasury.",
