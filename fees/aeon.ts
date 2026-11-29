@@ -80,6 +80,16 @@ const OFFCHAIN_REVENUE_LABELS: Record<string, string> = {
   other: 'Other Revenue',
 };
 
+// Bankr handing over to the Aeon Safe the $aeon fees its beneficiary seats had claimed before the
+// splitter took over (2026-11-24), e.g. tx 0x6b18cbb53f9ec0f036a4ceeabb5d9c70e400093a0cd8b49cce70499e50d3a0ed
+// (5.27B $aeon from 0x0a12, which received them from Bankr's seat 0xf606). Aeon keeps this $aeon
+// and never sells it, so it is holders revenue, like the $aeon fees the treasury keeps.
+const BANKR_HANDOVER_SENDERS = [
+  '0x0a12cb732a1aed333d9310ce0028e2a17c867a93',
+  '0x2cdd33d6ff2a897180c7f4e5a20f018bf0c16fd1',
+  '0xf60633d02690e2a15a54ab919925f3d038df163e',
+];
+
 // $aeon arriving in the Aeon wallets from these addresses is not a buyback:
 // fee claims (already counted as swap fee revenue), transfers between Aeon's
 // own wallets / Safe owners, and Bankr's one-off handover of past fees.
@@ -93,11 +103,8 @@ const NOT_BUYBACK_SENDERS = new Set([
   '0x7e0512f8089886003798cdeb60c898b145634bd3', // Safe owner
   '0x0000ce08fa224696a819877070bf378e8b131acf', // Safe owner
   '0xc436834cefcb1bae4dc2988ffc0043beafb61133', // Safe owner
-  // Bankr handing over the $aeon fees its beneficiary seats had claimed before the
-  // splitter took over (2026-11-24), e.g. tx 0x6b18cbb53f9ec0f036a4ceeabb5d9c70e400093a0cd8b49cce70499e50d3a0ed
-  '0x0a12cb732a1aed333d9310ce0028e2a17c867a93',
-  '0x2cdd33d6ff2a897180c7f4e5a20f018bf0c16fd1',
-  '0xf60633d02690e2a15a54ab919925f3d038df163e',
+  // Bankr's fee handover, counted on its own line below
+  ...BANKR_HANDOVER_SENDERS,
 ].map((a) => a.toLowerCase()));
 
 const SWAP_EVENT = 'event Swap(bytes32 indexed id, address indexed sender, int128 amount0, int128 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick, uint24 fee)';
@@ -220,6 +227,16 @@ async function fetch(options: FetchOptions) {
   dailyHoldersRevenue.addBalances(buybacks, "Token Buy Back");
   dailyHoldersRevenue.addBalances(aeonFeesKept, "AEON Fees Kept By Treasury");
 
+  // Bankr's handover of past $aeon fees to the Safe: kept by the treasury, never sold. It was
+  // the launch platform's share when earned, so it is not taken out of Aeon's protocol revenue.
+  const bankrHandover = await addTokensReceived({
+    options,
+    target: TREASURY_SAFE,
+    token: AEON_TOKEN,
+    fromAdddesses: BANKR_HANDOVER_SENDERS,
+  });
+  dailyHoldersRevenue.addBalances(bankrHandover, "Bankr Fee Handover");
+
   // buybacks are paid out of treasury income and the $aeon fees are kept, never sold,
   // so ProtocolRevenue = Revenue - HoldersRevenue
   const dailyProtocolRevenue = dailyRevenue.clone();
@@ -251,7 +268,7 @@ const adapter: SimpleAdapter = {
     Revenue: '57% of swap fees routed to the Aeon treasury per the on-chain beneficiary split, 100% of the swap fees paid in $aeon since 2026-11-24, when Bankr routed its seat through a splitter that pays all $aeon to Aeon, plus all outside revenue.',
     ProtocolRevenue: 'Aeon treasury share of swap fees paid in WETH (57%) plus all outside revenue, minus what the treasury spends on $aeon buybacks. The $aeon fees Aeon keeps are holders revenue, not protocol revenue.',
     SupplySideRevenue: 'Swap fees going to the launch platform beneficiaries (Bankr/Doppler & interface): 43% before 2026-11-24, then 43% of fees paid in WETH and none of the fees paid in $aeon.',
-    HoldersRevenue: '$aeon bought back on the market by the Aeon wallets (deployer wallet, treasury Safe and buyback wallet), plus the treasury share of swap fees paid in $aeon, which Aeon keeps and never sells. Moves between Aeon wallets are not counted.',
+    HoldersRevenue: '$aeon bought back on the market by the Aeon wallets (deployer wallet, treasury Safe and buyback wallet), plus the treasury share of swap fees paid in $aeon and the past $aeon fees Bankr handed over on 2026-11-24, all kept by Aeon and never sold. Moves between Aeon wallets are not counted.',
   },
   breakdownMethodology: {
     Fees: {
@@ -286,6 +303,7 @@ const adapter: SimpleAdapter = {
     },
     HoldersRevenue: {
       "Token Buy Back": '$aeon bought on the market by the Aeon wallets through swap routers.',
+      "Bankr Fee Handover": 'The $aeon swap fees Bankr\'s beneficiary seats had collected before 2026-11-24, handed over to the Aeon Safe on 2026-11-24 and kept, never sold.',
       "AEON Fees Kept By Treasury": 'Treasury share of swap fees paid in $aeon (57%, 100% since 2026-11-24). Aeon keeps this $aeon and has never sold any on the market, so it leaves the float like a buyback.',
     },
   },
