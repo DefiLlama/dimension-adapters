@@ -42,17 +42,50 @@ async function* pages<T>(read: (cursor: string | null) => Promise<Page<T>>) {
   throw Error("Blast Fun: Sui page limit exceeded");
 }
 
-function coin(type: unknown): string {
-  if (typeof type !== "string" || !/^(?:0x)?[0-9a-f]{1,64}::[a-z_]\w*::[a-z_]\w*$/i.test(type))
-    throw Error("Blast Fun: invalid fee coin");
-  return "sui:0x" + type.replace(/^0x/i, "").replace(/^0+(?=[a-f0-9])/i, "");
+function typeList(text: string): string[] {
+  const out: string[] = [];
+  let start = 0, depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "<") depth++;
+    if (text[i] === ">" && --depth < 0) throw Error("Blast Fun: invalid type arguments");
+    if (text[i] === "," && depth === 0) {
+      out.push(text.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  if (depth !== 0) throw Error("Blast Fun: invalid type arguments");
+  out.push(text.slice(start).trim());
+  if (out.some(x => !x)) throw Error("Blast Fun: empty type argument");
+  return out;
+}
+
+function moveType(value: string, level = 0): string {
+  if (level > 16) throw Error("Blast Fun: Move type nesting limit");
+  const matches = /^(?:0x)?([0-9a-f]{1,64})(::[a-z_]\w*::[a-z_]\w*)(?:<(.+)>)?$/i.exec(value);
+  if (matches) {
+    const name = "0x" + matches[1].toLowerCase().padStart(64, "0") + matches[2];
+    return matches[3] ? name + "<" + typeList(matches[3]).map(v => moveType(v, level + 1)).join(",") + ">" : name;
+  }
+  if (level && /^(?:address|bool|signer|u8|u16|u32|u64|u128|u256)$/.test(value)) return value;
+  if (level && value.startsWith("vector<") && value.endsWith(">")) {
+    const args = typeList(value.slice(7, -1));
+    if (args.length === 1) return "vector<" + moveType(args[0], level + 1) + ">";
+  }
+  throw Error("Blast Fun: invalid fee coin type");
+}
+
+export function canonicalSuiCoin(type: unknown): string {
+  if (typeof type !== "string") throw Error("Blast Fun: invalid fee coin");
+  const normalized = moveType(type.trim());
+  if (normalized === "0x" + "2".padStart(64, "0") + "::sui::SUI") return SUI;
+  return "sui:" + normalized;
 }
 
 function eventCoins(type: string, expected: string): [string, string] {
   if (!type.startsWith(expected + "<") || !type.endsWith(">")) throw Error("Blast Fun: unexpected Sui event type");
-  const args = type.slice(expected.length + 1, -1).split(",").map(s => s.trim());
+  const args = typeList(type.slice(expected.length + 1, -1));
   if (args.length !== 2) throw Error("Blast Fun: unexpected fee event types");
-  return [coin(args[0]), coin(args[1])];
+  return [canonicalSuiCoin(args[0]), canonicalSuiCoin(args[1])];
 }
 
 function amount(x: unknown): bigint {
@@ -124,18 +157,45 @@ async function* txEvents(digest: string, first: Page<Event>, read: Read, emitter
   }`, { d: digest, c })).transaction.effects.events);
 }
 
-async function initialLaunch(id: string, end: number, read: Read): Promise<TimedEvent> {
+type Launch = { pair: [string, string]; hasPartner: boolean; createdAt?: number };
+function launchInfo(e: TimedEvent): Launch {
+  return {
+    pair: eventCoins(e.contents.type.repr, LAUNCH_CREATED),
+    hasPartner: partnered(e.contents.json),
+    createdAt: e.transaction.effects.checkpoint.sequenceNumber,
+  };
+}
+
+async function launchInfoAt(id: string, end: number, read: Read): Promise<Launch> {
+  // The canonical Launch's type and partner_id never change after finalization;
+  // migration retains the shared object. This point read avoids historical
+  // event-index retention limiting future reports for still-active old curves.
+  const { object } = await read(`query($id:SuiAddress!){
+    object(address:$id){asMoveObject{contents{type{repr} json}}}
+  }`, { id });
+  const contents = object?.asMoveObject?.contents;
+  if (contents) {
+    if (contents.json?.id !== id) throw Error("Blast Fun: launch object identity mismatch");
+    return {
+      pair: eventCoins(contents.type.repr, LAUNCHPAD + "::launch::Launch"),
+      hasPartner: partnered(contents.json),
+    };
+  }
+
+  // If the shared object is unavailable, fall back to the finalized creation
+  // receipt. A pruned or missing creation must not turn into unpartnered fees.
   const { transactions } = await read(`query($f:TransactionFilter!){
     transactions(first:1,filter:$f){nodes{digest effects{status checkpoint{sequenceNumber} events(first:25){${info} nodes{${eventFields}}}}}}
   }`, { f: { affectedObject: id, afterCheckpoint: BEFORE_DEPLOYMENT, beforeCheckpoint: end } });
   const tx = transactions?.nodes?.[0];
-  if (tx?.effects?.status === "SUCCESS") {
+  const cp = tx?.effects?.checkpoint?.sequenceNumber;
+  if (tx?.effects?.status === "SUCCESS" && Number.isSafeInteger(cp) && cp > BEFORE_DEPLOYMENT && cp < end) {
     for await (const e of txEvents(tx.digest, tx.effects.events, read)) {
       if (e.contents.type.repr.startsWith(LAUNCH_CREATED + "<") && e.contents.json.launch_id === id)
-        return { ...e, transaction: { digest: tx.digest, effects: { checkpoint: tx.effects.checkpoint } } };
+        return launchInfo({ ...e, transaction: { digest: tx.digest, effects: { checkpoint: tx.effects.checkpoint } } });
     }
   }
-  throw Error("Blast Fun: original launch event unavailable for " + id);
+  throw Error("Blast Fun: original launch identity unavailable for " + id);
 }
 
 async function nativeReceipts(w: Window, read: Read): Promise<Receipt[]> {
@@ -145,24 +205,24 @@ async function nativeReceipts(w: Window, read: Read): Promise<Receipt[]> {
   const add = (source: Source, token: string, retained: bigint, supply: bigint, hasPartner: boolean) => {
     if (retained || supply) receipts.push({ source, token, retained, supply, unresolved: hasPartner && retained > 0n });
   };
-  const launches = new Map<string, TimedEvent>();
+  const launches = new Map<string, Launch>();
   for (const e of created) {
     const p = e.contents.json, id = address(p.launch_id);
     if (launches.has(id)) throw Error("Blast Fun: duplicated launch");
-    eventCoins(e.contents.type.repr, LAUNCH_CREATED);
-    launches.set(id, e);
-    add("creation", SUI, amount(p.creation_fee), 0n, partnered(p));
+    const initial = launchInfo(e);
+    launches.set(id, initial);
+    add("creation", SUI, amount(p.creation_fee), 0n, initial.hasPartner);
   }
   const needed = new Set([...bought, ...sold, ...migrations].map(e => address(e.contents.json.launch_id)).filter(id => !launches.has(id)));
   const ids = [...needed];
   for (let i = 0; i < ids.length; i += 5) {
     const batch = ids.slice(i, i + 5);
-    const rows = await Promise.all(batch.map(id => initialLaunch(id, w.end, read)));
+    const rows = await Promise.all(batch.map(id => launchInfoAt(id, w.end, read)));
     batch.forEach((id, j) => launches.set(id, rows[j]));
   }
   const launchFor = (e: TimedEvent) => {
     const initial = launches.get(address(e.contents.json.launch_id));
-    if (!initial || initial.transaction.effects.checkpoint.sequenceNumber > e.transaction.effects.checkpoint.sequenceNumber)
+    if (!initial || (initial.createdAt !== undefined && initial.createdAt > e.transaction.effects.checkpoint.sequenceNumber))
       throw Error("Blast Fun: fee predates its launch");
     return initial;
   };
@@ -170,16 +230,18 @@ async function nativeReceipts(w: Window, read: Read): Promise<Receipt[]> {
     for (const e of events) {
       const initial = launchFor(e), p = e.contents.json;
       const types = eventCoins(e.contents.type.repr, LAUNCH_EVENTS + kind);
-      if (types.join() !== eventCoins(initial.contents.type.repr, LAUNCH_CREATED).join()) throw Error("Blast Fun: curve coin mismatch");
-      const hasPartner = partnered(initial.contents.json);
+      if (types.join() !== initial.pair.join()) throw Error("Blast Fun: curve coin mismatch");
+      const hasPartner = initial.hasPartner;
       add("curve_swaps", types[0], amount(p.protocol_meme_fee), amount(p.creator_meme_fee), hasPartner);
       add("curve_swaps", types[1], amount(p.protocol_quote_fee), amount(p.creator_quote_fee), hasPartner);
     }
   }
   for (const e of migrations) {
     const initial = launchFor(e);
-    add("migration", eventCoins(initial.contents.type.repr, LAUNCH_CREATED)[1],
-      amount(e.contents.json.quote_amount), 0n, partnered(initial.contents.json));
+    if (eventCoins(e.contents.type.repr, LAUNCH_EVENTS + "ProtocolFeesAccrued").join() !== initial.pair.join())
+      throw Error("Blast Fun: migration coin mismatch");
+    // The meme leg is initial issuance, not a payment by users.
+    add("migration", initial.pair[1], amount(e.contents.json.quote_amount), 0n, initial.hasPartner);
   }
   for (const e of payments) {
     const p = e.contents.json;
@@ -216,7 +278,8 @@ const target = (call?: MoveCall) => call && call.module + "::" + call.function;
 // Count the literal fee split from a successful DAO swap, not deposits to the fee wallet.
 export function readAftermathReceipt(tx: Tx, digest: string, receiver: string): Receipt[] {
   if (tx?.digest !== digest) throw Error("Blast Fun: Sui transaction JSON missing or mismatched");
-  if (tx.kind?.kind !== "PROGRAMMABLE_TRANSACTION") return [];
+  if (typeof tx.kind?.kind !== "string" || !tx.kind.kind) throw Error("Blast Fun: missing transaction kind");
+  if (tx.kind.kind !== "PROGRAMMABLE_TRANSACTION") return [];
   const ptb = tx.kind.programmableTransaction;
   if (!ptb || !Array.isArray(ptb.inputs) || !Array.isArray(ptb.commands)) throw Error("Blast Fun: incomplete transaction commands");
   const { inputs, commands } = ptb;
@@ -252,7 +315,7 @@ export function readAftermathReceipt(tx: Tx, digest: string, receiver: string): 
     const bytes = pure(split.amounts[0]);
     if (bytes?.length !== 8) return [];
     const retained = bytes.readBigUInt64LE();
-    return retained ? [{ source: "aftermath" as const, token: coin(output), retained, supply: 0n }] : [];
+    return retained ? [{ source: "aftermath" as const, token: canonicalSuiCoin(output), retained, supply: 0n }] : [];
   });
 }
 
@@ -292,7 +355,7 @@ async function frontendReceipts(w: Window, read: Read): Promise<Receipt[]> {
         const retained = amount(p.fee_amount);
         if (!retained) continue;
         if (from !== CETUS) throw Error("Blast Fun: unreviewed Cetus emitter");
-        receipts.push({ source: "cetus", token: coin(p.target), retained, supply: 0n });
+        receipts.push({ source: "cetus", token: canonicalSuiCoin(p.target), retained, supply: 0n });
       }
     }
   }

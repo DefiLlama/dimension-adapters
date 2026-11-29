@@ -1,0 +1,138 @@
+{
+  "date": "2026-11-26",
+  "chain": "sui-mainnet",
+  "sources": {
+    "graphql": "https://graphql.mainnet.sui.io/graphql",
+    "archival_grpc": "archive.mainnet.sui.io:443",
+    "comparison_snapshot": "https://www.blast.fun/api/v1/defillama/fees?date=2026-11-26"
+  },
+  "first_checkpoint": 349227756,
+  "end_checkpoint_exclusive": 349583734,
+  "end_checkpoint_digest": "2L5CxcBLbXKedA3odwUYY9Gia9k2wvhQNukTj1YPLspk",
+  "comparison_snapshot_id": "add4fbe4fb117d7080ee4aab9b4932b988adcac58ecee8ffdcf4ad4ba3df45bb",
+  "receipt_counts": {
+    "curve_buy": 34,
+    "curve_sell": 43,
+    "cetus": 148,
+    "aftermath": 0
+  },
+  "comparison_totals_atomic": {
+    "dailyFees": {
+      "cetus": {
+        "sui:0x2::sui::SUI": "12322404651",
+        "sui:0xb64a099957dc3952dc6f7abbb7a871ec7b1d0a626fd4e3464b5f049316d824f7::fags::FAGS": "234018351745059",
+        "sui:0xbcd73dc8d774982c2da4e07cd1c6803ec29e128821d1ade9e9a7ce4975b44944::joey::JOEY": "94355170505229",
+        "sui:0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC": "2230029",
+        "sui:0x34c1749c40571ae39c8253faf89aa28cb30e18cf7b2823106f327dc6ed8edf1c::nogas::NOGAS": "49950100752492",
+        "sui:0x44f838219cf67b058f3b37907b655f226153c18e33dfcd0da559a844fea9b1c1::usdsui::USDSUI": "1570427"
+      },
+      "curve_swaps": {
+        "sui:0x2::sui::SUI": "62721920928"
+      }
+    },
+    "dailyRevenue": {
+      "cetus": {
+        "sui:0x2::sui::SUI": "12322404651",
+        "sui:0xb64a099957dc3952dc6f7abbb7a871ec7b1d0a626fd4e3464b5f049316d824f7::fags::FAGS": "234018351745059",
+        "sui:0xbcd73dc8d774982c2da4e07cd1c6803ec29e128821d1ade9e9a7ce4975b44944::joey::JOEY": "94355170505229",
+        "sui:0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC": "2230029",
+        "sui:0x34c1749c40571ae39c8253faf89aa28cb30e18cf7b2823106f327dc6ed8edf1c::nogas::NOGAS": "49950100752492",
+        "sui:0x44f838219cf67b058f3b37907b655f226153c18e33dfcd0da559a844fea9b1c1::usdsui::USDSUI": "1570427"
+      },
+      "curve_swaps": {
+        "sui:0x2::sui::SUI": "31360960475"
+      }
+    },
+    "dailySupplySideRevenue": {
+      "curve_swaps": {
+        "sui:0x2::sui::SUI": "31360960453"
+      }
+    }
+  },
+  "cross_transport_sample": [
+    {
+      "digest": "MEbRtyhuvHi6kZPFEi2ijfGQnuzLeRNZAm5kvbH5aHz",
+      "checkpoint": 349228095,
+      "event_sequence": 0,
+      "type": "0x9c2cef371c0e80648136f7ae65378ac9476e3fdb860538d00290e6e4f975b192::events::Bought<0x5af868e69b8485fe86d14a684d01eb8a7ffeaba393979eb8d795fe5c865cbdc7::bbbcat::BBBCAT,0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI>",
+      "fields_equal": {
+        "protocol_quote_fee": "7500000",
+        "creator_quote_fee": "7500000",
+        "protocol_meme_fee": "0",
+        "creator_meme_fee": "0"
+      }
+    },
+    {
+      "digest": "DeJitQhLSM8E9UFCyhbbJbno6aQoGPLip8SGrN85Wvz7",
+      "checkpoint": 349251527,
+      "event_sequence": 0,
+      "type": "0x9c2cef371c0e80648136f7ae65378ac9476e3fdb860538d00290e6e4f975b192::events::Bought<0xe7a1a9ee8778d93fbbb968fa0cd82e4925c12dc972b631cc7dff82e1e103b235::blasty::BLASTY,0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI>",
+      "fields_equal": {
+        "protocol_quote_fee": "15000000",
+        "creator_quote_fee": "15000000",
+        "protocol_meme_fee": "0",
+        "creator_meme_fee": "0"
+      }
+    },
+    {
+      "digest": "8fLn3cQQUCEipa8hpZLYdieDVRz5jEuxyfG5CvMQy7fW",
+      "checkpoint": 349241322,
+      "event_sequence": 0,
+      "type": "0x9c2cef371c0e80648136f7ae65378ac9476e3fdb860538d00290e6e4f975b192::events::Sold<0xe7a1a9ee8778d93fbbb968fa0cd82e4925c12dc972b631cc7dff82e1e103b235::blasty::BLASTY,0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI>",
+      "fields_equal": {
+        "protocol_quote_fee": "878783719",
+        "creator_quote_fee": "878783719",
+        "protocol_meme_fee": "0",
+        "creator_meme_fee": "0"
+      }
+    },
+    {
+      "digest": "HnGLwxky1fVvaMtSBpdavff2NwUYvQPCQSSUg6CBu6H8",
+      "checkpoint": 349282994,
+      "event_sequence": 0,
+      "type": "0x9c2cef371c0e80648136f7ae65378ac9476e3fdb860538d00290e6e4f975b192::events::Sold<0x5af868e69b8485fe86d14a684d01eb8a7ffeaba393979eb8d795fe5c865cbdc7::bbbcat::BBBCAT,0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI>",
+      "fields_equal": {
+        "protocol_quote_fee": "237344877",
+        "creator_quote_fee": "237344877",
+        "protocol_meme_fee": "0",
+        "creator_meme_fee": "0"
+      }
+    },
+    {
+      "digest": "6WzjoiiUuLZxQtjciWQQZvFxFjeAKxvcrU8kYnuoHT1J",
+      "checkpoint": 349236417,
+      "event_sequence": 2,
+      "type": "0xffd4058af7d6f6d66c335930cced8c91e38ec943e2392232aee27e8127e684e9::router::ConfirmSwapEventV3",
+      "fields_equal": {
+        "fee_recipient": "0x818d6d7026632f82367a9ca2413a5bb28aeec2a1b8dedca919ef812577b4d0a2",
+        "fee_amount": "1967804091449",
+        "fee_rate": 3000,
+        "target": "bcd73dc8d774982c2da4e07cd1c6803ec29e128821d1ade9e9a7ce4975b44944::joey::JOEY"
+      }
+    },
+    {
+      "digest": "G3ZVbSPRK475UDKs2Tibg5FfvixjPnUEvRvHbbCwjVow",
+      "checkpoint": 349241456,
+      "event_sequence": 2,
+      "type": "0xffd4058af7d6f6d66c335930cced8c91e38ec943e2392232aee27e8127e684e9::router::ConfirmSwapEventV3",
+      "fields_equal": {
+        "fee_recipient": "0x818d6d7026632f82367a9ca2413a5bb28aeec2a1b8dedca919ef812577b4d0a2",
+        "fee_amount": "4473877225957",
+        "fee_rate": 3000,
+        "target": "bcd73dc8d774982c2da4e07cd1c6803ec29e128821d1ade9e9a7ce4975b44944::joey::JOEY"
+      }
+    },
+    {
+      "digest": "D5KNKMt277PptSoWBDyXPMenqJ5Mc3TRB2m5M7gXGrAs",
+      "checkpoint": 349244744,
+      "event_sequence": 2,
+      "type": "0xffd4058af7d6f6d66c335930cced8c91e38ec943e2392232aee27e8127e684e9::router::ConfirmSwapEventV3",
+      "fields_equal": {
+        "fee_recipient": "0x818d6d7026632f82367a9ca2413a5bb28aeec2a1b8dedca919ef812577b4d0a2",
+        "fee_amount": "21890048",
+        "fee_rate": 3000,
+        "target": "0000000000000000000000000000000000000000000000000000000000000002::sui::SUI"
+      }
+    }
+  ]
+}

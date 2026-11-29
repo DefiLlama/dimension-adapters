@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readAftermathReceipt } from "./sui";
+import { canonicalSuiCoin, readAftermathReceipt } from "./sui";
 import test from "node:test";
 import { Balances } from "@defillama/sdk";
 import { sumReceiptBalances } from "./index";
@@ -39,7 +39,7 @@ function tx(suffix = false, nonZeroIndex = false, address = receiver, suffixRate
 }
 test("Aftermath counts the exact swap output split without rounding", () => {
 
-  assert.deepEqual(readAftermathReceipt(tx(), "test", receiver), [{source:"aftermath",token:"sui:0x3::coin::COIN",retained:9007199254740993n,supply:0n}]);
+  assert.deepEqual(readAftermathReceipt(tx(), "test", receiver), [{source:"aftermath",token:"sui:0x" + "3".padStart(64, "0") + "::coin::COIN",retained:9007199254740993n,supply:0n}]);
   assert.equal(readAftermathReceipt(tx(true), "test", receiver)[0].token, "sui:0x2::sui::SUI");
   assert.deepEqual(readAftermathReceipt(tx(false,true), "test", receiver), []);
   assert.deepEqual(readAftermathReceipt(tx(false,false,other), "test", receiver), []);
@@ -60,4 +60,18 @@ test("uses canonical Sui price keys and keeps gross fees when attribution is unk
   const partial = sumReceiptBalances([{ ...fee, unresolved: true }], createBalances);
   assert.deepEqual(partial.dailyFees.getBalances(), { [token]: "42" });
   assert.deepEqual(Object.keys(partial).sort(), ["dailyFees", "dailyUserFees"]);
+});
+
+test("normalizes leading-zero package IDs and nested Move types without changing native SUI", () => {
+  const a = "0x" + "a1".padStart(64, "0");
+  const wbtc = "0x027792d9fed7f9844eb4839566001bb6f6cb4804f66aa2da6fe1ee242d896881::coin::COIN";
+  assert.equal(canonicalSuiCoin(wbtc), "sui:" + wbtc);
+
+  const b = "0x" + "b2".padStart(64, "0");
+  const suiLong = "0x" + "2".padStart(64, "0");
+  assert.equal(canonicalSuiCoin(suiLong + "::sui::SUI"), "sui:0x2::sui::SUI");
+  assert.equal(canonicalSuiCoin("0xa1::wrapped::Coin<0xb2::p::T<0x2::sui::SUI, vector<u8>>>"),
+    `sui:${a}::wrapped::Coin<${b}::p::T<${suiLong}::sui::SUI,vector<u8>>>`);
+  assert.throws(() => canonicalSuiCoin("0xa1::wrapped::Coin<0xb2::p::T,,u8>"), /empty/);
+  assert.throws(() => readAftermathReceipt({ digest: "test" }, "test", receiver), /missing transaction kind/);
 });

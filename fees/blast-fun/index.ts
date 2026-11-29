@@ -84,7 +84,7 @@ const adapter: SimpleAdapter = {
       "Blast launchpad fees and settled frontend fees paid to Blast on Cetus and Aftermath. " +
       "Excludes external DEX fees and vault LP yield.",
     UserFees: "Launchpad fees and frontend route fees paid by Blast users.",
-    Revenue: "Blast fees after deducting creator and partner shares. The fee split is omitted until attribution is complete.",
+    Revenue: "Blast fees after deducting creator and partner shares. The fee split is omitted when claim-time partner payments cannot be attributed to an execution day.",
     ProtocolRevenue: "The portion of launchpad and frontend fees retained by Blast.",
     SupplySideRevenue: "Shares of Blast launchpad fees owed to creators and partners.",
   },
