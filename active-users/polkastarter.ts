@@ -1,0 +1,227 @@
+import type { FetchOptions, SimpleAdapter } from '../adapters/types';
+import { CHAIN } from '../helpers/chains';
+import { httpGet } from '../utils/fetchURL';
+
+// Base production opening-proof deployment; first code at block 49217022.
+// https://basescan.org/address/0xce674aa4d558637a0e09def263eac26040c20dbe#code
+export const CONTRACT = '0xce674aa4d558637a0e09def263eac26040c20dbe';
+export const FIRST_CODE_BLOCK = 49217022;
+export const EVENT_ABI = 'event OpeningBatchRecorded(uint256 indexed batchId, bytes16 indexed lootboxId, address indexed userWallet, uint64 firstOpeningId, uint32 quantity, bytes32 batchSeed, bytes32 clientSeed, uint64 firstUserNonce, uint64 blockNumber, uint64 timestamp, bytes32 dataHash, bytes16[] rewardIds, string[] metadataURIs)';
+
+type OpeningArgs = {
+  lootboxId: string;
+  dataHash: string;
+  userWallet: string;
+  quantity: number | bigint | string;
+  firstOpeningId: number | bigint | string;
+  blockNumber: number | bigint | string;
+  timestamp: number | bigint | string;
+  rewardIds: string[];
+  metadataURIs: string[];
+};
+export type OpeningLog = {
+  args: OpeningArgs;
+  transactionHash: string;
+  blockNumber: number | bigint | string;
+  blockHash?: string;
+  logIndex: number;
+  removed?: boolean;
+};
+const SOURCES: Record<string, string> = {
+  purchase: 'purchase', event_reward: 'event_reward', free_welcome: 'free_welcome',
+  free_daily: 'free_daily', preview_pack: 'preview_pack', account_reward: 'account_reward',
+  account: 'account_reward', purchase_f: 'purchase', event_f: 'event_reward',
+  welcome_f: 'free_welcome', daily_f: 'free_daily', preview_f: 'preview_pack',
+  account_f: 'account_reward', bot: 'bot', bot_f: 'bot',
+};
+const uuid = (bytes: Uint8Array) => {
+  const h = Buffer.from(bytes).toString('hex');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+};
+const isV4 = (b: Uint8Array) => (b[6] >> 4) === 4 && (b[8] & 0xc0) === 0x80;
+
+export function decodeReference(value: string): { environment: string; source?: string; purchaseId?: string } {
+  if (!/^0x[\da-f]{64}$/i.test(value || '')) return { environment: 'unknown' };
+  const bytes = Buffer.from(value.slice(2), 'hex');
+  if (isV4(bytes.subarray(16))) {
+    const identity = Uint8Array.from(bytes.subarray(0, 16), (x, i) => x ^ bytes[i + 16]);
+    if (isV4(identity)) return { environment: 'prod', source: 'event_reward', purchaseId: uuid(identity) };
+    const inverted = Uint8Array.from(identity, x => x ^ 255);
+    if (isV4(inverted)) return { environment: 'dev', source: 'event_reward', purchaseId: uuid(inverted) };
+  }
+  const token = bytes.subarray(16).toString('ascii').replace(/\0+$/, '');
+  const dev = token.endsWith('_dev');
+  const source = SOURCES[dev ? token.slice(0, -4) : token];
+  return { environment: source ? (dev ? 'dev' : 'prod') : 'unknown', source,
+    purchaseId: source === 'bot' ? undefined : uuid(bytes.subarray(0, 16)) };
+}
+
+type Evidence = { source_url: string; observed_at: string; valid_from: string; valid_until: string;
+  evidence_reference: string; methodology: string };
+export type ApiRecord = {
+  purchase_id: string; completed_at: string; source: string; quantity: number;
+  category: 'free' | 'paid'; credit_spent: string; wallet: string; lootbox_id: string;
+  rewards: { id: string; kind: string; value_usd: string | null; valuation_source: Evidence | null }[];
+  proof: { chain_id: number; contract: string; data_hash: string; transaction_hash: string;
+    log_index: number; block_number: string; block_hash: string; first_opening_id: string; chain_timestamp: string };
+};
+type ApiPage = {
+  schema_version: number; source: string; date: string; chain_id: number; contract: string;
+  snapshot_id: string; page: number; total_pages: number; total_records: number;
+  time_basis: string; summary: Record<string, number | string | boolean | null>; records: ApiRecord[];
+};
+const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+const UUID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
+const TX = /^0x[\da-f]{64}$/i;
+const FREE_SOURCES = new Set(['free_welcome', 'free_daily', 'preview_pack', 'account_reward', 'event_reward']);
+function units(value: string): bigint {
+  if (typeof value !== 'string' || !/^\d{1,20}(\.\d{1,6})?$/.test(value)) throw new Error('Polkastarter: invalid API amount');
+  const [whole, fraction = ''] = value.split('.');
+  return BigInt(whole) * 1000000n + BigInt(fraction.padEnd(6, '0'));
+}
+const money = (value: bigint) => `${value / 1000000n}.${String(value % 1000000n).padStart(6, '0')}`;
+
+export async function loadApiRecords(get: (url: string) => Promise<unknown>, endpoint: string, date: string) {
+  let first: ApiPage | undefined;
+  const records: ApiRecord[] = [];
+  for (let page = 1; ; page++) {
+    const url = new URL(endpoint);
+    url.searchParams.set('date', date);
+    url.searchParams.set('page', String(page));
+    if (first) url.searchParams.set('snapshot', first.snapshot_id);
+    const data = await get(url.toString()) as ApiPage;
+    if (data.schema_version !== 1 || data.source !== 'production_backend_with_base_proof_verification' ||
+      data.time_basis !== 'backend_completion_utc' || data.date !== date || data.chain_id !== 8453 || !same(data.contract, CONTRACT) ||
+      !/^[\da-f]{64}$/.test(data.snapshot_id) || data.page !== page || !Number.isSafeInteger(data.total_pages) ||
+      data.total_pages < 1 || data.total_pages > 100 || !Number.isSafeInteger(data.total_records) || data.total_records < 0 ||
+      data.total_records > 20000 || !Array.isArray(data.records) || data.records.length > 200) {
+      throw new Error('Polkastarter: invalid or unavailable API snapshot');
+    }
+    if (first && (data.snapshot_id !== first.snapshot_id || data.total_pages !== first.total_pages ||
+      data.total_records !== first.total_records || JSON.stringify(data.summary) !== JSON.stringify(first.summary))) {
+      throw new Error('Polkastarter: API revision changed during pagination');
+    }
+    if (!first) first = data;
+    records.push(...data.records);
+    if (page === data.total_pages) break;
+  }
+  if (!first || records.length !== first.total_records) throw new Error('Polkastarter: incomplete API pagination');
+  return { ...first, records };
+}
+
+export function proofBlockRanges(records: ApiRecord[], endBlock: number) {
+  const blocks = [...new Set(records.map(r => Number(r.proof.block_number)))].sort((a, b) => a - b);
+  const ranges: { fromBlock: number; toBlock: number }[] = [];
+  for (const block of blocks) {
+    if (!Number.isSafeInteger(block) || block < FIRST_CODE_BLOCK || block > endBlock) throw new Error('Polkastarter: invalid proof block');
+    const previous = ranges[ranges.length - 1];
+    // Group sparse proofs within bounded 50k-block windows to avoid near-per-event RPC queries.
+    if (previous && block - previous.fromBlock < 50000) previous.toBlock = block;
+    else ranges.push({ fromBlock: block, toBlock: block });
+  }
+  if (ranges.length > 100) throw new Error('Polkastarter: proof query budget exceeded');
+  return ranges;
+}
+
+export function verifyApiActivity(records: ApiRecord[], logs: OpeningLog[], date: string,
+  summary: ApiPage['summary'], excludedWallets: readonly string[] = [], excludedPurchaseIds: readonly string[] = []) {
+  const start = Date.parse(`${date}T00:00:00Z`), end = start + 86400000;
+  if (!Number.isFinite(start)) throw new Error('Polkastarter: invalid API day');
+  const events = new Map(logs.filter(l => !l.removed).map(l => [`${l.transactionHash.toLowerCase()}:${l.logIndex}`, l]));
+  const ids = new Set<string>(), openings = new Set<string>(), wallets = new Set<string>(), transactions = new Set<string>();
+  const excluded = new Set(excludedWallets.map(w => w.toLowerCase())), excludedIds = new Set(excludedPurchaseIds);
+  let all = 0, free = 0, paid = 0, spend = 0n, prizeValue = 0n, valued = 0, unvalued = 0;
+  let excludedUsers = 0;
+  for (const record of records) {
+    const p = record.proof, completed = Date.parse(record.completed_at);
+    if (!UUID.test(record.purchase_id) || !UUID.test(record.lootbox_id) || !Number.isFinite(completed) || completed < start || completed >= end ||
+      !Number.isSafeInteger(record.quantity) || record.quantity < 1 || p.chain_id !== 8453 || !same(p.contract, CONTRACT) ||
+      !TX.test(p.transaction_hash) || !TX.test(p.block_hash) || !Number.isSafeInteger(p.log_index)) throw new Error('Polkastarter: invalid API opening');
+    if (ids.has(record.purchase_id)) throw new Error('Polkastarter: duplicate API purchase');
+    ids.add(record.purchase_id);
+    const event = events.get(`${p.transaction_hash.toLowerCase()}:${p.log_index}`);
+    if (!event?.args || !event.blockHash) throw new Error('Polkastarter: API opening has no canonical contract proof');
+    const a = event.args, reference = decodeReference(a.dataHash);
+    if (!same(event.blockHash, p.block_hash) || BigInt(event.blockNumber) !== BigInt(p.block_number) ||
+      BigInt(a.blockNumber) !== BigInt(event.blockNumber) || !same(a.dataHash, p.data_hash) ||
+      reference.environment !== 'prod' || reference.source === 'bot' || reference.source !== record.source ||
+      reference.purchaseId !== record.purchase_id || !same(a.userWallet, record.wallet) ||
+      !same(a.lootboxId, '0x' + record.lootbox_id.replace(/-/g, '')) || Number(a.quantity) !== record.quantity ||
+      BigInt(a.firstOpeningId) !== BigInt(p.first_opening_id) || Number(a.timestamp) * 1000 !== Date.parse(p.chain_timestamp)) {
+      throw new Error('Polkastarter: API/contract opening mismatch');
+    }
+    const actual = a.rewardIds.map(id => id.toLowerCase()).sort();
+    const expected = record.rewards.map(r => {
+      if (!UUID.test(r.id) || !['game', 'fragment'].includes(r.kind)) throw new Error('Polkastarter: invalid reward');
+      return '0x' + r.id.replace(/-/g, '').toLowerCase();
+    }).sort();
+    if (actual.length !== record.quantity || a.metadataURIs.length !== record.quantity ||
+      new Set(actual).size !== actual.length || JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error('Polkastarter: reward proof mismatch');
+    const debit = units(record.credit_spent);
+    if (record.category !== (debit === 0n ? 'free' : 'paid') || (FREE_SOURCES.has(record.source) && debit > 0n)) throw new Error('Polkastarter: inconsistent API payment');
+    for (let offset = 0; offset < record.quantity; offset++) {
+      const id = (BigInt(a.firstOpeningId) + BigInt(offset)).toString();
+      if (openings.has(id)) throw new Error('Polkastarter: overlapping proof opening IDs');
+      openings.add(id);
+    }
+    // Optional public overrides can be stricter than the API's operator exclusions.
+    if (excluded.has(record.wallet.toLowerCase()) || excludedIds.has(record.purchase_id)) { excludedUsers++; continue; }
+    wallets.add(record.wallet.toLowerCase()); transactions.add(p.transaction_hash.toLowerCase()); all += record.quantity;
+    if (record.category === 'paid') { paid += record.quantity; spend += debit; }
+    else {
+      free += record.quantity;
+      for (const reward of record.rewards) {
+        if (reward.value_usd === null) { unvalued++; continue; }
+        const evidence = reward.valuation_source;
+        if (!evidence || !/^https?:\/\//.test(evidence.source_url) || !evidence.evidence_reference || !evidence.methodology ||
+          !(Date.parse(evidence.observed_at) <= Date.parse(evidence.valid_from) && Date.parse(evidence.valid_from) <= completed && completed < Date.parse(evidence.valid_until))) {
+          throw new Error('Polkastarter: unsupported historical prize valuation');
+        }
+        prizeValue += units(reward.value_usd); valued++;
+      }
+    }
+  }
+  if (!excludedUsers && (summary.all_completed_openings !== all || summary.free_openings !== free || summary.paid_openings !== paid ||
+    summary.unique_opening_wallets !== wallets.size || summary.opening_transactions !== transactions.size ||
+    summary.paid_spend_credits !== money(spend) || summary.free_prizes_valued !== valued || summary.free_prizes_unvalued !== unvalued ||
+    summary.free_prize_value_usd !== (valued ? money(prizeValue) : null))) throw new Error('Polkastarter: API aggregate mismatch');
+  return { dailyActiveUsers: wallets.size, dailyTransactionsCount: transactions.size,
+    allCompletedOpenings: all, freeOpenings: free, paidOpenings: paid,
+    paidSpendCredits: money(spend), freePrizeValueUsd: valued ? money(prizeValue) : null,
+    freePrizesValued: valued, freePrizesUnvalued: unvalued };
+}
+
+const API = 'https://prod-api.polkastarter.com/api/defillama/activity/';
+
+// Optional overrides for known tests made with production markers.
+// Dev and bot dataHash markers are excluded automatically; no wallet list is needed for them.
+const EXCLUDED_WALLETS: readonly string[] = [];
+const EXCLUDED_PURCHASE_IDS: readonly string[] = [];
+
+const fetch = async (options: FetchOptions) => {
+  const data = await loadApiRecords(httpGet, API, options.dateString);
+  const logs: OpeningLog[] = [];
+  for (const range of proofBlockRanges(data.records, await options.getToBlock())) {
+    logs.push(...await options.getLogs({ target: CONTRACT, eventAbi: EVENT_ABI,
+      ...range, entireLog: true, onlyArgs: false, parseLog: true }) as OpeningLog[]);
+  }
+  const result = verifyApiActivity(data.records, logs, options.dateString, data.summary,
+    EXCLUDED_WALLETS, EXCLUDED_PURCHASE_IDS);
+  // Other counts accompany the sample. Do not disguise openings/prize values as fees or trading volume.
+  return { dailyActiveUsers: result.dailyActiveUsers, dailyTransactionsCount: result.dailyTransactionsCount };
+};
+
+const adapter: SimpleAdapter = {
+  // Source publishes complete UTC days only; unique wallets cannot be summed hourly.
+  version: 1,
+  chains: [CHAIN.BASE],
+  // The API series begins here; the older contract deployment is not claimed as API coverage.
+  start: '2026-11-23',
+  fetch,
+  methodology: {
+    ActiveUsers: 'Distinct wallets with completed, delivered backend openings in the published API for the UTC completion day, independently matched to Base contract events. Dev/bot dataHash markers and optional reviewed test wallets are excluded. API payment/delivery fields are off-chain assertions; event identity, quantity, wallet and reward IDs are checked on-chain.',
+    Transactions: 'Distinct Base proof transactions matched to included API records. Proofs may predate backend completion. Missing API days, incomplete pages, unmatched proofs or aggregate mismatches fail rather than return zero.',
+  },
+};
+
+export default adapter;
