@@ -131,7 +131,7 @@ export function verifyApiActivity(records: ApiRecord[], logs: OpeningLog[], date
   const ids = new Set<string>(), openings = new Set<string>(), wallets = new Set<string>(), transactions = new Set<string>();
   const excluded = new Set(excludedWallets.map(w => w.toLowerCase())), excludedIds = new Set(excludedPurchaseIds);
   let all = 0, free = 0, paid = 0, spend = 0n, prizeValue = 0n, valued = 0, unvalued = 0;
-  let excludedUsers = 0;
+  let excludedRecords = 0;
   for (const record of records) {
     const p = record.proof, completed = Date.parse(record.completed_at);
     if (!UUID.test(record.purchase_id) || !UUID.test(record.lootbox_id) || !Number.isFinite(completed) || completed < start || completed >= end ||
@@ -143,8 +143,12 @@ export function verifyApiActivity(records: ApiRecord[], logs: OpeningLog[], date
     if (!event?.args || !event.blockHash) throw new Error('Polkastarter: API opening has no canonical contract proof');
     const a = event.args, reference = decodeReference(a.dataHash);
     if (!same(event.blockHash, p.block_hash) || BigInt(event.blockNumber) !== BigInt(p.block_number) ||
-      BigInt(a.blockNumber) !== BigInt(event.blockNumber) || !same(a.dataHash, p.data_hash) ||
-      reference.environment !== 'prod' || reference.source === 'bot' || reference.source !== record.source ||
+      BigInt(a.blockNumber) !== BigInt(event.blockNumber) || !same(a.dataHash, p.data_hash)) {
+      throw new Error('Polkastarter: API/contract opening mismatch');
+    }
+    // Exclude markers from the actual contract event, never just the API's label.
+    if (reference.environment === 'dev' || reference.source === 'bot') { excludedRecords++; continue; }
+    if (reference.environment !== 'prod' || reference.source !== record.source ||
       reference.purchaseId !== record.purchase_id || !same(a.userWallet, record.wallet) ||
       !same(a.lootboxId, '0x' + record.lootbox_id.replace(/-/g, '')) || Number(a.quantity) !== record.quantity ||
       BigInt(a.firstOpeningId) !== BigInt(p.first_opening_id) || Number(a.timestamp) * 1000 !== Date.parse(p.chain_timestamp)) {
@@ -165,7 +169,7 @@ export function verifyApiActivity(records: ApiRecord[], logs: OpeningLog[], date
       openings.add(id);
     }
     // Optional public overrides can be stricter than the API's operator exclusions.
-    if (excluded.has(record.wallet.toLowerCase()) || excludedIds.has(record.purchase_id)) { excludedUsers++; continue; }
+    if (excluded.has(record.wallet.toLowerCase()) || excludedIds.has(record.purchase_id)) { excludedRecords++; continue; }
     wallets.add(record.wallet.toLowerCase()); transactions.add(p.transaction_hash.toLowerCase()); all += record.quantity;
     if (record.category === 'paid') { paid += record.quantity; spend += debit; }
     else {
@@ -181,7 +185,7 @@ export function verifyApiActivity(records: ApiRecord[], logs: OpeningLog[], date
       }
     }
   }
-  if (!excludedUsers && (summary.all_completed_openings !== all || summary.free_openings !== free || summary.paid_openings !== paid ||
+  if (!excludedRecords && (summary.all_completed_openings !== all || summary.free_openings !== free || summary.paid_openings !== paid ||
     summary.unique_opening_wallets !== wallets.size || summary.opening_transactions !== transactions.size ||
     summary.paid_spend_credits !== money(spend) || summary.free_prizes_valued !== valued || summary.free_prizes_unvalued !== unvalued ||
     summary.free_prize_value_usd !== (valued ? money(prizeValue) : null))) throw new Error('Polkastarter: API aggregate mismatch');
