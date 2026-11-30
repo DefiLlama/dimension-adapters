@@ -1670,6 +1670,23 @@ const builderConfigs: Record<string, BuilderConfig> = {
     },
     breakdownFees: true,
   },
+  "byte-perps": {
+    // BYTE (https://beta.byte.bingo, https://x.com/bytebingo), a non-custodial venue for tokenized
+    // securities and on-chain trading: token launches, bonding-curve/Uniswap V4 spot, and Hyperliquid
+    // perps routed from the same account. Its Hyperliquid perp orders carry this builder code at 5 bps
+    // (VITE_HL_BUILDER_FEE_BPS=5 in the app). Verifiable: the builder field of BYTE orders; the address's
+    // Hyperliquid `referral` state (builderRewards). BYTE has no TVL; fees and volume only.
+    addresses: ["0xCD967256c90B31baB12dfE6701e06C81B1284Bc5"],
+    // first day with a builder_fills file for this address; Hyperliquid keeps roughly the last 15 days
+    start: "2026-11-15",
+    methodology: {
+      Volume: "Notional volume of Hyperliquid perpetual trades (including HIP-3 markets) placed through BYTE with its builder code.",
+      Fees: "Builder code fees (5 bps) paid by users on Hyperliquid perpetual trades placed through BYTE; excludes Hyperliquid's own trading fees and HIP-3 deployer fees.",
+      Revenue: "Builder code fees on Hyperliquid perpetual trades placed through BYTE, all kept by BYTE.",
+      ProtocolRevenue: "Builder code fees on Hyperliquid perpetual trades placed through BYTE, all kept by BYTE.",
+    },
+    breakdownFees: true,
+  },
 };
 
 
