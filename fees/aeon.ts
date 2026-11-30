@@ -122,7 +122,8 @@ async function addOffchainRevenue(options: FetchOptions, dailyFees: any, dailyRe
   if (!Array.isArray(res?.outsideRevenue)) throw new Error(`aeon revenue API: no outsideRevenue for ${day}`);
   for (const row of res.outsideRevenue) {
     if (row.day !== day || row.tx) continue; // on-chain rows are counted from the wallets above
-    const usd = Number(row.usd);
+    // Number(null) and Number('') are 0, so a missing amount is rejected before conversion
+    const usd = typeof row.usd === 'number' ? row.usd : NaN;
     const label = OFFCHAIN_REVENUE_LABELS[row.kind];
     if (!Number.isFinite(usd) || !label) throw new Error(`aeon revenue API: bad row ${JSON.stringify(row)}`);
     dailyFees.addUSDValue(usd, label);
