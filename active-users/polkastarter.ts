@@ -231,29 +231,34 @@ const EXCLUDED_WALLETS: readonly string[] = [];
 const EXCLUDED_PURCHASE_IDS: readonly string[] = [];
 
 const fetch = async (options: FetchOptions) => {
-  const data = await loadApiRecords(httpGet, API, options.dateString);
+  const { fromTimestamp, toTimestamp } = options;
+  // Runner timestamps are inclusive. Published revisions cover a complete UTC day.
+  if (!Number.isSafeInteger(fromTimestamp) || !Number.isSafeInteger(toTimestamp) ||
+    fromTimestamp % 86400 !== 0 || toTimestamp - fromTimestamp + 1 !== 86400) {
+    throw new Error('Polkastarter: only complete UTC day windows are published');
+  }
+  const date = new Date(fromTimestamp * 1000).toISOString().slice(0, 10);
+  const data = await loadApiRecords(httpGet, API, date);
   const logs: OpeningLog[] = [];
   for (const range of proofBlockRanges(data.records, await options.getToBlock())) {
     logs.push(...await options.getLogs({ target: CONTRACT, eventAbi: EVENT_ABI,
       ...range, entireLog: true, onlyArgs: false, parseLog: true }) as OpeningLog[]);
   }
-  const result = verifyApiActivity(data.records, logs, options.dateString, data.summary,
+  const result = verifyApiActivity(data.records, logs, date, data.summary,
     EXCLUDED_WALLETS, EXCLUDED_PURCHASE_IDS);
   // Other counts accompany the sample. Do not disguise openings/prize values as fees or trading volume.
   return { dailyActiveUsers: result.dailyActiveUsers, dailyTransactionsCount: result.dailyTransactionsCount };
 };
 
 const adapter: SimpleAdapter = {
-  // Source publishes complete UTC days only; unique wallets cannot be summed hourly.
-  version: 1,
+  version: 2,
+  // Only completed UTC-day snapshots are published; daily wallet uniques cannot be summed hourly.
+  pullHourly: false,
   chains: [CHAIN.BASE],
   // The API series begins here; the older contract deployment is not claimed as API coverage.
   start: '2026-11-23',
   fetch,
-  methodology: {
-    ActiveUsers: 'Distinct wallets with completed, delivered backend openings in the published API for the UTC completion day, independently matched to Base contract events. Dev/bot dataHash markers and optional reviewed test wallets are excluded. API payment/delivery fields are off-chain assertions; event identity, quantity, wallet and reward IDs are checked on-chain.',
-    Transactions: 'Distinct Base proof transactions matched to included API records. Proofs may predate backend completion. Missing API days, incomplete pages, unmatched proofs or aggregate mismatches fail rather than return zero.',
-  },
+  methodology: 'Active users are distinct wallets with completed, delivered backend openings for the UTC completion day, independently matched to Base events. Transactions are distinct proof transactions for those records; proofs may predate completion. Dev/bot markers and reviewed test overrides are excluded. API payment/delivery fields are off-chain assertions; event identity, quantity, wallet and reward IDs are checked on-chain. Missing days, incomplete pages, unmatched proofs and aggregate mismatches fail rather than return zero.',
 };
 
 export default adapter;
