@@ -6,10 +6,9 @@ import { formatAddress } from "../../utils/utils";
 
 // LCX Liberty DEX: a non-custodial DEX aggregator by LCX Liberty Labs Inc. (LCX USA).
 // Two router proxies, each at one address on every chain it serves: the first on Ethereum, Base,
-// Arbitrum and OP Mainnet, the second on Robinhood Chain, BNB Chain, Polygon and Avalanche
-// (live 12 Oct 2026) and Unichain, Monad, HyperEVM and Arc (live 19 Oct 2026). Both emit the
-// same `Swapped` event once per settled swap.
-// No fee is taken on the swap, so no fees or revenue are reported.
+// Arbitrum and OP Mainnet, the second on every other chain, each from the day it went live.
+// Both emit the same `Swapped` event once per settled swap.
+// LCX Liberty DEX takes no fee on swaps, so no fees or revenue are reported.
 const ROUTER_1 = "0x0000000000b1ae06c96aB73FF4360d7AeAaB56F0";
 const ROUTER_2 = "0x0000000000654902B6Ed6cC240cc81CB4c4a3dff";
 const NEW_CHAINS_START = "2026-10-12";
@@ -31,6 +30,16 @@ const chainConfig: Record<string, { router: string; wrapped?: string; start: str
   [CHAIN.MONAD]: { router: ROUTER_2, wrapped: ADDRESSES.monad.WMON, start: THIRD_CHAINS_START },
   [CHAIN.HYPERLIQUID]: { router: ROUTER_2, wrapped: ADDRESSES.hyperliquid.WHYPE, start: THIRD_CHAINS_START },
   [CHAIN.ARC]: { router: ROUTER_2, start: THIRD_CHAINS_START },
+  [CHAIN.WC]: { router: ROUTER_2, wrapped: ADDRESSES.wc.WETH, start: "2026-10-24" },
+  [CHAIN.CRONOS]: { router: ROUTER_2, wrapped: ADDRESSES.cronos.WCRO_1, start: "2026-10-30" },
+  [CHAIN.INK]: { router: ROUTER_2, wrapped: ADDRESSES.ink.WETH, start: "2026-11-02" },
+  [CHAIN.LINEA]: { router: ROUTER_2, wrapped: ADDRESSES.linea.WETH, start: "2026-11-02" },
+  [CHAIN.SONEIUM]: { router: ROUTER_2, wrapped: ADDRESSES.soneium.WETH, start: "2026-11-02" },
+  [CHAIN.XDAI]: { router: ROUTER_2, wrapped: ADDRESSES.xdai.WXDAI, start: "2026-11-10" },
+  [CHAIN.SONIC]: { router: ROUTER_2, wrapped: ADDRESSES.sonic.wS, start: "2026-11-10" },
+  [CHAIN.PLASMA]: { router: ROUTER_2, wrapped: ADDRESSES.plasma.WXPL, start: "2026-11-10" },
+  [CHAIN.MEGAETH]: { router: ROUTER_2, wrapped: ADDRESSES.megaeth.ETH, start: "2026-11-10" },
+  [CHAIN.ERA]: { router: ROUTER_2, wrapped: ADDRESSES.era.WETH, start: "2026-11-16" },
 };
 const EVENT_SWAPPED = "event Swapped(address indexed sender, address indexed tokenIn, address indexed tokenOut, uint256 amountIn, uint256 amountOut, address recipient)";
 
@@ -58,7 +67,7 @@ const adapter: SimpleAdapter = {
   fetch,
   adapter: chainConfig,
   methodology: {
-    Volume: "Sum of the output amount of every Swapped event emitted by the LCX Liberty routers: 0x0000000000b1ae06c96aB73FF4360d7AeAaB56F0 on Ethereum, Base, Arbitrum and OP Mainnet, and 0x0000000000654902B6Ed6cC240cc81CB4c4a3dff on Robinhood Chain, BNB Chain, Polygon, Avalanche, Unichain, Monad, HyperEVM and Arc. The native gas token is priced as the chain's wrapped native token (on Arc, where the gas coin is USDC itself, swaps are counted in the USDC token). No fee is charged on swaps, so no fees or revenue are reported.",
+    Volume: "Sum of the output amount of every Swapped event emitted by the LCX Liberty routers: 0x0000000000b1ae06c96aB73FF4360d7AeAaB56F0 on Ethereum, Base, Arbitrum and OP Mainnet, and 0x0000000000654902B6Ed6cC240cc81CB4c4a3dff on the other chains (Robinhood Chain, BNB Chain, Polygon, Avalanche, Unichain, Monad, HyperEVM, Arc, World Chain, Cronos, Ink, Linea, Soneium, Gnosis, Sonic, Plasma, MegaETH and ZKsync Era). The native gas token is priced as the chain's wrapped native token (on Arc, where the gas coin is USDC itself, swaps are counted in the USDC token). LCX Liberty DEX takes no fee on swaps, so no fees or revenue are reported.",
   },
 };
 
