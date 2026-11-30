@@ -49,9 +49,11 @@ export function decodeReference(value: string): { environment: string; source?: 
     const inverted = Uint8Array.from(identity, x => x ^ 255);
     if (isV4(inverted)) return { environment: 'dev', source: 'event_reward', purchaseId: uuid(inverted) };
   }
-  const token = bytes.subarray(16).toString('ascii').replace(/\0+$/, '');
+  // Buffer's ASCII decoder clears high bits, which could disguise invalid bytes as a known marker.
+  const token = bytes.subarray(16).toString('utf8').replace(/\0+$/, '');
   const dev = token.endsWith('_dev');
-  const source = SOURCES[dev ? token.slice(0, -4) : token];
+  const key = dev ? token.slice(0, -4) : token;
+  const source = Object.prototype.hasOwnProperty.call(SOURCES, key) ? SOURCES[key] : undefined;
   return { environment: source ? (dev ? 'dev' : 'prod') : 'unknown', source,
     purchaseId: source === 'bot' ? undefined : uuid(bytes.subarray(0, 16)) };
 }
@@ -73,6 +75,7 @@ type ApiPage = {
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const UUID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 const TX = /^0x[\da-f]{64}$/i;
+const WALLET = /^0x[\da-f]{40}$/i;
 const FREE_SOURCES = new Set(['free_welcome', 'free_daily', 'preview_pack', 'account_reward', 'event_reward']);
 function units(value: string): bigint {
   if (typeof value !== 'string' || !/^\d{1,20}(\.\d{1,6})?$/.test(value)) throw new Error('Polkastarter: invalid API amount');
@@ -82,7 +85,7 @@ function units(value: string): bigint {
 const money = (value: bigint) => `${value / 1000000n}.${String(value % 1000000n).padStart(6, '0')}`;
 
 function activityTotals() {
-  return { all: 0, free: 0, paid: 0, spend: 0n, prizeValue: 0n, valued: 0, unvalued: 0,
+  return { records: 0, all: 0, free: 0, paid: 0, spend: 0n, prizeValue: 0n, valued: 0, unvalued: 0,
     wallets: new Set<string>(), transactions: new Set<string>() };
 }
 
@@ -90,6 +93,7 @@ function addActivity(totals: ReturnType<typeof activityTotals>, record: ApiRecor
   prizes: { value: bigint; valued: number; unvalued: number }) {
   totals.wallets.add(record.wallet.toLowerCase());
   totals.transactions.add(record.proof.transaction_hash.toLowerCase());
+  totals.records++;
   totals.all += record.quantity;
   if (record.category === 'paid') { totals.paid += record.quantity; totals.spend += debit; }
   else {
@@ -107,7 +111,8 @@ export async function loadApiRecords(get: (url: string) => Promise<unknown>, end
     url.searchParams.set('page', String(page));
     if (first) url.searchParams.set('snapshot', first.snapshot_id);
     const data = await get(url.toString()) as ApiPage;
-    if (data.schema_version !== 1 || data.source !== 'production_backend_with_base_proof_verification' ||
+    if (!data || typeof data !== 'object' || !data.summary || typeof data.summary !== 'object' || Array.isArray(data.summary) ||
+      data.schema_version !== 1 || data.source !== 'production_backend_with_base_proof_verification' ||
       data.time_basis !== 'backend_completion_utc' || data.date !== date || data.chain_id !== 8453 || !same(data.contract, CONTRACT) ||
       !/^[\da-f]{64}$/.test(data.snapshot_id) || data.page !== page || !Number.isSafeInteger(data.total_pages) ||
       data.total_pages < 1 || data.total_pages > 100 || !Number.isSafeInteger(data.total_records) || data.total_records < 0 ||
@@ -143,18 +148,19 @@ export function proofBlockRanges(records: ApiRecord[], endBlock: number) {
 export function verifyApiActivity(records: ApiRecord[], logs: OpeningLog[], date: string,
   summary: ApiPage['summary'], excludedWallets: readonly string[] = [], excludedPurchaseIds: readonly string[] = []) {
   const start = Date.parse(`${date}T00:00:00Z`), end = start + 86400000;
-  if (!Number.isFinite(start)) throw new Error('Polkastarter: invalid API day');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(start) || new Date(start).toISOString().slice(0, 10) !== date) throw new Error('Polkastarter: invalid API day');
   const events = new Map(logs.filter(l => !l.removed).map(l => [`${l.transactionHash.toLowerCase()}:${l.logIndex}`, l]));
   const ids = new Set<string>(), openings = new Set<string>();
-  const excluded = new Set(excludedWallets.map(w => w.toLowerCase())), excludedIds = new Set(excludedPurchaseIds);
+  const excluded = new Set(excludedWallets.map(w => w.toLowerCase())), excludedIds = new Set(excludedPurchaseIds.map(id => id.toLowerCase()));
   const apiTotals = activityTotals(), reportingTotals = activityTotals();
   for (const record of records) {
     const p = record.proof, completed = Date.parse(record.completed_at);
     if (!UUID.test(record.purchase_id) || !UUID.test(record.lootbox_id) || !Number.isFinite(completed) || completed < start || completed >= end ||
-      !Number.isSafeInteger(record.quantity) || record.quantity < 1 || p.chain_id !== 8453 || !same(p.contract, CONTRACT) ||
-      !TX.test(p.transaction_hash) || !TX.test(p.block_hash) || !Number.isSafeInteger(p.log_index)) throw new Error('Polkastarter: invalid API opening');
-    if (ids.has(record.purchase_id)) throw new Error('Polkastarter: duplicate API purchase');
-    ids.add(record.purchase_id);
+      !Number.isSafeInteger(record.quantity) || record.quantity < 1 || !WALLET.test(record.wallet) || p.chain_id !== 8453 || !same(p.contract, CONTRACT) ||
+      !TX.test(p.transaction_hash) || !TX.test(p.block_hash) || !Number.isSafeInteger(p.log_index) || p.log_index < 0) throw new Error('Polkastarter: invalid API opening');
+    const purchaseId = record.purchase_id.toLowerCase();
+    if (ids.has(purchaseId)) throw new Error('Polkastarter: duplicate API purchase');
+    ids.add(purchaseId);
     const event = events.get(`${p.transaction_hash.toLowerCase()}:${p.log_index}`);
     if (!event?.args || !event.blockHash) throw new Error('Polkastarter: API opening has no canonical contract proof');
     const a = event.args, reference = decodeReference(a.dataHash);
@@ -166,9 +172,10 @@ export function verifyApiActivity(records: ApiRecord[], logs: OpeningLog[], date
     // These markers are also excluded by the API's published summary rules.
     if (reference.environment === 'dev' || reference.source === 'bot') continue;
     if (reference.environment !== 'prod' || reference.source !== record.source ||
-      reference.purchaseId !== record.purchase_id || !same(a.userWallet, record.wallet) ||
+      reference.purchaseId !== purchaseId || !same(a.userWallet, record.wallet) ||
       !same(a.lootboxId, '0x' + record.lootbox_id.replace(/-/g, '')) || Number(a.quantity) !== record.quantity ||
-      BigInt(a.firstOpeningId) !== BigInt(p.first_opening_id) || Number(a.timestamp) * 1000 !== Date.parse(p.chain_timestamp)) {
+      BigInt(a.firstOpeningId) !== BigInt(p.first_opening_id) || Number(a.timestamp) * 1000 !== Date.parse(p.chain_timestamp) ||
+      Date.parse(p.chain_timestamp) > completed) {
       throw new Error('Polkastarter: API/contract opening mismatch');
     }
     const actual = a.rewardIds.map(id => id.toLowerCase()).sort();
@@ -199,14 +206,16 @@ export function verifyApiActivity(records: ApiRecord[], logs: OpeningLog[], date
     }
     // Reconcile the API using its publication rules, before stricter reporting overrides.
     addActivity(apiTotals, record, debit, prizes);
-    if (!excluded.has(record.wallet.toLowerCase()) && !excludedIds.has(record.purchase_id)) {
+    if (!excluded.has(record.wallet.toLowerCase()) && !excludedIds.has(purchaseId)) {
       addActivity(reportingTotals, record, debit, prizes);
     }
   }
   if (summary.all_completed_openings !== apiTotals.all || summary.free_openings !== apiTotals.free || summary.paid_openings !== apiTotals.paid ||
     summary.unique_opening_wallets !== apiTotals.wallets.size || summary.opening_transactions !== apiTotals.transactions.size ||
     summary.paid_spend_credits !== money(apiTotals.spend) || summary.free_prizes_valued !== apiTotals.valued || summary.free_prizes_unvalued !== apiTotals.unvalued ||
-    summary.free_prize_value_usd !== (apiTotals.valued ? money(apiTotals.prizeValue) : null)) throw new Error('Polkastarter: API aggregate mismatch');
+    summary.free_prize_value_usd !== (apiTotals.valued ? money(apiTotals.prizeValue) : null) ||
+    summary.completed_purchase_records !== apiTotals.records || summary.proof_matched_openings !== apiTotals.all ||
+    summary.database_only_openings !== 0 || summary.free_prize_valuation_complete !== (apiTotals.unvalued === 0)) throw new Error('Polkastarter: API aggregate mismatch');
   const { wallets, transactions, all, free, paid, spend, prizeValue, valued, unvalued } = reportingTotals;
   return { dailyActiveUsers: wallets.size, dailyTransactionsCount: transactions.size,
     allCompletedOpenings: all, freeOpenings: free, paidOpenings: paid,
