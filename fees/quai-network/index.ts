@@ -134,14 +134,14 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "Block rewards and transaction fees earned from SOAP merged mining across Ravencoin (KAWPOW), Litecoin/Dogecoin (Scrypt), and Bitcoin Cash (SHA-256) chains. Values are calculated using the token price at the time each block was mined.",
+  Fees: "Block rewards and transaction fees earned from SOAP merged mining across Litecoin/Dogecoin (Scrypt) and Bitcoin Cash (SHA-256) chains. Ravencoin (KAWPOW) rewards were included until collection was disabled on August 10, 2026 (#8693). Values are calculated using the token price at the time each block was mined.",
   Revenue: "Fees going to buyback and burn of quai token.",
   HoldersRevenue: "Fees going to buyback and burn of quai token",
 }
 
 const breakdownMethodology = {
   Fees: {
-    'Ravencoin mining rewards': 'Block rewards and transaction fees earned from Ravencoin chain.',
+    'Ravencoin mining rewards': 'Historical block rewards and transaction fees earned from Ravencoin; collection was disabled on August 10, 2026 (#8693).',
     'Litecoin mining rewards': 'Block rewards and transaction fees earned from Litecoin chain.',
     'Dogecoin mining rewards': 'Block rewards and transaction fees earned from Dogecoin chain.',
     'Bitcoin Cash mining rewards': 'Block rewards and transaction fees earned from Bitcoin Cash chain.',
