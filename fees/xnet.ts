@@ -123,13 +123,14 @@ const fetch = async (options: FetchOptions) => {
   const firstDate = dates[0];
   const lastDate = dates[dates.length - 1];
 
-  // DeFiLlama may request dates outside the published service window while
-  // refilling. Those are genuinely out of range, not missing observations.
-  if (
-    options.dateString < firstDate ||
-    options.dateString > lastDate
-  ) {
+  if (options.dateString < firstDate) {
     return {};
+  }
+
+  if (options.dateString > lastDate) {
+    throw new Error(
+      `XNET revenue feed has no data for ${options.dateString}; last published day is ${lastDate}`,
+    );
   }
 
   const rows = response.daily_data.filter(

@@ -59,7 +59,7 @@ const adapter: SimpleAdapter = {
   adapter: withRelayChains(rangoConfig),
   doublecounted: true,
   methodology: {
-    BridgeVolume: 'Principal sent cross-chain from Wallet V through Rango or Relay, counted on the source chain when the transfer starts. Rango routes count only when they paid Wallet V its affiliate fee; Relay transfers are the ones Relay tags with Wallet V\'s referrer.',
+    BridgeVolume: 'Principal sent cross-chain from Wallet V through Rango or Relay, counted on the source chain when the transfer starts. Rango routes count only when they paid Wallet V its affiliate fee; Relay transfers count when they pay Wallet V\'s app fee to its fee wallet.',
   },
 };
 
