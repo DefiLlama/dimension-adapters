@@ -50,6 +50,57 @@ const gt3CustomLogic = async ({ dailyVolume, filteredPairs, fetchOptions }: any)
 }
 
 const configs: Record<string, Record<string, any>> = {
+  "manaswap": {
+    // Factory from the ManaSwap TVL adapter (DefiLlama-Adapters registries/uniswapV2.js)
+    // volume only: factory and pair source unverified on Sourcify, Etherscan v2, and Hyperscan
+    [CHAIN.HYPERLIQUID]: { factory: '0x46BC787Bf21D9178f2dEbAD939e76c7E9Dd0A392', customLogic: volumeOnly },
+  },
+  "kwikswap": {
+    // Factories from the Kwikswap TVL adapter (DefiLlama-Adapters registries/uniswapV2.js); verified KwikswapV1Factory/Pair on Sourcify (3/1000 swap fee, 1/6 protocol share when feeTo is set)
+    [CHAIN.ETHEREUM]: { factory: '0xdD9EFCbDf9f422e2fc159eFe77aDD3730d48056d', start: '2020-12-19', fees: 0.003, userFeesRatio: 1, revenueRatio: 1 / 6, protocolRevenueRatio: 1 / 6 },
+    [CHAIN.POLYGON]: { factory: '0x0B29D7a989D6647E4A56eE9899DaF7535FF9620c', start: '2021-11-18', fees: 0.003, userFeesRatio: 1, revenueRatio: 0, protocolRevenueRatio: 0 },
+    [CHAIN.BSC]: { factory: '0x64eBD6CaCece790e9C4DDeA1a24952Ddb2715279', start: '2021-05-05', fees: 0.003, userFeesRatio: 1, revenueRatio: 0, protocolRevenueRatio: 0 },
+  },
+  "ezkalibur": {
+    // Factory from the ezkalibur TVL adapter (DefiLlama-Adapters registries/uniswapV2.js), deployed block 4127121 (2023-05-22)
+    // Verified EZKaliburFactory on zkSync explorer: per-pair, per-direction token0FeePercent/token1FeePercent (0.05% to 2%) with no fee event -> volume only
+    [CHAIN.ERA]: { factory: '0x15C664A62086c06D43E75BB3fddED93008B8cE63', start: '2023-05-22', customLogic: volumeOnly },
+  },
+  "bamboodefi": {
+    // Factories from the bamboodefi TVL adapter (DefiLlama-Adapters registries/uniswapV2.js); verified on Sourcify (Ethereum/BSC/Polygon)
+    // Per-pair fee() out of 1000 and _mintFee 2/6 (1/3) protocol share with feeTo non-zero on all chains (checked 2026-12-01)
+    // Ethereum has 5 pairs at 0.3% and 2 pairs (WBTC/WETH, DAI/USDT) at 0.1% -> volume only; BSC (46/46) and Polygon (23/23) are uniformly 0.3%
+    [CHAIN.ETHEREUM]: { factory: '0x3823Ac41b77e51bf0E6536CE465479cBdedcaEa9', start: '2021-02-02', customLogic: volumeOnly },
+    [CHAIN.BSC]: { factory: '0xFC2604a3BCB3BA6016003806A288E7aBF75c8Aa3', start: '2021-07-14', fees: 0.003, userFeesRatio: 1, revenueRatio: 1 / 3, protocolRevenueRatio: 1 / 3 },
+    [CHAIN.POLYGON]: { factory: '0x25cc30af6b2957b0ed7ceca026fc204fdbe04e59', start: '2021-11-24', fees: 0.003, userFeesRatio: 1, revenueRatio: 1 / 3, protocolRevenueRatio: 1 / 3 },
+  },
+  "spacefi-scroll": {
+    // Factory from the spacefi-scroll TVL adapter (DefiLlama-Adapters registries/uniswapV2.js), deployed block 25648 (2023-10-12)
+    // volume only: factory and pair source unverified on Sourcify and Scroll Blockscout
+    [CHAIN.SCROLL]: { factory: '0x6cC370Ed99f1C11e7AC439F845d0BA6aed55cf50', start: '2023-10-12', customLogic: volumeOnly },
+  },
+  "andromeada": {
+    // Factory from the andromeada TVL adapter (DefiLlama-Adapters registries/uniswapV2.js), deployed block 3327406 (2023-08-31)
+    // Verified BaseV1Pair on Sourcify (chainId 8453): fixed 1/10000 (0.01%) swap fee on both stable and volatile pools, 100% accrued to LPs via BaseV1Fees
+    [CHAIN.BASE]: { factory: '0xB9e611CaD79f350929C8E36cAbbe5D2Ce9502D51', start: '2023-08-31', fees: 0.0001, userFeesRatio: 1, revenueRatio: 0, protocolRevenueRatio: 0 },
+  },
+  "pyreswap": {
+    // Factories from the PyreSwap TVL adapter (DefiLlama-Adapters registries/uniswapV2.js); verified PyreswapPair on Etherscan (BSC/Avax) and identical runtime bytecode on Fantom
+    // 70/10000 (0.7%) swap fee and _mintFee 35/(35+35) = 50% protocol share; feeTo non-zero on all 3 chains (checked 2026-12-01)
+    [CHAIN.BSC]: { factory: '0x045d720873f0260e23da812501a7c5930e510aa4', start: '2023-12-12', fees: 0.007, userFeesRatio: 1, revenueRatio: 0.5, protocolRevenueRatio: 0.5 },
+    [CHAIN.AVAX]: { factory: '0x045d720873f0260e23da812501a7c5930e510aa4', fees: 0.007, userFeesRatio: 1, revenueRatio: 0.5, protocolRevenueRatio: 0.5 },
+    [CHAIN.FANTOM]: { factory: '0x045d720873f0260e23da812501a7c5930e510aa4', fees: 0.007, userFeesRatio: 1, revenueRatio: 0.5, protocolRevenueRatio: 0.5 },
+  },
+  "starswap": {
+    // Factory from the starswap TVL adapter (DefiLlama-Adapters registries/uniswapV2.js), deployed block 1349597 (2022-07-01)
+    // volume only: factory and pair source unverified on Sourcify and Astar Blockscout
+    [CHAIN.ASTAR]: { factory: '0x0b657e81a0C3E903cbe1228579fBd49AC5D81Ac1', start: '2022-07-01', customLogic: volumeOnly },
+  },
+  "foodcourt": {
+    // Factory from the foodcourt TVL adapter (DefiLlama-Adapters registries/uniswapV2.js), deployed block 7761428 (2021-05-27)
+    // Verified on Sourcify (chainId 56): 25/10000 (0.25%) swap fee, _mintFee 8/(17+8) = 8/25 protocol share, feeTo non-zero (checked 2026-12-01)
+    [CHAIN.BSC]: { factory: '0xc801C7980c8C7900Bc898B1F38392b235fF64097', start: '2021-05-27', fees: 0.0025, userFeesRatio: 1, revenueRatio: 8 / 25, protocolRevenueRatio: 8 / 25 },
+  },
   "quainance": {
     // Factory from the quainance TVL adapter (DefiLlama-Adapters registries/uniswapV2Logs.js); feeTo is zero, so the 0.3% fee stays with LPs
     [CHAIN.QUAI]: { factory: '0x0018A110b6cA369DCf5Ab062C72F049E93B9eDe2', start: '2026-07-06', fees: 0.003, userFeesRatio: 1, revenueRatio: 0, protocolRevenueRatio: 0, holdersRevenueRatio: 0, allowReadPairs: true },
@@ -1339,6 +1390,58 @@ const methodologyMap: Record<string, any> = {
     Revenue: "The share of the 0.3% swap fee sent to the YouSwap fee address: one sixth on BNB Smart Chain and all of it on Ethereum.",
     ProtocolRevenue: "The share of the 0.3% swap fee sent to the YouSwap fee address: one sixth on BNB Smart Chain and all of it on Ethereum.",
     SupplySideRevenue: "Swap fees left to liquidity providers: five sixths on BNB Smart Chain and none on Ethereum.",
+  },
+  "manaswap": {
+    Volume: "Swap volume on ManaSwap pairs on Hyperliquid.",
+  },
+  "kwikswap": {
+    Volume: "Swap volume on Kwikswap pairs on Ethereum, Polygon, BNB Smart Chain, and Shiden.",
+    Fees: "Traders pay a 0.3% fee on every swap.",
+    UserFees: "Traders pay a 0.3% fee on every swap.",
+    Revenue: "One sixth of the 0.3% swap fee (0.05% of volume) goes to the Kwikswap fee address on Ethereum; feeTo is unset on Polygon, BNB Smart Chain, and Shiden.",
+    ProtocolRevenue: "One sixth of the 0.3% swap fee (0.05% of volume) goes to the Kwikswap fee address on Ethereum; feeTo is unset on Polygon, BNB Smart Chain, and Shiden.",
+    SupplySideRevenue: "Five sixths of the 0.3% swap fee on Ethereum and 100% on Polygon, BNB Smart Chain, and Shiden stay with liquidity providers.",
+  },
+  "ezkalibur": {
+    Volume: "Swap volume on EZKalibur pairs on zkSync Era.",
+  },
+  "bamboodefi": {
+    Volume: "Swap volume on BambooDeFi pairs on Ethereum, BNB Smart Chain, and Polygon. Excludes the Velas deployment due to RPC getLogs limits.",
+    Fees: "Traders pay a 0.3% fee on every swap on BNB Smart Chain and Polygon (Ethereum pairs have mixed 0.1%/0.3% fees and report volume only).",
+    UserFees: "Traders pay a 0.3% fee on every swap on BNB Smart Chain and Polygon.",
+    Revenue: "One third of the 0.3% swap fee (0.1% of volume) goes to the BambooDeFi fee address on BNB Smart Chain and Polygon.",
+    ProtocolRevenue: "One third of the 0.3% swap fee (0.1% of volume) goes to the BambooDeFi fee address on BNB Smart Chain and Polygon.",
+    SupplySideRevenue: "Two thirds of the 0.3% swap fee (0.2% of volume) stay with liquidity providers on BNB Smart Chain and Polygon.",
+  },
+  "spacefi-scroll": {
+    Volume: "Swap volume on SpaceFi pairs on Scroll.",
+  },
+  "andromeada": {
+    Volume: "Swap volume on Andromeada pairs on Base.",
+    Fees: "Traders pay a 0.01% fee on every swap.",
+    UserFees: "Traders pay a 0.01% fee on every swap.",
+    Revenue: "Andromeada takes no protocol fee.",
+    ProtocolRevenue: "Andromeada takes no protocol fee.",
+    SupplySideRevenue: "All 0.01% swap fees accrue to liquidity providers.",
+  },
+  "pyreswap": {
+    Volume: "Swap volume on PyreSwap pairs on BNB Smart Chain, Avalanche, and Fantom.",
+    Fees: "Traders pay a 0.7% fee on every swap.",
+    UserFees: "Traders pay a 0.7% fee on every swap.",
+    Revenue: "Half of the 0.7% swap fee (0.35% of volume) goes to the PyreSwap fee address.",
+    ProtocolRevenue: "Half of the 0.7% swap fee (0.35% of volume) goes to the PyreSwap fee address.",
+    SupplySideRevenue: "Half of the 0.7% swap fee (0.35% of volume) stays with liquidity providers.",
+  },
+  "starswap": {
+    Volume: "Swap volume on StarSwap pairs on Astar.",
+  },
+  "foodcourt": {
+    Volume: "Swap volume on Foodcourt pairs on BNB Smart Chain. Excludes the dead REI Chain deployment.",
+    Fees: "Traders pay a 0.25% fee on every swap.",
+    UserFees: "Traders pay a 0.25% fee on every swap.",
+    Revenue: "8/25 of the 0.25% swap fee (0.08% of volume) goes to the Foodcourt fee address.",
+    ProtocolRevenue: "8/25 of the 0.25% swap fee (0.08% of volume) goes to the Foodcourt fee address.",
+    SupplySideRevenue: "17/25 of the 0.25% swap fee (0.17% of volume) stays with liquidity providers.",
   },
   "plunderswap": {
     Volume: "Swap volume on PlunderSwap V2 pairs on Zilliqa.",
