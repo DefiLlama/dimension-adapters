@@ -29,10 +29,8 @@ const fetch = async (options: FetchOptions) => {
 
   const orders: any[] = await options.api.multiCall({
     abi: OrderInfo,
-    calls: logs.map((log) => ({
-      target: LIMIT_ORDER_MANAGER,
-      params: [log.orderId.toString()],
-    })),
+    target: LIMIT_ORDER_MANAGER,
+    calls: logs.map((log) => log.orderId),
     permitFailure: true,
   });
 
@@ -91,6 +89,8 @@ const breakdownMethodology = {
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
+  // limit orders are filled by swaps in Voltage V4 pools, already counted in voltage-v4
+  doublecounted: true,
   fetch,
   chains: [CHAIN.FUSE],
   start: "2026-11-24",
