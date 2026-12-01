@@ -690,8 +690,6 @@ export function getCuratorExport(curatorConfig: CuratorConfig): SimpleAdapter {
 
   return {
     version: 2,
-    // Cadence applies to every chain. Keep existing curator yield snapshots daily.
-    pullHourly: false,
     methodology,
     breakdownMethodology: { ...breakdownMethodology, ProtocolRevenue: breakdownMethodology.Revenue },
     adapter: exportObject,
