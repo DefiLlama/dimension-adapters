@@ -5,6 +5,7 @@ import { httpGet } from '../utils/fetchURL';
 // Blackboard (https://blackboard.fi) daily totals of the fills placed under its Aster builder code
 // (builder 0xecd0674915473b0f2d9061dc6a004f18e29a882e), aggregated by Blackboard's API from Aster's
 // Futures V3 builder userTrades feed (https://asterdex.github.io/aster-api-website/futures-v3/account%26trades/#get-builder-trades-user_data).
+// Volume is the taker share only (fills whose side equals the aggressor side); fees are charged on maker and taker fills.
 const DAILY_API = 'https://api.blackboard.exchange/api/public/aster-builder/daily';
 
 // Aster's USD settlement assets; USDT and USD1 are the quote and fee assets seen since the start. Any other asset throws.
@@ -30,7 +31,7 @@ async function fetch(options: FetchOptions) {
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
   const builderFees = usdAmount(data.builderFeesByAsset);
-  dailyVolume.addUSDValue(usdAmount(data.volumeByQuoteAsset));
+  dailyVolume.addUSDValue(usdAmount(data.takerVolumeByQuoteAsset));
   dailyFees.addUSDValue(builderFees, BUILDER_FEES);
   dailyRevenue.addUSDValue(builderFees, BUILDER_FEES_TO_BLACKBOARD);
 
@@ -49,8 +50,8 @@ const adapter: SimpleAdapter = {
   fetch,
   doublecounted: true,
   methodology: {
-    Volume: 'Notional of Aster Futures fills placed through Blackboard, counted from its builder code on the UTC trade date (maker and taker fills of its users); excludes users in Aster privacy mode, who are absent from the builder feed.',
-    Fees: 'Aster builder code fees paid by users on Aster Futures trades placed through Blackboard; excludes Aster\'s own trading fees and users in Aster privacy mode.',
+    Volume: 'Notional of taker fills on Aster Futures placed through Blackboard, counted from its builder code on the UTC trade date; fills where the Blackboard user was the maker are excluded, as are users in Aster privacy mode, who are absent from the builder feed.',
+    Fees: 'Aster builder code fees paid by users on Aster Futures trades placed through Blackboard (maker and taker fills); excludes Aster\'s own trading fees and users in Aster privacy mode.',
     Revenue: 'Builder code fees received by Blackboard, before any referral or partner rebates.',
     ProtocolRevenue: 'Builder code fees received by Blackboard, before any referral or partner rebates.',
   },
