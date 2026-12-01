@@ -22,9 +22,6 @@ const deployment = {
     // W0G. https://chainscan.0g.ai/address/0x1cd0690ff9a693f5ef2dd976660a8dafc81a109c
     "0x1cd0690ff9a693f5ef2dd976660a8dafc81a109c",
   ],
-  // Pools left out of volume only; their fees are still counted.
-  // 0GM, mostly market-maker trading. https://chainscan.0g.ai/address/0x2082e581be4059acbbc25d101acb4b2755afd05e
-  volumeExcludedTokens: ["0x2082e581be4059acbbc25d101acb4b2755afd05e"],
 };
 
 const events = {
@@ -34,7 +31,7 @@ const events = {
   charge: "event ChargeTaken(bytes32 indexed poolId, address indexed router, bool isBuy, uint256 quoteAmount, uint256 baseFee, uint256 openingFee, uint256 creatorTax, address currency)",
 };
 
-type Pool = { currency0: string; currency1: string; hooks: string; volumeCurrency: string; excluded: boolean; noVolume: boolean };
+type Pool = { currency0: string; currency1: string; hooks: string; volumeCurrency: string; excluded: boolean };
 type Swap = { id: string; amount0: bigint; amount1: bigint; fee: bigint; protocolFee: bigint };
 type Charge = { poolId: string; currency: string; isBuy: boolean; baseFee: bigint; openingFee: bigint; creatorTax: bigint };
 
@@ -61,7 +58,6 @@ const fetch = async (options: FetchOptions) => {
       pools.set(log.id.toLowerCase(), {
         currency0, currency1, volumeCurrency, hooks: log.hooks.toLowerCase(),
         excluded: blacklist.has(currency0) || blacklist.has(currency1),
-        noVolume: deployment.volumeExcludedTokens.includes(currency0) || deployment.volumeExcludedTokens.includes(currency1),
       });
     }
     if (toBlock >= deployment.splitterStartBlock) {
@@ -84,7 +80,7 @@ const fetch = async (options: FetchOptions) => {
       const amount0 = BigInt(swap.amount0);
       const amount1 = BigInt(swap.amount1);
       const volume = pool.volumeCurrency === pool.currency0 ? amount0 : amount1;
-      if (!pool.noVolume) dailyVolume.add(pool.volumeCurrency, volume < 0n ? -volume : volume);
+      dailyVolume.add(pool.volumeCurrency, volume < 0n ? -volume : volume);
       const input = amount0 < 0n ? -amount0 : -amount1;
       const inputCurrency = amount0 < 0n ? pool.currency0 : pool.currency1;
       // Swap reports rates, not the exact fee rounded at each crossed tick. Protocol fees are included in fee.
@@ -116,7 +112,7 @@ const fetch = async (options: FetchOptions) => {
       dailyRevenue.add(currency, protocolFees, "Trading Fees To Protocol");
       dailySupplySideRevenue.add(currency, fees - protocolFees, "Trading Fees To Creators");
       // Buy input reaches the core after the hook charge. Sell quote output is already gross of that charge.
-      if (charge.isBuy && currency === pool.volumeCurrency && !pool.noVolume) dailyVolume.add(currency, fees);
+      if (charge.isBuy && currency === pool.volumeCurrency) dailyVolume.add(currency, fees);
     }
   }
 
@@ -134,7 +130,7 @@ const adapter: SimpleAdapter = {
   start: "2026-09-28",
   fetch,
   methodology: {
-    Volume: "One quote-currency side of each supported Comfy swap, including fees deducted before buy input reaches the pool; excludes the 0GM pool, which is mostly market-maker trading, and additional volume adjustments from other hooks.",
+    Volume: "One quote-currency side of each supported Comfy swap, including fees deducted before buy input reaches the pool; excludes additional volume adjustments from other hooks.",
     Fees: "User-paid trading fees across supported Comfy pools, including estimated pool fees and recorded additional trading charges; excludes token creation fees and separate charges from other hooks.",
     Revenue: "Comfy's share of trading fees, accrued at trade time using on-chain rates and pool settings, subject to rounding.",
     ProtocolRevenue: "Comfy's treasury share of trading fees, accrued at trade time using on-chain rates and pool settings, subject to rounding.",
