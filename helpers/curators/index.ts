@@ -5,6 +5,7 @@ import { CHAIN } from "../chains";
 import fetchURL from "../../utils/fetchURL";
 import { getExcludedAssets, getExcludedVaults } from "../morphoExclusions";
 import { getEulerExcludedVaults } from "../eulerExclusions";
+import { getSuperVaultCuratorFees, type SuperVaultCurator } from "../superform";
 
 const KAMINO_API = 'https://api.kamino.finance';
 const YEAR_SECS = 365 * 24 * 60 * 60;
@@ -28,6 +29,8 @@ export const METRICS = {
   KaminoYieldsToSuppliers: 'Kamino Yields Distributed To Supliers',
   KaminoPerformanceFee: 'Kamino Performance Fees',
   KaminoManagementFee: 'Kamino Management Fees',
+  SuperVaultPerformanceFee: 'SuperVault Performance Fees',
+  SuperVaultFeeToSuperform: 'SuperVault Performance Fees To Superform',
   AaveV4Yields: 'Aave V4 Yields',
   AaveV4YieldsToSuppliers: 'Aave V4 Yields Distributed To Suppliers',
   AaveV4HubFee: 'Aave V4 Hub Fees',
@@ -55,6 +58,7 @@ export interface CuratorConfig {
       // Kamino kvault addresses (Solana). Curated vaults are attributed by
       // vaultAdminAuthority off-chain; only the confirmed addresses are listed.
       kaminoVaults?: Array<string>;
+      superVaults?: Array<SuperVaultCurator>;
 
       // Aave V4 hubs curated externally. `share` is the curator's cut of the hub's liquidity fee,
       // the rest of the fee goes to the Aave DAO (e.g. 0.5 for Sentora's hub, per the ARFC)
@@ -590,6 +594,7 @@ export function getCuratorExport(curatorConfig: CuratorConfig): SimpleAdapter {
       [METRICS.EulerPerformanceFee]: 'Performance fees charged from vaults in Euler',
       [METRICS.KaminoPerformanceFee]: 'Performance fees charged from Kamino kvaults',
       [METRICS.KaminoManagementFee]: 'Management fees charged from Kamino kvaults',
+      [METRICS.SuperVaultPerformanceFee]: 'Curator share of performance fees charged on SuperVaults',
       [METRICS.AaveV4HubFee]: 'Curator share of the liquidity fee charged on curated Aave V4 hubs',
     },
     SupplySideRevenue: {
@@ -598,6 +603,7 @@ export function getCuratorExport(curatorConfig: CuratorConfig): SimpleAdapter {
       [METRICS.EulerYieldsToSuppliers]: 'Interest yields generated from deposited assets in Euler distributed to suppliers',
       [METRICS.KaminoYieldsToSuppliers]: 'Interest yields from Kamino kvaults distributed to suppliers',
       [METRICS.AaveV4YieldsToSuppliers]: 'Borrow interest on curated Aave V4 hubs distributed to suppliers after the liquidity fee',
+      [METRICS.SuperVaultFeeToSuperform]: 'Superform share of performance fees charged on SuperVaults',
       [METRICS.AaveV4HubFeeToAave]: 'Aave DAO share of the liquidity fee charged on curated Aave V4 hubs',
     },
   }
@@ -610,43 +616,52 @@ export function getCuratorExport(curatorConfig: CuratorConfig): SimpleAdapter {
         let dailyRevenue = options.createBalances()
         let dailySupplySideRevenue = options.createBalances()
 
-        // vaults blacklisted from this date onwards (corrupted share price / pending write-off)
-        const blacklistedVaultsForChain = await getBlacklistedVaultsForChain(options)
-        const isBlacklistedVault = (vault: string) => blacklistedVaultsForChain.has(vault.toLowerCase())
+        const morpho = await getMorphoVaults(options, vaults.morpho, vaults.morphoVaultOwners)
+        const morphoV2 = await getMorphoVaultsV2(options, vaults.morphoV2, vaults.morphoVaultV2Owners)
+        const euler = await getEulerVaults(options, vaults.euler, vaults.eulerVaultOwners)
+        const excluded = morpho.length || morphoV2.length || euler.length
+          ? await getBlacklistedVaultsForChain(options)
+          : new Set<string>()
+        const isIncluded = (vault: string) => !excluded.has(vault.toLowerCase())
+        const morphoVaults = morpho.filter(isIncluded)
+        const morphoVaultsV2 = morphoV2.filter(isIncluded)
+        const eulerVaults = euler.filter(isIncluded)
 
-        // morpho meta vaults
-        const morphoVaults = (await getMorphoVaults(options, vaults.morpho, vaults.morphoVaultOwners)).filter(vault => !isBlacklistedVault(vault));
-
-        // morpho v2 vaults
-        const morphoVaultsV2 = (await getMorphoVaultsV2(options, vaults.morphoV2, vaults.morphoVaultV2Owners)).filter(vault => !isBlacklistedVault(vault));
-
-        const eulerVaults = (await getEulerVaults(options, vaults.euler, vaults.eulerVaultOwners)).filter(vault => !isBlacklistedVault(vault));
-
-        const morphoBalances = {
-          dailyFees: options.createBalances(),
-          dailyRevenue: options.createBalances(),
-          dailySupplySideRevenue: options.createBalances(),
+        if (morphoVaults.length || morphoVaultsV2.length) {
+          const morphoBalances = {
+            dailyFees: options.createBalances(),
+            dailyRevenue: options.createBalances(),
+            dailySupplySideRevenue: options.createBalances(),
+          }
+          if (morphoVaults.length > 0) {
+            await getMorphoVaultFee(options, morphoBalances, morphoVaults, curatorConfig.breakdownFees)
+          }
+          if (morphoVaultsV2.length > 0) {
+            await getMorphoVaultV2Fee(options, morphoBalances, morphoVaultsV2, curatorConfig.breakdownFees)
+          }
+          for (const token of await getExcludedAssets(options.chain, options.dateString)) {
+            morphoBalances.dailyFees.removeTokenBalance(token)
+            morphoBalances.dailyRevenue.removeTokenBalance(token)
+            morphoBalances.dailySupplySideRevenue.removeTokenBalance(token)
+          }
+          dailyFees.addBalances(morphoBalances.dailyFees)
+          dailyRevenue.addBalances(morphoBalances.dailyRevenue)
+          dailySupplySideRevenue.addBalances(morphoBalances.dailySupplySideRevenue)
         }
-        if (morphoVaults.length > 0) {
-          await getMorphoVaultFee(options, morphoBalances, morphoVaults, curatorConfig.breakdownFees)
-        }
-        if (morphoVaultsV2.length > 0) {
-          await getMorphoVaultV2Fee(options, morphoBalances, morphoVaultsV2, curatorConfig.breakdownFees)
-        }
-        for (const token of await getExcludedAssets(options.chain, options.dateString)) {
-          morphoBalances.dailyFees.removeTokenBalance(token)
-          morphoBalances.dailyRevenue.removeTokenBalance(token)
-          morphoBalances.dailySupplySideRevenue.removeTokenBalance(token)
-        }
-        dailyFees.addBalances(morphoBalances.dailyFees)
-        dailyRevenue.addBalances(morphoBalances.dailyRevenue)
-        dailySupplySideRevenue.addBalances(morphoBalances.dailySupplySideRevenue)
 
         if (eulerVaults.length > 0) {
           await getEulerVaultFee(options, { dailyFees, dailyRevenue, dailySupplySideRevenue }, eulerVaults, curatorConfig.breakdownFees)
         }
         if (vaults.kaminoVaults && vaults.kaminoVaults.length > 0) {
           await getKaminoVaultFee(options, { dailyFees, dailyRevenue, dailySupplySideRevenue }, vaults.kaminoVaults, curatorConfig.breakdownFees)
+        }
+        if (vaults.superVaults) {
+          for (const vault of await getSuperVaultCuratorFees(options, vaults.superVaults)) {
+            dailyFees.add(vault.asset, vault.profit, METRICS.AssetYields)
+            dailyRevenue.add(vault.asset, vault.curatorFee, METRICS.SuperVaultPerformanceFee)
+            dailySupplySideRevenue.add(vault.asset, vault.depositorYield, METRICS.AssetYields)
+            dailySupplySideRevenue.add(vault.asset, vault.superformFee, METRICS.SuperVaultFeeToSuperform)
+          }
         }
         if (vaults.aaveV4Hubs && vaults.aaveV4Hubs.length > 0) {
           await getAaveV4HubFee(options, { dailyFees, dailyRevenue, dailySupplySideRevenue }, vaults.aaveV4Hubs, curatorConfig.breakdownFees)
@@ -676,7 +691,7 @@ export function getCuratorExport(curatorConfig: CuratorConfig): SimpleAdapter {
   return {
     version: 2,
     methodology,
-    breakdownMethodology,
+    breakdownMethodology: { ...breakdownMethodology, ProtocolRevenue: breakdownMethodology.Revenue },
     adapter: exportObject,
     allowNegativeValue: true, // we allow negative fees for vaults because vaults can make yields or make loss too
   }

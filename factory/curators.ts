@@ -90,6 +90,20 @@ const configs: Record<string, CuratorConfig> = {
   },
   "armitage": {
     vaults: {
+      [CHAIN.BASE]: {
+        start: '2026-11-23',
+        // Inclusive Base blocks of Superform's PrimaryManagerChanged events for Armitage.
+        superVaults: [
+          { vault: '0x4855b2756910b7525d5b466292c394669ee74e7e', startBlock: 61347574 }, // AMZN
+          { vault: '0xc63374bf46d7a9654a96b14a3dc363c92b26d5a3', startBlock: 61694010 }, // META
+          { vault: '0x7778192c7e2c22a27c63d63485699888148d5919', startBlock: 61694010 }, // MSFT
+          { vault: '0x301a1ceb684d62833101b373ab6c395349b24033', startBlock: 62127019 }, // AAPL
+          { vault: '0x02b12a394f0a98b80e53d85f6831041932f1b621', startBlock: 62127019 }, // SPCX
+          { vault: '0xaf0edf09ec7f9357292f6bc6445a09aa84a31fa7', startBlock: 62560754 }, // TSLA
+          { vault: '0x363600ac7173e8d91bcfee68d711bb93e992c110', startBlock: 62560754 }, // GOOGL
+          { vault: '0xc441a2cc3a528b6312740448a70cc4d40f4d7bfc', startBlock: 62987538 }, // NVDA
+        ],
+      },
       [CHAIN.ETHEREUM]: {
         // Armitage by Wintermute, verified curator on api.morpho.org.
         // Morpho VaultV2s, so fee() reverts and performanceFee() is the fee source.
