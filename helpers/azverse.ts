@@ -124,9 +124,9 @@ export function azverseBrokerFeesExports({ brokerId, brokerName, start }: Azvers
   };
 }
 
-export function azverseOpenInterest(brokerId?: string): SimpleAdapter {
+export function azverseOpenInterest(brokerId?: string, brokerName = brokerId): SimpleAdapter {
   const methodology = brokerId
-    ? `Single-sided USD notional of open perpetual positions attributed to ${brokerId} on AZverse.`
+    ? `Single-sided USD notional of open perpetual positions attributed to ${brokerName} on AZverse.`
     : "Single-sided USD notional of all open perpetual positions on AZverse.";
   const fetch = async (options: FetchOptions) => {
     const query = brokerId ? `?broker_id=${encodeURIComponent(brokerId)}` : "";
