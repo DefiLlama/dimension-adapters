@@ -2236,22 +2236,6 @@ const subgraphConfigs: Record<string, SubgraphProtocolConfig> = {
     },
     start: '2023-05-13',
   },
-  "pulsex-stableswap": {
-    endpoints: {
-      [CHAIN.PULSECHAIN]: "https://graph.pulsechain.com/subgraphs/name/pulsechain/stableswap",
-    },
-    factoriesName: "pulseXFactories",
-    totalVolume: "totalVolumeUSD",
-    feeConfig: {
-      totalFees: 0.0004,
-      protocolFees: 0.0002 * 0.1439,
-      supplySideRevenue: 0.0002,
-      holdersRevenue: 0.0002 * 0.8561,
-      revenue: 0.0002,
-      userFees: 0.0004,
-    },
-    start: '2024-09-13',
-  },
   "snap-v3": {
     endpoints: {
       [CHAIN.TAC]: "https://api.goldsky.com/api/public/project_cltyhthusbmxp01s95k9l8a1u/subgraphs/cl-analytics-tac/v1.0.1/gn",

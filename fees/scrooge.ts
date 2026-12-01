@@ -11,8 +11,8 @@ import { METRIC } from "../helpers/metrics";
 // holds the sources shared with this adapter. Scrooge's fee is charged three ways:
 // - On Robinhood Chain, ScroogeRouter (aggregators/scrooge/router.ts) takes it from each swap's output and reports it in
 //   the fee field of its Swapped and SwappedMany events.
-// - On swaps on one chain that Scrooge takes through Relay, as Relay's app fee, read from Relay's requests API by the
-//   referrer Scrooge's site sends, and before it sent one listed (aggregators/scrooge/relay.ts, relayHistory.ts).
+// - On swaps on one chain that Scrooge takes through Relay, as Relay's app fee paid to Scrooge's fee wallet
+//   (aggregators/scrooge/relay.ts).
 //   Scrooge takes no fee on swaps through LI.FI, its other route on Ethereum, Base, Arbitrum and BNB Chain, so Relay's
 //   app fee is its only fee there.
 // - On Solana, paid in SOL to Scrooge's Solana fee wallet in the same transaction as the Jupiter swap, read from Dune
@@ -111,7 +111,7 @@ const adapter: SimpleAdapter = {
   dependencies: [Dependencies.DUNE],
   isExpensiveAdapter: true,
   methodology: {
-    Fees: "Scrooge's fee, taken by ScroogeRouter from each swap's output (the fee field of Swapped and SwappedMany), plus the fee a site embedding Scrooge's swap widget charges on top through ScroogePartner (at most 1%). On swaps through Relay, Scrooge's app fee as Relay reports it paid to Scrooge's fee wallet: on swaps under Scrooge's referrer \"scrooge.exchange\" since 2026-10-29, and before then, when Scrooge's swaps carried no referrer, on the ones Relay filled for Scrooge's app, listed by id. On Solana, the SOL the swap paid Scrooge's fee wallet or its wrapped-SOL account. Fees of the underlying venues and pools are not included. Scrooge takes no fee on swaps through LI.FI.",
+    Fees: "Scrooge's fee, taken by ScroogeRouter from each swap's output (the fee field of Swapped and SwappedMany), plus the fee a site embedding Scrooge's swap widget charges on top through ScroogePartner (at most 1%). On swaps through Relay, Scrooge's app fee as Relay reports it paid to Scrooge's fee wallet. On Solana, the SOL the swap paid Scrooge's fee wallet or its wrapped-SOL account. Fees of the underlying venues and pools are not included. Scrooge takes no fee on swaps through LI.FI.",
     Revenue: "Scrooge's fee on each swap: taken by ScroogeRouter on Robinhood Chain, paid as Relay's app fee on swaps through Relay, and paid in SOL to Scrooge's Solana fee wallet on Solana. The fee a partner site adds goes to that site and is not included.",
     ProtocolRevenue: "Scrooge's fee on swaps through Relay, paid as Relay's app fee, and on Solana, paid in SOL to Scrooge's Solana fee wallet: kept by Scrooge, not burned.",
     SupplySideRevenue: "The fee a partner site charges in Scrooge's swap widget, paid to that site.",

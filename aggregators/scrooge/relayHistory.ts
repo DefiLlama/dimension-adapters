@@ -1,10 +1,6 @@
-// Scrooge's Relay requests from before its site sent the referrer "scrooge.exchange" (RELAY_START in ./relay.ts): every
-// request Relay filled for Scrooge's app, from its first on 2026-10-14 to 2026-10-28, each paying Scrooge's fee wallet an
-// app fee. Without the referrer they can be told apart only by Scrooge's app id, which Relay's v3 requests API filters by
-// for the key that owns the app alone, while v2, which reads any request by id, is rate-limited in stages and retired on
-// 2026-11-24 (https://docs.relay.link/references/api/api_guides/migrating-to-requests-v3). So they are listed here with
-// the figures Relay reports for them, each checkable at https://relay.link/transaction/<id> or, until v2 is retired, at
-// https://api.relay.link/requests/v2?id=<id> (data.metadata.currencyIn and currencyOut, data.paidAppFees).
+// Scrooge's Relay requests from before RELAY_START (./relay.ts): every request Relay filled paying Scrooge's fee wallet an
+// app fee, from its first on 2026-10-14 to 2026-10-28, with the figures Relay reports for them, each checkable at
+// https://relay.link/transaction/<id> or https://api.relay.link/requests/v3?id=<id> (data.route.actual, data.appFees.actual).
 // [request id, created at (unix seconds), chain id paid from, chain id paid to, USD sent, USD arrived, app fee paid to
 // Scrooge's fee wallet in USD]
 export type RelayHistoryRow = [string, number, number, number, number, number, number];
