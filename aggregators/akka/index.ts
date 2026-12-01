@@ -61,6 +61,20 @@ const chainConfig: Record<string, ChainConfig> = {
     start: "2026-11-10",
     fetch,
   },
+  // AKKA Lean Router on BNB Chain; source: https://docs.akka.finance/smart-contracts
+  [CHAIN.BSC]: {
+    routers: ["0x4cd347763e3306924Ef720109Fac1112eB5bAa77"],
+    // Deployment: https://bscscan.com/tx/0xfc1323722b41fd4027dbd13358bb60bb357b6be5f2b5fb597c00a2a60946ab1f
+    start: "2026-11-19",
+    fetch,
+  },
+  // AKKA Lean Router on Base; source: https://basescan.org/address/0x4cd347763e3306924Ef720109Fac1112eB5bAa77
+  [CHAIN.BASE]: {
+    routers: ["0x4cd347763e3306924Ef720109Fac1112eB5bAa77"],
+    // Deployment: https://basescan.org/tx/0xf3ed54416a1f7d2f11a6e0b63b69a3a8eec7184445b2b2e90197be50f743b644
+    start: "2026-11-23",
+    fetch,
+  },
   // AKKA Router on HyperEVM; source: https://docs.akka.finance/smart-contracts
   [CHAIN.HYPERLIQUID]: {
     routers: ["0xcce7452db4392b40aa0e1592a7c486e13bf69654"],
