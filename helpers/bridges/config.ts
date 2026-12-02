@@ -173,6 +173,7 @@ export const crossCurveBridge = (start?: string): BridgeChainConfig => {
   const synthesis = ["0xf370D9Ed0141207e81321158393Eea5D8a50CC72"];
   return {
     start,
+    deadFrom: "2026-02-02", // CrossCurve shut down after the 2026-02-01 bridge exploit; no user deposits since, app and API offline
     events: [
       { eventAbi: "event Locked(address token, uint256 amount, address from, address to)", targets: portal, direction: "outgoing", tokenArg: "token", amountArg: "amount" },
       { eventAbi: "event Unlocked(address token, uint256 amount, address from, address to)", targets: portal, direction: "incoming", tokenArg: "token", amountArg: "amount" },
