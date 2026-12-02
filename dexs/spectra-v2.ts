@@ -22,14 +22,19 @@ const GQL_QUERIES = {
         }
         first: ${limit}
       ) {
+        id
+        createdAtTimestamp
         poolInTransaction {
           id
+          adminFeeRate
           futureVault {
             underlyingAsset {
               address
             }
           }
         }
+        fee
+        adminFee
         feeUnderlying
         valueUnderlying
       }
@@ -51,6 +56,19 @@ const GQL_QUERIES = {
           }
         }
       `,
+  // 265 rewards for 63 pools, the last created on 2026-03-31
+  FEE_REWARDED_POOLS: gql`
+    {
+      votingRewards(first: 1000, where: { distributor_: { type: FEE } }) {
+        distributor {
+          governancePool {
+            address
+            chainId
+          }
+        }
+      }
+    }
+  `,
 };
 
 // Limit and OTC orders settle outside the AMM, on Spectra's own deployment of the unmodified 1inch Limit Order
@@ -77,6 +95,7 @@ const chains: {
     protocolSubgraphUrl: string;
     limit?: number;
     blacklistPools?: Array<string>;
+    blacklistTransactions?: Array<string>;
     limitOrders: LimitOrderContracts;
   };
 } = {
@@ -146,6 +165,9 @@ const chains: {
     start: "2025-03-06",
     protocolSubgraphUrl:
       "https://api.goldsky.com/api/public/project_cm55feuq3euos01xjb3w504ls/subgraphs/spectra-hemi/prod/gn",
+    blacklistTransactions: [
+      "0x88a5c994d845f749d78c66b6bce426c09a466b5ebe143e3ef1bc8bfa1ba228b4", // 0.00001 sw-bfBTC bought the last 79.8 PT left in a matured pool, the subgraph values it at 75.7M hemiBTC: https://explorer.hemi.xyz/tx/0x88a5c994d845f749d78c66b6bce426c09a466b5ebe143e3ef1bc8bfa1ba228b4
+    ],
     limitOrders: {
       settlement: "0x948990Ea07e98c0ea0810c351563F6255c75f3A5",
       feeTaker: "0xe36568e99F931F63e7b6fE396940F706428d4385",
@@ -233,14 +255,19 @@ const chains: {
 
 type Address = `0x${string}`;
 type Transaction = {
+  id: string; // "txHash-logIndex"
+  createdAtTimestamp: string;
   poolInTransaction: {
     id: string;
+    adminFeeRate: string;
     futureVault: {
       underlyingAsset: {
         address: Address;
       };
     };
   };
+  fee: string | null;
+  adminFee: string | null;
   feeUnderlying: string;
   valueUnderlying: string;
 };
@@ -258,6 +285,52 @@ type VotingReward = {
 const GOVERNANCE_SUBGRAPH_URL =
   "https://api.goldsky.com/api/public/project_cm55feuq3euos01xjb3w504ls/subgraphs/spectra-governance/prod/gn";
 
+// Pool fee split (https://docs.spectra.finance/tokenomics/fees). LPs keep the fee less the pool's admin fee, read per
+// transaction: 50% on every pool until March 2025, then 20%, 50% or 80% depending on the pool (80% on nearly all fees
+// since December 2025). The admin fee is split by governance:
+// - before SGP-6, all of it to the Curve DAO, as SGP-6 states;
+// - SGP-6 (https://snapshot.box/#/s:spectradao.eth/proposal/0xc32513dd2b8e0b8b21fb31bb4b42bd6a3c1871595850d7d4e2d5e855a3498a66):
+//   20% of the fee to the Curve DAO and the rest of the admin fee to veSPECTRA voters "of the next voting cycle, or
+//   back to LPs if no gauge is created for that pool". Its first fee rewards (epoch of 2025-02-27) paid the fees of the
+//   cycle from 2025-02-20. Flare's gauges never received fee rewards, so the pools whose voters did are read from the
+//   governance subgraph rather than from gauge creation;
+// - SGP-19 (https://snapshot.box/#/s:spectradao.eth/proposal/0xd1a081c2783ba428627fbafa2a65d9d26571eae45647917d45bd7571d18a493b):
+//   that rest to the Spectra DAO treasury. The last fee rewards (epoch of 2026-03-26) paid the fees of the cycle
+//   before it, so fees from 2026-03-26 on stay with the treasury.
+const SGP6_FROM = Date.parse("2025-02-20") / 1000;
+const SGP19_FROM = Date.parse("2026-03-26") / 1000;
+const CURVE_DAO_FEE_PERCENT = 20n; // of the fee, since SGP-6
+const ADMIN_FEE_RATE_SCALE = 10n ** 10n; // the subgraph's adminFeeRate: 10^10 is 100%
+
+// Splits a transaction's fee, in underlying, between LPs, the Curve DAO and Spectra.
+const splitFee = (transaction: Transaction) => {
+  const fee = BigInt(transaction.feeUnderlying);
+  // The subgraph leaves the admin fee out on liquidity changes (and a few swaps): the pool's rate applies there.
+  const admin = transaction.fee && transaction.fee !== "0" && transaction.adminFee !== null
+    ? fee * BigInt(transaction.adminFee) / BigInt(transaction.fee)
+    : fee * BigInt(transaction.poolInTransaction.adminFeeRate) / ADMIN_FEE_RATE_SCALE;
+  const curveDaoCut = fee * CURVE_DAO_FEE_PERCENT / 100n;
+  const curveDao = Number(transaction.createdAtTimestamp) < SGP6_FROM || admin < curveDaoCut ? admin : curveDaoCut;
+  return { lps: fee - admin, curveDao, spectra: admin - curveDao };
+};
+
+// "chainId:pool" of every pool whose voters received fee rewards; static since SGP-19, so read once.
+let feeRewardedPools: Promise<Set<string>> | undefined;
+const getFeeRewardedPools = (): Promise<Set<string>> => {
+  if (!feeRewardedPools)
+    feeRewardedPools = new GraphQLClient(GOVERNANCE_SUBGRAPH_URL)
+      .request(GQL_QUERIES.FEE_REWARDED_POOLS)
+      .then(({ votingRewards }: { votingRewards: { distributor: { governancePool: { address: string; chainId: string } } }[] }) => {
+        if (votingRewards.length >= 1000) throw new Error("spectra-v2: fee rewards exceed one page, the list of rewarded pools would be incomplete");
+        return new Set(votingRewards.map(({ distributor: { governancePool } }) => `${governancePool.chainId}:${governancePool.address.toLowerCase()}`));
+      })
+      .catch((e) => {
+        feeRewardedPools = undefined;
+        throw e;
+      });
+  return feeRewardedPools;
+};
+
 const fetchDailyFeesAndVolume = async ({
   chain,
   createBalances,
@@ -266,6 +339,10 @@ const fetchDailyFeesAndVolume = async ({
 }: FetchOptions) => {
   const dailyFees = createBalances();
   const dailyVolume = createBalances();
+  const feesToLPs = createBalances();
+  const feesToCurveDao = createBalances();
+  const feesToHolders = createBalances();
+  const feesToTreasury = createBalances();
 
   const graphQLClient = new GraphQLClient(chains[chain].protocolSubgraphUrl);
   const dailyData = (
@@ -277,6 +354,7 @@ const fetchDailyFeesAndVolume = async ({
       )
     )
   ).transactions as Transaction[];
+  const rewardedPools = startTimestamp < SGP19_FROM && endTimestamp > SGP6_FROM ? await getFeeRewardedPools() : new Set<string>();
 
   dailyData.forEach((transaction) => {
     if (
@@ -287,6 +365,7 @@ const fetchDailyFeesAndVolume = async ({
     ) {
       return;
     }
+    if (chains[chain].blacklistTransactions?.includes(transaction.id.split("-")[0])) return;
 
     dailyFees.add(
       transaction.poolInTransaction.futureVault.underlyingAsset.address,
@@ -296,9 +375,18 @@ const fetchDailyFeesAndVolume = async ({
       transaction.poolInTransaction.futureVault.underlyingAsset.address,
       transaction.valueUnderlying
     );
+
+    const underlying = transaction.poolInTransaction.futureVault.underlyingAsset.address;
+    const { lps, curveDao, spectra } = splitFee(transaction);
+    feesToLPs.add(underlying, lps);
+    feesToCurveDao.add(underlying, curveDao);
+    if (spectra === 0n) return;
+    if (Number(transaction.createdAtTimestamp) >= SGP19_FROM) feesToTreasury.add(underlying, spectra);
+    else if (rewardedPools.has(`${chains[chain].id}:${transaction.poolInTransaction.id}`)) feesToHolders.add(underlying, spectra);
+    else feesToLPs.add(underlying, spectra); // no fee rewards for this pool's voters: back to LPs
   });
 
-  return { dailyFees, dailyVolume };
+  return { dailyFees, dailyVolume, feesToLPs, feesToCurveDao, feesToHolders, feesToTreasury };
 };
 
 const fetchDailyHoldersRevenue = async ({
@@ -307,9 +395,8 @@ const fetchDailyHoldersRevenue = async ({
   startTimestamp,
   endTimestamp,
 }: FetchOptions) => {
-  const dailyVotingFeesRevenue = createBalances();
-  dailyVotingFeesRevenue.chain = CHAIN.BASE; // revenue is generated on all chains, but redistributed to holders exclusively on Base
-  const dailyVotingIncentivesRevenue = dailyVotingFeesRevenue.clone();
+  const dailyVotingIncentivesRevenue = createBalances();
+  dailyVotingIncentivesRevenue.chain = CHAIN.BASE; // incentives for pools on all chains are paid to holders on Base
 
   const graphQLClient = new GraphQLClient(GOVERNANCE_SUBGRAPH_URL);
   const dailyData = (
@@ -318,24 +405,21 @@ const fetchDailyHoldersRevenue = async ({
     )
   ).votingRewards as VotingReward[];
 
-  // Count both reward types (voting incentives + fees) separately
   dailyData.forEach((reward) => {
+    // Fee rewards (type FEE) paid out pool fees, which count when they are paid (see splitFee).
+    if (reward.distributor.type === "FEE") return;
     // Only count rewards for pools on the current chain
     if (
       reward.distributor.governancePool.chainId === chains[chain].id.toString()
     ) {
-      if (reward.distributor.type === "FEE") {
-        dailyVotingFeesRevenue.add(reward.address, reward.amount.toString());
-      } else {
-        dailyVotingIncentivesRevenue.add(
-          reward.address,
-          reward.amount.toString()
-        );
-      }
+      dailyVotingIncentivesRevenue.add(
+        reward.address,
+        reward.amount.toString()
+      );
     }
   });
 
-  return [dailyVotingFeesRevenue, dailyVotingIncentivesRevenue];
+  return dailyVotingIncentivesRevenue;
 };
 
 const ORDER_FILLED_EVENT = "event OrderFilled(bytes32 orderHash, uint256 remainingAmount)";
@@ -509,65 +593,74 @@ const fetchLimitOrderVolume = async (options: FetchOptions) => {
 
 // https://docs.spectra.finance/tokenomics/fees
 const fetch: FetchV2 = async (options) => {
-  const { dailyFees, dailyVolume } = await fetchDailyFeesAndVolume(options);
+  const { dailyFees, dailyVolume, feesToLPs, feesToCurveDao, feesToHolders, feesToTreasury } = await fetchDailyFeesAndVolume(options);
   dailyVolume.addBalances(await fetchLimitOrderVolume(options));
 
-  const [dailyVotingFeesRevenue, dailyVotingIncentivesRevenue] =
-    await fetchDailyHoldersRevenue(options);
+  const dailyVotingIncentivesRevenue = await fetchDailyHoldersRevenue(options);
 
   const totalFees = options.createBalances()
   const totalRevenue = options.createBalances()
+  const totalProtocolRevenue = options.createBalances()
+  const totalHoldersRevenue = options.createBalances()
   const totalSupplySideRevenue = options.createBalances()
-  
+
   totalFees.add(dailyFees, 'Yield Trading Fees')
-  totalFees.add(dailyVotingFeesRevenue, 'Voting Fees')
   totalFees.add(dailyVotingIncentivesRevenue, 'Voting Incentives')
 
-  totalRevenue.add(dailyFees.clone(0.6), 'Yield Trading Fees To Holders')
-  totalRevenue.add(dailyVotingFeesRevenue, 'Voting Fees')
+  totalRevenue.add(feesToHolders, 'Yield Trading Fees To Holders')
+  totalRevenue.add(feesToTreasury, 'Yield Trading Fees To Treasury')
   totalRevenue.add(dailyVotingIncentivesRevenue, 'Voting Incentives')
 
-  totalSupplySideRevenue.add(dailyFees.clone(0.2), 'Yield Trading Fees To LPs')
-  totalSupplySideRevenue.add(dailyFees.clone(0.2), 'Yield Trading Fees To Curve DAO')
-  
+  totalProtocolRevenue.add(feesToTreasury, 'Yield Trading Fees To Treasury')
+
+  totalHoldersRevenue.add(feesToHolders, 'Yield Trading Fees To Holders')
+  totalHoldersRevenue.add(dailyVotingIncentivesRevenue, 'Voting Incentives')
+
+  totalSupplySideRevenue.add(feesToLPs, 'Yield Trading Fees To LPs')
+  totalSupplySideRevenue.add(feesToCurveDao, 'Yield Trading Fees To Curve DAO')
+
   return {
     dailyVolume,
     dailyFees: totalFees,
     dailyRevenue: totalRevenue,
     dailySupplySideRevenue: totalSupplySideRevenue,
-    dailyProtocolRevenue: 0,
-    dailyHoldersRevenue: totalRevenue,
+    dailyProtocolRevenue: totalProtocolRevenue,
+    dailyHoldersRevenue: totalHoldersRevenue,
   };
 };
 
 const methodology = {
   Volume: "Trades in Spectra's AMM pools plus limit and OTC order fills settled outside the AMM, in underlying value. An order fill counts the principal token (PT) it trades at the fill's price plus the taker fee; a yield token (YT) fill counts its PT leg, as AMM YT trades do.",
-  Fees: "Yield trading fees paid by users plus voting fees and voting incentives distributed through Spectra governance.",
-  Revenue: "Yield trading fees, voting fees, and voting incentives distributed to veSPECTRA holders.",
-  ProtocolRevenue: "No protocol revenue.",
-  HoldersRevenue: "Yield trading fees, voting fees, and voting incentives distributed to veSPECTRA holders.",
-  SupplySideRevenue: "Yield trading fees distributed to LPs and Curve DAO.",
+  Fees: "Yield trading fees paid by users in Spectra's pools, plus voting incentives paid to veSPECTRA voters.",
+  Revenue: "Spectra's share of pool trading fees (60% of fees on most pools, none before 20 February 2025), paid to veSPECTRA voters until 25 March 2026 and to the Spectra DAO treasury since, plus voting incentives paid to veSPECTRA voters.",
+  ProtocolRevenue: "Spectra's share of pool trading fees (60% of fees on most pools), sent to the Spectra DAO treasury since 26 March 2026, none before.",
+  HoldersRevenue: "Spectra's share of pool trading fees (60% of fees on most pools), paid to veSPECTRA voters from 20 February 2025 to 25 March 2026 and not before or since, plus voting incentives paid to veSPECTRA voters.",
+  SupplySideRevenue: "Pool trading fees kept by LPs (the fee less the pool's admin fee, plus Spectra's share in pools whose voters received no fee rewards from 20 February 2025 to 25 March 2026) and paid to the Curve DAO (the whole admin fee, 50% of fees, before 20 February 2025 and 20% of fees since).",
 };
+
+const yieldTradingFeesToHolders = "Spectra's share of pool trading fees, the admin fee less the Curve DAO's 20% of the fee (60% of fees on pools with an 80% admin fee), converted to ETH and paid to veSPECTRA voters, for fees from 20 February 2025 to 25 March 2026 in pools whose voters received fee rewards.";
+const yieldTradingFeesToTreasury = "Spectra's share of pool trading fees, the admin fee less the Curve DAO's 20% of the fee (60% of fees on pools with an 80% admin fee), sent to the Spectra DAO treasury since 26 March 2026.";
 
 const breakdownMethodology = {
   Fees: {
     'Yield Trading Fees': 'Fees paid by users on Spectra yield trading transactions.',
-    'Voting Fees': 'Voting fee rewards distributed through Spectra governance.',
     'Voting Incentives': 'Voting incentives distributed through Spectra governance.',
   },
   Revenue: {
-    'Yield Trading Fees To Holders': 'Yield trading fees distributed to veSPECTRA holders.',
-    'Voting Fees': 'Voting fee rewards distributed to veSPECTRA holders.',
+    'Yield Trading Fees To Holders': yieldTradingFeesToHolders,
+    'Yield Trading Fees To Treasury': yieldTradingFeesToTreasury,
     'Voting Incentives': 'Voting incentives distributed to veSPECTRA holders.',
   },
+  ProtocolRevenue: {
+    'Yield Trading Fees To Treasury': yieldTradingFeesToTreasury,
+  },
   HoldersRevenue: {
-    'Yield Trading Fees To Holders': 'Yield trading fees distributed to veSPECTRA holders.',
-    'Voting Fees': 'Voting fee rewards distributed to veSPECTRA holders.',
+    'Yield Trading Fees To Holders': yieldTradingFeesToHolders,
     'Voting Incentives': 'Voting incentives distributed to veSPECTRA holders.',
   },
   SupplySideRevenue: {
-    'Yield Trading Fees To LPs': 'Yield trading fees distributed to LPs.',
-    'Yield Trading Fees To Curve DAO': 'Yield trading fees distributed to Curve DAO.',
+    'Yield Trading Fees To LPs': "Pool trading fees LPs keep: the fee less the pool's admin fee (50% until March 2025, then 20%, 50% or 80% depending on the pool), plus Spectra's share from 20 February 2025 to 25 March 2026 in pools whose voters received no fee rewards.",
+    'Yield Trading Fees To Curve DAO': "The Curve DAO's share of pool trading fees: the whole admin fee (50% of fees) before 20 February 2025, 20% of fees since.",
   },
 };
 
