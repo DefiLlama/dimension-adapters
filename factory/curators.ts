@@ -310,6 +310,27 @@ const configs: Record<string, CuratorConfig> = {
       },
     },
   },
+  "gamma-research": {
+    breakdownFees: true,
+    doublecounted: true, // also in fees/upshift
+    methodology: {
+      Fees: 'Yield earned by the earnAUSD Upshift vault curated by Gamma Research on Monad, including the performance fee charged above the high watermark and the instant redemption fees paid to the fee collector.',
+      Revenue: 'None of the vault fees reach a Gamma Research wallet on-chain: the vault fee wallet forwards them to the wallet that also collects Upshift\'s share on other Upshift vaults.',
+      ProtocolRevenue: 'None of the vault fees reach a Gamma Research wallet on-chain: the vault fee wallet forwards them to the wallet that also collects Upshift\'s share on other Upshift vaults.',
+      SupplySideRevenue: 'Yield kept by earnAUSD depositors after fees, plus the performance and redemption fees paid to the vault fee wallet.',
+    },
+    vaults: {
+      [CHAIN.MONAD]: {
+        upshiftVaults: [{
+          vault: '0x36eDbF0C834591BFdfCaC0Ef9605528c75c406aA', // earnAUSD
+          start: '2025-11-21',
+          // fee wallets forward to Upshift's wallet, none reach Gamma Research
+          curatorRecipients: [],
+        }],
+        start: '2025-11-21',
+      },
+    },
+  },
   "hakutora": {
     vaults: {
       [CHAIN.ETHEREUM]: {
