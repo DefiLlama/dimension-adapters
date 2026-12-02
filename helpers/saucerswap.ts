@@ -81,28 +81,28 @@ export const SPLITS = [
   { start: 1756598400, xsauce: 0.455, burn: 0, devFund: 0.3, pol: 0.245 },  // 2025-08-31
 ]
 
+// 2025-08-31 00:00 UTC: start of BrewsaucerV2 splits (earlier BrewsaucerV1 splits are not modelled)
+export const BREWSAUCER_V2_START = SPLITS[SPLITS.length - 1].start
+
 /**
  * Split one day's protocol revenue between holders revenue and protocol revenue, using the BrewsaucerV2 shares
  * of the era that contains the day.
  *
  * The era is picked by `options.startOfDay` (00:00 UTC of the day being fetched). Before 2025-08-31 everything
- * stays protocol revenue under its source label. SPLITS must stay sorted newest era first.
+ * stays protocol revenue under 'Swap Fees To Protocol'. SPLITS must stay sorted newest era first.
  *
  * @param options fetch options of the adapter, used for `startOfDay` and `createBalances`
- * @param swapRevenue the day's swap-fee protocol revenue in USD: the fee-switch share of swap fees
- * @param whbarStakingRevenue optional WHBAR native staking rewards in USD (counted once at the protocol level)
+ * @param revenue the day's protocol revenue in USD: the fee-switch share of swap fees (plus WHBAR staking rewards from 2025-08-31)
  * @returns `dailyProtocolRevenue` (Development Fund and POL shares; all revenue before 2025-08-31) and
  *   `dailyHoldersRevenue` (xSAUCE and burn shares; empty before 2025-08-31)
  */
-export function splitRevenue(options: FetchOptions, swapRevenue: number, whbarStakingRevenue: number = 0) {
+export function splitRevenue(options: FetchOptions, revenue: number) {
   const dailyProtocolRevenue = options.createBalances()
   const dailyHoldersRevenue = options.createBalances()
   const split = SPLITS.find((s) => options.startOfDay >= s.start)
   if (!split) {
-    if (swapRevenue) dailyProtocolRevenue.addUSDValue(swapRevenue, 'Swap Fees To Protocol')
-    if (whbarStakingRevenue) dailyProtocolRevenue.addUSDValue(whbarStakingRevenue, 'WHBAR Staking Rewards')
+    dailyProtocolRevenue.addUSDValue(revenue, 'Swap Fees To Protocol')
   } else {
-    const revenue = swapRevenue + whbarStakingRevenue
     dailyHoldersRevenue.addUSDValue(revenue * split.xsauce, 'Token Buy Back To xSAUCE Stakers')
     if (split.burn) dailyHoldersRevenue.addUSDValue(revenue * split.burn, 'Token Buy Back And Burn')
     dailyProtocolRevenue.addUSDValue(revenue * split.devFund, 'Token Buy Back To Development Fund')
@@ -115,11 +115,11 @@ export function splitRevenue(options: FetchOptions, swapRevenue: number, whbarSt
  * breakdownMethodology shared by the SaucerSwap V1 and V2 adapters, covering every label they and `splitRevenue` emit.
  *
  * @param feesText description of the adapter's own swap fee, used for the 'Token Swap Fees' label in Fees and UserFees
- * @param includeWhbarStaking whether this adapter also reports protocol-wide WHBAR native staking rewards
+ * @param includeWhbarStaking whether this adapter also reports protocol-wide WHBAR native staking rewards (from 2025-08-31)
  * @returns the breakdownMethodology object for the adapter
  */
 export function saucerswapBreakdownMethodology(feesText: string, includeWhbarStaking: boolean = false) {
-  const whbarText = 'Hedera native staking rewards earned by the HBAR backing WHBAR (0.0.1456985), collected at 0.0.1456973 and routed to BrewsaucerV2.'
+  const whbarText = 'Hedera native staking rewards earned by the HBAR backing WHBAR (0.0.1456985), collected at 0.0.1456973 and routed to BrewsaucerV2 (tracked from 2025-08-31, when BrewsaucerV2 splits start).'
   return {
     Fees: {
       'Token Swap Fees': feesText,
@@ -136,8 +136,7 @@ export function saucerswapBreakdownMethodology(feesText: string, includeWhbarSta
       ...(includeWhbarStaking ? { 'WHBAR Staking Rewards': whbarText } : {}),
     },
     ProtocolRevenue: {
-      'Swap Fees To Protocol': 'All swap-fee protocol revenue before 2025-08-31, when BrewsaucerV2 splits start.',
-      ...(includeWhbarStaking ? { 'WHBAR Staking Rewards': 'WHBAR native staking rewards before 2025-08-31, when BrewsaucerV2 splits start.' } : {}),
+      'Swap Fees To Protocol': 'All protocol revenue before 2025-08-31, when BrewsaucerV2 splits start.',
       'Token Buy Back To Development Fund': 'SAUCE bought with protocol revenue and sent to the Development Fund: 30% of each buy, 10% from 2026-07-01, 30% from 2026-09-07.',
       'Token Buy Back To POL And Incentive Reserve': 'SAUCE bought with protocol revenue and sent to the POL and Incentive Reserve: 24.5% of each buy, 30% from 2026-07-01, 20% from 2026-09-07.',
     },
