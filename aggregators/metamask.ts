@@ -5,6 +5,7 @@ import { Adapter, Dependencies, FetchOptions } from "../adapters/types";
 import { formatAddress, sleep } from "../utils/utils";
 import { getDefaultDexTokensBlacklisted } from "../helpers/lists";
 import { queryAllium } from "../helpers/allium";
+import { getTransactionsWithRetry } from "../helpers/getTxReceipts";
 
 type IConfig = {
   [s: string | Chain]: {
@@ -143,12 +144,54 @@ async function retry(chain: string, fromBlock: number, toBlock: number, address:
   return [];
 }
 
+// MetaMask smart accounts are EIP-7702 EOAs delegated to MetaMask's EIP7702StatelessDeleGator
+// (0x63c0c19a282a1B52b07dD5a65b58948A07DAE32B, NAME() "EIP7702StatelessDeleGator", VERSION() "1.3.0").
+// They send a swap as execute(bytes32,bytes) (0xe9ae5c53) to their own address, so the router call is internal
+// and the `to: router` transaction query above never sees it. The router still emits Swap for it, and the
+// fee is the same 87.5 bps to MetaMask's fee wallet:
+// Ethereum 0xa8a8a62c055cab8150ee7d974e0d21fed8dccccca6043a102ab31c6a5266afb7: 8000000 USDC in, 70000 to 0xF326e4dE.
+// Arbitrum 0x3d718d4c7b384e59b8b47cdeda3d0ceb62eaa9e201174e46a744d6178b0670c2: 2560285098 USDC in, 22402494 to 0xeAb40cDd.
+// On 2026-12-01 these were 672 of 4679 router swaps on Ethereum and 243 of 1097 on Arbitrum.
+// Other internal routes are left out on purpose: DelegationManager.redeemDelegations swaps pay their fee to a
+// different recipient, and the remaining Ethereum ones are a flash loan bot that gets its fee back.
+const SWAP_EVENT = 'event Swap(string indexed aggregatorId, address indexed sender)'
+const EXECUTE_SELECTOR = '0xe9ae5c53'
+// swap(string,address,uint256,bytes) selector followed by the offset word of its string argument
+const EMBEDDED_SWAP = '5f575529' + '80'.padStart(64, '0')
+
+const addSmartAccountSwaps = async (options: FetchOptions, dailyVolume: sdk.Balances, blacklistTokens: Array<string>, routerTxs: Set<string>) => {
+  const logs = await options.getLogs({ target: configs[options.chain].routerAddress, eventAbi: SWAP_EVENT, entireLog: true })
+  const swapsPerTx: Record<string, number> = {}
+  for (const log of logs) {
+    const hash = log.transactionHash.toLowerCase()
+    if (!routerTxs.has(hash)) swapsPerTx[hash] = (swapsPerTx[hash] ?? 0) + 1
+  }
+
+  const txs = await getTransactionsWithRetry(options.chain, Object.keys(swapsPerTx))
+  const missing = txs.filter((tx) => !tx).length
+  if (missing) throw new Error(`metamask: ${options.chain}: ${missing} of ${txs.length} swap transactions could not be fetched`)
+
+  for (const tx of txs) {
+    if (!tx?.to || !tx.from || !tx.hash || tx.to.toLowerCase() !== tx.from.toLowerCase() || !tx.data.startsWith(EXECUTE_SELECTOR)) continue
+    const input = tx.data.toLowerCase()
+    let found = 0
+    for (let i = input.indexOf(EMBEDDED_SWAP); i !== -1 && found < swapsPerTx[tx.hash.toLowerCase()]; i = input.indexOf(EMBEDDED_SWAP, i + 8)) {
+      const args = input.slice(i + 8)
+      const tokenAddress = '0x' + args.slice(64 + 24, 128)
+      const amount = BigInt('0x' + args.slice(128, 192))
+      found++
+      if (!blacklistTokens.includes(formatAddress(tokenAddress))) dailyVolume.add(tokenAddress, amount)
+    }
+  }
+}
+
 export const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   const dailyVolume = options.createBalances()
 
   const blacklistTokens: Array<string> = getDefaultDexTokensBlacklisted(options.chain)
   
   const limit = configs[options.chain].getTrasnactionLimit
+  const routerTxs = new Set<string>()
   let blockNumber = Number(await options.getFromBlock());
 
   for (blockNumber; blockNumber <= Number(options.toApi.block); blockNumber += limit + 1) {
@@ -157,6 +200,7 @@ export const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
 
     if (!transactions) continue; // no transactions found
 
+    for (const transaction of transactions) routerTxs.add(transaction.hash.toLowerCase())
     for (const transaction of transactions.filter(tx => tx.status === 1)) {
       const data = transaction.input.replace('0x5f575529', '');
       const address = data.slice(64, 128);
@@ -168,6 +212,8 @@ export const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
       }
     }
   }
+
+  await addSmartAccountSwaps(options, dailyVolume, blacklistTokens, routerTxs)
 
   // MetaMask's standard fee is 87.5 bps of the swap amount, the same `amount` booked as volume above.
   // https://support.metamask.io/trade/metamask-fees/
