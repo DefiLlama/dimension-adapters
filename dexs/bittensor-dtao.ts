@@ -21,6 +21,10 @@ const AUTHOR_FEES_METRIC: "Revenue" | "SupplySideRevenue" = "Revenue";
 
 const SUBNET_VOLUME = substrate.storagePrefix("SubtensorModule", "SubnetVolume");
 const NETWORK_REGISTERED_AT = substrate.storagePrefix("SubtensorModule", "NetworkRegisteredAt");
+const NO_POOL_NETUID = 0;
+const DEFAULT_FEE_RATE = 33n; // Swap.DefaultFeeRate
+const FEE_RATE_SCALE = 65_535n;
+const FEE_BOUND_SLACK_PERCENT = 1n;
 const AURA_AUTHORITIES = substrate.hex(substrate.storagePrefix("Aura", "Authorities"));
 
 // archive limits: about 60 requests a minute, 50 calls per batch, a small budget for old-state reads (-32004)
@@ -152,6 +156,7 @@ type Snapshot = {
   block: Block;
   volume: Map<number, bigint>; // rao, cumulative since registration
   registeredAt: Map<number, bigint>;
+  feeRates: Map<number, bigint>; // read with the author balances only
   authorities: Map<string, { nonce: number; free: bigint }>;
 };
 
@@ -197,7 +202,8 @@ async function getSnapshot(block: Block, withAuthors: boolean): Promise<Snapshot
   const pubkeys = withAuthors ? decodeAuthorities(authoritiesValue) : [];
   const accountKeys = pubkeys.map((key) => substrate.storageKey({ pallet: "System", item: "Account", key, hasher: "Blake2_128Concat" }));
   // SubnetVolume has no keys before the dTAO launch block (4920351)
-  const subnetKeys = [...volumeKeys, ...registeredKeys];
+  const feeRateKeys = withAuthors ? netuids.map((netuid) => substrate.storageKey({ pallet: "Swap", item: "FeeRate", key: substrate.encodeU16(netuid), hasher: "Twox64Concat" })) : [];
+  const subnetKeys = [...volumeKeys, ...registeredKeys, ...feeRateKeys];
   const calls = [subnetKeys, accountKeys].filter((keys) => keys.length > 0).map((keys) => ({ method: "state_queryStorageAt", params: [keys, block.hash] }));
   const results = calls.length > 0 ? await request(calls) : [];
   const subnetResult = subnetKeys.length > 0 ? results[0] : [{ changes: [] }];
@@ -206,12 +212,17 @@ async function getSnapshot(block: Block, withAuthors: boolean): Promise<Snapshot
   const subnetValues = storageValues(subnetResult, subnetKeys, block);
   const volume = new Map<number, bigint>();
   const registeredAt = new Map<number, bigint>();
+  const feeRates = new Map<number, bigint>();
   netuids.forEach((netuid, i) => {
     const raw = subnetValues.get(volumeKeys[i]);
     if (!raw || raw.length !== 2 + 32) throw new Error(`bittensor-dtao: SubnetVolume(${netuid}) is not a u128 at block ${block.number}`);
     volume.set(netuid, substrate.decodeUint(raw, { bytes: 16 }));
     // ValueQuery: an unset entry reads as block 0
     registeredAt.set(netuid, substrate.decodeUint(subnetValues.get(registeredKeys[i]), { bytes: 8 }));
+    if (withAuthors) {
+      const feeRate = subnetValues.get(feeRateKeys[i]);
+      feeRates.set(netuid, feeRate ? substrate.decodeUint(feeRate, { bytes: 2 }) : DEFAULT_FEE_RATE);
+    }
   });
 
   const authorities = new Map<string, { nonce: number; free: bigint }>();
@@ -222,7 +233,7 @@ async function getSnapshot(block: Block, withAuthors: boolean): Promise<Snapshot
       authorities.set(key, { nonce: info.nonce, free: BigInt(info.free) });
     });
   }
-  return { block, volume, registeredAt, authorities };
+  return { block, volume, registeredAt, feeRates, authorities };
 }
 
 // Consecutive windows share an edge block
@@ -237,19 +248,37 @@ function snapshotAt(block: Block, withAuthors: boolean): Promise<Snapshot> {
 }
 
 // registration resets SubnetVolume to 0 and dissolution removes it
-function getVolumeRao(start: Snapshot, end: Snapshot): bigint {
-  let total = 0n;
+function getVolumeDeltasRao(start: Snapshot, end: Snapshot): Map<number, bigint> {
+  const deltas = new Map<number, bigint>();
   for (const [netuid, endVolume] of end.volume) {
-    if (EXCLUDED_NETUIDS.has(netuid)) continue;
+    if (netuid === NO_POOL_NETUID) continue;
     const registeredAt = end.registeredAt.get(netuid)!;
     const registeredInside = registeredAt !== start.registeredAt.get(netuid) && registeredAt > BigInt(start.block.number) && registeredAt <= BigInt(end.block.number);
     const startVolume = start.volume.get(netuid);
     if (startVolume === undefined || registeredInside) {
-      total += endVolume;
+      deltas.set(netuid, endVolume);
       continue;
     }
     if (endVolume < startVolume) throw new Error(`bittensor-dtao: SubnetVolume(${netuid}) fell without a registration in blocks ${start.block.number}..${end.block.number}`);
-    total += endVolume - startVolume;
+    deltas.set(netuid, endVolume - startVolume);
+  }
+  return deltas;
+}
+
+function getVolumeRao(deltas: Map<number, bigint>): bigint {
+  let total = 0n;
+  for (const [netuid, delta] of deltas) if (!EXCLUDED_NETUIDS.has(netuid)) total += delta;
+  return total;
+}
+
+// the most the pools can pay authors: fee rate times the TAO side of every swap, fee-free protocol swaps included
+function getFeeBoundRao(deltas: Map<number, bigint>, start: Snapshot, end: Snapshot): bigint {
+  let total = 0n;
+  for (const [netuid, delta] of deltas) {
+    const endRate = end.feeRates.get(netuid);
+    if (endRate === undefined) throw new Error(`bittensor-dtao: no fee rate for netuid ${netuid} at block ${end.block.number}`);
+    const startRate = start.feeRates.get(netuid) ?? endRate;
+    total += delta * (startRate > endRate ? startRate : endRate) / FEE_RATE_SCALE;
   }
   return total;
 }
@@ -280,10 +309,15 @@ const fetch = async (options: FetchOptions) => {
   const end = await snapshotAt(endBlock, withFees);
 
   const dailyVolume = options.createBalances();
-  dailyVolume.addCGToken("bittensor", toTao(getVolumeRao(start, end)));
+  const deltas = getVolumeDeltasRao(start, end);
+  dailyVolume.addCGToken("bittensor", toTao(getVolumeRao(deltas)));
   if (!withFees) return { dailyVolume };
 
-  const feesTao = toTao(getAuthorFeesRao(start, end));
+  const feesRao = getAuthorFeesRao(start, end);
+  // a credit that is not a swap fee pushes the author balances past what the swaps can pay
+  const boundRao = getFeeBoundRao(deltas, start, end);
+  if (feesRao * 100n > boundRao * (100n + FEE_BOUND_SLACK_PERCENT)) throw new Error(`bittensor-dtao: author balances grew ${feesRao} rao, above the ${boundRao} rao swap fee bound in blocks ${start.block.number}..${end.block.number}`);
+  const feesTao = toTao(feesRao);
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
