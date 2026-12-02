@@ -1,16 +1,15 @@
+import ADDRESSES from "../helpers/coreAssets.json";
 import { FetchOptions, FetchResultV2, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { METRIC } from "../helpers/metrics";
-import { getCheckpointBeforeWindow, graphqlCall } from "../helpers/sui";
+import { getCheckpointBeforeWindow, graphqlCall, queryEventsInWindow } from "../helpers/sui";
 
 // original navi_vault package, types and events keep it across upgrades
 const VAULT_PACKAGE = '0x51cecaacaed0bd436f04ebbd8ba0ca1627c9c4d0e54ad28eff095ca78591518c';
-const VAULT_TYPE_PREFIX = `${VAULT_PACKAGE}::navi_vault::Vault<`;
+const SUI_COIN_TYPE = '0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI';
 
 // virtual offset of navi_vault::convert_to_assets
 const SHARE_PRICE_OFFSET = 1_000_000n;
-const EVENTS_PAGE_SIZE = 50;
-const MAX_EVENT_PAGES = 20;
 
 interface VaultState {
   coinType: string;
@@ -20,52 +19,50 @@ interface VaultState {
   managementFeeShares: bigint;
 }
 
-const EMPTY_STATE = { assets: 0n, shares: 0n, performanceFeeShares: 0n, managementFeeShares: 0n };
-
-async function queryEvents(eventName: string, checkpointFilter: string): Promise<Array<{ timestamp: string, json: any }>> {
-  const nodes: Array<{ timestamp: string, json: any }> = [];
+async function getVaultsCreatedBy(timestamp: number): Promise<string[]> {
+  const vaults: string[] = [];
   let after: string | null = null;
-  for (let page = 0; page < MAX_EVENT_PAGES; page++) {
+  while (true) {
     const { events } = await graphqlCall(`query ($after: String) {
-      events(first: ${EVENTS_PAGE_SIZE}, after: $after, filter: { type: "${VAULT_PACKAGE}::events::${eventName}"${checkpointFilter} }) {
+      events(first: 50, after: $after, filter: { type: "${VAULT_PACKAGE}::events::CreateVaultEvent" }) {
         pageInfo { hasNextPage endCursor }
         nodes { timestamp contents { json } }
       }
     }`, { after });
-    for (const node of events.nodes) nodes.push({ timestamp: node.timestamp, json: node.contents.json });
-    if (!events.pageInfo.hasNextPage) return nodes;
+    for (const node of events.nodes)
+      if (Date.parse(node.timestamp) / 1000 <= timestamp) vaults.push(node.contents.json.vault);
+    if (!events.pageInfo.hasNextPage) return vaults;
     after = events.pageInfo.endCursor;
   }
-  throw new Error(`navi-curator: more than ${MAX_EVENT_PAGES * EVENTS_PAGE_SIZE} ${eventName} events`);
 }
 
 function parseState(object: any): VaultState {
-  const repr: string = object.asMoveObject.contents.type.repr;
-  if (!repr.startsWith(VAULT_TYPE_PREFIX) || !repr.endsWith('>')) throw new Error(`navi-curator: unexpected object type ${repr}`);
-  const json = object.asMoveObject.contents.json;
-  // as navi_vault::get_total_assets
-  const assets = json.markets.contents.reduce((sum: bigint, market: any) => sum + BigInt(market.value.current_balance), BigInt(json.idle_balance));
-  const coinType = repr.slice(VAULT_TYPE_PREFIX.length, -1);
+  const { type, json } = object.asMoveObject.contents;
+  const coinType = type.repr.slice(type.repr.indexOf('<') + 1, -1);
   return {
-    coinType: /^0x0*2::sui::SUI$/.test(coinType) ? '0x2::sui::SUI' : coinType,
-    assets,
+    coinType: coinType === SUI_COIN_TYPE ? ADDRESSES.sui.SUI : coinType,
+    // as navi_vault::get_total_assets
+    assets: json.markets.contents.reduce((sum: bigint, market: any) => sum + BigInt(market.value.current_balance), BigInt(json.idle_balance)),
     shares: BigInt(json.total_shares),
     performanceFeeShares: BigInt(json.pending_performance_fee_shares),
     managementFeeShares: BigInt(json.pending_management_fee_shares),
   };
 }
 
-async function getStates(vaults: Array<string>, checkpoint: number): Promise<Array<VaultState | null>> {
+async function getStates(vaults: string[], checkpoint: number): Promise<VaultState[]> {
   const { multiGetObjects } = await graphqlCall(`query ($keys: [ObjectKey!]!) {
     multiGetObjects(keys: $keys) { asMoveObject { contents { type { repr } json } } }
   }`, { keys: vaults.map(address => ({ address, atCheckpoint: checkpoint })) });
-  if (multiGetObjects.length !== vaults.length) throw new Error(`navi-curator: asked ${vaults.length} vaults, got ${multiGetObjects.length}`);
-  return multiGetObjects.map((object: any) => object ? parseState(object) : null);
+  return vaults.map((vault, i) => {
+    if (!multiGetObjects[i]) throw new Error(`navi-curator: vault ${vault} missing at checkpoint ${checkpoint}`);
+    return parseState(multiGetObjects[i]);
+  });
 }
 
-async function getClaimedShares(eventName: string, checkpointFilter: string): Promise<Record<string, bigint>> {
+async function getClaimedShares(eventName: string, options: FetchOptions): Promise<Record<string, bigint>> {
   const claimed: Record<string, bigint> = {};
-  for (const { json } of await queryEvents(eventName, checkpointFilter)) claimed[json.vault] = (claimed[json.vault] ?? 0n) + BigInt(json.shares);
+  for (const { vault, shares } of await queryEventsInWindow(`${VAULT_PACKAGE}::events::${eventName}`, options))
+    claimed[vault] = (claimed[vault] ?? 0n) + BigInt(shares);
   return claimed;
 }
 
@@ -77,35 +74,19 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
   const dailySupplySideRevenue = options.createBalances();
 
   const [from, to] = await Promise.all([getCheckpointBeforeWindow(options.startTimestamp), getCheckpointBeforeWindow(options.endTimestamp)]);
-  const created = (await queryEvents('CreateVaultEvent', ''))
-    .map(({ timestamp, json }) => ({ vault: json.vault as string, createdAt: Math.floor(Date.parse(timestamp) / 1000) }))
-    .filter(({ createdAt }) => createdAt <= to.timestamp);
-  if (created.length === 0) return { dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue, dailySupplySideRevenue };
+  const vaults = await getVaultsCreatedBy(from.timestamp);
+  const [statesBefore, statesAfter, claimedPerformance, claimedManagement] = await Promise.all([
+    getStates(vaults, from.sequenceNumber),
+    getStates(vaults, to.sequenceNumber),
+    getClaimedShares('ClaimPerformanceFeeEvent', options),
+    getClaimedShares('ClaimManagementFeeEvent', options),
+  ]);
 
-  const vaults = created.map(({ vault }) => vault);
-  const [statesBefore, statesAfter] = await Promise.all([getStates(vaults, from.sequenceNumber), getStates(vaults, to.sequenceNumber)]);
-  const checkpointFilter = `, afterCheckpoint: ${from.sequenceNumber}, beforeCheckpoint: ${to.sequenceNumber + 1}`;
-  const claimedPerformance = await getClaimedShares('ClaimPerformanceFeeEvent', checkpointFilter);
-  const claimedManagement = await getClaimedShares('ClaimManagementFeeEvent', checkpointFilter);
-
-  for (let i = 0; i < vaults.length; i++) {
+  vaults.forEach((vault, i) => {
+    const before = statesBefore[i];
     const after = statesAfter[i];
-    if (!after) {
-      // created after the closing checkpoint
-      if (created[i].createdAt >= to.timestamp) continue;
-      throw new Error(`navi-curator: vault ${vaults[i]} missing at checkpoint ${to.sequenceNumber}`);
-    }
-    if (!statesBefore[i] && created[i].createdAt < from.timestamp) throw new Error(`navi-curator: vault ${vaults[i]} missing at checkpoint ${from.sequenceNumber}`);
-    const before = statesBefore[i] ?? { ...EMPTY_STATE, coinType: after.coinType };
-
-    // accrued fee shares = pending counter change plus claims
-    const performanceFeeShares = after.performanceFeeShares - before.performanceFeeShares + (claimedPerformance[vaults[i]] ?? 0n);
-    const managementFeeShares = after.managementFeeShares - before.managementFeeShares + (claimedManagement[vaults[i]] ?? 0n);
-    if (performanceFeeShares < 0n || managementFeeShares < 0n) throw new Error(`navi-curator: fee shares of ${vaults[i]} fell without a claim event`);
-    const performanceFee = convertToAssets(after, performanceFeeShares);
-    const managementFee = convertToAssets(after, managementFeeShares);
-
-    // value change of the opening shares = depositor interest after fees
+    const performanceFee = convertToAssets(after, after.performanceFeeShares - before.performanceFeeShares + (claimedPerformance[vault] ?? 0n));
+    const managementFee = convertToAssets(after, after.managementFeeShares - before.managementFeeShares + (claimedManagement[vault] ?? 0n));
     const depositorYield = convertToAssets(after, before.shares) - convertToAssets(before, before.shares);
 
     dailyFees.add(after.coinType, depositorYield + performanceFee, METRIC.ASSETS_YIELDS);
@@ -113,7 +94,7 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
     dailyRevenue.add(after.coinType, performanceFee, METRIC.PERFORMANCE_FEES);
     dailyRevenue.add(after.coinType, managementFee, METRIC.MANAGEMENT_FEES);
     dailySupplySideRevenue.add(after.coinType, depositorYield, METRIC.ASSETS_YIELDS);
-  }
+  });
 
   return {
     dailyFees,
@@ -153,6 +134,8 @@ const adapter: SimpleAdapter = {
   pullHourly: true,
   // a booked market loss is negative yield
   allowNegativeValue: true,
+  // vault interest is NAVI lending supply interest, already counted by navi-lending
+  doublecounted: true,
   fetch,
   chains: [CHAIN.SUI],
   start: '2026-06-22',
