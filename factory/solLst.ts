@@ -862,6 +862,43 @@ const configs: Record<string, SolLstConfig> = {
     },
   }),
 
+  "raiku-staked-sol": {
+    stakePoolReserveAccount: "9BannfeCfdp8c9TMAAaoN3w66NsbpyZEi393QBsPB4W6",
+    stakePoolWithdrawAuthority: "F6LLwairYCMHoAZqRUbCD8HgXmPag1D6YVVKAkS5L4Jb",
+    lstFeeTokenAccount: "6Wpp5nrd3GFBJRwWZEeT2Cohy19aww6wWQi8LZLkssk1",
+    lstMint: "rkubjTrZYioRSeXwDnhwGQzvW3qkcin72JSxUt3WMVp",
+    start: "2026-05-13",
+    fees: { metric: METRIC.STAKING_REWARDS },
+    revenue: { type: "addCGToken", cgId: "solana", metric: METRIC.DEPOSIT_WITHDRAW_FEES },
+    revenueFeedback: { addToFees: true, feesMetric: METRIC.DEPOSIT_WITHDRAW_FEES },
+    supplySide: { enabled: true, ratio: 0.975, metric: METRIC.STAKING_REWARDS },
+    stakingRevenue: { enabled: true, ratio: 0.025, metric: METRIC.STAKING_REWARDS },
+    excludeMintsForRevenue: true,
+    methodology: {
+      Fees: "Staking rewards from SOL staked in the Raiku Staked SOL (rkuSOL) stake pool, plus the 0.1% withdrawal fees users pay",
+      Revenue: "2.5% epoch fee on staking rewards plus 0.1% withdrawal fees, paid in rkuSOL to the pool's manager fee account",
+      ProtocolRevenue: "2.5% epoch fee on staking rewards plus 0.1% withdrawal fees, paid in rkuSOL to the pool's manager fee account",
+      SupplySideRevenue: "97.5% of the staking rewards stay in the pool and accrue to rkuSOL holders",
+    },
+    breakdownMethodology: {
+      Fees: {
+        [METRIC.STAKING_REWARDS]: "Staking rewards from SOL staked in the Raiku Staked SOL pool",
+        [METRIC.DEPOSIT_WITHDRAW_FEES]: "0.1% fee on SOL and stake withdrawals",
+      },
+      Revenue: {
+        [METRIC.STAKING_REWARDS]: "2.5% epoch fee on staking rewards",
+        [METRIC.DEPOSIT_WITHDRAW_FEES]: "0.1% fee on SOL and stake withdrawals",
+      },
+      ProtocolRevenue: {
+        [METRIC.STAKING_REWARDS]: "2.5% epoch fee on staking rewards",
+        [METRIC.DEPOSIT_WITHDRAW_FEES]: "0.1% fee on SOL and stake withdrawals",
+      },
+      SupplySideRevenue: {
+        [METRIC.STAKING_REWARDS]: "97.5% of the staking rewards are distributed to rkuSOL",
+      },
+    },
+  },
+
   // moved to fees/save-staked-sol/index.ts, the pool has a 0% epoch fee and saveSOL has no price feed,
   // so withdrawal fees need to be converted to SOL at the pool exchange rate
   // "save-staked-sol": simpleConfig({
