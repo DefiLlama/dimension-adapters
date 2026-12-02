@@ -311,7 +311,8 @@ const configs: Record<string, Record<string, any>> = {
   "bdex-v2": {
     // stock uniV2 fork on BOT Chain. Factory: https://dev-docs.botchain.ai/docs/DEX/contract-addresses/
     // feeTo() is the zero address (https://scan.botchain.ai/address/0x117115f3B72C8d1989178089A67D0C26f8EE0AA3, checked 2026-09-22) => 0.3% swap fee, 100% to LPs
-    [CHAIN.BOT_CHAIN]: { factory: '0x117115f3B72C8d1989178089A67D0C26f8EE0AA3', start: '2026-06-02', userFeesRatio: 1, revenueRatio: 0, protocolRevenueRatio: 0 },
+    // USDT/SOLEN pair excluded: wash volume. Its creator holds 99.99% of the LP and bought from it once a day, 2026-11-25 to 11-29.
+    [CHAIN.BOT_CHAIN]: { factory: '0x117115f3B72C8d1989178089A67D0C26f8EE0AA3', start: '2026-06-02', userFeesRatio: 1, revenueRatio: 0, protocolRevenueRatio: 0, blacklistPools: ['0xf513cab4c84516b3bb47ad9a28c9fb964a9f4737'] },
   },
   "melegaswap": {
     [CHAIN.BSC]: { factory: '0xb7E5848e1d0CB457f2026670fCb9BbdB7e9E039C', start: '2022-08-10', fees: 0.0025, userFeesRatio: 1, revenueRatio: 0, protocolRevenueRatio: 0 },
