@@ -12,6 +12,18 @@ const TEAM_TREASURY = "0x2447C5065eEDA71ed6d4A2D0347b48eA3B211E30"; // receives 
 const DEPLOY_BLOCK = 118816228;
 const COIN_CONTRACTS_START = "2026-11-20";
 
+// Pair tokens the coins server has no Robinhood Chain price for yet, booked by their CoinGecko id.
+// STRATEGY is the default pair for new coins; CoinGecko lists this address under its robinhood platform.
+export const CG_QUOTES: Record<string, { id: string; decimals: number }> = {
+  "0x168661c52e5922288dfb2b3f323b6cf90eb21e18": { id: "strategy-coin", decimals: 18 },
+};
+
+export function addQuote(balances: any, quote: string, amount: bigint | number | string, label?: string) {
+  const cg = CG_QUOTES[quote.toLowerCase()];
+  if (!cg) return balances.add(quote, amount, label);
+  balances.addCGToken(cg.id, Number(amount) / 10 ** cg.decimals, label);
+}
+
 // Constants.TRADE_FEE_BPS and FEE_SHARE_* in the DISCIPLE contracts
 const TRADE_FEE_BPS = 100n;
 const CREATOR_SHARE = 0.33;
@@ -76,11 +88,11 @@ async function addCoinFees(options: FetchOptions, dailyFees: any, dailyRevenue: 
 
   const addTradingFee = (quote: string, feeRaw: bigint) => {
     const fee = Number(feeRaw);
-    dailyFees.add(quote, fee, LABEL.tradingFees);
-    dailySupplySideRevenue.add(quote, fee * CREATOR_SHARE, LABEL.toCreators);
-    dailySupplySideRevenue.add(quote, fee * LP_SHARE, LABEL.toLockedLiquidity);
-    dailyRevenue.add(quote, fee * TREASURY_SHARE, LABEL.toTreasury);
-    dailyRevenue.add(quote, fee * COMMUNITY_SHARE, LABEL.toCommunity);
+    addQuote(dailyFees, quote, fee, LABEL.tradingFees);
+    addQuote(dailySupplySideRevenue, quote, fee * CREATOR_SHARE, LABEL.toCreators);
+    addQuote(dailySupplySideRevenue, quote, fee * LP_SHARE, LABEL.toLockedLiquidity);
+    addQuote(dailyRevenue, quote, fee * TREASURY_SHARE, LABEL.toTreasury);
+    addQuote(dailyRevenue, quote, fee * COMMUNITY_SHARE, LABEL.toCommunity);
   };
 
   const curveList = Object.keys(curves);
@@ -95,14 +107,14 @@ async function addCoinFees(options: FetchOptions, dailyFees: any, dailyRevenue: 
         const fee = BigInt(t.fee); // trading fee + creator tax, both in bps of the same notional
         const tradingFee = (fee * TRADE_FEE_BPS) / (TRADE_FEE_BPS + taxBps);
         addTradingFee(quote, tradingFee);
-        dailyFees.add(quote, fee - tradingFee, LABEL.creatorTax);
-        dailySupplySideRevenue.add(quote, fee - tradingFee, LABEL.creatorTaxToCreators);
-        dailyFees.add(quote, t.snipeFee, LABEL.sniperTax);
-        dailySupplySideRevenue.add(quote, t.snipeFee, LABEL.sniperTaxToHolders);
+        addQuote(dailyFees, quote, fee - tradingFee, LABEL.creatorTax);
+        addQuote(dailySupplySideRevenue, quote, fee - tradingFee, LABEL.creatorTaxToCreators);
+        addQuote(dailyFees, quote, t.snipeFee, LABEL.sniperTax);
+        addQuote(dailySupplySideRevenue, quote, t.snipeFee, LABEL.sniperTaxToHolders);
       }
       for (const t of tips[i]) {
-        dailyFees.add(quote, t.tax, LABEL.crewTips);
-        dailySupplySideRevenue.add(quote, t.tax, LABEL.crewTipsToHolders);
+        addQuote(dailyFees, quote, t.tax, LABEL.crewTips);
+        addQuote(dailySupplySideRevenue, quote, t.tax, LABEL.crewTipsToHolders);
       }
     });
   }
