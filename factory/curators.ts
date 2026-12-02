@@ -370,6 +370,15 @@ const configs: Record<string, CuratorConfig> = {
       },
     },
   },
+  "longbow": {
+    breakdownFees: true,
+    vaults: {
+      [CHAIN.ROBINHOOD]: {
+        morphoVaultV2Owners: ['0x1bf704707e9F3f407EbC9364fDAeD08C39893770'],
+        start: '2026-08-28',
+      },
+    },
+  },
   "keyrock": {
     vaults: {
       [CHAIN.ETHEREUM]: {
