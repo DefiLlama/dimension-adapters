@@ -49,7 +49,7 @@ async function fetch(options: FetchOptions): Promise<FetchResult> {
         });
     }
 
-    dailyFees.addUSDValue(dailyPriceChange * totalSupply / 1e6),METRIC.ASSETS_YIELDS;
+    dailyFees.addUSDValue(dailyPriceChange * totalSupply / 1e6, METRIC.ASSETS_YIELDS);
 
     return {
         dailyFees,
@@ -64,12 +64,18 @@ const methodology = {
     SupplySideRevenue:"Treasury yields received by users"
 };
 
+const breakdownMethodology = {
+    Fees: { [METRIC.ASSETS_YIELDS]: "Treasury yields from underlying" },
+    SupplySideRevenue: { [METRIC.ASSETS_YIELDS]: "Treasury yields received by users" },
+};
+
 const adapter: SimpleAdapter = {
     version: 2,
     pullHourly: true,
     prefetch,
     fetch,
     methodology,
+    breakdownMethodology,
     adapter: {
         [CHAIN.ETHEREUM]: { start: '2025-07-22' },
         [CHAIN.BASE]: { start: '2025-08-04' },
