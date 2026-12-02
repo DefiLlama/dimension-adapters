@@ -62,6 +62,11 @@ interface RevenueFeedbackConfig {
   userFeesMetric?: string; // deposit/withdrawal fees users pay during respective actions
 }
 
+interface ReserveTransfersConfig {
+  senders: string[];
+  metric: string;
+}
+
 interface SolLstConfig {
   stakePoolReserveAccount: string;
   stakePoolWithdrawAuthority: string;
@@ -93,6 +98,9 @@ interface SolLstConfig {
 
   // Exclude mint transfers when computing revenue (fee account receives minted LST)
   excludeMintsForRevenue?: boolean;
+
+  // validator identities whose SOL transfers to the reserve count as rewards
+  reserveTransfers?: ReserveTransfersConfig;
 
   // Methodology
   methodology?: Record<string, string>;
@@ -197,6 +205,22 @@ function withMevBreakdown(config: SolLstConfig, breakdown?: Record<string, Recor
   return out;
 }
 
+// --- validator transfers to the reserve, appended like the priority fee row of fees/jupiter-staked-sol ---
+
+function reserveTransfersSql(config: SolLstConfig, options: FetchOptions): string {
+  if (!config.reserveTransfers) return "";
+  const senders = config.reserveTransfers.senders.map((sender) => `'${sender}'`).join(", ");
+  return `
+UNION ALL
+SELECT 'dailyReserveTransfers' AS metric_type, COALESCE(SUM(lamports), 0) / 1e9 AS amount
+FROM system_program_solana.system_program_call_transfer
+WHERE account_from IN (${senders})
+  AND account_to = '${config.stakePoolReserveAccount}'
+  AND call_block_time >= from_unixtime(${options.startTimestamp})
+  AND call_block_time < from_unixtime(${options.endTimestamp})
+`;
+}
+
 function createSolLstAdapter(config: SolLstConfig): SimpleAdapter {
   const fetch = async (options: FetchOptions) => {
     const lstFeeTokenAccount = config.lstFeeTokenAccountSwitcher
@@ -211,7 +235,7 @@ function createSolLstAdapter(config: SolLstConfig): SimpleAdapter {
       lst_fee_token_account: lstFeeTokenAccount,
       lst_mint: config.lstMint,
       exclude_mints_filter: config.excludeMintsForRevenue ? "AND action!='mint'" : "",
-    });
+    }) + reserveTransfersSql(config, options);
 
     const results = await queryDuneSql(options, query);
 
@@ -220,9 +244,13 @@ function createSolLstAdapter(config: SolLstConfig): SimpleAdapter {
     const dailySupplySideRevenue = config.supplySide.enabled ? options.createBalances() : undefined;
 
     results.forEach((row: any) => {
-      if (row.metric_type === "dailyFees" || row.metric_type === "dailyMevRewards") {
-        // Staking rewards always go to dailyFees as SOL; Jito MEV tips (dailyMevRewards) are split the same way, under their own label
-        const label = (metric: string) => row.metric_type === "dailyMevRewards" ? METRIC.MEV_REWARDS : metric;
+      if (row.metric_type === "dailyFees" || row.metric_type === "dailyMevRewards" || row.metric_type === "dailyReserveTransfers") {
+        // staking rewards, Jito tips and validator transfers to the reserve split the same way, each under its own label
+        const label = (metric: string) => {
+          if (row.metric_type === "dailyMevRewards") return METRIC.MEV_REWARDS;
+          if (row.metric_type === "dailyReserveTransfers") return config.reserveTransfers!.metric;
+          return metric;
+        };
         if (config.fees.metric) {
           dailyFees.addCGToken("solana", row.amount || 0, label(config.fees.metric));
         } else {
@@ -352,6 +380,8 @@ function simpleConfig(overrides: Partial<SolLstConfig> & Pick<SolLstConfig, "sta
 }
 
 // --- All adapter configs ---
+
+const JAPAN_VALIDATOR_TRANSFERS = "Validator Rewards Share";
 
 const configs: Record<string, SolLstConfig> = {
   "adrastea-lst": simpleConfig({
@@ -713,6 +743,53 @@ const configs: Record<string, SolLstConfig> = {
       ProtocolRevenue: "Revenue going to treasury/team",
     },
   }),
+
+  // epoch fee was 10% until 2026-08-24, while the pool held only its 1 SOL seed
+  "japan-staked-sol": {
+    stakePoolReserveAccount: "kyUDiwfnS7xsGN4XDF9oFKgcsS8hY7WXHnGbQTcAdEH",
+    stakePoolWithdrawAuthority: "9YRhD7Nz5hcr1aFJ361HNeh5EFEUUEtz2xTHMvRLW71Z",
+    lstFeeTokenAccount: "8vf4CiW6gJwerxstrPTpGyUVz3x2UxmWqmpqPi8sSCSB",
+    lstMint: "JApan7h6JoKBXwSGzaNmTanfY3sBWDiirWp2gqZkMGtH",
+    start: "2026-08-25",
+    fees: { metric: METRIC.STAKING_REWARDS },
+    revenue: { type: "addCGToken", cgId: "solana", metric: METRIC.DEPOSIT_WITHDRAW_FEES },
+    revenueFeedback: { addToFees: true, feesMetric: METRIC.DEPOSIT_WITHDRAW_FEES },
+    supplySide: { enabled: true, ratio: 0.95, metric: METRIC.STAKING_REWARDS },
+    stakingRevenue: { enabled: true, ratio: 0.05, metric: METRIC.STAKING_REWARDS },
+    excludeMintsForRevenue: true,
+    // identities of the pool's two validators
+    reserveTransfers: {
+      senders: ["CQdLgwkmmHF8DE6t4sguXMTXWDxq3oLh3xfekDTmow12", "5zm9g3zgAPWzX3wmUB2JtTkcwCqe74NWsTmt5wLFwCKK"],
+      metric: JAPAN_VALIDATOR_TRANSFERS,
+    },
+    methodology: {
+      Fees: "Staking rewards from SOL staked in the Japan Staked SOL (JapanSOL) stake pool, SOL the pool's validators send to the pool reserve, plus the 0.1% withdrawal fees users pay",
+      Revenue: "5% epoch fee on staking rewards and on the validators' transfers, plus 0.1% withdrawal fees, paid in JapanSOL to the pool's manager fee account",
+      ProtocolRevenue: "5% epoch fee on staking rewards and on the validators' transfers, plus 0.1% withdrawal fees, paid in JapanSOL to the pool's manager fee account",
+      SupplySideRevenue: "95% of the staking rewards and of the validators' transfers stay in the pool and accrue to JapanSOL holders",
+    },
+    breakdownMethodology: {
+      Fees: {
+        [METRIC.STAKING_REWARDS]: "Staking rewards from SOL staked in the Japan Staked SOL pool",
+        [JAPAN_VALIDATOR_TRANSFERS]: "SOL the pool's two validators send to the pool reserve from their identity accounts, hourly from one and daily from the other",
+        [METRIC.DEPOSIT_WITHDRAW_FEES]: "0.1% fee on SOL and stake withdrawals",
+      },
+      Revenue: {
+        [METRIC.STAKING_REWARDS]: "5% epoch fee on staking rewards",
+        [JAPAN_VALIDATOR_TRANSFERS]: "5% epoch fee on the SOL the pool's validators send to the reserve",
+        [METRIC.DEPOSIT_WITHDRAW_FEES]: "0.1% fee on SOL and stake withdrawals",
+      },
+      ProtocolRevenue: {
+        [METRIC.STAKING_REWARDS]: "5% epoch fee on staking rewards",
+        [JAPAN_VALIDATOR_TRANSFERS]: "5% epoch fee on the SOL the pool's validators send to the reserve",
+        [METRIC.DEPOSIT_WITHDRAW_FEES]: "0.1% fee on SOL and stake withdrawals",
+      },
+      SupplySideRevenue: {
+        [METRIC.STAKING_REWARDS]: "95% of the staking rewards are distributed to JapanSOL",
+        [JAPAN_VALIDATOR_TRANSFERS]: "95% of the SOL the pool's validators send to the reserve is distributed to JapanSOL",
+      },
+    },
+  },
 
 /*   "jito-staked-sol": {  // still using adapter file for this
     stakePoolReserveAccount: "BgKUXdS29YcHCFrPm5M8oLHiTzZaMDjsebggjoaQ6KFL",
