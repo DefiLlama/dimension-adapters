@@ -169,6 +169,13 @@ const configs: Record<string, CuratorConfig> = {
       },
     },
   },
+  "birch-hill": {
+    vaults: {
+      [CHAIN.BASE]: {
+        morphoVaultOwners: ['0xbCC5C59E64B0Ff3a3Ee5eAb74BE7c787A0a438F1'],
+      },
+    },
+  },
   "block-analitica": {
     vaults: {
       [CHAIN.ETHEREUM]: {
@@ -192,6 +199,17 @@ const configs: Record<string, CuratorConfig> = {
           '0x2cc762A8AA099d3EFD04A65d99CB7f324Ee7bD7C',
         ],
         start: '2026-10-05',
+      },
+    },
+  },
+  "cassa": {
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        euler: [
+          '0xBc79C4DA0452152D2C329ADE328C79705a964CEE',
+          '0x61332fE07Ee0faa8a087ba00f43d581871441139',
+          '0x6876374E4AC054bfCA389109570Ae15b4d25e279',
+        ],
       },
     },
   },
@@ -246,6 +264,13 @@ const configs: Record<string, CuratorConfig> = {
           '0x53184aDaBF312b490BF1EbcFdC896FEfF6019a14', // Core FXRP on Mystic
         ],
         start: '2026-02-02',
+      },
+    },
+  },
+  "cozy-v3": {
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        eulerVaultOwners: ['0xd7E606CB833fEdB224CA2360477C7519898d187B'],
       },
     },
   },
@@ -496,6 +521,13 @@ const configs: Record<string, CuratorConfig> = {
       [CHAIN.BSC]: {
         morpho: ['0xEB4F6FFB1038E1cCa701e7d53083B37ec5b6Ba33'], // Lista/Moolah Pangolins USDT Vault
         start: '2025-05-06',
+      },
+    },
+  },
+  "poppie": {
+    vaults: {
+      [CHAIN.BSC]: {
+        eulerVaultOwners: ['0xf4d92bC8006836132364B355DB9CfF204466ABc3'],
       },
     },
   },

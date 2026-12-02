@@ -1350,6 +1350,12 @@ const configs: Record<string, Record<string, any>> = {
     // The first factory pair (0xb6fd17297544076228ae0f7f43975CD564d47551) uses a 3/1000 invariant at X Layer block 76918677.
     [CHAIN.XLAYER]: { factory: '0x32f2C88B2096088CF0e5Ea67D62ee1bf950d5D6e', start: '2025-09-22', fees: 0.003, customLogic: grossSwapFeesOnly },
   },
+  "mochiswap": {
+    // Factories from the mochiswap TVL adapter (DefiLlama-Adapters registries/uniswapV2.js)
+    // volume only: fee rate and protocol share not verified (pair source not checked, Harmony factory unverified)
+    [CHAIN.BSC]: { factory: '0xCBac17919f7aad11E623Af4FeA98B10B84802eAc', customLogic: volumeOnly },
+    [CHAIN.HARMONY]: { factory: '0x3bEF610a4A6736Fd00EBf9A73DA5535B413d82F6', customLogic: volumeOnly },
+  },
 }
 
 const optionsMap: Record<string, any> = {
@@ -1358,6 +1364,9 @@ const optionsMap: Record<string, any> = {
 }
 
 const methodologyMap: Record<string, any> = {
+  "mochiswap": {
+    Volume: "Swap volume on MochiSwap pairs.",
+  },
   "quainance": {
     Volume: "Swap volume on Quainance pairs on Quai.",
     Fees: "Traders pay a 0.3% fee on every swap.",
