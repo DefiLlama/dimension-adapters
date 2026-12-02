@@ -14,13 +14,16 @@ const CAPS = "0xA8614a2307c7Abb82Db0AB5193391deD5Beb6eF9";
 const FEE_SPLITTER = "0xF0B86628962695C6cb2d8c4f01e711E3fef3A264";
 // CAPS/WETH Uniswap v4 pool (1% fee): 30% of swap fees to GlazeCorp, 70% to the fund's creator side
 const POOL_MANAGER = "0x8366a39CC670B4001A1121B8F6A443A643e40951";
+// poolId of launch 35, as returned by the Launchpad's getLaunch(35) (the PoolKey hash)
 const POOL_ID = "0x6cd3a046a0c44dfd348c3874f4b4aac9f5eecb5f9034a3ac71f84dbdc4d6b560";
+// keccak256("Swap(bytes32,address,int128,int128,uint160,uint128,int24,uint24)"), the PoolManager's Swap event
 const SWAP_TOPIC = "0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f";
 const swapEvent = "event Swap(bytes32 indexed id, address indexed sender, int128 amount0, int128 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick, uint24 fee)";
 const GLAZECORP_SWAP_SHARE_BPS = 3000n;
 
 // The splitter starts at a 50% jackpot share; the owner can change it (0 to 50%), which emits JackpotShareChanged.
 // Read from logs rather than state so it works without an archive node.
+// A block shortly before the FeeSplitter was deployed (it first received the creator fee at block 126,043,386)
 const FEE_SPLITTER_FROM_BLOCK = 126_000_000;
 async function jackpotShareAt(options: FetchOptions): Promise<bigint> {
   const changes = await options.getLogs({
@@ -73,11 +76,16 @@ const fetch = async (options: FetchOptions) => {
     }
   }
 
-  // Swap fees counted at swap time on the WETH side of the pool (currencies are ordered by address)
+  // Swap fees counted at swap time, valued in WETH (currencies are ordered by address). The fee is charged on the
+  // input token; amounts are from the swapper's side, so a negative WETH amount means WETH was paid in.
+  // Fees are in hundredths of a bip: 1_000_000 is the Uniswap v4 fee denominator.
   const wethIsCurrency0 = WETH.toLowerCase() < CAPS.toLowerCase();
   swapLogs.forEach((log: any) => {
     const wethAmount = BigInt(wethIsCurrency0 ? log.amount0 : log.amount1);
-    const fee = (wethAmount < 0n ? -wethAmount : wethAmount) * BigInt(log.fee) / 1_000_000n;
+    const feePips = BigInt(log.fee);
+    const fee = wethAmount < 0n
+      ? -wethAmount * feePips / 1_000_000n                     // WETH in: the fee is a share of the WETH paid
+      : wethAmount * feePips / (1_000_000n - feePips);         // CAPS in: WETH out is net of the fee, so gross it up
     const toGlazeCorp = fee * GLAZECORP_SWAP_SHARE_BPS / 10_000n;
     dailyFees.add(WETH, fee, "CAPS Swap Fees");
     dailySupplySideRevenue.add(WETH, toGlazeCorp, "CAPS Swap Fees To GlazeCorp");
