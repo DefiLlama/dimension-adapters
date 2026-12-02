@@ -6,6 +6,10 @@ import { isCoreAsset } from "./prices";
 
 export const MIRROR_NODE = 'https://mainnet-public.mirrornode.hedera.com'
 
+// The HBAR backing WHBAR (0.0.1456985) is staked to a Hedera node; Hedera pays its daily native staking rewards to
+// 0.0.1456973, which wraps them to WHBAR and routes them to BrewsaucerV2 (0.0.9575119) alongside swap-fee revenue.
+export const WHBAR_STAKING_REWARD_ACCOUNT = '0.0.1456973'
+
 // SaucerSwap's wrapped HBAR, 8 decimals and 1:1 with HBAR: WHBAR [old] 0.0.1062664 (pools from 2022-23) and WHBAR [new] 0.0.1456986.
 // DefiLlama has no price for the old one, and none for the new one before mid-2023, so both legs are valued as HBAR.
 const WHBAR = new Set(['0.0.1062664', '0.0.1456986'])
@@ -24,6 +28,22 @@ export async function getMirrorNodeLogs(topic0: string, fromTimestamp: number, t
     path = res.links?.next
   }
   return logs
+}
+
+// Total native HBAR staking rewards (in tinybars, 1e8 per HBAR) paid to the WHBAR staking reward collector
+// in [fromTimestamp, toTimestamp). Hedera pays staking rewards once per UTC day, so this works for both
+// hourly pulls and daily backfills without double-counting.
+export async function getWhbarStakingRewards(fromTimestamp: number, toTimestamp: number): Promise<bigint> {
+  let total = 0n
+  let path = `/api/v1/accounts/${WHBAR_STAKING_REWARD_ACCOUNT}/rewards?timestamp=gte:${fromTimestamp}&timestamp=lt:${toTimestamp}&limit=100&order=asc`
+  while (path) {
+    const res = await httpGet(MIRROR_NODE + path)
+    for (const reward of res.rewards ?? []) {
+      total += BigInt(reward.amount)
+    }
+    path = res.links?.next
+  }
+  return total
 }
 
 /**
@@ -66,20 +86,23 @@ export const SPLITS = [
  * of the era that contains the day.
  *
  * The era is picked by `options.startOfDay` (00:00 UTC of the day being fetched). Before 2025-08-31 everything
- * stays protocol revenue under 'Swap Fees To Protocol'. SPLITS must stay sorted newest era first.
+ * stays protocol revenue under its source label. SPLITS must stay sorted newest era first.
  *
  * @param options fetch options of the adapter, used for `startOfDay` and `createBalances`
- * @param revenue the day's protocol revenue in USD: the 1/6 fee-switch share of swap fees
+ * @param swapRevenue the day's swap-fee protocol revenue in USD: the fee-switch share of swap fees
+ * @param whbarStakingRevenue optional WHBAR native staking rewards in USD (counted once at the protocol level)
  * @returns `dailyProtocolRevenue` (Development Fund and POL shares; all revenue before 2025-08-31) and
  *   `dailyHoldersRevenue` (xSAUCE and burn shares; empty before 2025-08-31)
  */
-export function splitRevenue(options: FetchOptions, revenue: number) {
+export function splitRevenue(options: FetchOptions, swapRevenue: number, whbarStakingRevenue: number = 0) {
   const dailyProtocolRevenue = options.createBalances()
   const dailyHoldersRevenue = options.createBalances()
   const split = SPLITS.find((s) => options.startOfDay >= s.start)
   if (!split) {
-    dailyProtocolRevenue.addUSDValue(revenue, 'Swap Fees To Protocol')
+    if (swapRevenue) dailyProtocolRevenue.addUSDValue(swapRevenue, 'Swap Fees To Protocol')
+    if (whbarStakingRevenue) dailyProtocolRevenue.addUSDValue(whbarStakingRevenue, 'WHBAR Staking Rewards')
   } else {
+    const revenue = swapRevenue + whbarStakingRevenue
     dailyHoldersRevenue.addUSDValue(revenue * split.xsauce, 'Token Buy Back To xSAUCE Stakers')
     if (split.burn) dailyHoldersRevenue.addUSDValue(revenue * split.burn, 'Token Buy Back And Burn')
     dailyProtocolRevenue.addUSDValue(revenue * split.devFund, 'Token Buy Back To Development Fund')
@@ -92,12 +115,15 @@ export function splitRevenue(options: FetchOptions, revenue: number) {
  * breakdownMethodology shared by the SaucerSwap V1 and V2 adapters, covering every label they and `splitRevenue` emit.
  *
  * @param feesText description of the adapter's own swap fee, used for the 'Token Swap Fees' label in Fees and UserFees
+ * @param includeWhbarStaking whether this adapter also reports protocol-wide WHBAR native staking rewards
  * @returns the breakdownMethodology object for the adapter
  */
-export function saucerswapBreakdownMethodology(feesText: string) {
+export function saucerswapBreakdownMethodology(feesText: string, includeWhbarStaking: boolean = false) {
+  const whbarText = 'Hedera native staking rewards earned by the HBAR backing WHBAR (0.0.1456985), collected at 0.0.1456973 and routed to BrewsaucerV2.'
   return {
     Fees: {
       'Token Swap Fees': feesText,
+      ...(includeWhbarStaking ? { 'WHBAR Staking Rewards': whbarText } : {}),
     },
     UserFees: {
       'Token Swap Fees': feesText,
@@ -107,9 +133,11 @@ export function saucerswapBreakdownMethodology(feesText: string) {
     },
     Revenue: {
       'Swap Fees To Protocol': '1/6 of swap fees, the protocol fee switch.',
+      ...(includeWhbarStaking ? { 'WHBAR Staking Rewards': whbarText } : {}),
     },
     ProtocolRevenue: {
-      'Swap Fees To Protocol': 'All protocol revenue before 2025-08-31, when BrewsaucerV2 splits start.',
+      'Swap Fees To Protocol': 'All swap-fee protocol revenue before 2025-08-31, when BrewsaucerV2 splits start.',
+      ...(includeWhbarStaking ? { 'WHBAR Staking Rewards': 'WHBAR native staking rewards before 2025-08-31, when BrewsaucerV2 splits start.' } : {}),
       'Token Buy Back To Development Fund': 'SAUCE bought with protocol revenue and sent to the Development Fund: 30% of each buy, 10% from 2026-07-01, 30% from 2026-09-07.',
       'Token Buy Back To POL And Incentive Reserve': 'SAUCE bought with protocol revenue and sent to the POL and Incentive Reserve: 24.5% of each buy, 30% from 2026-07-01, 20% from 2026-09-07.',
     },
