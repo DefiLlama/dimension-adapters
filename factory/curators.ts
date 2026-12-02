@@ -680,6 +680,17 @@ const configs: Record<string, CuratorConfig> = {
       },
     },
   },
+  "stake-dao-curator": {
+    breakdownFees: true,
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        // Stake DAO governance Safe and deployer
+        morphoVaultOwners: ['0xB0552b6860CE5C0202976Db056b5e3Cc4f9CC765', '0x52ea58f4FC3CEd48fa18E909226c1f8A0EF887DC'],
+        morphoVaultV2Owners: ['0xB0552b6860CE5C0202976Db056b5e3Cc4f9CC765', '0x52ea58f4FC3CEd48fa18E909226c1f8A0EF887DC'],
+        start: '2025-11-05',
+      },
+    },
+  },
   "steakhouse": {
     breakdownFees: true,
     vaults: {
