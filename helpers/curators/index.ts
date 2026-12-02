@@ -592,9 +592,13 @@ async function getMorphoVaultV2Fee(options: FetchOptions, balances: Balances, va
 const UPSHIFT_SHARE_BASE = 1_000_000n // fee recipient percentage base
 const UPSHIFT_BPS_BASE = 10_000n
 
+interface UpshiftFeeRecipient { collectorAddress: string, percentage: string }
+type UpshiftAmountField = 'assets' | 'assetsAmount' | 'managementFeeAmount'
+interface UpshiftTransferLog { transactionHash: string, args: { from: string, to: string, value: string | bigint } }
+
 const pad32 = (address: string) => '0x' + address.slice(2).toLowerCase().padStart(64, '0')
 
-function sumField(logs: Array<any>, field: string): bigint {
+function sumField<F extends UpshiftAmountField>(logs: Array<Record<F, string | bigint>>, field: F): bigint {
   let total = 0n
   for (const log of logs) total += BigInt(log[field])
   return total
@@ -602,7 +606,7 @@ function sumField(logs: Array<any>, field: string): bigint {
 
 const feeOnNetAmount = (netAmount: bigint, feeBps: bigint) => feeBps > 0n ? netAmount * feeBps / (UPSHIFT_BPS_BASE - feeBps) : 0n
 
-function curatorShareOf(recipients: Array<any>, curators: Set<string>): bigint {
+function curatorShareOf(recipients: Array<UpshiftFeeRecipient>, curators: Set<string>): bigint {
   let share = 0n
   for (const item of recipients) if (curators.has(String(item.collectorAddress).toLowerCase())) share += BigInt(item.percentage)
   return share
@@ -626,21 +630,21 @@ async function readUpshiftState(api: sdk.ChainApi, targets: Array<string>, lpTok
 }
 
 // chargePerformanceFees() emits no event, so the fee is its asset transfers to the recipients
-async function getUpshiftPerformanceFees(options: FetchOptions, vault: string, asset: string, recipients: Array<any>): Promise<Array<{ to: string, amount: bigint }>> {
-  const recipientSet = new Set(recipients.map((item: any) => String(item.collectorAddress).toLowerCase()))
+async function getUpshiftPerformanceFees(options: FetchOptions, vault: string, asset: string, recipients: Array<UpshiftFeeRecipient>): Promise<Array<{ to: string, amount: bigint }>> {
+  const recipientSet = new Set(recipients.map(item => String(item.collectorAddress).toLowerCase()))
   const fromVault = { extraTopics: [pad32(vault)] }
-  const transfers = await options.getLogs({ target: asset, eventAbi: ABI.upshift.Transfer, onlyArgs: false, ...fromVault })
-  const candidates = transfers.filter((log: any) => String(log.args.from).toLowerCase() === vault.toLowerCase() && recipientSet.has(String(log.args.to).toLowerCase()))
-  const hashes = [...new Set(candidates.map((log: any) => String(log.transactionHash).toLowerCase()))]
+  const transfers: Array<UpshiftTransferLog> = await options.getLogs({ target: asset, eventAbi: ABI.upshift.Transfer, onlyArgs: false, ...fromVault })
+  const candidates = transfers.filter(log => String(log.args.from).toLowerCase() === vault.toLowerCase() && recipientSet.has(String(log.args.to).toLowerCase()))
+  const hashes = [...new Set(candidates.map(log => String(log.transactionHash).toLowerCase()))]
   const txs = hashes.length ? await getTransactionsWithRetry(options.chain, hashes) : []
   const chargeTxs = new Set<string>()
-  txs.forEach((tx: any, i: number) => {
+  txs.forEach((tx, i) => {
     if (!tx) throw new Error(`upshift ${vault}: transaction ${hashes[i]} not found`)
     if (String(tx.to).toLowerCase() === vault.toLowerCase() && String(tx.data).startsWith(ABI.upshift.chargePerformanceFeesSelector)) chargeTxs.add(hashes[i])
   })
   return candidates
-    .filter((log: any) => chargeTxs.has(String(log.transactionHash).toLowerCase()))
-    .map((log: any) => ({ to: String(log.args.to).toLowerCase(), amount: BigInt(log.args.value) }))
+    .filter(log => chargeTxs.has(String(log.transactionHash).toLowerCase()))
+    .map(log => ({ to: String(log.args.to).toLowerCase(), amount: BigInt(log.args.value) }))
 }
 
 async function readUpshiftWindow(options: FetchOptions, vaults: Array<UpshiftVault>) {
