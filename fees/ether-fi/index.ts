@@ -43,6 +43,33 @@ const LIQUID_VAULTS = {
   },
 }
 
+// same vault addresses as Ethereum, with Optimism accountants
+const OPTIMISM_LIQUID_VAULTS = {
+  ETHVault: {
+    name: "ETH Vault",
+    target: "0xf0bb20865277aBd641a307eCe5Ee04E79073416C",
+    accountant: "0x0d05D94a5F1E76C18fbeB7A13d17C8a314088198",
+    version: 'v1'
+  },
+  USDVault: {
+    name: "USD Vault",
+    target: "0x08c6F91e2B681FaF5e17227F2a44C307b3C1364C",
+    accountant: "0xc315D6e14DDCDC7407784e2Caf815d131Bc1D3E7",
+    version: 'v1'
+  },
+  BTCVault: {
+    name: "BTC Vault",
+    target: '0x5f46d540b6eD704C3c8789105F30E075AA900726',
+    accountant: '0xEa23aC6D7D11f6b181d6B98174D334478ADAe6b0',
+    version: 'v1'
+  },
+}
+
+const LIQUID_VAULTS_BY_CHAIN: Record<string, Record<string, { name: string, target: string, accountant: string, version: string }>> = {
+  [CHAIN.ETHEREUM]: LIQUID_VAULTS,
+  [CHAIN.OPTIMISM]: OPTIMISM_LIQUID_VAULTS,
+}
+
 const MetricLabels = {
   MANAGEMENT_FEES: METRIC.MANAGEMENT_FEES,
   stETH_STAKING_REWARDS: 'Liquid Vaults stETH Staking Rewards',
@@ -150,12 +177,8 @@ const fetch = async (options: FetchOptions) => {
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  const totalSteth = await getTotalSteth(options);
-  const stethFees = await getStethFees(options, totalSteth);
-  const stethRevenue = totalSteth * 3.5 / 100 * 0.025 / 365
-
   // liquid earnings
-  for (const vault of Object.values(LIQUID_VAULTS)) {
+  for (const vault of Object.values(LIQUID_VAULTS_BY_CHAIN[options.chain])) {
     let accountStateAbi = ''
     if (vault.version == 'v1') {
       accountStateAbi = accountStateV1Abi
@@ -165,7 +188,8 @@ const fetch = async (options: FetchOptions) => {
     const vaultState = await options.fromApi.call({
       abi: accountStateAbi,
       target: vault.accountant,
-      permitFailure: true
+      // some Ethereum accountants postdate its start
+      permitFailure: options.chain === CHAIN.ETHEREUM,
     });
 
     if (vaultState) {
@@ -187,9 +211,14 @@ const fetch = async (options: FetchOptions) => {
   }
 
   // stETH holding rewards from Lido rebasing (protocol keeps revenue portion, vault depositors get fees)
-  dailyFees.add(STETH, stethFees + stethRevenue, MetricLabels.stETH_STAKING_REWARDS);
-  dailyRevenue.add(STETH, stethRevenue, MetricLabels.stETH_STAKING_REWARDS); // Protocol share (2.5%)
-  dailySupplySideRevenue.add(STETH, stethFees, MetricLabels.stETH_STAKING_REWARDS); // Depositor share (rebasing rewards)
+  if (options.chain === CHAIN.ETHEREUM) {
+    const totalSteth = await getTotalSteth(options);
+    const stethFees = await getStethFees(options, totalSteth);
+    const stethRevenue = totalSteth * 3.5 / 100 * 0.025 / 365
+    dailyFees.add(STETH, stethFees + stethRevenue, MetricLabels.stETH_STAKING_REWARDS);
+    dailyRevenue.add(STETH, stethRevenue, MetricLabels.stETH_STAKING_REWARDS); // Protocol share (2.5%)
+    dailySupplySideRevenue.add(STETH, stethFees, MetricLabels.stETH_STAKING_REWARDS); // Depositor share (rebasing rewards)
+  }
 
   return {
     dailyFees,
@@ -203,8 +232,11 @@ const adapter: Adapter = {
   version: 1,
   pullHourly: false,
   fetch,
-  chains: [CHAIN.ETHEREUM],
-  start: '2024-03-13',
+  adapter: {
+    [CHAIN.ETHEREUM]: { start: '2024-03-13' },
+    // Liquid USD and BTC accountants deployed 2026-03-31
+    [CHAIN.OPTIMISM]: { start: '2026-04-01' },
+  },
   methodology: {
     Fees: "Total rewards generated from ether.fi liquid vaults: management fees and staking rewards on vault holdings",
     Revenue: "Protocol's share of fees including liquid vault management fees",
@@ -213,7 +245,7 @@ const adapter: Adapter = {
   },
   breakdownMethodology: {
     Fees: {
-      [MetricLabels.MANAGEMENT_FEES]: 'Annualized management fees charged on the TVL of the liquid vaults, prorated daily.',
+      [MetricLabels.MANAGEMENT_FEES]: 'Annualized management fees charged on the TVL of the liquid vaults on Ethereum and Optimism, prorated daily.',
       [MetricLabels.stETH_STAKING_REWARDS]: 'Lido rebasing rewards accrued on the stETH/wstETH held by the weETHs and weETHk vaults, including their restaked wstETH positions.',
     },
     Revenue: {
