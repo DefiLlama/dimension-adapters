@@ -3,7 +3,7 @@ import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { getCheckpointBeforeWindow, graphqlCall, queryEventNodesInWindow } from "../../helpers/sui";
 
-// Contracts, events and fee rates: https://popularsui.xyz/data/integrators
+// Contracts, events and fee rates: https://popularfi.xyz/data/integrators
 const START = "2026-09-15";
 const POPULAR = "0x918d32f8a0b349584e96113ec425708374161d4798f8c28d63362602831b33ef"; // SUI bonding curves and graduation
 const LAUNCH_OPTIONS = "0x1db1337c289900d612897510ea47baddcb631530463fe1ee381480aefa167ad5"; // creator tax events
@@ -45,6 +45,21 @@ const USER_PACKAGES = new Set([
   "0x97fea95545c04dc73f8174c6195013b100a26e3fa978e7cf8b100a51dfaf8354", // Perpsplexity line 1, e.g. tx EkbTxFVxXMHEUk6Ndk1vsbicihyDk2kxNSWkFWnKevkW
   "0x2649a5407e843c6fd35453e0bd49b364abd8e9fe89af899c6ab9371a4c26dcde", // Perpsplexity line 1 call package
   "0xaedb8c9a905a778e831aeb4928f660210a7a645925348a7c4ec1cb4a6a3fd16e", // Perpsplexity line 2
+  "0xefe170ec0be4d762196bedecd7a065816576198a6527c99282a2551aaa7da38c", // Aftermath AMM, direct routes to pools the aggregator misses
+  "0x6f60a091637054e23915b8745c0c0d47b1d49618ee3435b5f68eccf6a44fb53d", // Aftermath DAO fee pools
+]);
+
+// Elysium: trades of Elysium tokens on the site route through KyberSwap's MetaAggregationRouterV2, which pays POPULAR's
+// 0.5% (of the HYPE side) to the fee wallet inside the swap and emits Fee naming it; Swapped names the trader.
+// First fee: tx 0xc7c1292e7afd14b35b5681e7278c8ac8e692ace8b88b44cf22103c02a4006a25 (2026-11-29).
+const ELYSIUM_START = "2026-11-29";
+const ELYSIUM_FEE_WALLET = "0x6a7b559321a8850ec8110f8038c414accfa7ff7d";
+const KYBER_ROUTER = "0x6131b5fae19ea4f9d964eac0408e4408b66337b5";
+const KYBER_FEE_EVENT = "event Fee(address token, uint256 totalAmount, uint256 totalFee, address[] recipients, uint256[] amounts, bool isBps)";
+const KYBER_SWAPPED_EVENT = "event Swapped(address sender, address srcToken, address dstToken, address dstReceiver, uint256 spentAmount, uint256 returnAmount)";
+const ELYSIUM_OWN_WALLETS = new Set([
+  ELYSIUM_FEE_WALLET,
+  "0x5dbe5c176489b9e2f7330937015daa99b3cebeb9", // team wallet, its trades are self-paid
 ]);
 
 // A called package's family: its own id plus the original ids its types were defined in.
@@ -152,6 +167,7 @@ const LABELS = {
   defaults: "Lending default fees",
   site: "Site trading and service fees",
   keeper: "Open vault, lending and order fees",
+  elysium: "Elysium trading fees",
 };
 const SUPPLY = {
   creator: "Curve fees to creators",
@@ -168,7 +184,50 @@ const REVENUE = {
   defaults: "Lending default fees to POPULAR",
   site: "Site trading and service fees to POPULAR",
   keeper: "Open vault, lending and order fees to POPULAR",
+  elysium: "Elysium trading fees to POPULAR",
 };
+
+// Elysium getLogs can return the same log twice when it splits a range (as in fees/kleos-launchpad.ts).
+const dedupeLogs = (logs: any[]) => {
+  const seen = new Set<string>();
+  return logs.filter((log) => {
+    const key = `${String(log.transactionHash).toLowerCase()}-${Number(log.logIndex)}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+};
+
+async function fetchElysium(options: FetchOptions) {
+  const dailyFees = options.createBalances();
+  const [feeLogs, swapLogs] = await Promise.all([
+    options.getLogs({ target: KYBER_ROUTER, eventAbi: KYBER_FEE_EVENT, onlyArgs: false }),
+    options.getLogs({ target: KYBER_ROUTER, eventAbi: KYBER_SWAPPED_EVENT, onlyArgs: false }),
+  ]);
+  const trader: Record<string, string> = {};
+  for (const log of dedupeLogs(swapLogs)) trader[String(log.transactionHash).toLowerCase()] = String(log.args.sender).toLowerCase();
+  for (const log of dedupeLogs(feeLogs)) {
+    const sender = trader[String(log.transactionHash).toLowerCase()];
+    if (!sender || ELYSIUM_OWN_WALLETS.has(sender)) continue;
+    const { token, totalAmount, recipients, amounts, isBps } = log.args;
+    recipients.forEach((recipient: string, i: number) => {
+      if (recipient.toLowerCase() !== ELYSIUM_FEE_WALLET) return;
+      // With isBps the amounts are basis points of totalAmount (the site sends 50 = 0.5%), otherwise token amounts.
+      const amount = isBps ? (BigInt(totalAmount) * BigInt(amounts[i])) / 10_000n : BigInt(amounts[i]);
+      if (String(token).toLowerCase() === ADDRESSES.GAS_TOKEN_2.toLowerCase()) dailyFees.addGasToken(amount, LABELS.elysium);
+      else dailyFees.add(token, amount, LABELS.elysium);
+    });
+  }
+  const dailyRevenue = options.createBalances();
+  dailyRevenue.addBalances(dailyFees, REVENUE.elysium);
+  return {
+    dailyFees,
+    dailyUserFees: dailyFees.clone(),
+    dailyRevenue,
+    dailyProtocolRevenue: dailyRevenue.clone(),
+    dailySupplySideRevenue: options.createBalances(),
+  };
+}
 
 async function fetch(options: FetchOptions) {
   const dailyFees = options.createBalances();
@@ -290,9 +349,9 @@ async function fetch(options: FetchOptions) {
 }
 
 const methodology = {
-  Fees: "Trading fees on POPULAR bonding curves (1% plus any creator tax and the anti-snipe fee of a launch's first seconds), the 1% graduation fee, interest and default fees on POPULAR lending, and fees paid to POPULAR's fee wallet for trades routed through the site (Cetus aggregator, Blast, SuiPump, Perpsplexity), OTC, index tokens, orders, loan openings, launches and open vaults; excludes gas-sponsored trades and loans taken by POPULAR's own wallets.",
+  Fees: "Trading fees on POPULAR bonding curves (1% plus any creator tax and the anti-snipe fee of a launch's first seconds), the 1% graduation fee, interest and default fees on POPULAR lending, and fees paid to POPULAR's fee wallet for trades routed through the site (Cetus aggregator, Blast, SuiPump, Perpsplexity), OTC, index tokens, orders, loan openings, launches and open vaults; excludes gas-sponsored trades and loans taken by POPULAR's own wallets. On Elysium: the 0.5% fee on trades routed through KyberSwap from the site, excluding POPULAR's own wallets.",
   UserFees: "Fees paid by traders, token launchers, borrowers and open vault depositors.",
-  Revenue: "POPULAR's share: 0.3% of curve trades (0.25% with a referrer) plus half of the anti-snipe fee, 0.4% of a graduating raise, 10% of lending interest, lending default fees, and everything paid to its fee wallet.",
+  Revenue: "POPULAR's share: 0.3% of curve trades (0.25% with a referrer) plus half of the anti-snipe fee, 0.4% of a graduating raise, 10% of lending interest, lending default fees, and everything paid to its fee wallets (Sui and Elysium).",
   ProtocolRevenue: "POPULAR's share of curve, graduation and lending fees plus everything paid to its fee wallet, kept by POPULAR.",
   SupplySideRevenue: "Curve fees to creators (0.5% plus the creator tax), referrers (0.1%), the trading season rewards pool (0.1% plus half of the anti-snipe fee) and the graduated pool's liquidity (0.1%), 0.6% of a graduating raise to the creator, and 90% of lending interest to lenders.",
 };
@@ -300,9 +359,10 @@ const methodology = {
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
-  chains: [CHAIN.SUI],
-  start: START,
-  fetch,
+  adapter: {
+    [CHAIN.SUI]: { fetch, start: START },
+    [CHAIN.ELYSIUM]: { fetch: fetchElysium, start: ELYSIUM_START },
+  },
   methodology,
   breakdownMethodology: {
     Fees: {
@@ -312,6 +372,7 @@ const adapter: SimpleAdapter = {
       [LABELS.defaults]: "POPULAR's cut of a defaulted P2P loan's collateral.",
       [LABELS.site]: "Fees paid to POPULAR's fee wallet in users' transactions: trades routed through the site, OTC, index tokens, orders, loan openings and launches.",
       [LABELS.keeper]: "POPULAR's share of open vault pool fees, lending fees on sold collateral and the fee of orders its keeper fills.",
+      [LABELS.elysium]: "0.5% of the HYPE side of Elysium token trades routed through KyberSwap from the site, paid by the router to POPULAR's Elysium fee wallet.",
     },
     Revenue: {
       [REVENUE.curve]: "Platform share of curve trading fees plus half of the anti-snipe fee.",
@@ -320,6 +381,7 @@ const adapter: SimpleAdapter = {
       [REVENUE.defaults]: "All lending default fees.",
       [REVENUE.site]: "All site trading and service fees.",
       [REVENUE.keeper]: "All open vault, lending and order fees collected by the keeper.",
+      [REVENUE.elysium]: "All Elysium trading fees.",
     },
     SupplySideRevenue: {
       [SUPPLY.creator]: "Creator share of curve trading fees plus any creator tax, routed by the token's fee mode to the creator, a buyback and burn or holders.",
