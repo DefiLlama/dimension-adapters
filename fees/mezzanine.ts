@@ -101,6 +101,7 @@ const adapter: SimpleAdapter = {
   methodology,
   breakdownMethodology,
   allowNegativeValue: true, // NAV losses book as negative yield
+  doublecounted: true, // vault yield comes from Hastra, Huma and OnRe, already counted in their adapters
 }
 
 export default adapter
