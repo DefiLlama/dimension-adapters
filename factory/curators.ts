@@ -424,6 +424,26 @@ const configs: Record<string, CuratorConfig> = {
       },
     },
   },
+  "monarq": {
+    breakdownFees: true,
+    doublecounted: true, // also in fees/upshift
+    methodology: {
+      Fees: 'Yield earned by the Monarq XRP Yield Vault on Upshift (Flare), including the management fee, the performance fee charged above the high watermark and redemption fees paid to the fee collectors.',
+      Revenue: "Monarq's cut of the vault fees: its fee wallet's share of the management and redemption fees (currently 50%) and of the performance fee (currently 70%).",
+      ProtocolRevenue: "Monarq's cut of the vault fees: its fee wallet's share of the management and redemption fees (currently 50%) and of the performance fee (currently 70%).",
+      SupplySideRevenue: 'Yield kept by vault depositors after fees, plus the fee shares paid to the other fee recipients set on the vault.',
+    },
+    vaults: {
+      [CHAIN.FLARE]: {
+        upshiftVaults: [{
+          vault: '0x2439D4bb753A0f3777d4C9011AFacc475ba6B951', // Monarq XRP Yield Vault
+          start: '2026-05-08',
+          curatorRecipients: ['0x3758F6F3f75120D87AaBBF02Acdd9648A6d407Ee'], // Monarq fee wallet
+        }],
+        start: '2026-05-08',
+      },
+    },
+  },
   "moonwell-vaults": {
     vaults: {
       [CHAIN.OPTIMISM]: {
