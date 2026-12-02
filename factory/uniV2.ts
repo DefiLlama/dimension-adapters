@@ -7,6 +7,7 @@ import { getUniV2LogAdapter, uniV2Exports } from "../helpers/uniswap";
 import { univ2Adapter2 } from "../helpers/getUniSubgraphVolume";
 import { addTokensReceived } from "../helpers/token";
 import { getLogsSplitAtCap } from "../helpers/logs";
+import { addOneToken } from "../helpers/prices";
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { createFactoryExports } from "./registry";
 
@@ -1350,6 +1351,10 @@ const configs: Record<string, Record<string, any>> = {
     // The first factory pair (0xb6fd17297544076228ae0f7f43975CD564d47551) uses a 3/1000 invariant at X Layer block 76918677.
     [CHAIN.XLAYER]: { factory: '0x32f2C88B2096088CF0e5Ea67D62ee1bf950d5D6e', start: '2025-09-22', fees: 0.003, customLogic: grossSwapFeesOnly },
   },
+  "phos-swap": {
+    // the public Xphere RPC keeps recent state only, so reserves come from Sync logs
+    [CHAIN.XP]: { factory: '0xde4e7629Dc3eb7517774866D9ced192F26AF4Da6', start: '2026-09-16', fees: 0.003, useSyncReserves: true, noStablePairs: true },
+  },
 }
 
 const optionsMap: Record<string, any> = {
@@ -1989,6 +1994,13 @@ const methodologyMap: Record<string, any> = {
   },
   "dfs-v2": {
     Volume: "Swap volume on DFS V2 pairs on X Layer.",
+  },
+  "phos-swap": {
+    Volume: "Swap volume on Phos Swap pairs on Xphere.",
+    Fees: "The 0.3% swap fee on every swap, plus the pool fees on pools created by the Phos launchpad (currently 0.8% of the launched-token side and 0.2% of the XP or XEF side of each swap).",
+    Revenue: "Phos' share of the launch pool fees (currently 0.25% of the launched-token side and 0.1% of the XP or XEF side), sent to the Phos protocol wallet. Phos takes no share of the 0.3% swap fee.",
+    ProtocolRevenue: "Phos' share of the launch pool fees (currently 0.25% of the launched-token side and 0.1% of the XP or XEF side), sent to the Phos protocol wallet.",
+    SupplySideRevenue: "The 0.3% swap fee kept by liquidity providers, plus the launch pool fees paid to token creators and the share of the launched token that is burned.",
   },
 }
 
@@ -2632,6 +2644,74 @@ protocols['rocketswap-anubis'].adapter[CHAIN.ANUBI].fetch = async (options: Fetc
       return flatten ? cleaned.flat() : cleaned
     },
   })
+
+// launch pools charge PoolFeesSet bps inside swap() on top of the 0.3% LP fee, valued at the swap's own price
+const phosPoolFeesSetEvent = 'event PoolFeesSet(address indexed pair, address indexed token, address creator, uint8 kind, uint16 creatorTokenBps, uint16 protocolTokenBps, uint16 burnBps, uint16 creatorXpBps, uint16 protocolXpBps)'
+const phosV2SwapEvent = 'event Swap(address indexed sender, uint amount0In, uint amount1In, uint amount0Out, uint amount1Out, address indexed to)'
+const PHOS_POOL_FEES_FROM_BLOCK = 50989835 // 2026-10-12 factory upgrade
+const PHOS_LABELS = {
+  LP_FEES: 'Token Swap Fees To LPs',
+  POOL_FEES: 'Launch Pool Fees',
+  POOL_FEES_TO_PROTOCOL: 'Launch Pool Fees To Protocol',
+  POOL_FEES_TO_CREATORS: 'Launch Pool Fees To Creators',
+  POOL_FEES_BURNED: 'Launch Pool Fees Burned',
+}
+
+const phosPoolFees = async ({ dailyVolume, dailyFees: lpFees, filteredPairs, pairObject, fetchOptions }: any) => {
+  const { createBalances, getLogs, getToBlock, chain } = fetchOptions as FetchOptions
+  const dailyFees = lpFees.clone(1, swapFeeLabel)
+  const dailySupplySideRevenue = lpFees.clone(1, PHOS_LABELS.LP_FEES)
+  const dailyRevenue = createBalances()
+  const result = () => ({ dailyVolume, dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue.clone(), dailySupplySideRevenue })
+  if (await getToBlock() < PHOS_POOL_FEES_FROM_BLOCK) return result()
+
+  const poolFeeConfigs = await getLogs({ target: configs['phos-swap'][CHAIN.XP].factory, eventAbi: phosPoolFeesSetEvent, fromBlock: PHOS_POOL_FEES_FROM_BLOCK, cacheInCloud: true })
+  const poolFees: Record<string, any> = {}
+  for (const config of poolFeeConfigs) poolFees[config.pair.toLowerCase()] = config
+  const feePairs = Object.keys(filteredPairs).filter(pair => poolFees[pair.toLowerCase()])
+  const swapLogs = feePairs.length ? await getLogs({ targets: feePairs, eventAbi: phosV2SwapEvent, flatten: false }) : []
+
+  swapLogs.forEach((logs: any[], i: number) => {
+    const [token0, token1] = pairObject[feePairs[i]]
+    const { creatorTokenBps, protocolTokenBps, burnBps, creatorXpBps, protocolXpBps } = poolFees[feePairs[i].toLowerCase()]
+    // the split is verified only for equal creator and protocol bps
+    if (creatorTokenBps !== protocolTokenBps || creatorXpBps !== protocolXpBps) throw new Error(`phos-swap: unverified pool fee split on ${feePairs[i]}`)
+    const shares: [Balances, bigint, string][] = [
+      [dailyFees, BigInt(creatorTokenBps) + BigInt(protocolTokenBps) + BigInt(burnBps) + BigInt(creatorXpBps) + BigInt(protocolXpBps), PHOS_LABELS.POOL_FEES],
+      [dailyRevenue, BigInt(protocolTokenBps) + BigInt(protocolXpBps), PHOS_LABELS.POOL_FEES_TO_PROTOCOL],
+      [dailySupplySideRevenue, BigInt(creatorTokenBps) + BigInt(creatorXpBps), PHOS_LABELS.POOL_FEES_TO_CREATORS],
+      [dailySupplySideRevenue, BigInt(burnBps), PHOS_LABELS.POOL_FEES_BURNED],
+    ]
+    for (const log of logs) {
+      const amount0 = BigInt(log.amount0In) + BigInt(log.amount0Out)
+      const amount1 = BigInt(log.amount1In) + BigInt(log.amount1Out)
+      for (const [balances, bps, label] of shares)
+        addOneToken({ chain, balances, token0, token1, amount0: amount0 * bps / 10000n, amount1: amount1 * bps / 10000n, label })
+    }
+  })
+
+  return result()
+}
+
+protocols['phos-swap'].adapter[CHAIN.XP].fetch = async (options: FetchOptions) =>
+  getUniV2LogAdapter({ ...configs['phos-swap'][CHAIN.XP], customLogic: phosPoolFees })(options)
+protocols['phos-swap'].breakdownMethodology = {
+  Fees: {
+    [swapFeeLabel]: 'The 0.3% swap fee paid by traders on every swap.',
+    [PHOS_LABELS.POOL_FEES]: 'Pool fees on pools created by the Phos launchpad: a share of the launched-token side (currently 0.8%) and of the XP or XEF side (currently 0.2%) of each swap.',
+  },
+  Revenue: {
+    [PHOS_LABELS.POOL_FEES_TO_PROTOCOL]: 'Phos protocol wallet share of the launch pool fees (currently 0.25% of the launched-token side and 0.1% of the XP or XEF side).',
+  },
+  ProtocolRevenue: {
+    [PHOS_LABELS.POOL_FEES_TO_PROTOCOL]: 'Phos protocol wallet share of the launch pool fees (currently 0.25% of the launched-token side and 0.1% of the XP or XEF side).',
+  },
+  SupplySideRevenue: {
+    [PHOS_LABELS.LP_FEES]: 'The 0.3% swap fee, kept by liquidity providers.',
+    [PHOS_LABELS.POOL_FEES_TO_CREATORS]: 'Token creator share of the launch pool fees (currently 0.25% of the launched-token side and 0.1% of the XP or XEF side).',
+    [PHOS_LABELS.POOL_FEES_BURNED]: 'Launch pool fee taken in the launched token and burned (currently 0.3% of the launched-token side).',
+  },
+}
 
 protocols['tealswap'].breakdownMethodology = {
   Fees: { 'Token Swap Fees': methodologyMap['tealswap'].Fees },
