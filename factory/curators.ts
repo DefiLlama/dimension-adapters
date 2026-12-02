@@ -180,6 +180,21 @@ const configs: Record<string, CuratorConfig> = {
       // Block Analitica.
     },
   },
+  "borro": {
+    breakdownFees: true,
+    vaults: {
+      [CHAIN.ROBINHOOD]: {
+        // CreateVaultV2 owners of the "Borro" vaults; all are owned and curated by Borro's Safe 0x8A22d6e75e9427b9D57e42a7984200029e7E173C
+        morphoVaultV2Owners: [
+          '0x82c33e1c6Ef8d4704d0AD064585D1FB4f83681E6',
+          '0x04b67bF99bf4C2803F38a1351A861Fc8A1f72010',
+          '0xEaafD8341A6Ae130Fa7c159Caf4cCe5485bD7D66',
+          '0x2cc762A8AA099d3EFD04A65d99CB7f324Ee7bD7C',
+        ],
+        start: '2026-10-05',
+      },
+    },
+  },
   "clearstar": {
     vaults: {
       // The V2 owner lists below are the indexed `owner` of CreateVaultV2, taken from each vault's
