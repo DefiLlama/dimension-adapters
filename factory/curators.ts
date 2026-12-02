@@ -184,9 +184,14 @@ const configs: Record<string, CuratorConfig> = {
     breakdownFees: true,
     vaults: {
       [CHAIN.ROBINHOOD]: {
-        // deployer of the Borro vaults
-        morphoVaultV2Owners: ['0x82c33e1c6Ef8d4704d0AD064585D1FB4f83681E6'],
-        start: '2026-10-06',
+        // CreateVaultV2 owners of the "Borro" vaults; all are owned and curated by Borro's Safe 0x8A22d6e75e9427b9D57e42a7984200029e7E173C
+        morphoVaultV2Owners: [
+          '0x82c33e1c6Ef8d4704d0AD064585D1FB4f83681E6',
+          '0x04b67bF99bf4C2803F38a1351A861Fc8A1f72010',
+          '0xEaafD8341A6Ae130Fa7c159Caf4cCe5485bD7D66',
+          '0x2cc762A8AA099d3EFD04A65d99CB7f324Ee7bD7C',
+        ],
+        start: '2026-10-05',
       },
     },
   },
@@ -687,6 +692,17 @@ const configs: Record<string, CuratorConfig> = {
       [CHAIN.HEMI]: {
         morphoVaultOwners: ['0x05c2e246156d37b39a825a25dd08D5589e3fd883', '0xA7dB73F80a173c31A1241Bf97F4452A07e443c6c', '0x7e8195b96bbcFAd0e20243Dcc686D188a827F256'],
         start: '2025-09-13',
+      },
+    },
+  },
+  "stake-dao-curator": {
+    breakdownFees: true,
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        // Stake DAO governance Safe and deployer
+        morphoVaultOwners: ['0xB0552b6860CE5C0202976Db056b5e3Cc4f9CC765', '0x52ea58f4FC3CEd48fa18E909226c1f8A0EF887DC'],
+        morphoVaultV2Owners: ['0xB0552b6860CE5C0202976Db056b5e3Cc4f9CC765', '0x52ea58f4FC3CEd48fa18E909226c1f8A0EF887DC'],
+        start: '2025-11-05',
       },
     },
   },
