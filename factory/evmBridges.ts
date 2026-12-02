@@ -793,6 +793,25 @@ const configs: Record<string, { [chain: string]: BridgeChainConfig | boolean | R
       "0xf3f62f23df9c1d2c7c63d9ea6b90e8d24c7e3df5": ADDRESSES.ethereum.LUSD, // LUSD
     }, "2025-12-01"),
   },
+  // one-sided (morph_tachyon), unverified contracts, event ABIs match the logs' topic0
+  "popdex-bridge": {
+    methodology: {
+      OutgoingVolume: "USDT deposited into the PopDEX TokenBridge on Arbitrum and Morph, credited on Morph Tachyon.",
+      IncomingVolume: "USDT paid out by the PopDEX TokenBridge on Arbitrum and Morph when a withdrawal from Morph Tachyon is finalized.",
+      OutgoingTxCount: "Number of TokenBridge deposits on Arbitrum and Morph.",
+      IncomingTxCount: "Number of finalized TokenBridge withdrawals on Arbitrum and Morph.",
+    },
+    ...Object.fromEntries(([
+      [CHAIN.ARBITRUM, "0x0B15D6cF5e843C88034f64664D7fE66E5F79C5f2", "2026-07-02"],
+      [CHAIN.MORPH, "0x71FB3a05d02B48d358E4DEB55D0D461Dcb7cF71d", "2026-08-11"],
+    ] as const).map(([chain, bridge, start]) => [chain, {
+      start,
+      events: [
+        { eventAbi: "event Deposit(address indexed sender, uint256 indexed toChainId, address indexed token, uint256 amount, address receiver)", targets: [bridge], direction: "outgoing", tokenArg: "token", amountArg: "amount" },
+        { eventAbi: "event WithdrawFinalized(uint128 indexed id, bytes32 indexed withdrawHash, address indexed token, uint256 amount, address receiver)", targets: [bridge], direction: "incoming", tokenArg: "token", amountArg: "amount" },
+      ],
+    }])),
+  },
 };
 
 const protocols: Record<string, any> = {};
