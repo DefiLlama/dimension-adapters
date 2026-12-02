@@ -451,4 +451,5 @@ export enum CHAIN {
   DUSK = "dusk",
   ETHPOW = "ethpow",
   NEWTON = "new",
+  GNOLAND = "gnoland",
 }
