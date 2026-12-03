@@ -2,11 +2,12 @@ import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { addOneToken } from "../../helpers/prices";
 
-// Naos (https://naos.trade) executes swaps through its own router contracts: the Naos web app, the Naos API
-// and the trading bots built on it all trade through them. Every swap emits one event from the router with the
-// trader, the input and output tokens and the amounts actually spent and received (native coin = zero address).
-// The event has three generations (v1 to v3). Each router emits exactly one of them (the one whose topic0 is in its
-// bytecode), so routers are grouped by generation and only that event is read on each of them.
+// Naos (https://naos.trade) executes swaps through its own router contracts: the Naos web app, the Naos API,
+// trading bots and third-party apps that integrate the router all trade through them. Every swap emits one
+// event from the router with the trader, the input and output tokens and the amounts actually spent and
+// received (native coin = zero address). The event has three generations (v1 to v3). Each router emits exactly
+// one of them (the one whose topic0 is in its bytecode), so routers are grouped by generation and only that
+// event is read on each of them.
 const EVENTS = {
   v1: "event Based(address indexed trader, address indexed input, address indexed output, uint256 spent, uint256 received, uint256 fee)",
   v2: "event Naos(address indexed trader, address indexed input, address indexed output, uint256 spent, uint256 received, uint256 feeAmount, address integrator, uint256 integratorAmount, address referrer, uint256 referrerAmount, address cashback, uint256 cashbackAmount)",
@@ -595,7 +596,7 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Volume: "Volume is the amount of every swap executed through the Naos router contracts (Naos web app, Naos API and the trading bots built on it), read from the swap event each router emits. A swap is valued by its input when the input is a major asset, otherwise by its output.",
+  Volume: "Volume is the amount of every swap executed through the Naos router contracts (Naos web app, Naos API, trading bots and third-party apps that integrate the router), read from the swap event each router emits. A swap is valued by its input when the input is a major asset, otherwise by its output.",
 };
 
 const adapter: SimpleAdapter = {
