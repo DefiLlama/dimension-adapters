@@ -1687,6 +1687,23 @@ const builderConfigs: Record<string, BuilderConfig> = {
     },
     breakdownFees: true,
   },
+  "whenly-perps": {
+    // Whenly (https://whenly.trade, https://x.com/whenly_trade), a self-custodial Hyperliquid trading terminal with
+    // automated trading rules. Users approve a builder fee of up to 0.05% to this address; terminal orders carry 0.025%
+    // on top of Hyperliquid's own fees (spot: sells only).
+    // Verifiable: the builder field of Whenly orders; the address's Hyperliquid `referral` state (builderRewards); it is
+    // the builder address in the app's production bundle and is printed in its docs (https://whenly.trade/docs/enable-trading).
+    addresses: ["0x1dfcd29ed6652e1ac7f445241aafb45430b7e423"],
+    // first day with a builder_fills file for this address
+    start: "2026-11-01",
+    methodology: {
+      Volume: "Notional volume of Hyperliquid perpetual trades (including HIP-3 markets) placed through Whenly with its builder code.",
+      Fees: "Builder code fees paid by users on Hyperliquid perpetual trades placed through Whenly; excludes Hyperliquid's own trading fees and HIP-3 deployer fees.",
+      Revenue: "Builder code fees on Hyperliquid perpetual trades placed through Whenly, paid to Whenly's builder address.",
+      ProtocolRevenue: "Builder code fees on Hyperliquid perpetual trades placed through Whenly, paid to Whenly's builder address.",
+    },
+    breakdownFees: true,
+  },
 };
 
 
