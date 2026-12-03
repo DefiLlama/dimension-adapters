@@ -54,12 +54,12 @@ const fetch = async (options: FetchOptions) => {
         AND val_decoded LIKE '%{"key":{"symbol":"factory"},"val":{"address":"${FACTORY}"}}%'
       GROUP BY 1
     )
-    SELECT p.pool, p.token0, p.token1, p.fee, CAST(s.amount0 AS VARCHAR) AS amount0, CAST(s.amount1 AS VARCHAR) AS amount1
+    SELECT p.pool, p.token0, p.token1, p.fee, s.zero_for_one, CAST(s.amount0 AS VARCHAR) AS amount0, CAST(s.amount1 AS VARCHAR) AS amount1
     FROM swaps s
     JOIN pools p ON s.pool = p.pool
   `;
 
-  const rows: { pool: string; token0: string; token1: string; fee: string; amount0: string; amount1: string }[] = await queryDuneSql(options, query);
+  const rows: { pool: string; token0: string; token1: string; fee: string; zero_for_one: boolean; amount0: string; amount1: string }[] = await queryDuneSql(options, query);
   if (!rows.length) throw new Error(`sushi-stellar: no swaps on Dune for ${options.dateString}`);
 
   const dailyVolume = options.createBalances();
@@ -67,10 +67,20 @@ const fetch = async (options: FetchOptions) => {
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  for (const { pool, token0, token1, fee, amount0, amount1 } of rows) {
+  for (const { pool, token0, token1, fee, zero_for_one, amount0, amount1 } of rows) {
     if (!token0 || !token1 || !fee || !amount0 || !amount1) throw new Error(`sushi-stellar: incomplete swap data for pool ${pool}`);
-    const { token, amount } = addOneToken({ balances: dailyVolume, token0, token1, amount0, amount1 });
-    const swapFee = amount * Number(fee) / FEE_DENOMINATOR;
+    const feeRate = Number(fee) / FEE_DENOMINATOR;
+    // The fee is taken from the token paid in, so the token paid out is net of it. addOneToken may pick either one to
+    // price the swap, so the fee is added back to the side paid out: volume is then gross and the fee is on the input.
+    const gross = (amount: string, paidOut: boolean) => paidOut ? Number(amount) / (1 - feeRate) : Number(amount);
+    const { token, amount } = addOneToken({
+      balances: dailyVolume,
+      token0,
+      token1,
+      amount0: gross(amount0, !zero_for_one),
+      amount1: gross(amount1, zero_for_one),
+    });
+    const swapFee = amount * feeRate;
     dailyFees.add(token, swapFee, METRIC.SWAP_FEES);
     dailyRevenue.add(token, swapFee * PROTOCOL_FEE_SHARE, METRIC.PROTOCOL_FEES);
     dailySupplySideRevenue.add(token, swapFee * (1 - PROTOCOL_FEE_SHARE), METRIC.LP_FEES);
