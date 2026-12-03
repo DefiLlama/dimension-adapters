@@ -83,7 +83,8 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
 
   const currentChainId = chainConfig[options.chain].chainId;
 
-  const vaults = await getConfig('mellow', 'https://points.mellow.finance/v1/vaults');
+  const vaults = await getConfig('mellow', 'https://api.mellow.finance/v1/vaults');
+  if (!Array.isArray(vaults) || vaults.length === 0) throw new Error('mellow vault list is empty');
 
   const coreMellowVaults = vaults.filter((vault: any) => vault.chain_id === currentChainId && vault.layer === "mellow").map((vault: any) => vault.address);
   const restakingVaults = vaults.filter((vault: any) => vault.chain_id === currentChainId && vault.layer !== "mellow").map((vault: any) => vault.address);
