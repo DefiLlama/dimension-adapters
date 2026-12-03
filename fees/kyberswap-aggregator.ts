@@ -66,17 +66,15 @@ const feeCollectors = ["0x4f82e73edb06d29ff62c91ec8f5ff06571bdeb29", "0x1111110f
 
 const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 
-// The collectors swap the tokens they hold through the same router, so the swap output
-// arrives from the router just like a fee. A transaction where a collector also sends
-// tokens out is one of these conversions, not a fee.
+// a collector swapping its own balance sends tokens out; what it gets back in that tx is not a fee
 async function getCollectorOutflowTxs(options: FetchOptions) {
-  const logs = await Promise.all(feeCollectors.map((collector) => options.getLogs({
-    topics: [TRANSFER_TOPIC, ethers.zeroPadValue(collector, 32), null as any],
+  const logs = await options.getLogs({
+    topics: [TRANSFER_TOPIC, feeCollectors.map((collector) => ethers.zeroPadValue(collector, 32))] as any,
     noTarget: true,
     eventAbi: "event Transfer(address indexed from, address indexed to, uint256 value)",
     entireLog: true,
-  })))
-  return new Set(logs.flat().map((log: any) => log.transactionHash.toLowerCase()))
+  })
+  return new Set<string>(logs.map((log: any) => log.transactionHash.toLowerCase()))
 }
 
 async function fetch(options: FetchOptions) {
@@ -96,7 +94,7 @@ async function fetch(options: FetchOptions) {
   // 0x8f10b468b06c6fd214b65f87778827f7d113f996 (CREATE2-deployed at the same address
   // on every supported chain) — verified across Ethereum / Base / BSC / Arbitrum.
   if (nativeFeeChains.has(options.chain)) {
-    await getETHReceived({ targets: feeCollectors, options, balances: dailyFees })
+    await getETHReceived({ targets: feeCollectors, options, balances: dailyFees, notInTxs: [...collectorOutflowTxs] })
   }
 
   const defaultBlacklistedTokens = getDefaultDexTokensBlacklisted(options.chain)
@@ -107,7 +105,7 @@ async function fetch(options: FetchOptions) {
 }
 
 const methodology = {
-  Fees: 'Aggregator fees retained by KyberSwap on routed swaps. Pulled from both ERC20 Transfer events into the fee collector and from native gas-token internal transfers on chains where the indexer covers them. Tokens a collector gets back from swapping its own balance are not fees and are left out.',
+  Fees: 'Aggregator fees retained by KyberSwap on routed swaps. Pulled from both ERC20 Transfer events into the fee collector and from native gas-token internal transfers on chains where the indexer covers them. Tokens and native coins a collector gets back from swapping its own balance are not fees and are left out.',
   UserFees: 'Aggregator fees paid by users on KyberSwap-routed swaps.',
   Revenue: 'All collected aggregator fees retained by KyberSwap.',
   ProtocolRevenue: 'All collected aggregator fees retained by KyberSwap.',
