@@ -1,158 +1,127 @@
 import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
-import { queryDuneSql } from "../../helpers/dune";
+import { METRIC } from "../../helpers/metrics";
+import { base58Encode } from "../../helpers/solana";
+import { instructions, IX } from "./dune";
 
-// Coffer DEX pool program (Solana mainnet). The on-chain Rust module is
-// named `cubic_pool` (legacy name from before the protocol rebrand to Coffer).
-const PROGRAM_ID = "8iQtGj9mcUfFUGaiCpPy89swC3s8YTC8FhVZWfgeZhwu";
-
-// Anchor instruction discriminator for `swap` (first 8 bytes of the
-// instruction data). Source: contracts/idl/cubic_pool.json
-const SWAP_DISCRIMINATOR_HEX = "f8c69e91e17587c8";
-
-// Anchor event discriminator for `Swap` (first 8 bytes of the Anchor
-// `emit!()` payload).  Base64-encoded prefix of these bytes is `UWzj`
-// which is what we filter the `Program data: …` log lines on.
-const SWAP_EVENT_DISCRIMINATOR_HEX = "516ce3becdd00ac4";
-const SWAP_EVENT_BASE64_PREFIX = "UWzj";
-
-// Anchor `Swap` event layout (Borsh, all little-endian):
-//   data[1..=8]    = discriminator (filter)
-//   data[9..=40]   = pool: pubkey
-//   data[41..=72]  = user: pubkey
-//   data[73..=104] = token_in: pubkey
-//   data[105..=136]= token_out: pubkey
-//   data[137..=144]= amount_in: u64
-//   data[145..=152]= amount_out: u64
-//   data[153..=160]= fee_amount: u64        ← total swap fee (input token native units)
-//   data[161..=168]= protocol_fee_amount: u64 ← protocol share of fee_amount
-//   data[169..=176]= timestamp: i64
-// Total payload: 176 bytes.
-//
-// `fee_amount` is in the input token's native (smallest) units; we
-// add it to a Balances object keyed by the input token mint so the
-// DefiLlama price layer converts it to USD.
+// Anchor/Borsh event layouts: https://github.com/coffer-so/sdk/blob/main/src/parsers/events.ts
+const EVENT = {
+  swap: "516ce3becdd00ac4", swapV2: "b95be92f6be69593",
+  join: "9a1add6cee40d9a1", joinV2: "32430f2490367820",
+  exit: "e169d8277c74a9bd", exitV2: "e67f3f261c2e9d07",
+};
 
 const fetch = async (options: FetchOptions) => {
   const dailyVolume = options.createBalances();
   const dailyFees = options.createBalances();
-  const dailyRevenue = options.createBalances();        // protocol-side fees
-  const dailySupplySideRevenue = options.createBalances(); // LP-side fees
+  const dailyRevenue = options.createBalances();
+  const dailySupplySideRevenue = options.createBalances();
 
-  // 1) Volume: parse `amount_in` from the swap instruction data and
-  //    attribute it to the input token mint from account_arguments.
-  const volumeRows = await queryDuneSql(
-    options,
-    `WITH coffer_swaps AS (
-      SELECT
-        bytearray_to_bigint(bytearray_reverse(bytearray_substring(data, 9, 8))) AS amount_in,
-        account_arguments[2] AS token_mint_in
-      FROM solana.instruction_calls
-      WHERE executing_account = '${PROGRAM_ID}'
-        AND bytearray_substring(data, 1, 8) = from_hex('${SWAP_DISCRIMINATOR_HEX}')
-        AND block_time >= from_unixtime(${options.startTimestamp})
-        AND block_time < from_unixtime(${options.endTimestamp})
-        AND tx_success = true
-    )
-    SELECT
-      token_mint_in,
-      SUM(amount_in) AS total_amount
-    FROM coffer_swaps
-    WHERE amount_in > 0
-    GROUP BY token_mint_in`
-  );
-
-  for (const row of volumeRows) {
-    dailyVolume.add(row.token_mint_in, row.total_amount);
+  function swapFee(mint: string, total: bigint, treasury: bigint, creator = 0n) {
+    if (treasury + creator > total) throw new Error("Coffer swap fee shares exceed the fee");
+    dailyFees.add(mint, total, METRIC.SWAP_FEES);
+    dailyRevenue.add(mint, treasury, METRIC.PROTOCOL_FEES);
+    dailySupplySideRevenue.add(mint, total - treasury - creator, METRIC.LP_FEES);
+    dailySupplySideRevenue.add(mint, creator, METRIC.CREATOR_FEES);
   }
 
-  // 2) Fees: decode the Anchor `Swap` event payload from program logs
-  //    and pull `fee_amount` + `protocol_fee_amount`. We pre-filter
-  //    transactions to ones that touched the Coffer program so the
-  //    log_messages scan stays bounded.
-  const feeRows = await queryDuneSql(
-    options,
-    `WITH coffer_txs AS (
-      SELECT DISTINCT tx_id
-      FROM solana.instruction_calls
-      WHERE executing_account = '${PROGRAM_ID}'
-        AND bytearray_substring(data, 1, 8) = from_hex('${SWAP_DISCRIMINATOR_HEX}')
-        AND block_time >= from_unixtime(${options.startTimestamp})
-        AND block_time < from_unixtime(${options.endTimestamp})
-        AND tx_success = true
-    ),
-    swap_event_payloads AS (
-      SELECT event_data FROM (
-        SELECT
-          try(from_base64(split(l.log, ' ')[3])) AS event_data
-        FROM solana.transactions t
-        CROSS JOIN UNNEST(t.log_messages) AS l(log)
-        WHERE t.id IN (SELECT tx_id FROM coffer_txs)
-          AND t.block_time >= from_unixtime(${options.startTimestamp})
-          AND t.block_time < from_unixtime(${options.endTimestamp})
-          AND l.log LIKE 'Program data: ${SWAP_EVENT_BASE64_PREFIX}%'
-          AND cardinality(split(l.log, ' ')) = 3
-      )
-      WHERE event_data IS NOT NULL
-    ),
-    parsed AS (
-      SELECT
-        bytearray_substring(event_data, 73, 32)  AS token_in_bytes,
-        bytearray_to_bigint(bytearray_reverse(bytearray_substring(event_data, 153, 8))) AS fee_amount,
-        bytearray_to_bigint(bytearray_reverse(bytearray_substring(event_data, 161, 8))) AS protocol_fee_amount
-      FROM swap_event_payloads
-      WHERE LENGTH(event_data) >= 176
-        AND bytearray_substring(event_data, 1, 8) = from_hex('${SWAP_EVENT_DISCRIMINATOR_HEX}')
-    )
-    SELECT
-      to_base58(token_in_bytes) AS token_mint_in,
-      SUM(fee_amount)          AS total_fee,
-      SUM(protocol_fee_amount) AS total_protocol_fee
-    FROM parsed
-    WHERE fee_amount > 0
-    GROUP BY token_in_bytes`
-  );
-
-  for (const row of feeRows) {
-    const fee = Number(row.total_fee || 0);
-    const protocolFee = Number(row.total_protocol_fee || 0);
-    const lpFee = fee - protocolFee;
-    dailyFees.add(row.token_mint_in, fee);
-    dailyRevenue.add(row.token_mint_in, protocolFee);
-    if (lpFee > 0) dailySupplySideRevenue.add(row.token_mint_in, lpFee);
+  for await (const { d8, args, accounts, events, tx, timestamp } of instructions(options)) {
+    const route = d8 === IX.routeJoin;
+    // swap_route_join_v1 executes a swap for each nonzero allocation except the input slot, then one join.
+    const n = route ? args.readUInt32LE(9) : 0;
+    let expectedSwaps = d8 === IX.swap ? 1 : 0;
+    for (let i = 0; i < n; i++) {
+      if (i !== args[8] && args.readBigUInt64LE(13 + i * 8) > 0n) expectedSwaps++;
+    }
+    let expectedLiquidityEvents = d8 === IX.swap ? 0 : 1;
+    // A liquidity instruction's 5 fixed accounts precede [user ATA, vault] per slot, then the mint list.
+    const poolMint = (count: number, index: number) => accounts[5 + 2 * count + index];
+    for (const data of events) {
+      const discriminator = data.subarray(0, 8).toString("hex");
+      const u64 = (offset: number) => data.readBigUInt64LE(offset);
+      if (discriminator === EVENT.swap) {
+        const input = base58Encode(data.subarray(72, 104));
+        const output = base58Encode(data.subarray(104, 136));
+        dailyVolume.add(input, u64(136));
+        swapFee(input, u64(152), u64(160));
+        if (data.length >= 184) {
+          // Older releases placed the output-side surge fee on either side of Clock.unix_timestamp.
+          const clock = BigInt(timestamp);
+          if (u64(168) !== clock && u64(176) !== clock) throw new Error(`Unknown legacy Swap layout in ${tx}`);
+          const surge = u64(168) === clock ? u64(176) : u64(168);
+          swapFee(output, surge, surge);
+        }
+        expectedSwaps--;
+      } else if (discriminator === EVENT.swapV2) {
+        const input = route ? poolMint(n, data[72]) : accounts[1];
+        const output = route ? poolMint(n, data[73]) : accounts[2];
+        dailyVolume.add(input, u64(74));
+        swapFee(input, u64(110), u64(118), u64(126));
+        swapFee(output, u64(142), u64(150), u64(158));
+        expectedSwaps--;
+      } else if (discriminator === EVENT.joinV2 || discriminator === EVENT.exitV2) {
+        const join = discriminator === EVENT.joinV2;
+        // The three Borsh Vec<u64>s start after 'is_seed' on join or the requested and burned LP on exit.
+        const first = join ? 73 : 88;
+        const count = data.readUInt32LE(first);
+        const vectorBytes = 4 + 8 * count;
+        const second = first + vectorBytes;
+        const third = second + vectorBytes;
+        const tail = third + vectorBytes;
+        const minted = join ? u64(tail) : 0n;
+        const withheld = join ? u64(tail + 8) : 0n;
+        for (let i = 0; i < count; i++) {
+          const index = 4 + 8 * i;
+          // Deposit fee is withheld LP. Value it pro rata in the assets actually credited to the vaults.
+          let fee: number | bigint;
+          if (join) {
+            if (!withheld) continue;
+            fee = Number(u64(second + index)) * (Number(withheld) / Number(minted + withheld));
+          } else {
+            fee = u64(third + index);
+          }
+          const mint = poolMint(count, i);
+          dailyFees.add(mint, fee, METRIC.DEPOSIT_WITHDRAW_FEES);
+          dailySupplySideRevenue.add(mint, fee, METRIC.LP_FEES);
+        }
+        expectedLiquidityEvents--;
+      } else if (discriminator === EVENT.join || discriminator === EVENT.exit) {
+        expectedLiquidityEvents--; // legacy joins/exits have no pool fee
+      }
+    }
+    if (expectedSwaps !== 0 || expectedLiquidityEvents !== 0) {
+      throw new Error(`Incomplete Coffer events in transaction ${tx}`);
+    }
   }
-
-  return {
-    dailyVolume,
-    dailyFees,
-    dailyUserFees: dailyFees,
-    dailyRevenue,
-    dailyProtocolRevenue: dailyRevenue,
-    dailySupplySideRevenue,
-  };
+  return { dailyVolume, dailyFees, dailyUserFees: dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue, dailySupplySideRevenue };
 };
 
-const adapter: SimpleAdapter = {
+const feeSources = {
+  [METRIC.SWAP_FEES]: "Base fees on swap input and surge fees on output, at the pool's effective rates.",
+  [METRIC.DEPOSIT_WITHDRAW_FEES]: "v6.1 deposit fees valued in credited assets and withdrawal fees retained in the pool.",
+};
+const treasury = { [METRIC.PROTOCOL_FEES]: "The treasury's share of base and surge fees." };
+
+export default {
   version: 1,
   dependencies: [Dependencies.DUNE],
-  chains: [CHAIN.SOLANA],
-  fetch,
-  start: "2026-05-01",
   isExpensiveAdapter: true,
+  chains: [CHAIN.SOLANA],
+  start: "2026-05-01",
+  fetch,
   methodology: {
-    Volume:
-      "Sum of `amount_in` parsed directly from on-chain Coffer `swap` instructions on Solana, attributed to the input token mint. Computed via Dune SQL over `solana.instruction_calls` filtered by program id and the swap-instruction discriminator.",
-    Fees:
-      "Sum of `fee_amount` parsed from the Anchor `Swap` event payload that the Coffer program emits via `emit!()` into program logs. The event encodes both the total swap fee and the protocol's share — see the Anchor IDL at https://github.com/coffer-so for the exact layout. Fees are accumulated per input-token mint and priced via the DefiLlama price layer.",
-    UserFees:
-      "Same as Fees — all swap fees are paid by users.",
-    Revenue:
-      "Sum of `protocol_fee_amount` (the protocol's share of `fee_amount`) parsed from the same Anchor `Swap` event payload.",
-    ProtocolRevenue:
-      "Same as Revenue — the protocol's share accrues to the Coffer protocol fees authority PDA on-chain.",
-    SupplySideRevenue:
-      "`fee_amount - protocol_fee_amount` per swap — the LPs' share of the swap fee.",
+    Volume: "Gross input to each executed swap leg on either Coffer pool program, including routed swaps.",
+    Fees: "Pool swap, surge, deposit and withdrawal fees from finalized on-chain events. Excludes LP-token transfers between wallets, issuer transfer fees, and subsequent fee claims.",
+    UserFees: "Swap and liquidity fees paid by users of Coffer pools.",
+    Revenue: treasury[METRIC.PROTOCOL_FEES],
+    ProtocolRevenue: treasury[METRIC.PROTOCOL_FEES],
+    SupplySideRevenue: "Pool fees earned by liquidity providers and pool creators.",
   },
-};
-
-export default adapter;
+  breakdownMethodology: {
+    Fees: feeSources, UserFees: feeSources, Revenue: treasury, ProtocolRevenue: treasury,
+    SupplySideRevenue: {
+      [METRIC.LP_FEES]: "LP share of swap and surge fees plus deposit and withdrawal fees.",
+      [METRIC.CREATOR_FEES]: "The pool creator's share of base and surge fees.",
+    },
+  },
+} satisfies SimpleAdapter;
