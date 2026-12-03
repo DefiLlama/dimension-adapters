@@ -95,7 +95,7 @@ const chains: {
     limit?: number;
     blacklistPools?: Array<string>;
     blacklistTransactions?: Array<string>;
-    // PTs left out of volume, pool fees and yield fees, lowercase
+    // PTs left out of volume, pool fees, yield fees and taker fees, lowercase
     blacklistPTs?: Array<string>;
     // the Spectra registry (https://dev.spectra.finance/docs/technical-reference/deployed-contracts), listing every PT
     registry: string;
@@ -525,7 +525,7 @@ const parseFill = (transfers: TokenTransfer[], feeTaker: string): Fill | undefin
 const fetchLimitOrders = async (options: FetchOptions) => {
   const dailyVolume = options.createBalances();
   const dailyTakerFees = options.createBalances();
-  const { registry } = chains[options.chain];
+  const { registry, blacklistPTs } = chains[options.chain];
   const { settlement, feeTaker, start } = chains[options.chain].limitOrders;
   if (options.endTimestamp <= Date.parse(start) / 1000) return { dailyVolume, dailyTakerFees };
 
@@ -579,6 +579,8 @@ const fetchLimitOrders = async (options: FetchOptions) => {
   const legs: Leg[] = [];
   for (const fill of fills) {
     const sold = market[fill.makerAsset], bought = market[fill.takerAsset];
+    // fills on a PT in blacklistPTs are left out like its pool trades, before its IBT's rate prices them
+    if ([sold, bought].some((side) => side && blacklistPTs?.includes(side.pt))) continue;
     if (sold && !bought) legs.push({ ...fill, ...sold, units: fill.makerGives, quote: fill.takerAsset, quoteAmount: fill.makerGets });
     else if (bought && !sold) legs.push({ ...fill, ...bought, units: fill.makerGets, quote: fill.makerAsset, quoteAmount: fill.makerGives });
     else skipped++;
