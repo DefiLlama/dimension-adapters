@@ -50,7 +50,7 @@ const toUsd = (value: unknown, name: string): number => {
 // window, so it is never counted without the sales or without the exclusions.
 const prefetch = async (options: FetchOptions): Promise<Feed> => {
   const { salesUsd } = await fetchURL(`${API}/get-offchain-sales?from=${options.startTimestamp}&to=${options.endTimestamp}`);
-  const { excludedWallets } = await fetchURL(`${API}/get-excluded-wallets`);
+  const { excludedWallets } = await fetchURL(`${API}/list-excluded-wallets`);
   if (!salesUsd || !Array.isArray(excludedWallets)) throw new Error("Deadstock API: unexpected response");
   return { salesUsd, excludedWallets };
 };
