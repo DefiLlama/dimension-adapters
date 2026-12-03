@@ -3,16 +3,16 @@ import { getConfig } from "../../helpers/cache";
 import { CHAIN } from "../../helpers/chains";
 import { getEnv } from "../../helpers/env";
 import { httpGet } from "../../utils/fetchURL";
-import { BREWSAUCER_V2_START, addKnownLeg, getMirrorNodeLogs, getWhbarStakingRewards, saucerswapBreakdownMethodology, splitRevenue } from "../../helpers/saucerswap";
+import { addKnownLeg, getMirrorNodeLogs, getWhbarStakingRewards, saucerswapBreakdownMethodology, splitRevenue } from "../../helpers/saucerswap";
 
 const methodology = {
   Volume: "Swap volume on SaucerSwap V1 pools, read from on-chain Swap events. Each swap is valued by its HBAR, USDC or other major-token side; swaps between two long-tail tokens are not counted.",
-  Fees: "A 0.3% fee is charged to users on every swap (1/6 goes to protocol), plus from 2025-08-31 Hedera native staking rewards earned on the HBAR backing WHBAR (counted once here for SaucerSwap as a whole).",
+  Fees: "A 0.3% fee paid by users on every V1 swap, plus Hedera network staking rewards earned on the HBAR held by SaucerSwap's WHBAR contract (counted here for all of SaucerSwap).",
   UserFees: "A 0.3% fee is charged to users on every swap, 1/6 goes to protocol.",
   SupplySideRevenue: "There are 5/6 of swap fees goes to liquidity providers.",
-  Revenue: "1/6 of swap fees, plus from 2025-08-31 Hedera native staking rewards earned on the HBAR backing WHBAR (0.0.1456985), collected at 0.0.1456973.",
-  ProtocolRevenue: "From 2025-08-31 protocol revenue (swap fee share + WHBAR staking rewards) buys SAUCE via BrewsaucerV2; this is the share sent to the Development Fund and the POL and Incentive Reserve (54.5%, 40% from 2026-07-01, 50% from 2026-09-07). Before 2025-08-31, all swap-fee protocol revenue.",
-  HoldersRevenue: "From 2025-08-31 protocol revenue (swap fee share + WHBAR staking rewards) buys SAUCE via BrewsaucerV2; this is the share sent to xSAUCE stakers and burned (45.5%, 60% from 2026-07-01, 50% from 2026-09-07).",
+  Revenue: "1/6 of V1 swap fees, plus all Hedera network staking rewards earned on the HBAR held by SaucerSwap's WHBAR contract.",
+  ProtocolRevenue: "From 2025-08-31 revenue (the swap fee share and WHBAR staking rewards) buys SAUCE; this is the share sent to the Development Fund and the POL and Incentive Reserve (54.5%, 40% from 2026-07-01, 50% from 2026-09-07). Before 2025-08-31, all revenue.",
+  HoldersRevenue: "From 2025-08-31 revenue (the swap fee share and WHBAR staking rewards) buys SAUCE; this is the share sent to xSAUCE stakers and burned (45.5%, 60% from 2026-07-01, 50% from 2026-09-07).",
 };
 
 const breakdownMethodology = saucerswapBreakdownMethodology('A 0.3% fee charged on every swap.', true)
@@ -47,12 +47,10 @@ async function getPairs(): Promise<Record<string, { token0: string, token1: stri
 }
 
 const fetch = async (options: FetchOptions) => {
-  const [pairs, logs, whbarRewardTinybars] = await Promise.all([
+  const [pairs, logs, whbarStakingRewards] = await Promise.all([
     getPairs(),
     getMirrorNodeLogs(SWAP_TOPIC, options.startTimestamp, options.endTimestamp),
-    options.startOfDay >= BREWSAUCER_V2_START
-      ? getWhbarStakingRewards(options.startTimestamp, options.endTimestamp)
-      : Promise.resolve(0n),
+    getWhbarStakingRewards(options.startTimestamp, options.endTimestamp),
   ])
 
   // Count only the HBAR or core-asset side of each swap. SaucerSwap's own volume API prices long-tail tokens from thin pools
@@ -70,17 +68,12 @@ const fetch = async (options: FetchOptions) => {
   }
 
   const dailyUserFees = dailyVolume.clone(SWAP_FEE, 'Token Swap Fees')
-  const dailyFees = dailyVolume.clone(SWAP_FEE, 'Token Swap Fees')
+  const dailyFees = dailyUserFees.clone()
+  dailyFees.addCGToken('hedera-hashgraph', whbarStakingRewards, 'WHBAR Staking Rewards')
   const dailyRevenue = dailyVolume.clone(SWAP_FEE * PROTOCOL_SHARE, 'Swap Fees To Protocol')
+  dailyRevenue.addCGToken('hedera-hashgraph', whbarStakingRewards, 'WHBAR Staking Rewards To Protocol')
   const dailySupplySideRevenue = dailyVolume.clone(SWAP_FEE * (1 - PROTOCOL_SHARE), 'Swap Fees To LPs')
-
-  const whbarRewardHbar = Number(whbarRewardTinybars) / 1e8
-  if (whbarRewardHbar > 0) {
-    dailyFees.addCGToken('hedera-hashgraph', whbarRewardHbar, 'WHBAR Staking Rewards')
-    dailyRevenue.addCGToken('hedera-hashgraph', whbarRewardHbar, 'WHBAR Staking Rewards')
-  }
-
-  const { dailyProtocolRevenue, dailyHoldersRevenue } = splitRevenue(options, await dailyRevenue.getUSDValue());
+  const { dailyProtocolRevenue, dailyHoldersRevenue } = await splitRevenue(options, dailyRevenue)
 
   return {
     dailyVolume,
