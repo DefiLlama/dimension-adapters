@@ -1,5 +1,6 @@
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
+import ADDRESSES from "../../helpers/coreAssets.json";
 import { addOneToken } from "../../helpers/prices";
 
 // Naos (https://naos.trade) executes swaps through its own router contracts: the Naos web app, the Naos API,
@@ -588,7 +589,10 @@ const fetch = async (options: FetchOptions) => {
     if (!targets?.length) continue;
     const logs = await options.getLogs({ targets, eventAbi: EVENTS[generation] });
     for (const log of logs) {
-      addOneToken({ balances: dailyVolume, token0: log.input, amount0: log.spent, token1: log.output, amount1: log.received });
+      // the router reports the native coin as the zero address, which is not in the core asset lists:
+      // value a native-input swap by the native amount spent, like any other major input asset
+      if (log.input.toLowerCase() === ADDRESSES.null) dailyVolume.add(ADDRESSES.null, log.spent);
+      else addOneToken({ balances: dailyVolume, token0: log.input, amount0: log.spent, token1: log.output, amount1: log.received });
     }
   }
 
@@ -596,7 +600,7 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Volume: "Volume is the amount of every swap executed through the Naos router contracts (Naos web app, Naos API, trading bots and third-party apps that integrate the router), read from the swap event each router emits. A swap is valued by its input when the input is a major asset, otherwise by its output.",
+  Volume: "Volume is the amount of every swap executed through the Naos router contracts (Naos web app, Naos API, trading bots and third-party apps that integrate the router), read from the swap event each router emits. A swap is valued by its input when the input is a major asset or the native coin, otherwise by its output.",
 };
 
 const adapter: SimpleAdapter = {
