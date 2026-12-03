@@ -36,8 +36,16 @@ const fetch = async (options: FetchOptions) => {
   const res = await axios.get(url, { timeout: 60_000, validateStatus: () => true });
   if (res.status !== 200) throw new Error(`fill: defillama api ${res.status}`);
   const body = res.data;
+  const volume = body?.labels?.volume;
+  if (!volume || typeof volume !== "object" || Array.isArray(volume)) {
+    throw new Error("fill: missing labels.volume");
+  }
+  const tokens = (volume as Record<string, unknown>)[LABEL_COIN_VOLUME];
+  if (tokens == null) return { dailyVolume: options.createBalances() };
+  if (typeof tokens !== "object" || Array.isArray(tokens)) {
+    throw new Error("fill: malformed labels.volume");
+  }
   const dailyVolume = options.createBalances();
-  const tokens = body?.labels?.volume?.[LABEL_COIN_VOLUME] || {};
   const piece = options.createBalances();
   let any = false;
   for (const [mint, amount] of Object.entries(tokens as Record<string, string>)) {
@@ -51,11 +59,13 @@ const fetch = async (options: FetchOptions) => {
 
 const adapter: SimpleAdapter = {
   version: 2,
+  // LP fees are attributed on the claim day. The Fill endpoint is a daily
+  // ledger and does not serve an hourly series. An hourly window would split
+  // or repeat that claim-day notional.
   pullHourly: false,
   fetch,
-  adapter: {
-    [CHAIN.SOLANA]: { start: "2026-09-17" },
-  },
+  chains: [CHAIN.SOLANA],
+  start: "2026-09-17",
   methodology,
   breakdownMethodology,
   // Coin volume is DLMM swap notional and can also appear on the DLMM host's DEX page.
