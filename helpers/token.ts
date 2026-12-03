@@ -687,9 +687,10 @@ export async function getSolanaReceivedDune({ options, balances, target, targets
  * @param target - Optional. Single address to track
  * @param targets - Optional. Array of addresses to track
  * @param notFromSenders - Optional. Exclude transfers from these addresses (in addition to self-transfers)
+ * @param notInTxs - Optional. Exclude transfers made in these transaction hashes
  * @returns Balances object with native token amounts received
  */
-export async function getETHReceived({ options, balances, target, targets = [], notFromSenders = [] }: { options: FetchOptions, balances?: sdk.Balances, target?: string, targets?: string[], notFromSenders?: string[] }) {
+export async function getETHReceived({ options, balances, target, targets = [], notFromSenders = [], notInTxs = [] }: { options: FetchOptions, balances?: sdk.Balances, target?: string, targets?: string[], notFromSenders?: string[], notInTxs?: string[] }) {
   if (!balances) balances = options.createBalances()
 
   if (!target && !targets?.length) return balances
@@ -748,6 +749,7 @@ export async function getETHReceived({ options, balances, target, targets = [], 
   let query = ``
   const targetList = '( ' + targets.map(i => `'${i}'`).join(', ') + ' )'
   const excludeSenderList = '( ' + excludeSenders.map(i => `'${i}'`).join(', ') + ' )'
+  const notInTxsFilter = notInTxs.length ? `AND transaction_hash NOT IN ( ${notInTxs.map(i => `'${i.toLowerCase()}'`).join(', ')} )` : ''
   const chainKey = chainMap[options.chain]
   if (chainKey) {
     query = `
@@ -756,6 +758,7 @@ export async function getETHReceived({ options, balances, target, targets = [], 
       WHERE to_address in ${targetList} 
       ${excludeSenders.length > 0 ? `AND from_address not in ${excludeSenderList} ` : ' '}
       AND transfer_type = 'value_transfer'
+      ${notInTxsFilter}
       AND block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp}) AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
       `
   } else {
@@ -768,6 +771,7 @@ export async function getETHReceived({ options, balances, target, targets = [], 
       WHERE to_address in ${targetList} 
       AND status = 1
       ${excludeSenders.length > 0 ? `AND from_address not in ${excludeSenderList} ` : ' '}
+      ${notInTxsFilter}
       AND block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp}) AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
       `
   }
