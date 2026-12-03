@@ -26,6 +26,21 @@ export async function getMirrorNodeLogs(topic0: string, fromTimestamp: number, t
   return logs
 }
 
+// The WHBAR contract 0.0.1456985 holds the HBAR backing WHBAR and stakes it through this account, which receives the rewards
+const WHBAR_STAKING_ACCOUNT = '0.0.1456973'
+
+// HBAR staking rewards paid to the WHBAR staking account in [fromTimestamp, toTimestamp)
+export async function getWhbarStakingRewards(fromTimestamp: number, toTimestamp: number): Promise<number> {
+  let tinybars = 0
+  let path = `/api/v1/accounts/${WHBAR_STAKING_ACCOUNT}/rewards?timestamp=gte:${fromTimestamp}&timestamp=lt:${toTimestamp}&limit=100&order=asc`
+  while (path) {
+    const res = await httpGet(MIRROR_NODE + path)
+    for (const reward of res.rewards) tinybars += Number(reward.amount)
+    path = res.links?.next
+  }
+  return tinybars / 1e8
+}
+
 /**
  * Add the HBAR or core-asset side of one swap to `balances`, so long-tail tokens are never priced.
  *
@@ -44,7 +59,7 @@ export function addKnownLeg(balances: Balances, token0: string, token1: string, 
   return true
 }
 
-// Protocol revenue (the fee-switch share of swap fees) buys SAUCE through BrewsaucerV2 (0.0.9575119), which splits what it
+// Protocol revenue (the fee-switch share of swap fees, plus WHBAR staking rewards) buys SAUCE through BrewsaucerV2 (0.0.9575119), which splits what it
 // bought between xSAUCE stakers (Mothership 0.0.1460199), the Development Fund (0.0.9453414), the POL and Incentive Reserve
 // (0.0.9578664) and, from July 2026, a burn to 0xdead (0.0.9209843).
 // https://docs.saucerswap.finance/tokenomics/overview#unified-brewsaucer-buybacks-and-burn
@@ -66,25 +81,24 @@ export const SPLITS = [
  * of the era that contains the day.
  *
  * The era is picked by `options.startOfDay` (00:00 UTC of the day being fetched). Before 2025-08-31 everything
- * stays protocol revenue under 'Swap Fees To Protocol'. SPLITS must stay sorted newest era first.
+ * stays protocol revenue under its revenue labels. SPLITS must stay sorted newest era first.
  *
  * @param options fetch options of the adapter, used for `startOfDay` and `createBalances`
- * @param revenue the day's protocol revenue in USD: the 1/6 fee-switch share of swap fees
+ * @param dailyRevenue the day's protocol revenue: the fee-switch share of swap fees, plus WHBAR staking rewards in V1
  * @returns `dailyProtocolRevenue` (Development Fund and POL shares; all revenue before 2025-08-31) and
  *   `dailyHoldersRevenue` (xSAUCE and burn shares; empty before 2025-08-31)
  */
-export function splitRevenue(options: FetchOptions, revenue: number) {
-  const dailyProtocolRevenue = options.createBalances()
+export async function splitRevenue(options: FetchOptions, dailyRevenue: Balances) {
   const dailyHoldersRevenue = options.createBalances()
   const split = SPLITS.find((s) => options.startOfDay >= s.start)
-  if (!split) {
-    dailyProtocolRevenue.addUSDValue(revenue, 'Swap Fees To Protocol')
-  } else {
-    dailyHoldersRevenue.addUSDValue(revenue * split.xsauce, 'Token Buy Back To xSAUCE Stakers')
-    if (split.burn) dailyHoldersRevenue.addUSDValue(revenue * split.burn, 'Token Buy Back And Burn')
-    dailyProtocolRevenue.addUSDValue(revenue * split.devFund, 'Token Buy Back To Development Fund')
-    dailyProtocolRevenue.addUSDValue(revenue * split.pol, 'Token Buy Back To POL And Incentive Reserve')
-  }
+  if (!split) return { dailyProtocolRevenue: dailyRevenue.clone(), dailyHoldersRevenue }
+
+  const revenue = await dailyRevenue.getUSDValue()
+  const dailyProtocolRevenue = options.createBalances()
+  dailyHoldersRevenue.addUSDValue(revenue * split.xsauce, 'Token Buy Back To xSAUCE Stakers')
+  if (split.burn) dailyHoldersRevenue.addUSDValue(revenue * split.burn, 'Token Buy Back And Burn')
+  dailyProtocolRevenue.addUSDValue(revenue * split.devFund, 'Token Buy Back To Development Fund')
+  dailyProtocolRevenue.addUSDValue(revenue * split.pol, 'Token Buy Back To POL And Incentive Reserve')
   return { dailyProtocolRevenue, dailyHoldersRevenue }
 }
 
@@ -92,12 +106,15 @@ export function splitRevenue(options: FetchOptions, revenue: number) {
  * breakdownMethodology shared by the SaucerSwap V1 and V2 adapters, covering every label they and `splitRevenue` emit.
  *
  * @param feesText description of the adapter's own swap fee, used for the 'Token Swap Fees' label in Fees and UserFees
+ * @param withWhbarStaking whether the adapter also reports WHBAR staking rewards (V1 only, so they are counted once)
  * @returns the breakdownMethodology object for the adapter
  */
-export function saucerswapBreakdownMethodology(feesText: string) {
+export function saucerswapBreakdownMethodology(feesText: string, withWhbarStaking = false) {
+  const staking = (labels: Record<string, string>) => withWhbarStaking ? labels : {}
   return {
     Fees: {
       'Token Swap Fees': feesText,
+      ...staking({ 'WHBAR Staking Rewards': 'Hedera network staking rewards earned on the HBAR held by the WHBAR contract (0.0.1456985).' }),
     },
     UserFees: {
       'Token Swap Fees': feesText,
@@ -107,9 +124,11 @@ export function saucerswapBreakdownMethodology(feesText: string) {
     },
     Revenue: {
       'Swap Fees To Protocol': '1/6 of swap fees, the protocol fee switch.',
+      ...staking({ 'WHBAR Staking Rewards To Protocol': 'All WHBAR staking rewards, kept by SaucerSwap.' }),
     },
     ProtocolRevenue: {
-      'Swap Fees To Protocol': 'All protocol revenue before 2025-08-31, when BrewsaucerV2 splits start.',
+      'Swap Fees To Protocol': 'The 1/6 protocol share of swap fees before 2025-08-31, when BrewsaucerV2 splits start.',
+      ...staking({ 'WHBAR Staking Rewards To Protocol': 'All WHBAR staking rewards before 2025-08-31, when BrewsaucerV2 splits start.' }),
       'Token Buy Back To Development Fund': 'SAUCE bought with protocol revenue and sent to the Development Fund: 30% of each buy, 10% from 2026-07-01, 30% from 2026-09-07.',
       'Token Buy Back To POL And Incentive Reserve': 'SAUCE bought with protocol revenue and sent to the POL and Incentive Reserve: 24.5% of each buy, 30% from 2026-07-01, 20% from 2026-09-07.',
     },
