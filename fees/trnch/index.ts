@@ -18,6 +18,7 @@ const FeeLabels: Record<'lifi' | FeeRouter, string> = {
   uniswap: 'Uniswap Integrator Fees',
   sushiswap: 'SushiSwap Integrator Fees',
   '1inch': '1inch Integrator Fees',
+  nordstern: 'Nordstern Integrator Fees',
 };
 const ToTreasury = 'Integrator Fees To Treasury';
 
@@ -76,6 +77,7 @@ const adapter: SimpleAdapter = {
       [FeeLabels.uniswap]: 'TRNCH integrator fees paid to the TRNCH Safe in Uniswap Universal Router transactions.',
       [FeeLabels.sushiswap]: 'TRNCH integrator fees paid to the TRNCH Safe in SushiSwap RedSnwapper transactions.',
       [FeeLabels['1inch']]: 'TRNCH integrator fees paid to the TRNCH Safe in 1inch router transactions.',
+      [FeeLabels.nordstern]: 'TRNCH integrator fees paid to the TRNCH fee wallet in Nordstern Guard transactions on Elysium.',
     },
     UserFees: {
       [FeeLabels.lifi]: 'TRNCH integrator fees on LI.FI swaps and bridges.',
@@ -84,6 +86,7 @@ const adapter: SimpleAdapter = {
       [FeeLabels.uniswap]: 'TRNCH integrator fees on Uniswap swaps.',
       [FeeLabels.sushiswap]: 'TRNCH integrator fees on SushiSwap swaps.',
       [FeeLabels['1inch']]: 'TRNCH integrator fees on 1inch swaps.',
+      [FeeLabels.nordstern]: 'TRNCH integrator fees on Nordstern swaps.',
     },
     Revenue: {
       [ToTreasury]: 'Integrator fees received by the TRNCH treasury Safe.',

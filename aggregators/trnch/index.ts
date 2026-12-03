@@ -108,7 +108,10 @@ const ELYSIUM_FEES: FeeConfig = { recipient: ELYSIUM_FEE_RECIPIENT, routers: ELY
 
 export async function getRouterFeePayments(options: FetchOptions, config: FeeConfig = ROBINHOOD_FEES): Promise<RouterFeePayment[]> {
   const [tokenIn, ethIn] = await Promise.all([
-    options.getLogs({ noTarget: true, eventAbi: TransferEvent, topics: [TRANSFER_TOPIC, null, padAddress(config.recipient)], entireLog: true, maxBlockRange: config.maxBlockRange, allowParseFailure: true }),
+    // With a fee token list, only those token contracts are queried; otherwise every Transfer to the recipient
+    config.feeTokens
+      ? options.getLogs({ targets: config.feeTokens, eventAbi: TransferEvent, topics: [TRANSFER_TOPIC, null, padAddress(config.recipient)], entireLog: true, maxBlockRange: config.maxBlockRange, allowParseFailure: true, flatten: true })
+      : options.getLogs({ noTarget: true, eventAbi: TransferEvent, topics: [TRANSFER_TOPIC, null, padAddress(config.recipient)], entireLog: true, maxBlockRange: config.maxBlockRange, allowParseFailure: true }),
     config.nativeViaSafe ? options.getLogs({ target: config.recipient, eventAbi: SafeReceivedEvent, entireLog: true }) : Promise.resolve([] as any[]),
   ]);
   const byTx = new Map<string, { token: string; amount: bigint; payer: string }[]>();
@@ -226,9 +229,17 @@ const fetchElysium = async (options: FetchOptions) => {
   const dailyVolume = options.createBalances();
 
   // LI.FI: same-chain swaps tagged with the Elysium integrator id, counted on the input leg
-  const lifiSwaps = await options.getLogs({ target: ELYSIUM_LIFI_DIAMOND, eventAbi: LifiSwapEvent, maxBlockRange: 50000 });
-  for (const log of lifiSwaps) {
-    if (isTrnchTag(log.integrator, TRNCH_INTEGRATOR_ELYSIUM)) dailyVolume.add(normalizeToken(log.fromAssetId), log.fromAmount, 'LI.FI');
+  // TRNCH's own test wallet is excluded: the sender is read from each tagged transaction
+  const lifiSwaps = (await options.getLogs({ target: ELYSIUM_LIFI_DIAMOND, eventAbi: LifiSwapEvent, entireLog: true, maxBlockRange: 50000 }))
+    .filter((log: any) => isTrnchTag(log.args.integrator, TRNCH_INTEGRATOR_ELYSIUM));
+  if (lifiSwaps.length) {
+    const lifiTxs = await getTransactionsWithRetry(options.chain, lifiSwaps.map((log: any) => log.transactionHash));
+    lifiSwaps.forEach((log: any, i: number) => {
+      const tx: any = lifiTxs[i];
+      if (!tx) throw new Error(`trnch: transaction ${log.transactionHash} not found`);
+      if (sameAddress(tx.from, TRNCH_ADMIN_WALLET)) return;
+      dailyVolume.add(normalizeToken(log.args.fromAssetId), log.args.fromAmount, 'LI.FI');
+    });
   }
 
   // KyberSwap: the router emits Fee(recipients, amounts) next to Swapped; a swap counts when TRNCH's wallet is a fee recipient
