@@ -5,7 +5,6 @@ import { Adapter, Dependencies, FetchOptions } from "../adapters/types";
 import { formatAddress, sleep } from "../utils/utils";
 import { getDefaultDexTokensBlacklisted } from "../helpers/lists";
 import { queryAllium } from "../helpers/allium";
-import { getTransactionsWithRetry } from "../helpers/getTxReceipts";
 
 type IConfig = {
   [s: string | Chain]: {
@@ -123,16 +122,10 @@ export const fetchSolana = async (options: FetchOptions): Promise<FetchResultV2>
   return { dailyVolume: data[0]?.volume ?? 0 };
 }
 
-async function retry(chain: string, fromBlock: number, toBlock: number, address: string): Promise<Array<any>> {
+async function retry(params: Record<string, any>): Promise<Array<any>> {
   for (let i = 0; i < 5; i++) {
     try {
-      return (await sdk.indexer.getTransactions({
-        chain: chain,
-        from_block: fromBlock,
-        to_block: toBlock,
-        transactionType: 'to',
-        addresses: [address],
-      })) as Array<any>;
+      return (await sdk.indexer.getTransactions(params)) as Array<any>;
     } catch (e: any) {
       if (i === 4) {
         throw e;
@@ -144,20 +137,14 @@ async function retry(chain: string, fromBlock: number, toBlock: number, address:
   return [];
 }
 
-// MetaMask smart accounts are EIP-7702 EOAs delegated to MetaMask's EIP7702StatelessDeleGator
-// (0x63c0c19a282a1B52b07dD5a65b58948A07DAE32B, NAME() "EIP7702StatelessDeleGator", VERSION() "1.3.0").
-// They send a swap as execute(bytes32,bytes) (0xe9ae5c53) to their own address, so the router call is internal
-// and the `to: router` transaction query above never sees it. The router still emits Swap for it, and the
-// fee is the same 87.5 bps to MetaMask's fee wallet:
-// Ethereum 0xa8a8a62c055cab8150ee7d974e0d21fed8dccccca6043a102ab31c6a5266afb7: 8000000 USDC in, 70000 to 0xF326e4dE.
-// Arbitrum 0x3d718d4c7b384e59b8b47cdeda3d0ceb62eaa9e201174e46a744d6178b0670c2: 2560285098 USDC in, 22402494 to 0xeAb40cDd.
-// On 2026-12-01 these were 672 of 4679 router swaps on Ethereum and 243 of 1097 on Arbitrum.
-// Other internal routes are left out on purpose: DelegationManager.redeemDelegations swaps pay their fee to a
-// different recipient, and the remaining Ethereum ones are a flash loan bot that gets its fee back.
 const SWAP_EVENT = 'event Swap(string indexed aggregatorId, address indexed sender)'
+// MetaMask smart accounts (EIP-7702 EOAs delegated to 0x63c0c19a282a1B52b07dD5a65b58948A07DAE32B) swap by calling execute(bytes32,bytes)
+// on their own address, so the router call is internal, e.g. Arbitrum 0x3d718d4c7b384e59b8b47cdeda3d0ceb62eaa9e201174e46a744d6178b0670c2
 const EXECUTE_SELECTOR = '0xe9ae5c53'
 // swap(string,address,uint256,bytes) selector followed by the offset word of its string argument
 const EMBEDDED_SWAP = '5f575529' + '80'.padStart(64, '0')
+// longer hash lists hit HTTP 414 on the indexer
+const INDEXER_HASH_BATCH = 50
 
 const addSmartAccountSwaps = async (options: FetchOptions, dailyVolume: sdk.Balances, blacklistTokens: Array<string>, routerTxs: Set<string>) => {
   const logs = await options.getLogs({ target: configs[options.chain].routerAddress, eventAbi: SWAP_EVENT, entireLog: true })
@@ -167,13 +154,16 @@ const addSmartAccountSwaps = async (options: FetchOptions, dailyVolume: sdk.Bala
     if (!routerTxs.has(hash)) swapsPerTx[hash] = (swapsPerTx[hash] ?? 0) + 1
   }
 
-  const txs = await getTransactionsWithRetry(options.chain, Object.keys(swapsPerTx))
-  const missing = txs.filter((tx) => !tx).length
-  if (missing) throw new Error(`metamask: ${options.chain}: ${missing} of ${txs.length} swap transactions could not be fetched`)
+  const hashes = Object.keys(swapsPerTx)
+  const [from_block, to_block] = await Promise.all([options.getFromBlock(), options.getToBlock()])
+  const txs: Array<any> = []
+  for (let i = 0; i < hashes.length; i += INDEXER_HASH_BATCH)
+    txs.push(...(await retry({ chain: options.chain, from_block, to_block, transaction_hashes: hashes.slice(i, i + INDEXER_HASH_BATCH) }) ?? []))
+  if (txs.length !== hashes.length) throw new Error(`metamask: indexer returned ${txs.length} of ${hashes.length} ${options.chain} swap txs`)
 
   for (const tx of txs) {
-    if (!tx?.to || !tx.from || !tx.hash || tx.to.toLowerCase() !== tx.from.toLowerCase() || !tx.data.startsWith(EXECUTE_SELECTOR)) continue
-    const input = tx.data.toLowerCase()
+    if (tx.to?.toLowerCase() !== tx.from.toLowerCase() || !tx.input.startsWith(EXECUTE_SELECTOR)) continue
+    const input = tx.input.toLowerCase()
     let found = 0
     for (let i = input.indexOf(EMBEDDED_SWAP); i !== -1 && found < swapsPerTx[tx.hash.toLowerCase()]; i = input.indexOf(EMBEDDED_SWAP, i + 8)) {
       const args = input.slice(i + 8)
@@ -196,7 +186,7 @@ export const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
 
   for (blockNumber; blockNumber <= Number(options.toApi.block); blockNumber += limit + 1) {
     const toBlock = blockNumber + limit > Number(options.toApi.block) ? Number(options.toApi.block) : blockNumber + limit;
-    const transactions = await retry(options.chain, blockNumber, toBlock, configs[options.chain].routerAddress);
+    const transactions = await retry({ chain: options.chain, from_block: blockNumber, to_block: toBlock, transactionType: 'to', addresses: [configs[options.chain].routerAddress] });
 
     if (!transactions) continue; // no transactions found
 
