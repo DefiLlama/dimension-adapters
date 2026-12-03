@@ -25,7 +25,13 @@ import { METRIC } from "../../helpers/metrics";
  *   dailyRevenue: fees minus referral rewards paid out
  */
 
+// Candles treasury: receives the platform fee leg of every swap and withdrawal, e.g. 0.987032 USDC in
+// https://solscan.io/tx/65Z19s9BhX9LFkosrAWX3QReEqwLfNGNCAzCQ4CcFafbPGniuXqdb2u2pNsb4VCFfUWkijHaMYRPr9T87dp22h8w
 const TREASURY = "Apj7PD2cTTiUEgfD4kwL85x2B3eW8ABsyQHW8qy7WF2Y";
+// Candles sponsor: the fee payer of every Candles swap. It receives the referral share plus a gas cut of each
+// swap fee in the same transaction as the treasury (0.132968 USDC in the tx above), and pays referral rewards
+// as transactions it alone signs (ATA create + one USDC transfer + tip), e.g. 1.967 USDC in
+// https://solscan.io/tx/ko3E13fm5mLCEUExDWuUAu2wTFs1S4PzzirKApiJk76MYWS3972inMxwMtj4bcpb51fuqUv6yShqJkPBySkyoVg
 const SPONSOR = "2yqDqpGDRvY3EFNttdDKWYqYwqWmA8Bwf4Dgb4GvV5W3";
 // the recipient Candles names for its Relay app fee
 const RELAY_FEE_RECIPIENT = "0xc22a921089a7597e9aE496161a1EEbC7e15E9132";
