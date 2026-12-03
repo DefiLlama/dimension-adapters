@@ -124,6 +124,7 @@ const fetch = async (options: FetchOptions) => {
   return {
     dailyFees,
     dailyRevenue: protocolFees.clone(1, LABEL_PROTOCOL_FEES_TO_BLUR),
+    dailyProtocolRevenue: protocolFees.clone(1, LABEL_PROTOCOL_FEES_TO_BLUR),
     dailySupplySideRevenue: creatorFees.clone(1, LABEL_CREATOR_FEES_TO_CREATORS),
   }
 }
@@ -131,6 +132,7 @@ const fetch = async (options: FetchOptions) => {
 const methodology = {
   Fees: "Creator royalties paid on NFT trades on Blur (Blur v1, Blur v2, and Blur orders filled through Seaport), plus protocol fees charged by Blur.",
   Revenue: "Protocol fees charged by Blur on NFT trades, kept by Blur.",
+  ProtocolRevenue: "Protocol fees charged by Blur on NFT trades, kept by Blur.",
   SupplySideRevenue: "Creator royalties paid on NFT trades on Blur, which go to the collections' creators.",
 }
 
@@ -141,6 +143,9 @@ const breakdownMethodology = {
   },
   Revenue: {
     [LABEL_PROTOCOL_FEES_TO_BLUR]: methodology.Revenue,
+  },
+  ProtocolRevenue: {
+    [LABEL_PROTOCOL_FEES_TO_BLUR]: methodology.ProtocolRevenue,
   },
   SupplySideRevenue: {
     [LABEL_CREATOR_FEES_TO_CREATORS]: methodology.SupplySideRevenue,
