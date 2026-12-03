@@ -14,13 +14,13 @@ const BUYBACK_EVENT = "event BuybackExecuted(bytes16 indexed buybackId, address 
 const REDEEM_EVENT = "event RedeemExecuted(bytes16 indexed redeemId, address indexed owner, uint256[] tokenIds, uint256 fee)";
 
 // Pack sales paid by card or by USDC on Solana emit no Store event. They come from
-// the project's public API, per window, together with the operator-funded and
-// internal wallets to leave out. The API leaves them out of its own totals; this
-// adapter applies the same list to the Store events.
+// the project's public API, per window. The API also lists the operator-funded and
+// internal wallets to leave out: it leaves them out of its own sales totals, and
+// this adapter applies the same list to the Store events.
 // Solana payments can be checked on chain: USDC to the vault
 // https://solscan.io/account/jsWnXbUhWxxNxMaxSovRtAWQCyBHAFBNMcrAT1spXK4
 // with the memo "deadstock:purchase:<purchaseId>".
-const API = "https://deadstock.gg/api/public-api/v1/revenue-feed/get-offchain-sales";
+const API = "https://deadstock.gg/api/public-api/v1/revenue-feed";
 
 const LABEL = {
   FiatSales: "Fiat Pack Sales",
@@ -46,11 +46,13 @@ const toUsd = (value: unknown, name: string): number => {
   return Number(value);
 };
 
-// One API call per window, shared by the three chains.
+// Read once per window and shared by the three chains. A failed read fails the
+// window, so it is never counted without the sales or without the exclusions.
 const prefetch = async (options: FetchOptions): Promise<Feed> => {
-  const feed = await fetchURL(`${API}?from=${options.startTimestamp}&to=${options.endTimestamp}`);
-  if (!feed?.salesUsd || !Array.isArray(feed.excludedWallets)) throw new Error("Deadstock API: unexpected response");
-  return feed;
+  const { salesUsd } = await fetchURL(`${API}/get-offchain-sales?from=${options.startTimestamp}&to=${options.endTimestamp}`);
+  const { excludedWallets } = await fetchURL(`${API}/get-excluded-wallets`);
+  if (!salesUsd || !Array.isArray(excludedWallets)) throw new Error("Deadstock API: unexpected response");
+  return { salesUsd, excludedWallets };
 };
 
 // Drops the logs of excluded wallets, judged by block time. Block times are read
