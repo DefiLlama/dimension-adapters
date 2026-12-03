@@ -777,6 +777,22 @@ const configs: Record<string, { [chain: string]: BridgeChainConfig | boolean | R
       "0x8D3E855f3f55109D473735aB76F753218400fe96", // BUND
     ]),
   },
+  // one-sided (octra), EthereumBridge is the only wOCT minter and burner
+  "octra-bridge": {
+    methodology: {
+      OutgoingVolume: "wOCT burned on Ethereum through the Octra EthereumBridge to release native OCT on Octra.",
+      IncomingVolume: "wOCT minted on Ethereum by the Octra EthereumBridge against OCT locked in the Octra BridgeVault.",
+      OutgoingTxCount: "Number of wOCT burns to Octra.",
+      IncomingTxCount: "Number of wOCT mints from Octra.",
+    },
+    [CHAIN.ETHEREUM]: {
+      start: "2026-04-13",
+      events: [
+        { eventAbi: "event BurnInitiated(bytes32 indexed burnId, address indexed burner, string octraRecipient, uint256 amount, uint64 nonce)", targets: ["0xE7eD69b852fd2a1406080B26A37e8E04e7dA4caE"], direction: "outgoing", fixedToken: "0x4647e1fE715c9e23959022C2416C71867F5a6E80", amountArg: "amount" },
+        { eventAbi: "event MintFinalized(bytes32 indexed messageId, uint64 indexed epochId, address indexed recipient, uint256 amount)", targets: ["0xE7eD69b852fd2a1406080B26A37e8E04e7dA4caE"], direction: "incoming", fixedToken: "0x4647e1fE715c9e23959022C2416C71867F5a6E80", amountArg: "amount" },
+      ],
+    },
+  },
   // one-sided (destinationChain: starknet)
   "starkgate": {
     [CHAIN.ETHEREUM]: starkgateBridge({
