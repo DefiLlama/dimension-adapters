@@ -59,7 +59,7 @@ const adapter: SimpleAdapter = {
     Volume:
       "Taker-side notional value of perpetual trades placed through Ascend Markets, one side per trade, in USD. Gross of fees; liquidations are excluded.",
     OpenInterest:
-      "Value of open perpetual positions at the end of each UTC day, one-sided, marked at each market's last traded price.",
+      "Value of open perpetual positions at the end of each UTC day, one-sided, marked at each market's daily mark price, taken at the UTC close.",
   },
 };
 
