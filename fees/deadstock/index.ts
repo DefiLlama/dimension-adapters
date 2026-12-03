@@ -120,7 +120,7 @@ const fetchArbitrum = async (options: FetchOptions) => {
   return result(dailyVolume, dailyFees);
 };
 
-const fetchFromApi = (methods: (keyof Feed["salesUsd"])[], label: string) => async (options: FetchOptions) => {
+const fetchFromApi = async (options: FetchOptions, methods: (keyof Feed["salesUsd"])[], label: string) => {
   const { salesUsd } = options.preFetchedResults as Feed;
   const dailyVolume = options.createBalances();
   const dailyFees = options.createBalances();
@@ -130,6 +130,12 @@ const fetchFromApi = (methods: (keyof Feed["salesUsd"])[], label: string) => asy
     dailyFees.addUSDValue(usd, label);
   }
   return result(dailyVolume, dailyFees);
+};
+
+const fetch = async (options: FetchOptions) => {
+  if (options.chain === CHAIN.ARBITRUM) return fetchArbitrum(options);
+  if (options.chain === CHAIN.SOLANA) return fetchFromApi(options, ["solana"], LABEL.OnchainSales);
+  return fetchFromApi(options, ["stripe", "coinflow"], LABEL.FiatSales);
 };
 
 const methodology = {
@@ -153,12 +159,10 @@ const adapter: SimpleAdapter = {
   // Buybacks can exceed sales in a window.
   allowNegativeValue: true,
   prefetch,
-  adapter: {
-    // The first Store sale was on this date.
-    [CHAIN.ARBITRUM]: { fetch: fetchArbitrum, start: "2026-05-07" },
-    [CHAIN.SOLANA]: { fetch: fetchFromApi(["solana"], LABEL.OnchainSales), start: "2026-05-07" },
-    [CHAIN.OFF_CHAIN]: { fetch: fetchFromApi(["stripe", "coinflow"], LABEL.FiatSales), start: "2026-05-07" },
-  },
+  fetch,
+  chains: [CHAIN.ARBITRUM, CHAIN.SOLANA, CHAIN.OFF_CHAIN],
+  // The first Store sale was on this date.
+  start: "2026-05-07",
   methodology,
   breakdownMethodology: {
     Fees: breakdown,
