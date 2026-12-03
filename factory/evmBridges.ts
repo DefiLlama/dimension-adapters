@@ -5,7 +5,7 @@ import {
   agglayerBridge, alcorBridge, allbridgeClassicBridge, anubisBridge, aoriBridge, assetChainBridge, cctpBridge, circleGatewayBridge, interportBridge, InterportContracts, celerBridge, coinbaseWrappedBridge, connextBridge, coreBitcoinBridge,
   crossCurveBridge, crowdSwapBridge, eclipseBridge, fuseBridge, gnosisBridgeEthereum, gnosisBridgeGnosis,
   helixboxBridge, hopL1Bridge, hopL2Bridge, oftEvents, polygonPosBridge, rainbowBridge,
-  rhinoBridge, rootstockTokenBridge, shimmerBridge, stargateBridge, starkgateBridge, symbiosisBridge, synapseBridge, thresholdTbtcBridge,
+  rhinoBridge, rootstockTokenBridge, shimmerBridge, skyLinkArbitrumL2Bridge, skyLinkEthereumEvents, skyLinkOpStackL2Bridge, stargateBridge, starkgateBridge, symbiosisBridge, synapseBridge, thresholdTbtcBridge,
   universalXBridge, wanBridge, wbtcBridge, xswapBridge, xyBridge, zkBridge,
 } from "../helpers/bridges/config";
 import { createFactoryExports } from "./registry";
@@ -764,6 +764,39 @@ const configs: Record<string, { [chain: string]: BridgeChainConfig | boolean | R
     [CHAIN.POLYGON]: alcorBridge("0x15bbd21148f98c4daeb30450eb05666f7859993d", "2026-10-07"),
   },
   // one-sided (destinationChain: aurora)
+  // Sky's native USDS/sUSDS bridge, addresses from https://chainlog.skyeco.com/api/mainnet/active.json
+  // doublecounted: the Arbitrum and OP Mainnet legs lock tokens in the old DAI escrows that arbitrum-bridge and optimism-bridge
+  // read as transfers, and the OFT legs (Solana, Avalanche) are also counted by bridges/layerzero.ts. Base and Unichain are not read elsewhere.
+  "skylink": {
+    doublecounted: true,
+    [CHAIN.ETHEREUM]: {
+      start: "2024-10-10", // BASE_TOKEN_BRIDGE deployed
+      events: [
+        ...skyLinkEthereumEvents({
+          opStackBridges: [
+            "0xA5874756416Fa632257eEA380CAbd2E87cED352A", // BASE_TOKEN_BRIDGE
+            "0x3d25B7d486caE1810374d37A48BCf0963c9B8057", // OPTIMISM_TOKEN_BRIDGE
+            "0xDF0535a4C96c9Cd8921d8FeC92A7680b281681d2", // UNICHAIN_TOKEN_BRIDGE
+          ],
+          arbitrumGateway: "0x84b9700E28B23F873b82c1BEb23d86C091b6079E", // ARBITRUM_TOKEN_BRIDGE
+        }),
+        ...oftEvents("0x1e1D42781FC170EF9da004Fb735f56F0276d01B8", ADDRESSES.ethereum.USDS), // USDS_OFT, Solana and Avalanche
+        ...oftEvents("0x85A3FE4DA2a6cB98A5bdF62458B0dB8471B9f0f1", ADDRESSES.ethereum.sUSDS), // SUSDS_OFT
+      ],
+    },
+    [CHAIN.BASE]: skyLinkOpStackL2Bridge("0xee44cdb68D618d58F75d9fe0818B640BD7B8A7B7", "2024-10-10"),
+    [CHAIN.ARBITRUM]: skyLinkArbitrumL2Bridge("0x13F7F24CA959359a4D710D32c715D4bce273C793", "2025-01-22"),
+    [CHAIN.OPTIMISM]: skyLinkOpStackL2Bridge("0x8F41DBF6b8498561Ce1d73AF16CD9C0d8eE20ba6", "2025-04-29"),
+    [CHAIN.UNICHAIN]: skyLinkOpStackL2Bridge("0xa13152006D0216Fe4627a0D3B006087A6a55D752", "2025-04-29"),
+    [CHAIN.AVAX]: {
+      start: "2026-03-30",
+      // sUSDS has no price on Avalanche, so both OFTs are priced as the Ethereum token
+      events: [
+        ...oftEvents("0x4fec40719fD9a8AE3F8E20531669DEC5962D2619", ADDRESSES.ethereum.USDS, CHAIN.ETHEREUM),
+        ...oftEvents("0x7297D4811f088FC26bC5475681405B99b41E1FF9", ADDRESSES.ethereum.sUSDS, CHAIN.ETHEREUM),
+      ],
+    },
+  },
   "rainbow-bridge": {
     [CHAIN.ETHEREUM]: rainbowBridge("2022-11-04"),
   },
