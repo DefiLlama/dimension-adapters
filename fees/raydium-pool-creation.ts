@@ -1,49 +1,46 @@
 import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { queryDuneSql } from "../helpers/dune";
+import ADDRESSES from '../helpers/coreAssets.json'
 
-// Creating a pool on Raydium costs a flat amount of SOL, paid to one wrapped SOL account per program. Both accounts are
-// owned by Raydium's protocol multisig GThUX1Atko4tqhN2NaiTazWSeFWMuiUvfFnyJyUghFMJ and are listed as the pool creation
-// fee receivers on https://docs.raydium.io/reference/program-addresses. CLMM pools have no creation fee.
+// pool creation fee receivers (wrapped SOL accounts of Raydium's multisig): https://docs.raydium.io/reference/program-addresses
 const FEE_ACCOUNTS = [
   'DNXgeM9EiiaAbaWvwjHj9fQQLAX5ZsfHyvmYUNRAdNC8', // CPMM
   '7YttLkHDoNj9wyDur5pM1ejNaAvT9X4eqaYcHQqtj2G5', // AMM v4
 ];
-const WSOL = 'So11111111111111111111111111111111111111112';
-// Dune's mint for native SOL, which is how it records lamports sent into a wrapped SOL account
+// Dune records lamports sent into a wrapped SOL account under this native SOL mint
 const NATIVE_SOL = 'So11111111111111111111111111111111111111111';
 
-// Instructions whose outermost program is one of these are not users creating a pool:
 const EXCLUDED_OUTER_PROGRAMS = [
-  // LaunchLab migrations: Raydium's own migration wallet RAYpQbFNq9i3mu6cKpTKKRwwHFDeK5AuZz8xvxUrCgw pays the fee, so
-  // it is Raydium paying itself, e.g. tx Treetw5WJHCKuhFz9CDWb9Lu9TqQCAx4sqM3u7VKDvEYZ3s7V8gYa5HJSdYpwYZ5kfR7ejFffnYiQEY2EtBR2ym
-  'LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj',
-  // plain transfers into the fee accounts
-  'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
-  '11111111111111111111111111111111',
+  'LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj', // LaunchLab migrations: Raydium's migration wallet pays the fee, e.g. tx Treetw5WJHCKuhFz9CDWb9Lu9TqQCAx4sqM3u7VKDvEYZ3s7V8gYa5HJSdYpwYZ5kfR7ejFffnYiQEY2EtBR2ym
+  'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', // plain transfers
+  '11111111111111111111111111111111', // plain transfers
 ];
+
+const DUNE_INDEXING_DELAY = 10 * 60 * 60;
 
 const list = (values: string[]) => values.map((i) => `'${i}'`).join(', ');
 
 const fetch = async (options: FetchOptions) => {
+  if (options.toTimestamp > Date.now() / 1e3 - DUNE_INDEXING_DELAY)
+    throw new Error('raydium-pool-creation: day ended less than 10 hours ago, waiting for Dune Solana indexing');
+
   const rows: { amount: string | null }[] = await queryDuneSql(options, `
     SELECT CAST(SUM(amount) AS VARCHAR) AS amount
     FROM tokens_solana.transfers
-    WHERE block_date = DATE '${options.dateString}'
-      AND TIME_RANGE
+    WHERE TIME_RANGE
       AND to_token_account IN (${list(FEE_ACCOUNTS)})
-      AND token_mint_address IN (${list([NATIVE_SOL, WSOL])})
+      AND token_mint_address IN (${list([NATIVE_SOL, ADDRESSES.solana.SOL])})
       AND outer_executing_account NOT IN (${list(EXCLUDED_OUTER_PROGRAMS)})
   `);
 
   const amount = rows?.[0]?.amount;
-  // pools are created every day, so an empty day means the Dune table is behind
   if (!amount) throw new Error(`raydium-pool-creation: no pool creation fees on Dune for ${options.dateString}`);
 
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
-  dailyFees.add(WSOL, amount, 'Pool Creation Fees');
-  dailyRevenue.add(WSOL, amount, 'Pool Creation Fees To Treasury');
+  dailyFees.add(ADDRESSES.solana.SOL, amount, 'Pool Creation Fees');
+  dailyRevenue.add(ADDRESSES.solana.SOL, amount, 'Pool Creation Fees To Treasury');
 
   return {
     dailyFees,
