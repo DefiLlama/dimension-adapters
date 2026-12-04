@@ -46,6 +46,7 @@ import { CHAIN } from "../helpers/chains";
 import { METRIC } from "../helpers/metrics";
 import { addTokensReceived, getETHReceived, getSolanaReceived } from "../helpers/token";
 import * as sdk from "@defillama/sdk";
+import ADDRESSES from "../helpers/coreAssets.json";
 
 const SOLANA_FEE_WALLET = "6ibaAcfpedjQucEpia9YtvkD6C3pEEf6zEdTutQzPb7M";
 // One fee wallet for every EVM chain.
@@ -53,13 +54,8 @@ const EVM_FEE_WALLET = "0x56bf1CcC07988eB1fFB071C420c3a987252e501F";
 
 // Stables commission is paid in on stable-funded positions, per chain.
 const STABLE_COMMISSION_TOKENS: Record<string, string[]> = {
-  [CHAIN.BSC]: [
-    "0x55d398326f99059ff775485246999027b3197955", // USDT
-    "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d", // USDC
-  ],
-  [CHAIN.ELYSIUM]: [
-    "0xb47c4c8f73f009cc0c0d3f92b388d13e293f0b65", // USDC
-  ],
+  [CHAIN.BSC]: [ADDRESSES.bsc.USDT, ADDRESSES.bsc.USDC],
+  [CHAIN.ELYSIUM]: [ADDRESSES.elysium.USDC],
 };
 
 // Native received by a wallet that never sends: its balance growth over the window.
