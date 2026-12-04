@@ -1,10 +1,6 @@
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
-import { httpPost } from "../utils/fetchURL";
-import { sleep } from "../utils/utils";
-
-// Public market data API, no key: https://docs.atlas.layerzero.network/api/market-data
-const API = "https://api.atlas.layerzero.network/market/rpc";
+import { atlasRpc, mapPerpMarkets } from "../helpers/layerzero-atlas";
 
 // ATLAS is a zone of LayerZero's Zero chain: matching, margin and positions live in the zone and settle on Zero.
 // Collateral enters through the Zero EVM Zone (chain id 33002, rpc https://public.evm.zero.layerzero.network):
@@ -13,45 +9,29 @@ const API = "https://api.atlas.layerzero.network/market/rpc";
 //   zone composer   0x1dc5d76ff5e53004a9e9e4cc2b74e45e8929c5eb (receives the minted USDT and forwards it to the ATLAS zone)
 //   sample deposit  0xe328a23002ffd0774886cb1dc32d9823f5d3259cac1d3e5074787e5336034977
 
-// Reads are limited per IP (https://docs.atlas.layerzero.network/api/rate-limits): a 429 carries the wait in
-// error.data.retryAfterMs, and the edge in front of it drops the connection during bursts such as a refill.
-// Pace every call and retry a failed one after the wait.
-const PACE_MS = 250;
-const rpc = async (method: string, params: any = {}): Promise<any> => {
-  for (let attempt = 0; ; attempt++) {
-    await sleep(PACE_MS);
-    let response: any;
-    try {
-      response = await httpPost(API, { jsonrpc: "2.0", id: 1, method, params });
-    } catch (e: any) {
-      if (attempt >= 5) throw e;
-      await sleep(e.axiosError?.data?.retryAfterMs ?? 5000);
-      continue;
-    }
-    if (response.error) throw new Error(`${method}: ${JSON.stringify(response.error)}`);
-    return response.result;
-  }
-};
-
 const fetch = async (options: FetchOptions) => {
   const from = options.startTimestamp * 1000; // inclusive
   const end = options.endTimestamp * 1000; // exclusive
-  const markets = (await rpc("atlas.getSymbols")).filter((m: any) => m.kind === "perp");
 
-  let dailyVolume = 0;
-  for (const { marketId } of markets) {
+  const volumes = await mapPerpMarkets(async (marketId) => {
+    let volume = 0;
     // Pages come newest first and can be shorter than `limit`, so page back until one comes back empty.
     for (let to = end; to > from;) {
-      const candles = await rpc("atlas.getCandles", { marketId, interval: "1m", from, to, limit: 1000 });
+      const candles = await atlasRpc("atlas.getCandles", { marketId, interval: "1m", from, to, limit: 1000 });
       if (!candles.length) break;
-      // Candles are built from public trades (each fill once) and only carry base volume `v`:
-      // base volume x the candle's average price, per minute, lands within 0.01% of the API's own 24h quote volume.
-      for (const c of candles) dailyVolume += Number(c.v) * (Number(c.o) + Number(c.h) + Number(c.l) + Number(c.c)) / 4;
+      // Candles are built from public trades (each fill once) and carry base volume `v` but no quote volume, and the
+      // trade feed only retains the latest 10,000 trades per market, so per-trade notional is not available for history.
+      // Base volume x the candle's average price, per minute, vs the API's own 24h quote volume (2026-12-04):
+      // -0.008% across all perp markets, -0.07% on the worst one.
+      // Liquidation fills are matched on the book like any other order and cannot be split out of candles
+      // (0.3% of the notional of the trades retained on 2026-12-04).
+      for (const c of candles) volume += Number(c.v) * (Number(c.o) + Number(c.h) + Number(c.l) + Number(c.c)) / 4;
       to = candles[0].t;
     }
-  }
+    return volume;
+  });
 
-  return { dailyVolume };
+  return { dailyVolume: volumes.reduce((sum, volume) => sum + volume, 0) };
 };
 
 const adapter: SimpleAdapter = {
