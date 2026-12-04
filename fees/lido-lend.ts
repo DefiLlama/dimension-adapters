@@ -1,6 +1,7 @@
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { METRIC } from "../helpers/metrics";
+import { getPositionedLogArgs } from "../helpers/logs";
 
 // Lido Lend core, a Morpho Blue fork: https://docs.lido.fi/lend/deployed-contracts/
 // Accrual and liquidation math are unchanged from Morpho Blue (verified source of the implementation
@@ -16,6 +17,7 @@ const MAX_LIQUIDATION_INCENTIVE_FACTOR = 115n * 10n ** 16n; // 1.15, ConstantsLi
 
 const abis = {
   AccrueInterest: "event AccrueInterest(bytes32 indexed id, uint256 prevBorrowRate, uint256 interest, uint256 feeShares)",
+  SetFee: "event SetFee(bytes32 indexed id, uint256 newFee)",
   Liquidate: "event Liquidate(bytes32 indexed id, address indexed caller, address indexed borrower, uint256 repaidAssets, uint256 repaidShares, uint256 seizedAssets, uint256 badDebtAssets, uint256 badDebtShares)",
   idToMarketParams: "function idToMarketParams(bytes32) view returns (address loanToken, address collateralToken, address oracle, address irm, uint256 lltv)",
   market: "function market(bytes32) view returns (uint128 totalSupplyAssets, uint128 totalSupplyShares, uint128 totalBorrowAssets, uint128 totalBorrowShares, uint128 lastUpdate, uint128 fee)",
@@ -32,21 +34,31 @@ const fetch = async (options: FetchOptions) => {
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  const interestLogs = await options.getLogs({ target: LIDO_LEND, eventAbi: abis.AccrueInterest });
+  const interestLogs = await getPositionedLogArgs(options, { target: LIDO_LEND, eventAbi: abis.AccrueInterest });
+  const setFeeLogs = await getPositionedLogArgs(options, { target: LIDO_LEND, eventAbi: abis.SetFee });
   const liquidationLogs = await options.getLogs({ target: LIDO_LEND, eventAbi: abis.Liquidate });
 
   const ids = [...new Set([...interestLogs, ...liquidationLogs].map((log: any) => String(log.id)))];
   const params = await options.api.multiCall({ target: LIDO_LEND, abi: abis.idToMarketParams, calls: ids });
-  // Fee rate is read at the window end. setFee is a governance motion (one change so far, at
-  // market creation); replay SetFee events by (blockNumber, logIndex) if changes become frequent.
-  const markets = await options.api.multiCall({ target: LIDO_LEND, abi: abis.market, calls: ids });
   const marketById: Record<string, any> = {};
-  ids.forEach((id, i) => { marketById[id] = { ...params[i], fee: BigInt(markets[i].fee) }; });
+  ids.forEach((id, i) => { marketById[id] = params[i]; });
 
-  for (const log of interestLogs) {
-    const { loanToken, fee } = marketById[String(log.id)];
+  // Fee rate per market at the window's opening block (0 for a market not created yet), then
+  // updated by SetFee events in log order: setFee accrues pending interest at the old rate first.
+  const openingMarkets = await options.fromApi.multiCall({ target: LIDO_LEND, abi: abis.market, calls: ids });
+  const feeRate: Record<string, bigint> = {};
+  ids.forEach((id, i) => { feeRate[id] = BigInt(openingMarkets[i].fee); });
+
+  const orderedLogs = [...interestLogs, ...setFeeLogs].sort((a, b) => a.blockNumber - b.blockNumber || a.logIndex - b.logIndex);
+  for (const log of orderedLogs) {
+    const id = String(log.id);
+    if (log.newFee !== undefined) {
+      feeRate[id] = BigInt(log.newFee);
+      continue;
+    }
+    const { loanToken } = marketById[id];
     const interest = BigInt(log.interest);
-    const marketFee = (interest * fee) / WAD;
+    const marketFee = (interest * feeRate[id]) / WAD;
     dailyFees.add(loanToken, interest, METRIC.BORROW_INTEREST);
     dailyRevenue.add(loanToken, marketFee, "Borrow Interest To Treasury");
     dailySupplySideRevenue.add(loanToken, interest - marketFee, "Borrow Interest To Lenders");
