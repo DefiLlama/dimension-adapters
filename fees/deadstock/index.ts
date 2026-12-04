@@ -152,7 +152,7 @@ const breakdown = {
   [LABEL.FiatSales]: "Packs paid by card, from Deadstock's public API.",
   [LABEL.OnchainSales]: "Packs paid in USDC on Arbitrum, including sales through partners (Store events), and in USDC on Solana (Deadstock's public API).",
   [LABEL.Redemption]: "Shipping, insurance and service fees paid to redeem physical cards (Store events).",
-  [LABEL.Buybacks]: "USDC paid to users who sell cards back (Store events); subtracted.",
+  [LABEL.Buybacks]: "USDC paid to users who sell cards back (Store events); subtracted. All buybacks are paid on Arbitrum, so the Arbitrum figures also carry those of packs paid by card or on Solana.",
 };
 
 const adapter: SimpleAdapter = {
