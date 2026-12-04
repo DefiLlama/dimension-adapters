@@ -627,7 +627,7 @@ async function readUpshiftState(api: sdk.ChainApi, targets: Array<string>, lpTok
 // Match its selector anywhere in the calldata: owners also call it through a Safe execTransaction or multiSend.
 async function getUpshiftPerformanceFees(options: FetchOptions, vault: string, asset: string, recipients: Array<UpshiftFeeRecipient>): Promise<Array<{ to: string, amount: bigint }>> {
   const recipientSet = new Set(recipients.map(item => String(item.collectorAddress).toLowerCase()))
-  const transfers = await options.getLogs({ target: asset, eventAbi: ABI.upshift.Transfer, onlyArgs: false, extraTopics: [pad32(vault)] })
+  const transfers = await options.getLogs({ target: asset, eventAbi: ABI.upshift.Transfer, onlyArgs: false, topics: [ABI.upshift.TransferTopic, pad32(vault)] })
   const candidates = transfers.filter((log: any) => recipientSet.has(String(log.args.to).toLowerCase()))
   const hashes = [...new Set(candidates.map((log: any) => String(log.transactionHash).toLowerCase()))]
   const txs = hashes.length ? await getTransactionsWithRetry(options.chain, hashes) : []
