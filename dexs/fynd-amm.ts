@@ -16,13 +16,9 @@ const EXTENSION = "0x550CFe1292d0D9c0d28f232b3F42Edb4439B1D09";
 const POSITIONS = "0x02D9876A21AF7545f8632C3af76eC90b5ad4b66D";
 const POSITIONS_192_BIT_IDS = "0xA2971E0C37cFdb13aE8440A0C94Ef1A1af39e326";
 
-// curvePools: Curve twocrypto-ng pools with the Fynd policy. FyndPolicy emits FyndPolicyCreated(pool, version) in its
-// constructor; the Ethereum pool is the only such pool so far. Source: https://github.com/curvefi/twocrypto-ng/tree/fynd-policy
-type ChainConfig = { start: string; fromBlock: number; extensions: string[]; positions: string; swapLogs: "indexer" | "rpc"; curvePools?: string[] };
+type ChainConfig = { start: string; fromBlock: number; extensions: string[]; positions: string; swapLogs: "indexer" | "rpc" };
 const chainConfig: Record<string, ChainConfig> = {
-  [CHAIN.ETHEREUM]: { start: "2026-08-05", fromBlock: 25689059, extensions: [EXTENSION_V1, EXTENSION], positions: POSITIONS, swapLogs: "indexer",
-    curvePools: ["0x30059CF667721b6738938c7AFdAfe097511eFeBa"], // USDC/WETH pilot pool, created in block 26484876
-  },
+  [CHAIN.ETHEREUM]: { start: "2026-08-05", fromBlock: 25689059, extensions: [EXTENSION_V1, EXTENSION], positions: POSITIONS, swapLogs: "indexer" },
   [CHAIN.ROBINHOOD]: { start: "2026-09-25", fromBlock: 72277109, extensions: [EXTENSION], positions: POSITIONS, swapLogs: "rpc" },
   [CHAIN.BASE]: { start: "2026-10-27", fromBlock: 53151641, extensions: [EXTENSION], positions: POSITIONS, swapLogs: "indexer" },
   [CHAIN.BSC]: { start: "2026-10-27", fromBlock: 130064169, extensions: [EXTENSION], positions: POSITIONS_192_BIT_IDS, swapLogs: "indexer" },
@@ -35,6 +31,12 @@ const EXCLUDED_POOLS = new Set([
   "0xf893e7a59d7645501877e680332860a61f784332e7e722a5e9bb9a8cbad38656", // robinhood SPY/USDG
 ]);
 
+// Curve twocrypto-ng pools whose POLICY() is a FyndPolicy: https://github.com/curvefi/twocrypto-ng/tree/fynd-policy
+const CURVE_POOLS: Record<string, string[]> = {
+  [CHAIN.ETHEREUM]: [
+    "0x30059CF667721b6738938c7AFdAfe097511eFeBa", // USDC/WETH pilot pool, created in block 26484876
+  ],
+};
 // Curve fee fractions use 10^10 precision.
 const CURVE_FEE_PRECISION = 10n ** 10n;
 
@@ -81,7 +83,7 @@ async function getSwapLogData(options: FetchOptions, source: ChainConfig["swapLo
 }
 
 const fetch = async (options: FetchOptions) => {
-  const { fromBlock, extensions, positions, swapLogs, curvePools = [] } = chainConfig[options.chain];
+  const { fromBlock, extensions, positions, swapLogs } = chainConfig[options.chain];
   const dailyVolume = options.createBalances();
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
@@ -137,34 +139,29 @@ const fetch = async (options: FetchOptions) => {
     });
   });
 
-  // Curve pools: TokenExchange gives the input amount and the swap fee, which the pool takes from the output token.
-  // Swaps routed by Fynd pay the fee that Fynd signs for them, the others pay the pool's own fee; neither pays Fynd.
-  // The pool books fee × reserved_profit_fraction × admin_fee to the Curve DAO at once and keeps the rest for LPs.
-  if (curvePools.length) {
-    const exchangeLogs = await options.getLogs({ targets: curvePools, eventAbi: abis.curveTokenExchange, flatten: false });
-    const activePools = curvePools.filter((_, i) => exchangeLogs[i].length);
-    if (activePools.length) {
-      const logsByPool = exchangeLogs.filter((logs: any[]) => logs.length);
-      const [coins0, coins1, reservedFractions, adminFees] = await Promise.all([
-        options.toApi.multiCall({ abi: abis.curveCoins, calls: activePools.map((target) => ({ target, params: [0] })) }),
-        options.toApi.multiCall({ abi: abis.curveCoins, calls: activePools.map((target) => ({ target, params: [1] })) }),
-        options.toApi.multiCall({ abi: abis.curveReservedProfitFraction, calls: activePools }),
-        options.toApi.multiCall({ abi: abis.curveAdminFee, calls: activePools }),
-      ]);
-      activePools.forEach((_, i) => {
-        const coins = [coins0[i], coins1[i]];
-        const daoShare = BigInt(reservedFractions[i]) * BigInt(adminFees[i]);
-        logsByPool[i].forEach(({ sold_id, tokens_sold, bought_id, fee }: any) => {
-          const boughtToken = coins[Number(bought_id)];
-          const swapFees = BigInt(fee);
-          const curveDaoFees = (swapFees * daoShare) / (CURVE_FEE_PRECISION * CURVE_FEE_PRECISION);
-          dailyVolume.add(coins[Number(sold_id)], tokens_sold);
-          dailyFees.add(boughtToken, swapFees, METRIC.SWAP_FEES);
-          dailySupplySideRevenue.add(boughtToken, swapFees - curveDaoFees, METRIC.LP_FEES);
-          dailySupplySideRevenue.add(boughtToken, curveDaoFees, "Swap Fees To Curve DAO");
-        });
-      });
-    }
+  // Curve pools take the swap fee from the output token and book fee × reserved_profit_fraction × admin_fee of it to the Curve DAO.
+  const curvePools = CURVE_POOLS[options.chain] ?? [];
+  const swapsByPool = curvePools.length ? await options.getLogs({ targets: curvePools, eventAbi: abis.curveTokenExchange, flatten: false }) : [];
+  for (const [i, pool] of curvePools.entries()) {
+    const swaps = swapsByPool[i];
+    if (!swaps.length) continue;
+    const [coin0, coin1, reservedProfitFraction, adminFee] = await Promise.all([
+      options.toApi.call({ target: pool, abi: abis.curveCoins, params: [0] }),
+      options.toApi.call({ target: pool, abi: abis.curveCoins, params: [1] }),
+      options.toApi.call({ target: pool, abi: abis.curveReservedProfitFraction }),
+      options.toApi.call({ target: pool, abi: abis.curveAdminFee }),
+    ]);
+    const coins = [coin0, coin1];
+    const curveDaoShare = BigInt(reservedProfitFraction) * BigInt(adminFee);
+    swaps.forEach(({ sold_id, tokens_sold, bought_id, fee }: any) => {
+      const boughtToken = coins[Number(bought_id)];
+      const swapFees = BigInt(fee);
+      const curveDaoFees = (swapFees * curveDaoShare) / (CURVE_FEE_PRECISION * CURVE_FEE_PRECISION);
+      dailyVolume.add(coins[Number(sold_id)], tokens_sold);
+      dailyFees.add(boughtToken, swapFees, METRIC.SWAP_FEES);
+      dailySupplySideRevenue.add(boughtToken, swapFees - curveDaoFees, METRIC.LP_FEES);
+      dailySupplySideRevenue.add(boughtToken, curveDaoFees, "Swap Fees To Curve DAO");
+    });
   }
 
   return { dailyVolume, dailyFees, dailyUserFees: dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue, dailySupplySideRevenue };
@@ -193,7 +190,7 @@ const breakdownMethodology = {
     "Swap Fees To Fynd": "Owner fee kept by the SignedExclusiveSwap extension for Fynd.",
   },
   SupplySideRevenue: {
-    [METRIC.LP_FEES]: "Swap fees earned by in-range liquidity providers after the Ekubo protocol fee.",
+    [METRIC.LP_FEES]: "Swap fees earned by liquidity providers: in-range LPs on Ekubo pools after the Ekubo protocol fee, and LPs on Curve pools after the Curve DAO share.",
     "Swap Fees To Ekubo Protocol": "Ekubo Positions protocol fee on the fees that LPs collect.",
     "Swap Fees To Curve DAO": "Curve admin share of each Curve pool swap fee, booked to the Curve fee receiver.",
   },
