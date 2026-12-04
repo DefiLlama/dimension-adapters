@@ -1,8 +1,9 @@
+import { Balances } from "@defillama/sdk";
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
+import ADDRESSES from "../helpers/coreAssets.json";
 import { CHAIN } from "../helpers/chains";
 import { METRIC } from "../helpers/metrics";
-import { getEnv } from "../helpers/env";
-import { httpPost } from "../utils/fetchURL";
+import { getStarknetBlockRange, getStarknetEvents, STARKNET_TRANSFER_SELECTOR } from "../helpers/starknet";
 
 // Gloam's shielded pool (ShieldPoolPayments). Robinhood Chain, Tempo, Base and Ethereum share one
 // address; Elysium and BNB Chain share another (the same deployer at the same nonce).
@@ -20,75 +21,10 @@ const NAMES = "0x62c435ce6886fa91e3b0e91500c6dc9219723457";
 const NAME_REGISTRATION = "Name registration fees";
 const NAME_RENEWAL = "Name renewal fees";
 
-// Starknet: Gloam runs private accounts on Starknet's own privacy pool (STRK20,
-// 0x040337b1af3c663e86e333bab5a4b28da8d4652a15a69beee2b677776ffe812a), which is not Gloam's, so
-// it is not in TVL. Every move Gloam's relay sends for a user (add, pay, cash out, and a cash out to
-// another chain) pays the relay a fixed fee in USDC (0.25 now), withdrawn to the relay inside the
-// move's proof or paid from the one-time account of a cross-chain cash out. The relay holds no other
-// USDC, so every USDC transfer it receives is a fee. Live terms: https://www.gloam.trade/api/starknet/relay
+// Starknet relay: takes a fixed USDC fee (0.25 now) on each move it sends for a user and receives
+// no other USDC. Live terms: https://www.gloam.trade/api/starknet/relay
 const STARKNET_RELAY = "0x4599d3c3b2563458752733b983e57d3df55decfbc66f33d432ca8f5db3ae4ec";
-const STARKNET_USDC = "0x33068f6539f8e6e6b131e6b2b814e6c34a5224bc66947c47dab9dfee93b35fb";
-const STARKNET_TRANSFER = "0x99cd8bde557814842a3121e8ddfd433a539b8c9f14bf31ebf108d12e6196e9"; // selector of Transfer
 const RELAY_FEES = "Relay fees";
-
-async function starknetCall(method: string, params: unknown) {
-  let lastError: unknown;
-  for (const endpoint of [getEnv("STARKNET_RPC"), "https://starknet-rpc.publicnode.com"]) {
-    if (!endpoint) continue;
-    try {
-      const response = await httpPost(endpoint, { jsonrpc: "2.0", id: 1, method, params });
-      if (response.error) throw new Error(JSON.stringify(response.error));
-      return response.result;
-    } catch (error) {
-      lastError = error;
-    }
-  }
-  throw new Error(`Starknet ${method} failed: ${lastError}`);
-}
-
-const starknetTimes = new Map<number, number>();
-async function starknetBlockTime(height: number): Promise<number> {
-  if (!starknetTimes.has(height)) {
-    const block = await starknetCall("starknet_getBlockWithTxHashes", [{ block_number: height }]);
-    starknetTimes.set(height, block.timestamp);
-  }
-  return starknetTimes.get(height)!;
-}
-
-/** The first Starknet block at or after a timestamp (Starknet has no timestamp-to-block call). */
-async function starknetBlockAtOrAfter(timestamp: number, low = 0): Promise<number> {
-  let high = Number(await starknetCall("starknet_blockNumber", [])) + 1;
-  while (low < high) {
-    const mid = Math.floor((low + high) / 2);
-    if ((await starknetBlockTime(mid)) < timestamp) low = mid + 1;
-    else high = mid;
-  }
-  return low;
-}
-
-async function starknetRelayFees(options: FetchOptions) {
-  const dailyFees = options.createBalances();
-  const fromBlock = await starknetBlockAtOrAfter(options.fromTimestamp);
-  const toBlock = (await starknetBlockAtOrAfter(options.toTimestamp, fromBlock)) - 1;
-  if (toBlock < fromBlock) return dailyFees;
-  let continuation_token: string | undefined;
-  do {
-    const result = await starknetCall("starknet_getEvents", [{
-      from_block: { block_number: fromBlock },
-      to_block: { block_number: toBlock },
-      address: STARKNET_USDC,
-      keys: [[STARKNET_TRANSFER], [], [STARKNET_RELAY]], // Transfer(from, to = the relay, amount)
-      chunk_size: 1000,
-      ...(continuation_token ? { continuation_token } : {}),
-    }]);
-    for (const event of result.events) {
-      const amount = BigInt(event.data[0]) + (BigInt(event.data[1] ?? 0) << 128n);
-      dailyFees.addCGToken("usd-coin", Number(amount) / 1e6, RELAY_FEES);
-    }
-    continuation_token = result.continuation_token;
-  } while (continuation_token);
-  return dailyFees;
-}
 
 // $GLOAM on Robinhood Chain, priced through its CoinGecko id (https://www.coingecko.com/en/coins/gloam).
 const GLOAM = "0xdcd885f5c60b3ad49f6d58718696417314e8724d";
@@ -103,23 +39,25 @@ const abis = {
   nameRenewed: "event NameRenewed(bytes32 indexed node, uint64 expires, uint256 paid)",
 };
 
-const chainConfig: Record<string, { start: string; pool?: string }> = {
+const chainConfig: Record<string, { start: string; pool: string }> = {
   [CHAIN.ROBINHOOD]: { start: "2026-10-21", pool: POOL }, // deploy block 94194599
   [CHAIN.TEMPO]: { start: "2026-10-21", pool: POOL }, // deploy block 45172561
   [CHAIN.BASE]: { start: "2026-10-26", pool: POOL }, // deploy block 53109632
   [CHAIN.ETHEREUM]: { start: "2026-10-26", pool: POOL }, // deploy block 26276183
   [CHAIN.ELYSIUM]: { start: "2026-11-09", pool: ELYSIUM_POOL }, // deploy block 3248495
   [CHAIN.BSC]: { start: "2026-11-19", pool: ELYSIUM_POOL }, // deploy block 134431196
-  [CHAIN.STARKNET]: { start: "2026-11-27" }, // relay fees, read in starknetRelayFees
 };
 
+const allFeesToProtocol = (dailyFees: Balances) => ({
+  dailyFees,
+  dailyUserFees: dailyFees,
+  dailyRevenue: dailyFees,
+  dailyProtocolRevenue: dailyFees,
+});
+
 const fetch = async (options: FetchOptions) => {
-  if (options.chain === CHAIN.STARKNET) {
-    const dailyFees = await starknetRelayFees(options);
-    return { dailyFees, dailyUserFees: dailyFees.clone(), dailyRevenue: dailyFees.clone(), dailyProtocolRevenue: dailyFees.clone() };
-  }
   const dailyFees = options.createBalances();
-  const logs = await options.getLogs({ target: chainConfig[options.chain].pool!, eventAbi: abis.withdrawFee });
+  const logs = await options.getLogs({ target: chainConfig[options.chain].pool, eventAbi: abis.withdrawFee });
   for (const log of logs) {
     if (log.asset.toLowerCase() === GLOAM) dailyFees.addCGToken("gloam", Number(log.fee) / 1e18, METRIC.DEPOSIT_WITHDRAW_FEES);
     else dailyFees.add(log.asset, log.fee, METRIC.DEPOSIT_WITHDRAW_FEES);
@@ -134,12 +72,23 @@ const fetch = async (options: FetchOptions) => {
     for (const log of renewed) dailyFees.addCGToken("gloam", Number(log.paid) / 1e18, NAME_RENEWAL);
   }
 
-  return {
-    dailyFees,
-    dailyUserFees: dailyFees.clone(),
-    dailyRevenue: dailyFees.clone(),
-    dailyProtocolRevenue: dailyFees.clone(),
-  };
+  return allFeesToProtocol(dailyFees);
+};
+
+const fetchStarknetRelayFees = async (options: FetchOptions) => {
+  const dailyFees = options.createBalances();
+  const { fromBlock, toBlock } = await getStarknetBlockRange(options);
+  const transfersToRelay = await getStarknetEvents({
+    fromBlock,
+    toBlock,
+    keys: [[STARKNET_TRANSFER_SELECTOR], [], [STARKNET_RELAY]],
+    address: ADDRESSES.starknet.USDC_CIRCLE,
+  });
+  for (const { data } of transfersToRelay) {
+    const amount = BigInt(data[0]) + (BigInt(data[1]) << 128n);
+    dailyFees.add(ADDRESSES.starknet.USDC_CIRCLE, amount, RELAY_FEES);
+  }
+  return allFeesToProtocol(dailyFees);
 };
 
 const methodology = {
@@ -180,7 +129,10 @@ const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
   fetch,
-  adapter: chainConfig,
+  adapter: {
+    ...chainConfig,
+    [CHAIN.STARKNET]: { start: "2026-11-27", fetch: fetchStarknetRelayFees }, // relay deploy block 18596782
+  },
   methodology,
   breakdownMethodology,
 };
