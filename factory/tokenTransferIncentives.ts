@@ -637,6 +637,58 @@ const configs: Record<string, TokenTransferProtocolConfig> = {
       },
     },
   },
+
+  "stargate": {
+    methodology: "Tracks STG distributed to LP farms via Stargate LPStaking contracts across Ethereum, BSC, Polygon, and Arbitrum.",
+    breakdownMethodology: {
+      "LP Rewards": "STG transferred from Stargate LPStaking contracts to liquidity providers.",
+    },
+    chains: {
+      [CHAIN.ETHEREUM]: {
+        start: "2022-03-17",
+        transfers: [
+          {
+            token: "0xaf5191b0de278c7286d6c7cc6ab6bb8a73ba2cd6", // STG
+            from: "0xb0d502e938ed5f4df2e681fe6e419ff29631d62b", // LPStaking
+            label: "LP Rewards",
+          },
+        ],
+      },
+      [CHAIN.BSC]: {
+        start: "2022-03-17",
+        transfers: [
+          {
+            token: "0xb0d502e938ed5f4df2e681fe6e419ff29631d62b", // STG
+            from: "0x3052a0f6ab15b4ae1df39962d5ddefaca86dab47", // LPStaking
+            label: "LP Rewards",
+          },
+        ],
+      },
+      [CHAIN.POLYGON]: {
+        start: "2022-03-17",
+        transfers: [
+          {
+            token: "0x2f6f07cdcf3588944bf4c42ac74ff24bf56e7590", // STG
+            from: "0x8731d54e9d02c286767d56ac03e8037c07e01e98", // LPStaking
+            label: "LP Rewards",
+          },
+        ],
+      },
+      [CHAIN.ARBITRUM]: {
+        start: "2022-03-17",
+        transfers: [
+          {
+            token: "0x6694340fc020c5e6b96567843da2df01b2ce1eb6", // STG
+            from: [
+              "0xea8dfee1898a7e0a59f7527f076106d7e44c2176", // LPStaking
+              "0x3052a0f6ab15b4ae1df39962d5ddefaca86dab47", // LPStakingTime
+            ],
+            label: "LP Rewards",
+          },
+        ],
+      },
+    },
+  },
 };
 
 const protocols: Record<string, any> = {};

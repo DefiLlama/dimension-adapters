@@ -32,6 +32,8 @@ export type TokenTransferRule = {
   subtract?: boolean;
   /** Override token address/id used for pricing (e.g. `"coingecko:..."` or `"ethereum:0x..."`). */
   priceToken?: string;
+  /** Token decimals used when `priceToken` is a `"coingecko:..."` id (defaults to 18). */
+  decimals?: number;
 };
 
 export type TokenTransferChainConfig = {
@@ -90,8 +92,11 @@ async function fetchTokenTransfers(options: FetchOptions, { transfers }: TokenTr
       topicQueries = toList.map((t) => [TRANSFER_TOPIC, null, padAddress(t)]);
     }
 
+    const isCoingecko = rule.priceToken?.startsWith("coingecko:") ?? false;
+    const cgId = isCoingecko ? rule.priceToken!.slice("coingecko:".length) : undefined;
+    const cgScale = isCoingecko ? 10 ** (rule.decimals ?? 18) : 1;
     const priceTarget = rule.priceToken ?? rule.token;
-    const priceOpts = rule.priceToken?.includes(":") ? { skipChain: true } : undefined;
+    const priceOpts = !isCoingecko && rule.priceToken?.includes(":") ? { skipChain: true } : undefined;
 
     for (const topics of topicQueries) {
       const logs = await options.getLogs({
@@ -111,7 +116,10 @@ async function fetchTokenTransfers(options: FetchOptions, { transfers }: TokenTr
         const value = BigInt(log.value);
         if (value === 0n) continue;
 
-        if (rule.subtract) {
+        if (cgId) {
+          const scaled = Number(value) / cgScale;
+          tokenIncentives.addCGToken(cgId, rule.subtract ? -scaled : scaled, rule.label);
+        } else if (rule.subtract) {
           tokenIncentives.subtractToken(priceTarget, value, rule.label, priceOpts);
         } else {
           tokenIncentives.add(priceTarget, value, rule.label, priceOpts);
