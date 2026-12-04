@@ -85,14 +85,14 @@ const builderConfigs: Record<string, BuilderConfig> = {
   },
   "perpslap": {
     // PerpSlap (https://perpslap.eth.limo), a Hyperliquid perpetuals trading interface.
-    // Its orders use this builder address with a 0.05% fee on top of Hyperliquid's own fees.
+    // The updated client requests a 0.01% builder fee; earlier versions requested 0.05%.
     // Verifiable: the public app configuration and the builder field on Hyperliquid fills.
     addresses: ["0xe7cc5aeb5d88913305fccb9ada23b355e5dc882d"],
     // Earliest confirmed daily builder_fills archive: 2026-11-20.
     start: "2026-11-20",
     methodology: {
       Volume: "Notional volume of Hyperliquid perpetual trades placed through PerpSlap with its builder code.",
-      Fees: "0.05% builder code fees paid by users on Hyperliquid perpetual trades placed through PerpSlap; excludes Hyperliquid's own trading fees.",
+      Fees: "Actual builder fees paid on perpetual trades attributed to PerpSlap. The updated client requests 0.01% per fill, previously 0.05%. Hyperliquid's own trading fees are excluded.",
       Revenue: "Builder code fees on Hyperliquid perpetual trades placed through PerpSlap, all kept by PerpSlap.",
       ProtocolRevenue: "Builder code fees on Hyperliquid perpetual trades placed through PerpSlap, all kept by PerpSlap.",
     },
