@@ -53,8 +53,13 @@ const fetch = async (options: FetchOptions) => {
   // fetched once per run and cached
   const routers: Record<string, Router[]> = await getConfig("naos-trade", ROUTERS_API);
 
+  // every configured chain is in the API response: a missing key means the list could not be loaded
+  // (API down and no cached copy), so fail the run instead of reporting zero volume
+  const chainRouters = routers?.[chainConfig[options.chain].key];
+  if (!Array.isArray(chainRouters)) throw new Error(`naos-trade: no router list for ${options.chain} from ${ROUTERS_API}`);
+
   const targetsByEvent: Record<string, string[]> = {};
-  for (const { address, event } of routers[chainConfig[options.chain].key] ?? []) {
+  for (const { address, event } of chainRouters) {
     if (!EVENTS[event]) continue;
     (targetsByEvent[event] ??= []).push(address);
   }
