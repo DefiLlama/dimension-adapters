@@ -118,6 +118,7 @@ const adapter: SimpleAdapter = {
     [CHAIN.TAC]: {
       fetch,
       start: '2025-07-12', // TAC deployment
+      deadFrom: '2026-12-04', // Noon TAC deployment deprecated
     },
   },
 };
