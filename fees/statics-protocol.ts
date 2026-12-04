@@ -9,12 +9,10 @@ const GENESIS_VAULT = '0x8AAAF9a22f439589987B8f1e69d79ca4f648C297'
 const SWAP_FEE_HOOK = '0x2a8dfC6608Dd8cC8DcB385F8876947F181c1D0ec'
 // creator of the protocol's own public pools
 const GOVERNANCE_SAFE = '0x603A8A2f22ac1d61E9c932A4F6Fa23170CEcb9Ff'
-const STATICS = '0x2d8d6F4A93AcD7a916A5a654ec8b690bA3B3EAdd'
 const WETH = ADDRESSES.robinhood.WETH
 
 const EVENTS = {
   reserveFunded: 'event ReserveFunded(uint256 grossWeth, uint256 reserveWeth, uint256 distributorWeth)',
-  feesHarvested: 'event FeesHarvested(address indexed distributor, address indexed asset, uint256 amount, uint256 cumulativeAmount)',
   revenueAccrued: 'event RevenueAccrued(address indexed asset, uint256 amount, uint256 genesisAmount, uint256 treasuryAmount, uint256 indexRay)',
   genesisPurchased: 'event GenesisPurchased(address indexed payer, address indexed receiver, uint256 indexed tokenId, uint256 staticsPrice, uint256 reserveBuyIn, uint256 nativeFee)',
   creditOpened: 'event GenesisCreditOpened(uint256 indexed genesisId, address indexed owner, uint256 principal, uint40 maturity, uint256 nativeFee)',
@@ -42,9 +40,6 @@ const LABELS = {
   CREDIT_TO_TREASURY: 'Genesis Credit Fees To Treasury',
 }
 
-// the hook reports native ETH as the zero currency
-const toToken = (currency: string) => currency.toLowerCase() === ADDRESSES.null ? ADDRESSES.null : currency
-
 const fetch = async (options: FetchOptions) => {
   const dailyFees = options.createBalances()
   const dailyRevenue = options.createBalances()
@@ -60,37 +55,29 @@ const fetch = async (options: FetchOptions) => {
     dailyHoldersRevenue.add(token, amount, label)
   }
 
-  const [reserveFunded, feesHarvested, revenueAccrued, purchases, creditLogs, swapLegs] = await Promise.all([
+  const [reserveFunded, revenueAccrued, purchases, creditLogs, swapLegs] = await Promise.all([
     options.getLogs({ target: FEE_RECEIVER, eventAbi: EVENTS.reserveFunded }),
-    options.getLogs({ target: FEE_RECEIVER, eventAbi: EVENTS.feesHarvested }),
     options.getLogs({ target: LAUNCH_DISTRIBUTOR, eventAbi: EVENTS.revenueAccrued }),
     options.getLogs({ target: GENESIS_VAULT, eventAbi: EVENTS.genesisPurchased }),
     Promise.all([EVENTS.creditOpened, EVENTS.creditExtended, EVENTS.creditDrawn].map(eventAbi => options.getLogs({ target: GENESIS_VAULT, eventAbi }))),
     options.getLogs({ target: SWAP_FEE_HOOK, eventAbi: EVENTS.swapLegFeeAccrued }),
   ])
 
-  // launch pool: WETH splits between the Genesis reserve and the distributor, STATICS goes to the distributor
+  // launch pool: the reserve share of harvested WETH, then the distributor's WETH and STATICS
   for (const log of reserveFunded) {
-    dailyFees.add(WETH, log.grossWeth, LABELS.LAUNCH_FEES)
+    dailyFees.add(WETH, log.reserveWeth, LABELS.LAUNCH_FEES)
     toHolders(WETH, log.reserveWeth, LABELS.LAUNCH_TO_RESERVE)
   }
-  for (const log of feesHarvested) {
-    const asset = log.asset.toLowerCase()
-    if (asset === WETH.toLowerCase()) continue // the distributor part of grossWeth above
-    if (asset !== STATICS.toLowerCase()) throw new Error(`statics: unknown harvested asset ${log.asset}`)
-    dailyFees.add(STATICS, log.amount, LABELS.LAUNCH_FEES)
-  }
   for (const log of revenueAccrued) {
-    const asset = log.asset.toLowerCase()
-    if (asset !== WETH.toLowerCase() && asset !== STATICS.toLowerCase()) throw new Error(`statics: unknown distributor asset ${log.asset}`)
+    dailyFees.add(log.asset, log.amount, LABELS.LAUNCH_FEES)
     toHolders(log.asset, log.genesisAmount, LABELS.LAUNCH_TO_GENESIS)
     toProtocol(log.asset, log.treasuryAmount, LABELS.LAUNCH_TO_TREASURY)
   }
 
   // Genesis vault: the acquisition fee joins the reserve, credit fees are split by creditServiceReserveShareBps
   for (const log of purchases) {
-    dailyFees.add(ADDRESSES.null, log.nativeFee, LABELS.ACQUISITION_FEES)
-    toHolders(ADDRESSES.null, log.nativeFee, LABELS.ACQUISITION_TO_RESERVE)
+    dailyFees.add(WETH, log.nativeFee, LABELS.ACQUISITION_FEES)
+    toHolders(WETH, log.nativeFee, LABELS.ACQUISITION_TO_RESERVE)
   }
   const creditFees = creditLogs.flat()
   if (creditFees.length) {
@@ -98,9 +85,9 @@ const fetch = async (options: FetchOptions) => {
     for (const log of creditFees) {
       const fee = BigInt(log.nativeFee)
       const reservePortion = fee * reserveShareBps / 10_000n
-      dailyFees.add(ADDRESSES.null, fee, LABELS.CREDIT_FEES)
-      toHolders(ADDRESSES.null, reservePortion, LABELS.CREDIT_TO_RESERVE)
-      toProtocol(ADDRESSES.null, fee - reservePortion, LABELS.CREDIT_TO_TREASURY)
+      dailyFees.add(WETH, fee, LABELS.CREDIT_FEES)
+      toHolders(WETH, reservePortion, LABELS.CREDIT_TO_RESERVE)
+      toProtocol(WETH, fee - reservePortion, LABELS.CREDIT_TO_TREASURY)
     }
   }
 
@@ -109,7 +96,7 @@ const fetch = async (options: FetchOptions) => {
   const registrations = await options.toApi.multiCall({ target: SWAP_FEE_HOOK, abi: 'function poolRegistration(bytes32) view returns ((address currency0, address currency1, uint8 kind, address creator, bool registered))', calls: poolIds.map(poolId => ({ params: [poolId] })) })
   const creatorByPool = Object.fromEntries(poolIds.map((poolId, i) => [poolId, registrations[i].creator.toLowerCase()]))
   for (const log of swapLegs) {
-    const token = toToken(log.currency)
+    const token = log.currency === ADDRESSES.null ? WETH : log.currency
     dailyFees.add(token, log.chargedAmount, LABELS.HOOK_FEES)
     toProtocol(token, log.treasuryAmount, LABELS.HOOK_TO_TREASURY)
     toProtocol(token, log.polAmount, LABELS.HOOK_TO_POL)
@@ -126,8 +113,8 @@ const methodology = {
   Fees: "Statics' share of the trading fees on the STATICS/WETH Doppler launch pool, the swap fee its hook charges on Statics pools, and the native ETH fees for buying a Genesis from the vault and for Genesis credit. Fees paid in STATICS count only while STATICS has a DefiLlama price.",
   UserFees: 'Launch pool trading fees, hook swap fees and Genesis fees, all paid by users.',
   Revenue: 'All fees except the hook fee shares paid to third-party pool creators and basket stakers.',
-  ProtocolRevenue: "Fees sent to the Statics treasury: its share of launch pool fees, the treasury and protocol-owned-liquidity shares of hook fees, the creator share on the protocol's own pools, and 90% of Genesis credit fees.",
-  HoldersRevenue: 'Fees to STATICS holders: launch pool fees to the Genesis ETH reserve and to registered Genesis NFTs (each backed by 180,000 STATICS), the STATICS staker share of hook fees, Genesis acquisition fees and 10% of Genesis credit fees to the reserve.',
+  ProtocolRevenue: "Fees sent to the Statics treasury: its share of launch pool fees, the treasury and protocol-owned-liquidity shares of hook fees, the creator share on the protocol's own pools, and the treasury share of Genesis credit fees.",
+  HoldersRevenue: 'Fees to STATICS holders: launch pool fees to registered Genesis NFTs (each backed by 180,000 STATICS), the STATICS staker share of hook fees, and the launch pool, Genesis acquisition and Genesis credit fees added to the Genesis ETH reserve, which Genesis holders redeem pro rata.',
   SupplySideRevenue: 'Hook fee shares paid to third-party pool creators and basket stakers.',
 }
 
@@ -145,7 +132,7 @@ const breakdownMethodology = {
     [LABELS.CREDIT_FEES]: 'Native ETH fees to open, draw on or extend credit against a Genesis.',
   },
   Revenue: {
-    [LABELS.LAUNCH_TO_RESERVE]: 'WETH share of launch pool fees unwrapped into the permanent Genesis ETH reserve.',
+    [LABELS.LAUNCH_TO_RESERVE]: 'WETH share of launch pool fees unwrapped into the Genesis ETH reserve, which Genesis holders redeem pro rata.',
     [LABELS.LAUNCH_TO_GENESIS]: 'Share of launch pool fees streamed to registered Genesis NFTs.',
     [LABELS.LAUNCH_TO_TREASURY]: 'Share of launch pool fees claimable by the Statics treasury.',
     [LABELS.HOOK_TO_TREASURY]: 'Treasury share of hook swap fees.',
@@ -164,7 +151,7 @@ const breakdownMethodology = {
     [LABELS.CREDIT_TO_TREASURY]: 'Treasury share of Genesis credit fees.',
   },
   HoldersRevenue: {
-    [LABELS.LAUNCH_TO_RESERVE]: 'WETH share of launch pool fees unwrapped into the permanent Genesis ETH reserve.',
+    [LABELS.LAUNCH_TO_RESERVE]: 'WETH share of launch pool fees unwrapped into the Genesis ETH reserve, which Genesis holders redeem pro rata.',
     [LABELS.LAUNCH_TO_GENESIS]: 'Share of launch pool fees streamed to registered Genesis NFTs.',
     [LABELS.HOOK_TO_STAKERS]: 'Hook swap fees paid to STATICS stakers.',
     [LABELS.ACQUISITION_TO_RESERVE]: 'Genesis acquisition fees added to the Genesis ETH reserve.',
