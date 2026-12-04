@@ -2,80 +2,70 @@ import { Adapter, FetchOptions } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import fetchURL from "../../utils/fetchURL";
 
-const api = "https://api.strikefinance.org";
-const tradingFees = "Trading Fees";
-const netTradingFees = "Net Trading Fees";
+const TRADING_FEES = "Trading Fees";
+const FEES_TO_STAKERS = "Trading Fees To STRIKE Stakers";
 
-// Preserve the historical Cardano leg; the V2 daily ledger starts on 2026-03-20.
 async function fetchV1(options: FetchOptions) {
   const data = await fetchURL(
     `https://app.strikefinance.org/api/analytics/fees?from=${options.startTimestamp}&to=${options.endTimestamp}`,
   );
   const dailyFees = options.createBalances();
-  dailyFees.addUSDValue(data.totalFees, tradingFees);
+  dailyFees.addUSDValue(data.totalFees, TRADING_FEES);
   return { dailyFees, dailyRevenue: dailyFees, dailyHoldersRevenue: dailyFees };
 }
 
-interface FeeDay {
-  day: string;
-  gross_fees_usd: string;
-  maker_rebates_usd: string;
-  referral_rewards_earned_usd: string;
-  crate_sweeps_usd: string;
-  fees_after_booked_incentives_usd: string;
-}
-
-function usd(value: string) {
-  if (typeof value !== "string" || !value.trim() || !Number.isFinite(Number(value)))
-    throw new Error(`Invalid Strike USD amount: ${value}`);
-  return Number(value);
-}
-
 async function fetchV2(options: FetchOptions) {
-  const { daily }: { daily: FeeDay[] } = await fetchURL(`${api}/stat/v1/dashboard/revenue-breakdown`);
-  const row = daily.find(({ day }) => day === options.dateString);
+  // The fee ledger refreshes roughly hourly (observed ~50 min), so a day is read only from 02:00 UTC the next day.
+  if (Date.now() < (options.endTimestamp + 2 * 3600) * 1000)
+    throw new Error(`Strike fee ledger for ${options.dateString} is not final yet`);
+
+  const { daily } = await fetchURL("https://api.strikefinance.org/stat/v1/dashboard/revenue-breakdown");
+  const row = daily.find((r: any) => r.day === options.dateString);
   if (!row) throw new Error(`Missing Strike fee ledger for ${options.dateString}`);
 
   const dailyFees = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
   const dailyRevenue = options.createBalances();
-  dailyFees.addUSDValue(usd(row.gross_fees_usd), tradingFees);
-  dailySupplySideRevenue.addUSDValue(usd(row.maker_rebates_usd), "Maker Rebates");
-  dailySupplySideRevenue.addUSDValue(usd(row.referral_rewards_earned_usd), "Referral Rewards");
-  dailySupplySideRevenue.addUSDValue(usd(row.crate_sweeps_usd), "Crate Funding");
-  dailyRevenue.addUSDValue(usd(row.fees_after_booked_incentives_usd), netTradingFees);
+  dailyFees.addUSDValue(Number(row.gross_fees_usd), TRADING_FEES);
+  dailySupplySideRevenue.addUSDValue(Number(row.maker_rebates_usd), "Maker Rebates");
+  dailySupplySideRevenue.addUSDValue(Number(row.referral_rewards_earned_usd), "Referral Rewards");
+  dailySupplySideRevenue.addUSDValue(Number(row.crate_sweeps_usd), "Crate Funding");
+  dailyRevenue.addUSDValue(Number(row.fees_after_booked_incentives_usd), FEES_TO_STAKERS);
   return { dailyFees, dailySupplySideRevenue, dailyRevenue, dailyHoldersRevenue: dailyRevenue };
 }
 
 const adapter: Adapter = {
-  // Strike's historical V2 fee breakdown is available in UTC calendar days.
+  // The V2 fee ledger is published per UTC day only.
   version: 1,
   adapter: {
+    // V2 (from 2026-03-20) matches orders on the off-chain Strike node; Cardano only holds the deposit lockers.
     [CHAIN.CARDANO]: { fetch: fetchV1, start: "2025-05-16", deadFrom: "2026-03-20" },
     [CHAIN.OFF_CHAIN]: { fetch: fetchV2, start: "2026-03-20" },
   },
-  // Crate funding is booked on the sweep date and can include earlier fees.
+  // Crate funding is booked on the sweep date and can include fees from earlier days.
   allowNegativeValue: true,
   methodology: {
-    Fees: "V2 gross positive trading commissions paid by traders. The historical Cardano series uses the legacy reported fees.",
-    Revenue: "V2 trading fees after maker rebates, earned direct and tier-2 referrals, and booked crate funding. Cardano retains the legacy fee-address revenue series.",
-    SupplySideRevenue: "V2 fees returned to makers, referrers and trader reward crates.",
-    HoldersRevenue: "All V2 net trading fees accrue to STRIKE stakers on the same UTC day they are recognized as revenue. Historical Cardano figures follow the legacy staking-fee series.",
+    Fees: "Trading fees paid by traders, before maker rebates, referral rewards and crate rewards.",
+    Revenue: "Trading fees kept by Strike after maker rebates, referral rewards and crate rewards. On the V1 Cardano pool (until 2026-03-20) all trading fees were revenue.",
+    SupplySideRevenue: "Trading fees paid back to makers as rebates, to referrers as referral rewards, and to traders through daily crates.",
+    HoldersRevenue: "All trading fees kept by Strike after maker rebates, referral rewards and crate rewards, distributed to STRIKE stakers about every 15 days. On the V1 Cardano pool (until 2026-03-20) all trading fees went to STRIKE stakers.",
   },
   breakdownMethodology: {
-    Fees: { [tradingFees]: "Trading commissions before V2 rebates and incentives." },
+    Fees: {
+      [TRADING_FEES]: "Taker fees and positive maker fees paid by traders.",
+    },
     Revenue: {
-      [tradingFees]: "Legacy Cardano trading fee revenue.",
-      [netTradingFees]: "V2 gross commissions less maker rebates, referral rewards and crate sweeps.",
+      [TRADING_FEES]: "Trading fees on the V1 Cardano pool, all kept by the protocol.",
+      [FEES_TO_STAKERS]: "Trading fees left after maker rebates, referral rewards and crate rewards.",
     },
     SupplySideRevenue: {
-      "Maker Rebates": "Rebates credited to makers.",
-      "Referral Rewards": "Direct and tier-2 rewards earned in the daily referral ledger.",
-      "Crate Funding": "Trading fees booked into crate pools on the UTC sweep date.",
+      "Maker Rebates": "Rebates paid to makers on eligible maker fills.",
+      "Referral Rewards": "Direct and tier-2 referral rewards earned by referrers.",
+      "Crate Funding": "Share of trading fees swept into the daily crate reward pools for traders.",
     },
     HoldersRevenue: {
-      [tradingFees]: "Legacy Cardano staking-fee series.",
-      [netTradingFees]: "Daily net trading fees allocated to STRIKE stakers.",
+      [TRADING_FEES]: "Trading fees on the V1 Cardano pool, distributed to STRIKE stakers.",
+      [FEES_TO_STAKERS]: "Trading fees left after maker rebates, referral rewards and crate rewards, distributed to STRIKE stakers.",
     },
   },
 };
