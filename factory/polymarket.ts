@@ -1,7 +1,7 @@
 import ADDRESSES from "../helpers/coreAssets.json";
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
-import { getPolymarketVolume, polymarketBuilderExports, polymarketV2BuilderFeesExports } from "../helpers/polymarket";
+import { getPolymarketVolume, polymarketBuilderExports, polymarketBuilderPayoutFeesExports, polymarketV2BuilderFeesExports } from "../helpers/polymarket";
 import { createFactoryExports } from "./registry";
 
 // builderCode values sourced from https://data-api.polymarket.com/v1/builders/volume
@@ -66,7 +66,6 @@ const feesConfigs: Record<string, { builderName: string; builderCode: string; st
   "yeno": { builderName: "yeno-markets", builderCode: "0x5bffd61a6dbfca06f19a543cac4b9e433378ac9992d70b8a40824720e353498f", start: "2026-06-26" },
   "smartx": { builderName: "SmartX", builderCode: "0x58d3820045831c879b218ec64514dc191eebadf31a4641670293fddf542643c3", start: "2026-04-28" },
   "virae": { builderName: "Virae.ai", builderCode: "0xcb5f0c1b63c47ad9193a5d1a95a2055076eec604be4abb019025dd0e3554a7cc", start: "2026-04-28" },
-  "cro-trade-predict": { builderName: "crotrade", builderCode: "0x6b82257805a4732cbd432c88ff1c5137ce4038f82145ed6c67b5588b742f2ee4", start: "2026-06-03", revenueToHolders: true },
   // Onagi pools these with its other fees (fees/onagi.ts, dexs/onagi-perps.ts) and splits all of it the same way:
   // 50% USDG payouts to ONAGI holders + 25% ONAGI buyback and burn, 25% treasury (split.*Bps in https://onagi.si/data/cycles.json)
   "onagi-predict": { builderName: "Onagi", builderCode: "0x2ce40875d56e3e37d1ec456cedb0d252d611fd7afea48497b6d323729e6a0f7f", start: "2026-10-22", holdersRevenueRatio: 0.75 },
@@ -169,9 +168,17 @@ for (const [name, config] of Object.entries(ctfExchangeConfigs)) {
   dexsProtocols[name] = ctfExchangeExports(config);
 }
 
+// Builders measured from Polymarket's daily payout, which also covers their combo fees.
+const payoutFeesConfigs: Record<string, { builderName: string; builderCode: string; recipient: string; start: string; revenueToHolders?: boolean }> = {
+  "cro-trade-predict": { builderName: "crotrade", builderCode: "0x6b82257805a4732cbd432c88ff1c5137ce4038f82145ed6c67b5588b742f2ee4", recipient: "0x4b5d135a7effb33ef4786aa41d988ec4be2dabf0", start: "2026-06-03", revenueToHolders: true },
+}
+
 const feesProtocols: Record<string, any> = {};
 for (const [name, config] of Object.entries(feesConfigs)) {
   feesProtocols[name] = polymarketV2BuilderFeesExports(config);
+}
+for (const [name, config] of Object.entries(payoutFeesConfigs)) {
+  feesProtocols[name] = polymarketBuilderPayoutFeesExports(config);
 }
 
 export const { protocolList, getAdapter } = createFactoryExports(dexsProtocols);
