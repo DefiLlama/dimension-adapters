@@ -10,11 +10,10 @@ import { CHAIN } from "../../helpers/chains";
 const FACTORY = "0x01BbBA502E4a9bef60F261Cf04d8D04e48F2fB12";
 const FACTORY_BLOCK = 6033579;
 const HOOK = "0x0df8E5771Cad0DEb29b7544b3bDe5A993D342a80";
-const POOL_MANAGER = "0xe2e105d3f7209a9da11f83ccf3e7398a753823f1";
+const POOL_MANAGER = "0xe2e105d3f7209a9da11f83ccf3e7398a753823f1"; // Uniswap v4 PoolManager on Elysium; Cloak's addresses: https://github.com/cloakonelysium-beep/Cloak/blob/main/deployments/elysium-mainnet-v2-factory.json
 const ROUTERS = ["0x13de29b8801fcaba9d476c68869a4286cf3203b3", "0xa0aed21d694809ade5b001d413c826ca63247818"]; // CloakRouterV4, CloakLaunchSwapV4
 const BATCHER = "0xabc13cb154e5c708600d54622bc37fb4ec14b16a"; // CloakGloamBatcherV4
 const NATIVE = "0x0000000000000000000000000000000000000000";
-const LAUNCH_FEE_BPS = 150n; // 1.5% of a settled raise (CloakConfig launchFeeBps, docs/RULES.md)
 const PROTOCOL_SHARE_BPS = 2000n; // Cloak's 20% of launch-pool fees (CloakV4Hook, docs/RULES.md)
 
 const LISTED = "event Listed(address indexed token, bytes32 indexed id, address market, address feeTo, uint160 sqrtPriceX96, uint128 liquidity, uint256 hype, uint256 tokens)";
@@ -53,8 +52,9 @@ const fetch = async (options: FetchOptions) => {
   // launch pools: the LP fee is taken on the input side (a negative delta is what the swapper paid in)
   for (const s of await cloakSwaps(options)) {
     const [asset, paid] = s.amount0 < 0n ? [NATIVE, abs(s.amount0)] : [s.token, abs(s.amount1)];
+    // v4 LP fees are in pips: 1_000_000 = 100% (Uniswap v4-core, LPFeeLibrary.MAX_LP_FEE)
     const fee = (paid * s.fee) / 1_000_000n;
-    const toCloak = (fee * PROTOCOL_SHARE_BPS) / 10_000n;
+    const toCloak = (fee * PROTOCOL_SHARE_BPS) / 10_000n; // basis points: 10_000 = 100%
     dailyFees.add(asset, fee, "Launch pool trading fees");
     dailyRevenue.add(asset, toCloak, "Launch pool trading fees");
     dailySupplySideRevenue.add(asset, fee - toCloak, "Launch pool trading fees to creators");
@@ -65,12 +65,21 @@ const fetch = async (options: FetchOptions) => {
   const launches = await options.getLogs({ target: FACTORY, eventAbi: LAUNCH_CREATED, fromBlock: FACTORY_BLOCK, toBlock, cacheInCloud: true });
   const auctions = launches.map((l: any) => l.auction);
   if (auctions.length) {
-    const settled = await options.getLogs({ targets: auctions, eventAbi: SETTLED });
-    for (const s of settled) {
-      const fee = (BigInt(s.raised) * LAUNCH_FEE_BPS) / 10_000n;
-      dailyFees.add(NATIVE, fee, "Launch fees");
-      dailyRevenue.add(NATIVE, fee, "Launch fees");
-    }
+    // each auction keeps the launch fee rate it was created with (CloakAuction.launchFeeBps, from CloakConfig; 1.5%
+    // for every launch so far) and settles at that rate
+    const settled: any[][] = await options.getLogs({ targets: auctions, eventAbi: SETTLED, flatten: false });
+    const settledAuctions = auctions.filter((_: string, i: number) => settled[i].length > 0);
+    const feeBps = await options.api.multiCall({ abi: "uint16:launchFeeBps", calls: settledAuctions });
+    let k = 0;
+    settled.forEach((logs) => {
+      if (!logs.length) return;
+      const bps = BigInt(feeBps[k++]);
+      for (const s of logs) {
+        const fee = (BigInt(s.raised) * bps) / 10_000n;
+        dailyFees.add(NATIVE, fee, "Launch fees");
+        dailyRevenue.add(NATIVE, fee, "Launch fees");
+      }
+    });
   }
 
   // trade fee on private sales out of Cloak's vaults
@@ -104,7 +113,7 @@ const adapter: SimpleAdapter = {
   breakdownMethodology: {
     Fees: {
       "Launch pool trading fees": "The dynamic LP fee on every swap in a Cloak launch pool, taken on the input token.",
-      "Launch fees": "1.5% of the HYPE raised by every launch that settles.",
+      "Launch fees": "The launch fee (1.5% so far, read from each auction) of the HYPE raised by every launch that settles.",
       "Private trade fees": "0.25% of what a private sale out of Cloak's launch or ecosystem vault brings, in HYPE or USDC.",
     },
     Revenue: {

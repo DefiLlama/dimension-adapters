@@ -1,5 +1,6 @@
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
+import ADDRESSES from "../../helpers/coreAssets.json";
 
 // Cloak v2 on Elysium (chainId 99901): private swaps routed by Cloak's router out of one shielded vault and into
 // another (Gloam's main vault, Cloak's launch vault, Cloak's ecosystem vault), through up to three Uniswap v4 pools:
@@ -10,11 +11,21 @@ const ROUTERS = [
 ];
 const LAUNCH_SWAP = "event LaunchSwap(bytes32 indexed id, address indexed assetIn, address indexed assetOut, uint256 amountIn, uint256 amountOut, uint256 leftover)";
 
+// sides that always have a price: native HYPE and USDC. A launch token may have none yet, so a swap is valued by its
+// HYPE or USDC side when it has one, and by what it spent otherwise.
+const NATIVE = "0x0000000000000000000000000000000000000000";
+const PRICED = new Set([NATIVE, ADDRESSES.elysium.USDC.toLowerCase()]);
+
 const fetch = async (options: FetchOptions) => {
   const dailyVolume = options.createBalances();
   const swaps = await options.getLogs({ targets: ROUTERS, eventAbi: LAUNCH_SWAP });
-  // amountIn is what the swap actually spent (the leftover is returned to the trader)
-  for (const s of swaps) dailyVolume.add(s.assetIn, s.amountIn, "Private swaps");
+  // amountIn is what the swap actually spent (the leftover is returned to the trader); amountOut is what it bought
+  for (const s of swaps) {
+    const assetIn = String(s.assetIn).toLowerCase();
+    const assetOut = String(s.assetOut).toLowerCase();
+    if (!PRICED.has(assetIn) && PRICED.has(assetOut)) dailyVolume.add(assetOut, s.amountOut);
+    else dailyVolume.add(assetIn, s.amountIn);
+  }
   return { dailyVolume };
 };
 
@@ -26,12 +37,7 @@ const adapter: SimpleAdapter = {
   chains: [CHAIN.ELYSIUM],
   start: "2026-11-13", // Cloak v2's mainnet deploy (the factory's first block, 6033579)
   methodology: {
-    Volume: "The amount spent by every private swap Cloak's router makes between shielded vaults (Gloam's main vault and Cloak's launch and ecosystem vaults), valued in the token spent.",
-  },
-  breakdownMethodology: {
-    Volume: {
-      "Private swaps": "What each private swap spent, from the router's LaunchSwap events (the leftover returned to the trader is not counted).",
-    },
+    Volume: "The amount spent by every private swap Cloak's router makes between shielded vaults (Gloam's main vault and Cloak's launch and ecosystem vaults), valued by its HYPE or USDC side when it has one (launch tokens may have no price yet), else by what it spent.",
   },
 };
 

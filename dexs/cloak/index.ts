@@ -6,7 +6,7 @@ import { CHAIN } from "../../helpers/chains";
 // each swap. Private trades (router and batch rounds) swap through these same pools, so they are included once.
 const HOOK = "0x0df8E5771Cad0DEb29b7544b3bDe5A993D342a80";
 const HOOK_BLOCK = 6033579;
-const POOL_MANAGER = "0xe2e105d3f7209a9da11f83ccf3e7398a753823f1";
+const POOL_MANAGER = "0xe2e105d3f7209a9da11f83ccf3e7398a753823f1"; // Uniswap v4 PoolManager on Elysium; Cloak's addresses: https://github.com/cloakonelysium-beep/Cloak/blob/main/deployments/elysium-mainnet-v2-factory.json
 const SWAP_TOPIC = "0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f";
 const NATIVE = "0x0000000000000000000000000000000000000000";
 
@@ -23,7 +23,7 @@ const fetch = async (options: FetchOptions) => {
     const swaps = await options.getLogs({ target: POOL_MANAGER, eventAbi: SWAP, topics: [SWAP_TOPIC, id] });
     for (const s of swaps) {
       const hype = BigInt(s.amount0);
-      dailyVolume.add(NATIVE, hype < 0n ? -hype : hype, "Launch pool swaps");
+      dailyVolume.add(NATIVE, hype < 0n ? -hype : hype);
     }
   }
   return { dailyVolume };
@@ -38,11 +38,6 @@ const adapter: SimpleAdapter = {
   start: "2026-11-13", // Cloak v2's mainnet deploy (the factory's first block, 6033579)
   methodology: {
     Volume: "The HYPE side of every swap in a Cloak launch pool (Uniswap v4 pools on CloakV4Hook), public and private trades alike.",
-  },
-  breakdownMethodology: {
-    Volume: {
-      "Launch pool swaps": "The HYPE side of each swap in a Cloak launch pool, read from the PoolManager's Swap events pool by pool.",
-    },
   },
 };
 
