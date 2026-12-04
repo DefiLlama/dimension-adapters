@@ -1356,6 +1356,12 @@ const configs: Record<string, Record<string, any>> = {
     [CHAIN.BSC]: { factory: '0xCBac17919f7aad11E623Af4FeA98B10B84802eAc', customLogic: volumeOnly },
     [CHAIN.HARMONY]: { factory: '0x3bEF610a4A6736Fd00EBf9A73DA5535B413d82F6', customLogic: volumeOnly },
   },
+  "phos-swap": {
+    // Factory from the phos-swap TVL adapter (DefiLlama-Adapters registries/uniswapV2.js); the 0.3% fee stays with LPs.
+    // Launch pool fees are in fees/phos-launchpad.
+    // The only public Xphere RPC keeps recent state only and 429s on per-pair getLogs.
+    [CHAIN.XP]: { factory: '0xde4e7629Dc3eb7517774866D9ced192F26AF4Da6', start: '2026-09-16', fees: 0.003, revenueRatio: 0, protocolRevenueRatio: 0, useSyncReserves: true, scanLogsByTopic: true, noStablePairs: true },
+  },
 }
 
 const optionsMap: Record<string, any> = {
@@ -1366,6 +1372,13 @@ const optionsMap: Record<string, any> = {
 const methodologyMap: Record<string, any> = {
   "mochiswap": {
     Volume: "Swap volume on MochiSwap pairs.",
+  },
+  "phos-swap": {
+    Volume: "Swap volume on Phos Swap pairs on Xphere.",
+    Fees: "The 0.3% swap fee paid by traders on every swap. Pool fees on pools created by the Phos launchpad are tracked in the Phos launchpad listing.",
+    Revenue: "Phos takes no share of the 0.3% swap fee.",
+    ProtocolRevenue: "Phos takes no share of the 0.3% swap fee.",
+    SupplySideRevenue: "The 0.3% swap fee, kept by liquidity providers.",
   },
   "quainance": {
     Volume: "Swap volume on Quainance pairs on Quai.",
@@ -2648,6 +2661,11 @@ protocols['tealswap'].breakdownMethodology = {
 
 protocols['defi-swap'].breakdownMethodology = {
   Fees: { 'Token Swap Fees': methodologyMap['defi-swap'].Fees },
+}
+
+protocols['phos-swap'].breakdownMethodology = {
+  Fees: { 'Token Swap Fees': 'The 0.3% swap fee paid by traders on every swap.' },
+  SupplySideRevenue: { 'LP fees': 'The 0.3% swap fee, kept by liquidity providers.' },
 }
 
 protocols['bitblocks-finance-v2'].breakdownMethodology = {
