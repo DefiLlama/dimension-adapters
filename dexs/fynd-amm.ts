@@ -16,9 +16,13 @@ const EXTENSION = "0x550CFe1292d0D9c0d28f232b3F42Edb4439B1D09";
 const POSITIONS = "0x02D9876A21AF7545f8632C3af76eC90b5ad4b66D";
 const POSITIONS_192_BIT_IDS = "0xA2971E0C37cFdb13aE8440A0C94Ef1A1af39e326";
 
-type ChainConfig = { start: string; fromBlock: number; extensions: string[]; positions: string; swapLogs: "indexer" | "rpc" };
+// curvePools: Curve twocrypto-ng pools with the Fynd policy. FyndPolicy emits FyndPolicyCreated(pool, version) in its
+// constructor; the Ethereum pool is the only such pool so far. Source: https://github.com/curvefi/twocrypto-ng/tree/fynd-policy
+type ChainConfig = { start: string; fromBlock: number; extensions: string[]; positions: string; swapLogs: "indexer" | "rpc"; curvePools?: string[] };
 const chainConfig: Record<string, ChainConfig> = {
-  [CHAIN.ETHEREUM]: { start: "2026-08-05", fromBlock: 25689059, extensions: [EXTENSION_V1, EXTENSION], positions: POSITIONS, swapLogs: "indexer" },
+  [CHAIN.ETHEREUM]: { start: "2026-08-05", fromBlock: 25689059, extensions: [EXTENSION_V1, EXTENSION], positions: POSITIONS, swapLogs: "indexer",
+    curvePools: ["0x30059CF667721b6738938c7AFdAfe097511eFeBa"], // USDC/WETH pilot pool, created in block 26484876
+  },
   [CHAIN.ROBINHOOD]: { start: "2026-09-25", fromBlock: 72277109, extensions: [EXTENSION], positions: POSITIONS, swapLogs: "rpc" },
   [CHAIN.BASE]: { start: "2026-10-27", fromBlock: 53151641, extensions: [EXTENSION], positions: POSITIONS, swapLogs: "indexer" },
   [CHAIN.BSC]: { start: "2026-10-27", fromBlock: 130064169, extensions: [EXTENSION], positions: POSITIONS_192_BIT_IDS, swapLogs: "indexer" },
@@ -31,13 +35,6 @@ const EXCLUDED_POOLS = new Set([
   "0xf893e7a59d7645501877e680332860a61f784332e7e722a5e9bb9a8cbad38656", // robinhood SPY/USDG
 ]);
 
-// Curve twocrypto-ng pools with the Fynd policy. FyndPolicy emits FyndPolicyCreated(pool, version) in its constructor;
-// this is the only such pool so far. Source: https://github.com/curvefi/twocrypto-ng/tree/fynd-policy
-const CURVE_POOLS: Record<string, string[]> = {
-  [CHAIN.ETHEREUM]: [
-    "0x30059CF667721b6738938c7AFdAfe097511eFeBa", // USDC/WETH pilot pool, created in block 26484876
-  ],
-};
 // Curve fee fractions use 10^10 precision.
 const CURVE_FEE_PRECISION = 10n ** 10n;
 
@@ -84,7 +81,7 @@ async function getSwapLogData(options: FetchOptions, source: ChainConfig["swapLo
 }
 
 const fetch = async (options: FetchOptions) => {
-  const { fromBlock, extensions, positions, swapLogs } = chainConfig[options.chain];
+  const { fromBlock, extensions, positions, swapLogs, curvePools = [] } = chainConfig[options.chain];
   const dailyVolume = options.createBalances();
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
@@ -143,7 +140,6 @@ const fetch = async (options: FetchOptions) => {
   // Curve pools: TokenExchange gives the input amount and the swap fee, which the pool takes from the output token.
   // Swaps routed by Fynd pay the fee that Fynd signs for them, the others pay the pool's own fee; neither pays Fynd.
   // The pool books fee × reserved_profit_fraction × admin_fee to the Curve DAO at once and keeps the rest for LPs.
-  const curvePools = CURVE_POOLS[options.chain] ?? [];
   if (curvePools.length) {
     const exchangeLogs = await options.getLogs({ targets: curvePools, eventAbi: abis.curveTokenExchange, flatten: false });
     const activePools = curvePools.filter((_, i) => exchangeLogs[i].length);
