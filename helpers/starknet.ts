@@ -36,7 +36,7 @@ async function blockTimestamp(height: number) {
 }
 
 // Starknet has no timestamp-to-block RPC and the sdk block helper excludes it, so binary search.
-async function blockAtOrAfter(timestamp: number, low = 0) {
+export async function blockAtOrAfter(timestamp: number, low = 0) {
   let high = Number(await starknetCall("starknet_blockNumber", [])) + 1;
   while (low < high) {
     const mid = Math.floor((low + high) / 2);
