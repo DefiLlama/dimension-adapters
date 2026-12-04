@@ -127,6 +127,10 @@ const factoriesByAdapterType: { [adapterType: string]: string[] } = {
     'opStackBridges',
     'arbitrumBridges',
   ],
+  'incentives': [
+    'tokenTransferIncentives',
+    'evmEventIncentives',
+  ],
 };
 
 /**
