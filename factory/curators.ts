@@ -350,6 +350,27 @@ const configs: Record<string, CuratorConfig> = {
       },
     },
   },
+  "gamma-research": {
+    breakdownFees: true,
+    doublecounted: true, // also in fees/upshift
+    methodology: {
+      Fees: 'Yield earned by the earnAUSD Upshift vault curated by Gamma Research on Monad, including the performance fee charged above the high watermark and the instant redemption fees paid to the fee collector.',
+      Revenue: 'None: Gamma Research keeps no share of the earnAUSD vault fees, which are all passed on to Upshift.',
+      ProtocolRevenue: 'None: Gamma Research keeps no share of the earnAUSD vault fees, which are all passed on to Upshift.',
+      SupplySideRevenue: 'Yield kept by earnAUSD depositors after fees, plus the performance and redemption fees passed on to Upshift.',
+    },
+    vaults: {
+      [CHAIN.MONAD]: {
+        upshiftVaults: [{
+          vault: '0x36eDbF0C834591BFdfCaC0Ef9605528c75c406aA', // earnAUSD
+          start: '2025-11-21',
+          // fee wallets forward to Upshift's wallet, none reach Gamma Research
+          curatorRecipients: [],
+        }],
+        start: '2025-11-21',
+      },
+    },
+  },
   "hakutora": {
     vaults: {
       [CHAIN.ETHEREUM]: {
@@ -473,6 +494,26 @@ const configs: Record<string, CuratorConfig> = {
       },
     },
   },
+  "monarq": {
+    breakdownFees: true,
+    doublecounted: true, // also in fees/upshift
+    methodology: {
+      Fees: 'Yield earned by the Monarq XRP Yield Vault on Upshift (Flare), including the management fee, the performance fee charged above the high watermark and redemption fees paid to the fee collectors.',
+      Revenue: "Monarq's cut of the vault fees: its fee wallet's share of the management and redemption fees (currently 50%) and of the performance fee (currently 70%).",
+      ProtocolRevenue: "Monarq's cut of the vault fees: its fee wallet's share of the management and redemption fees (currently 50%) and of the performance fee (currently 70%).",
+      SupplySideRevenue: 'Yield kept by vault depositors after fees, plus the fee shares paid to the other fee recipients set on the vault.',
+    },
+    vaults: {
+      [CHAIN.FLARE]: {
+        upshiftVaults: [{
+          vault: '0x2439D4bb753A0f3777d4C9011AFacc475ba6B951', // Monarq XRP Yield Vault
+          start: '2026-05-08',
+          curatorRecipients: ['0x3758F6F3f75120D87AaBBF02Acdd9648A6d407Ee'], // Monarq fee wallet
+        }],
+        start: '2026-05-08',
+      },
+    },
+  },
   "moonwell-vaults": {
     vaults: {
       [CHAIN.OPTIMISM]: {
@@ -499,6 +540,35 @@ const configs: Record<string, CuratorConfig> = {
       [CHAIN.PLUME]: {
         morpho: ['0xc0Df5784f28046D11813356919B869dDA5815B16', '0x0b14D0bdAf647c541d3887c5b1A4bd64068fCDA7', '0xBB748a1346820560875CB7a9cD6B46c203230E07'],
         start: '2025-05-14',
+      },
+    },
+  },
+  "nemo-trading": {
+    breakdownFees: true,
+    doublecounted: true, // also in fees/upshift
+    methodology: {
+      Fees: 'Yield earned by the NEMO USDC Prime and NEMO ETH Prime Upshift vaults, including the management fee, the performance fee charged above the high watermark and redemption fees paid to the fee collectors. The USDC Prime shares held by ETH Prime earn yield that is counted once, inside ETH Prime.',
+      Revenue: "NEMO's cut of the vault fees: its fee wallet's share of the management and redemption fees (currently 82.5%) and all performance fees.",
+      ProtocolRevenue: "NEMO's cut of the vault fees: its fee wallet's share of the management and redemption fees (currently 82.5%) and all performance fees.",
+      SupplySideRevenue: "Yield kept by vault depositors after fees, plus the other fee collector's share of the management and redemption fees on each vault (currently 17.5%).",
+    },
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        upshiftVaults: [
+          {
+            vault: '0xA422C3018C46ba90a14AcD14f96CB60616F5c91B', // NEMO ETH Prime
+            start: '2026-03-11',
+            curatorRecipients: ['0x3E11d59fCe5c004C714721D72841Ac13437c13d3'], // NEMO fee wallet
+          },
+          {
+            vault: '0x955256B31097dDf47a9E47A95aDfDFB4460D8522', // NEMO USDC Prime
+            start: '2026-06-26',
+            curatorRecipients: ['0x3E11d59fCe5c004C714721D72841Ac13437c13d3'], // NEMO fee wallet
+            // ETH Prime and its subaccount
+            nestedHolders: ['0xA422C3018C46ba90a14AcD14f96CB60616F5c91B', '0x90882e7C28dDf0ac1177033A310aeeD8eFf25E90'],
+          },
+        ],
+        start: '2026-03-11',
       },
     },
   },
