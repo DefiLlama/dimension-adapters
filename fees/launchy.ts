@@ -1,15 +1,7 @@
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
-import { getEnv } from "../helpers/env";
 import { METRIC } from "../helpers/metrics";
-import { httpPost } from "../utils/fetchURL";
-
-type StarknetEvent = {
-  from_address: string;
-  transaction_hash: string;
-  keys: string[];
-  data: string[];
-};
+import { getStarknetBlockRange, getStarknetEvents } from "../helpers/starknet";
 
 // Public mainnet deployments; addresses and emitted events can be checked on Starkscan.
 const CORE = "0x5dd3d2f4429af886cd1a3b08289dbcea99a294197e9eb43b0e0325b4b";
@@ -50,65 +42,6 @@ const normalize = (value: string) => `0x${BigInt(value).toString(16)}`;
 const same = (a: string, b: string) => BigInt(a) === BigInt(b);
 const ceilDiv = (a: bigint, b: bigint) => (a + b - 1n) / b;
 
-/** Calls Starknet RPC, retrying on a second public endpoint if the first fails. */
-async function rpcCall(method: string, params: unknown[]) {
-  const payload = { jsonrpc: "2.0", id: 1, method, params };
-  const endpoints = [getEnv("STARKNET_RPC"), "https://starknet-rpc.publicnode.com"];
-  let lastError: unknown;
-  for (const endpoint of endpoints) {
-    try {
-      const response = await httpPost(endpoint, payload);
-      if (response.error) throw new Error(JSON.stringify(response.error));
-      return response.result;
-    } catch (error) { lastError = error; }
-  }
-  throw new Error(`Starknet ${method} failed: ${lastError}`);
-}
-
-const blockTimestamps = new Map<number, number>();
-/** Returns a cached timestamp for one finalized Starknet block. */
-async function blockTimestamp(height: number) {
-  if (!blockTimestamps.has(height)) {
-    const block = await rpcCall("starknet_getBlockWithTxHashes", [{ block_number: height }]);
-    blockTimestamps.set(height, block.timestamp);
-  }
-  return blockTimestamps.get(height)!;
-}
-
-/** Finds the first block at or after a UTC boundary by binary search.
- * Starknet has no timestamp-to-block RPC and DefiLlama's helper excludes it. */
-async function blockAtOrAfter(timestamp: number, low = 0) {
-  let high = Number(await rpcCall("starknet_blockNumber", [])) + 1;
-  while (low < high) {
-    const mid = Math.floor((low + high) / 2);
-    if (await blockTimestamp(mid) < timestamp) low = mid + 1;
-    else high = mid;
-  }
-  return low;
-}
-
-/** Paginates events from one address, or all addresses if none is supplied. */
-async function getEvents(fromBlock: number, toBlock: number, keys: string[][], address?: string) {
-  const events: StarknetEvent[] = [];
-  for (let from = fromBlock; from <= toBlock; from += 5000) {
-    let continuation_token: string | undefined;
-    do {
-      const filter = {
-        from_block: { block_number: from },
-        to_block: { block_number: Math.min(from + 4999, toBlock) },
-        ...(address ? { address } : {}),
-        keys,
-        chunk_size: 1000,
-        ...(continuation_token ? { continuation_token } : {}),
-      };
-      const result = await rpcCall("starknet_getEvents", [filter]);
-      events.push(...result.events);
-      continuation_token = result.continuation_token;
-    } while (continuation_token);
-  }
-  return events;
-}
-
 function quoteAsset(token0: string, token1: string) {
   if (same(token0, STRK) || same(token1, STRK)) return STRK;
   if (same(token0, ZEC) || same(token1, ZEC)) return ZEC;
@@ -127,14 +60,13 @@ function quoteEquivalent(tokenIn: string, tokenOut: string, inputFee: bigint,
 
 /** Reports Ekubo pool fees separately because Ekubo already counts the swaps. */
 export const fetchPoolFees = async (options: FetchOptions) => {
-  const fromBlock = await blockAtOrAfter(options.fromTimestamp);
-  const toBlock = await blockAtOrAfter(options.toTimestamp, fromBlock) - 1;
+  const { fromBlock, toBlock } = await getStarknetBlockRange(options);
   const dailyFees = options.createBalances();
   const dailyUserFees = options.createBalances();
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  const swaps = await getEvents(fromBlock, toBlock, [[SELECTORS.swapped]], CORE);
+  const swaps = await getStarknetEvents({ fromBlock, toBlock, keys: [[SELECTORS.swapped]], address: CORE });
 
   for (const event of swaps) {
     const d = event.data;
@@ -178,8 +110,7 @@ export const fetchPoolFees = async (options: FetchOptions) => {
 };
 
 const fetch = async (options: FetchOptions) => {
-  const fromBlock = await blockAtOrAfter(options.fromTimestamp);
-  const toBlock = await blockAtOrAfter(options.toTimestamp, fromBlock) - 1;
+  const { fromBlock, toBlock } = await getStarknetBlockRange(options);
   const dailyFees = options.createBalances();
   const dailyUserFees = options.createBalances();
   const dailyRevenue = options.createBalances();
@@ -187,8 +118,8 @@ const fetch = async (options: FetchOptions) => {
 
   const [creationsByFactory, routerSwaps] = await Promise.all([
     Promise.all([...FACTORIES].map((factory) =>
-      getEvents(fromBlock, toBlock, [[SELECTORS.created]], factory))),
-    getEvents(fromBlock, toBlock, [[SELECTORS.routerSwap]], OLD_ROUTER),
+      getStarknetEvents({ fromBlock, toBlock, keys: [[SELECTORS.created]], address: factory }))),
+    getStarknetEvents({ fromBlock, toBlock, keys: [[SELECTORS.routerSwap]], address: OLD_ROUTER }),
   ]);
   const creations = creationsByFactory.flat();
 
@@ -212,8 +143,8 @@ const fetch = async (options: FetchOptions) => {
   }
 
   if (creations.length) {
-    const transfers = await getEvents(fromBlock, toBlock,
-      [[SELECTORS.transfer], [], TREASURIES], STRK);
+    const transfers = await getStarknetEvents({ fromBlock, toBlock,
+      keys: [[SELECTORS.transfer], [], TREASURIES], address: STRK });
     const createdTransactions = new Set(creations.map((event) => event.transaction_hash));
     const creationPayments = transfers.filter((event) =>
       createdTransactions.has(event.transaction_hash) && event.keys.length >= 3);
