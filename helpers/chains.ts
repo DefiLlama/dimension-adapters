@@ -452,4 +452,5 @@ export enum CHAIN {
   XP = "xp",
   ETHPOW = "ethpow",
   NEWTON = "new",
+  GNOLAND = "gnoland",
 }
