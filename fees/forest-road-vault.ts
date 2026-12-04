@@ -2,7 +2,7 @@ import { FetchOptions, SimpleAdapter } from '../adapters/types'
 import { CHAIN } from '../helpers/chains'
 import { METRIC } from '../helpers/metrics'
 
-// accrualSnapshot().gross is cumulative and never reduced
+// Forest Road proxies, verified on Etherscan as ReserveManager, WaterfallEngine and sUSDfr
 const RESERVE_MANAGER = '0x8317736611B542DDb4A820fE344b621A904BdD48'
 const WATERFALL_ENGINE = '0xED7F98103Ef13D27D572Cb4b790e6cf54C27b063'
 const SUSDFR = '0xAF559d1D59B33ca4b950AB2091372Af8a773E234'
@@ -23,8 +23,7 @@ const LABELS = {
   ORIGINATION_FEES_TO_BACKING: 'Origination Fees To USDfr Backing',
 }
 
-// protocol values are 18-decimal USD
-const toUsd = (value: bigint) => Number(value / 10n ** 12n) / 1e6
+const toUsd = (value: bigint) => Number(value) / 1e18
 
 const fetch = async (options: FetchOptions) => {
   const dailyFees = options.createBalances()
@@ -47,14 +46,13 @@ const fetch = async (options: FetchOptions) => {
     options.getLogs({ target: WATERFALL_ENGINE, eventAbi: ORIGINATION_FEE_WITHHELD }),
   ])
 
-  // cumulative protocol fee = feeUnissued + fee already minted
+  // gross only grows; feeUnissued drops by the fee minted in AccrualMaterialized
   const feeMinted = materialized
     .filter((log: any) => Number(log.blockNumber) > fromBlock)
     .reduce((sum: bigint, log: any) => sum + BigInt(log.args.fee), 0n)
   const grossInterest = BigInt(snapshotEnd.gross) - BigInt(snapshotStart.gross)
   const interestToProtocol = BigInt(snapshotEnd.feeUnissued) - BigInt(snapshotStart.feeUnissued) + feeMinted
   const seniorInterest = grossInterest - interestToProtocol
-  // no performance fee while the vault trades below its high-water mark
   const performanceFee = BigInt(feeExchangeRate) >= BigInt(highWaterMark)
     ? seniorInterest * BigInt(performanceFeeBps) / BPS
     : 0n
@@ -80,10 +78,10 @@ const fetch = async (options: FetchOptions) => {
 }
 
 const methodology = {
-  Fees: 'Interest borrowers owe on Forest Road credit facilities, counted as it accrues on-chain, plus the 2% origination fee charged when a facility is funded.',
+  Fees: 'Interest borrowers owe on Forest Road credit facilities, counted as it accrues on-chain, plus the origination fee (2% of principal by default) charged when a facility is funded.',
   UserFees: 'Interest and origination fees paid by the credit-facility borrowers.',
-  Revenue: 'The protocol fee on facility interest (10% today, read on-chain), the sUSDfr performance fee (10% of vault profit today, read on-chain) and the origination fees, all minted as USDfr to the protocol fee recipient.',
-  ProtocolRevenue: 'The interest protocol fee, the sUSDfr performance fee and the origination fees, minted to the protocol fee recipient Safe.',
+  Revenue: 'The protocol fee on facility interest (10% today), counted as it accrues and owed to the protocol fee recipient until minted; the sUSDfr performance fee (10% of senior interest today, only while the vault is above its high-water mark), minted as sUSDfr shares; and origination fees, minted as USDfr to the protocol fee recipient.',
+  ProtocolRevenue: 'The interest protocol fee (10% today, owed until minted), the sUSDfr performance fee (10% of senior interest today, minted as sUSDfr shares) and origination fees (minted as USDfr), all going to the protocol fee recipient Safe.',
   SupplySideRevenue: 'Facility interest earned by sUSDfr stakers after the protocol and performance fees, plus any origination fee withheld as USDfr backing.',
 }
 
@@ -97,13 +95,13 @@ const breakdownMethodology = {
     [LABELS.ORIGINATION_FEES]: 'Origination fee charged on each funded facility and capitalized into its principal.',
   },
   Revenue: {
-    [LABELS.INTEREST_TO_PROTOCOL]: 'Protocol fee share of gross facility interest, owed to the protocol fee recipient.',
-    [LABELS.PERFORMANCE_FEES_TO_PROTOCOL]: 'sUSDfr performance fee on the senior interest while the vault is above its high-water mark.',
+    [LABELS.INTEREST_TO_PROTOCOL]: 'Protocol fee share of gross facility interest, owed to the protocol fee recipient until it is minted.',
+    [LABELS.PERFORMANCE_FEES_TO_PROTOCOL]: 'sUSDfr performance fee on the senior interest while the vault is above its high-water mark, minted as sUSDfr shares to the protocol fee recipient.',
     [LABELS.ORIGINATION_FEES_TO_PROTOCOL]: 'Origination fees minted as USDfr to the protocol fee recipient.',
   },
   ProtocolRevenue: {
-    [LABELS.INTEREST_TO_PROTOCOL]: 'Protocol fee share of gross facility interest, owed to the protocol fee recipient.',
-    [LABELS.PERFORMANCE_FEES_TO_PROTOCOL]: 'sUSDfr performance fee on the senior interest while the vault is above its high-water mark.',
+    [LABELS.INTEREST_TO_PROTOCOL]: 'Protocol fee share of gross facility interest, owed to the protocol fee recipient until it is minted.',
+    [LABELS.PERFORMANCE_FEES_TO_PROTOCOL]: 'sUSDfr performance fee on the senior interest while the vault is above its high-water mark, minted as sUSDfr shares to the protocol fee recipient.',
     [LABELS.ORIGINATION_FEES_TO_PROTOCOL]: 'Origination fees minted as USDfr to the protocol fee recipient.',
   },
   SupplySideRevenue: {
