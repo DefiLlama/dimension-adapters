@@ -141,26 +141,28 @@ const fetch = async (options: FetchOptions) => {
 
   // Curve pools take the swap fee from the output token and book fee × reserved_profit_fraction × admin_fee of it to the Curve DAO.
   const curvePools = CURVE_POOLS[options.chain] ?? [];
-  const swapsByPool = curvePools.length ? await options.getLogs({ targets: curvePools, eventAbi: abis.curveTokenExchange, flatten: false }) : [];
-  for (const [i, pool] of curvePools.entries()) {
-    const swaps = swapsByPool[i];
-    if (!swaps.length) continue;
-    const [coin0, coin1, reservedProfitFraction, adminFee] = await Promise.all([
-      options.toApi.call({ target: pool, abi: abis.curveCoins, params: [0] }),
-      options.toApi.call({ target: pool, abi: abis.curveCoins, params: [1] }),
-      options.toApi.call({ target: pool, abi: abis.curveReservedProfitFraction }),
-      options.toApi.call({ target: pool, abi: abis.curveAdminFee }),
+  if (curvePools.length) {
+    // permitFailure: the calls revert before a pool is deployed, when it has no swaps either.
+    const [swapsByPool, coins0, coins1, reservedProfitFractions, adminFees] = await Promise.all([
+      options.getLogs({ targets: curvePools, eventAbi: abis.curveTokenExchange, flatten: false }),
+      options.toApi.multiCall({ abi: abis.curveCoins, calls: curvePools.map((target) => ({ target, params: [0] })), permitFailure: true }),
+      options.toApi.multiCall({ abi: abis.curveCoins, calls: curvePools.map((target) => ({ target, params: [1] })), permitFailure: true }),
+      options.toApi.multiCall({ abi: abis.curveReservedProfitFraction, calls: curvePools, permitFailure: true }),
+      options.toApi.multiCall({ abi: abis.curveAdminFee, calls: curvePools, permitFailure: true }),
     ]);
-    const coins = [coin0, coin1];
-    const curveDaoShare = BigInt(reservedProfitFraction) * BigInt(adminFee);
-    swaps.forEach(({ sold_id, tokens_sold, bought_id, fee }: any) => {
-      const boughtToken = coins[Number(bought_id)];
-      const swapFees = BigInt(fee);
-      const curveDaoFees = (swapFees * curveDaoShare) / (CURVE_FEE_PRECISION * CURVE_FEE_PRECISION);
-      dailyVolume.add(coins[Number(sold_id)], tokens_sold);
-      dailyFees.add(boughtToken, swapFees, METRIC.SWAP_FEES);
-      dailySupplySideRevenue.add(boughtToken, swapFees - curveDaoFees, METRIC.LP_FEES);
-      dailySupplySideRevenue.add(boughtToken, curveDaoFees, "Swap Fees To Curve DAO");
+    swapsByPool.forEach((swaps: any[], i: number) => {
+      if (!swaps.length) return;
+      const coins = [coins0[i], coins1[i]];
+      const curveDaoShare = BigInt(reservedProfitFractions[i]) * BigInt(adminFees[i]);
+      swaps.forEach(({ sold_id, tokens_sold, bought_id, fee }: any) => {
+        const boughtToken = coins[Number(bought_id)];
+        const swapFees = BigInt(fee);
+        const curveDaoFees = (swapFees * curveDaoShare) / (CURVE_FEE_PRECISION * CURVE_FEE_PRECISION);
+        dailyVolume.add(coins[Number(sold_id)], tokens_sold);
+        dailyFees.add(boughtToken, swapFees, METRIC.SWAP_FEES);
+        dailySupplySideRevenue.add(boughtToken, swapFees - curveDaoFees, METRIC.LP_FEES);
+        dailySupplySideRevenue.add(boughtToken, curveDaoFees, "Swap Fees To Curve DAO");
+      });
     });
   }
 
