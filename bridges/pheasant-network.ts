@@ -147,6 +147,11 @@ const chainConfig: Record<string, ChainConfig> = {
     bridge: "0x3f8eF34d9D979f52803C420430b6DbDBFa8b773A",
     payoutExecutor: "0xCAa9b00E6278fDa6Fa9e0c92de5354719f4e613A",
   },
+  [CHAIN.ROBINHOOD]: {
+    start: "2026-12-01",
+    bridge: "0x4Db826ab54f00FEf8c033Cb07AF74d9918Cb8Eb2",
+    payoutExecutor: "0x3c0D740bbdE23e48c0c518CF4c25E1970555b3b7",
+  },
   // no longer supported
   [CHAIN.POLYGON]: {
     start: "2022-12-21",
