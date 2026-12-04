@@ -109,6 +109,7 @@ const adapter: SimpleAdapter = {
     [CHAIN.SOPHON]: {
       fetch,
       start: '2025-04-16', // Sophon deployment
+      deadFrom: '2026-11-30', // Sophon chain halted at block 29687455
     },
     [CHAIN.ERA]: {
       fetch,
