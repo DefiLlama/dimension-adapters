@@ -1,5 +1,6 @@
 // https://etherfi.gitbook.io/etherfi/liquid/technical-documentation#fees
 import { Adapter, FetchOptions } from "../../adapters/types";
+import { Balances } from "@defillama/sdk";
 import { CHAIN } from "../../helpers/chains";
 import ADDRESSES from '../../helpers/coreAssets.json';
 import { METRIC } from "../../helpers/metrics";
@@ -43,6 +44,17 @@ const LIQUID_VAULTS = {
   },
 }
 
+// Vaults with no management fee line that still earn yield for depositors (getRate growth).
+// Same vault/accountant list as the etherfi-liquid TVL adapter.
+const ETHEREUM_YIELD_ONLY_VAULTS = [
+  { target: '0x917ceE801a67f933F2e6b33fC0cD1ED2d5909D88', accountant: '0xbe16605B22a7faCEf247363312121670DFe5afBE' }, // Super Symbiotic LRT (weETHs)
+  { target: '0x7223442cad8e9cA474fC40109ab981608F8c4273', accountant: '0x126af21dc55C300B7D0bBfC4F3898F558aE8156b' }, // King Karak LRT (weETHk)
+  { target: '0x83599937c2C9bEA0E0E8ac096c6f32e86486b410', accountant: '0x04B8136820598A4e50bEe21b8b6a23fE25Df9Bd8' },
+  { target: '0xca8711dAF13D852ED2121E4bE3894Dae366039E4', accountant: '0x075e60550C6f77f430B284E76aF699bC31651f75' },
+  { target: '0xC673ef7791724f0dcca38adB47Fbb3AEF3DB6C80', accountant: '0xF44BD12956a0a87c2C20113DdFe1537A442526B5' },
+  { target: '0x352180974C71f84a934953Cf49C4E538a6F9c997', accountant: '0xBae19b38Bf727Be64AF0B578c34985c3D612e2Ba' },
+]
+
 const chainConfig: Record<string, { start: string, vaults: { name: string, target: string, accountant: string, version: string }[] }> = {
   [CHAIN.ETHEREUM]: {
     start: '2024-03-13',
@@ -61,6 +73,7 @@ const chainConfig: Record<string, { start: string, vaults: { name: string, targe
 
 const MetricLabels = {
   MANAGEMENT_FEES: METRIC.MANAGEMENT_FEES,
+  VAULT_YIELD: 'Liquid Vaults Yield To Depositors',
   stETH_STAKING_REWARDS: 'Liquid Vaults stETH Staking Rewards',
 }
 
@@ -69,20 +82,6 @@ const getTotalSupply = async (options: FetchOptions, target: string) => {
     target: target,
     abi: "function totalSupply() external view returns (uint256)",
   });
-};
-
-const getStethFees = async (options: FetchOptions, totalSteth: number) => {
-  const stethRebaseLogs = await options.getLogs({
-    target: STETH,
-    eventAbi: "event TokenRebased(uint256 indexed reportTimestamp,uint256 timeElapsed,uint256 preTotalShares,uint256 preTotalEther,uint256 postTotalShares,uint256 postTotalEther,uint256 sharesMintedAsFees)",
-  });
-  if (stethRebaseLogs.length === 0) return 0;
-  const lastRebaseLog = stethRebaseLogs[stethRebaseLogs.length - 1];
-  const exchangeRateBefore = Number(lastRebaseLog.preTotalEther) / Number(lastRebaseLog.preTotalShares);
-  const exchangeRateAfter = Number(lastRebaseLog.postTotalEther) / Number(lastRebaseLog.postTotalShares);
-  const stethShares = totalSteth / exchangeRateBefore
-  const changeInSteth = (stethShares * exchangeRateAfter) - (stethShares * exchangeRateBefore);
-  return changeInSteth;
 };
 
 const getTotalSteth = async (options: FetchOptions) => {
@@ -152,12 +151,35 @@ const getPayoutDetails = async (options: FetchOptions, target: string) => {
   return [asset_eth, rate_eth];
 };
 
+// Depositor yield = shares outstanding at the start of the day x growth of the accountant's getRate().
+// getRate() is net of fees: management fees accrue in feesOwedInBase and leave the vault on claimFees.
+// Ethereum only, where the etherfi-liquid TVL adapter counts the vaults.
+const addVaultYield = async (options: FetchOptions, dailyFees: Balances, dailySupplySideRevenue: Balances) => {
+  const vaults = [...Object.values(LIQUID_VAULTS), ...ETHEREUM_YIELD_ONLY_VAULTS];
+  const targets = vaults.map((v) => v.target);
+  const accountants = vaults.map((v) => v.accountant);
+  const [supplies, decimals, bases, ratesBefore, ratesAfter] = await Promise.all([
+    options.fromApi.multiCall({ abi: 'uint256:totalSupply', calls: targets, permitFailure: true }),
+    options.api.multiCall({ abi: 'uint8:decimals', calls: targets, permitFailure: true }),
+    options.api.multiCall({ abi: 'address:base', calls: accountants, permitFailure: true }),
+    options.fromApi.multiCall({ abi: 'uint256:getRate', calls: accountants, permitFailure: true }),
+    options.toApi.multiCall({ abi: 'uint256:getRate', calls: accountants, permitFailure: true }),
+  ]);
+  vaults.forEach((_, i) => {
+    if (!supplies[i] || !decimals[i] || !bases[i] || !ratesBefore[i] || !ratesAfter[i]) return;
+    const yieldRaw = BigInt(supplies[i]) * (BigInt(ratesAfter[i]) - BigInt(ratesBefore[i])) / (10n ** BigInt(decimals[i]));
+    dailyFees.add(bases[i], yieldRaw, MetricLabels.VAULT_YIELD);
+    dailySupplySideRevenue.add(bases[i], yieldRaw, MetricLabels.VAULT_YIELD);
+  });
+};
+
 /**
  * EtherFi Liquid Revenue Stream Categories:
  *
  * LIQUID_VAULT_FEES: Management fees from vault products (protocol only)
- * stETH_STAKING_REWARDS: Lido stETH rebasing rewards on vault holdings
- *   (2.5% to protocol, rest to vault depositors)
+ * VAULT_YIELD: net yield paid to depositors, from accountant getRate() growth
+ * stETH_STAKING_REWARDS: 2.5% protocol share of the Lido rebase on vault stETH
+ *   (the depositor part is already inside VAULT_YIELD for weETHs/weETHk)
  *
  * Note: Different revenue streams have different protocol vs supply side splits
  */
@@ -199,14 +221,15 @@ const fetch = async (options: FetchOptions) => {
     }
   }
 
-  // stETH holding rewards from Lido rebasing (protocol keeps revenue portion, vault depositors get fees)
   if (options.chain === CHAIN.ETHEREUM) {
+    await addVaultYield(options, dailyFees, dailySupplySideRevenue);
+
+    // Protocol share of the Lido rebase on vault stETH. The depositor share is part of the
+    // weETHs/weETHk getRate() growth booked above, so it is not added again here.
     const totalSteth = await getTotalSteth(options);
-    const stethFees = await getStethFees(options, totalSteth);
     const stethRevenue = totalSteth * 3.5 / 100 * 0.025 / 365
-    dailyFees.add(STETH, stethFees + stethRevenue, MetricLabels.stETH_STAKING_REWARDS);
+    dailyFees.add(STETH, stethRevenue, MetricLabels.stETH_STAKING_REWARDS);
     dailyRevenue.add(STETH, stethRevenue, MetricLabels.stETH_STAKING_REWARDS); // Protocol share (2.5%)
-    dailySupplySideRevenue.add(STETH, stethFees, MetricLabels.stETH_STAKING_REWARDS); // Depositor share (rebasing rewards)
   }
 
   return {
@@ -223,22 +246,23 @@ const adapter: Adapter = {
   fetch,
   adapter: chainConfig,
   methodology: {
-    Fees: "Total rewards generated from ether.fi liquid vaults: management fees and staking rewards on vault holdings",
+    Fees: "Total yield generated by ether.fi liquid vaults: yield paid to depositors (accountant getRate growth) plus management fees and the protocol share of stETH rewards",
     Revenue: "Protocol's share of fees including liquid vault management fees",
     ProtocolRevenue: "Same as Revenue - all protocol earnings retained by ether.fi.",
-    SupplySideRevenue: "Portion of fees distributed to vault depositors.",
+    SupplySideRevenue: "Yield paid to vault depositors, measured as shares outstanding x daily growth of the accountant getRate() (net of fees).",
   },
   breakdownMethodology: {
     Fees: {
       [MetricLabels.MANAGEMENT_FEES]: 'Annualized management fees charged on the TVL of the liquid vaults on Ethereum and Optimism, prorated daily.',
-      [MetricLabels.stETH_STAKING_REWARDS]: 'Lido rebasing rewards accrued on the stETH/wstETH held by the weETHs and weETHk vaults, including their restaked wstETH positions.',
+      [MetricLabels.VAULT_YIELD]: 'Yield earned by vault depositors: shares outstanding at the start of the day x the change in the accountant getRate() over the day. The rate is net of fees.',
+      [MetricLabels.stETH_STAKING_REWARDS]: 'Protocol 2.5% share of the Lido rebasing rewards on the stETH/wstETH held by the weETHs and weETHk vaults, including their restaked wstETH positions.',
     },
     Revenue: {
       [MetricLabels.MANAGEMENT_FEES]: 'All liquid vault management fees are retained by the protocol.',
       [MetricLabels.stETH_STAKING_REWARDS]: 'Protocol keeps a 2.5% share of the stETH staking rewards on vault holdings.',
     },
     SupplySideRevenue: {
-      [MetricLabels.stETH_STAKING_REWARDS]: 'stETH rebasing rewards passed on to vault depositors (everything above the 2.5% protocol share).',
+      [MetricLabels.VAULT_YIELD]: 'All vault yield reflected in getRate() goes to depositors.',
     },
   }
 };
