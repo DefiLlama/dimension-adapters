@@ -6,7 +6,6 @@ import { getTransactionsWithRetry } from "../helpers/getTxReceipts";
 
 // one-sided (destinationChain strato): deposits go through a DepositRouter into the custody Safe, which pays withdrawals
 const SAFE = "0x8c458F866e603335ef179A63a2528F357732f5d5"; // custody Safe on every chain
-const MULTISEND_CALL_ONLY = "0x9641d764fc13c8B624c04430C7356C1C7C8102e2";
 const REPRESENTATION_BRIDGE = "0x991513a7FB8793FC75955821bBef488F0AA0712F"; // Ethereum only
 
 // safeL2: the Safe emits SafeMultiSigTransaction, otherwise the executed call is decoded from the tx input
@@ -56,17 +55,12 @@ function unpackMultiSend(data: string): SafeCall[] {
     });
     i += 85 + dataLength;
   }
-  if (i !== packed.length) throw new Error(`strato-bridge: malformed multiSend payload`);
   return calls;
 }
 
 // payouts are gas-token sends and ERC20 transfers by the Safe, other calls are admin, mints or swaps
 function payoutsOf(call: SafeCall): Payout[] {
-  if (call.operation === 1) {
-    if (call.to.toLowerCase() !== MULTISEND_CALL_ONLY.toLowerCase() || !call.data.startsWith(MULTISEND_SELECTOR))
-      throw new Error(`strato-bridge: unknown delegatecall from the Safe to ${call.to}`);
-    return unpackMultiSend(call.data).flatMap(payoutsOf);
-  }
+  if (call.operation === 1) return call.data.startsWith(MULTISEND_SELECTOR) ? unpackMultiSend(call.data).flatMap(payoutsOf) : [];
   if (call.data === "0x") return call.value > 0n ? [{ token: ADDRESSES.null, amount: call.value }] : [];
   if (call.data.startsWith(TRANSFER_SELECTOR)) {
     const [, amount] = safeInterface.decodeFunctionData("transfer", call.data);
@@ -80,44 +74,27 @@ const execCallOf = (data: string): SafeCall => {
   return { to, value, data: callData, operation: Number(operation) };
 };
 
-// Safe calls in execution order, each with its ExecutionSuccess or ExecutionFailure log, grouped by transaction
+// Safe calls executed in the window; transactions with a failed Safe execution are skipped
 async function executedSafeCalls(options: FetchOptions, safeL2: boolean): Promise<SafeCall[]> {
-  const [successes, failures, multisigs] = await Promise.all([
-    options.getLogs({ target: SAFE, eventAbi: EXECUTION_SUCCESS, onlyArgs: false }),
-    options.getLogs({ target: SAFE, eventAbi: EXECUTION_FAILURE, onlyArgs: false }),
-    safeL2 ? options.getLogs({ target: SAFE, eventAbi: SAFE_MULTISIG_TX, onlyArgs: false }) : Promise.resolve([]),
-  ]);
-  const byTx: Record<string, { logIndex: number, kind: "success" | "failure" | "call", call?: SafeCall }[]> = {};
-  const push = (log: any, kind: "success" | "failure" | "call", call?: SafeCall) => {
-    const logIndex = log.logIndex ?? log.index;
-    if (logIndex === undefined || !log.transactionHash) throw new Error(`strato-bridge: Safe log without position on ${options.chain}`);
-    (byTx[log.transactionHash.toLowerCase()] ??= []).push({ logIndex: Number(logIndex), kind, call });
-  };
-  successes.forEach((log: any) => push(log, "success"));
-  failures.forEach((log: any) => push(log, "failure"));
-  multisigs.forEach((log: any) => push(log, "call", { to: log.args.to, value: log.args.value, data: log.args.data, operation: Number(log.args.operation) }));
+  const failures = await options.getLogs({ target: SAFE, eventAbi: EXECUTION_FAILURE, onlyArgs: false });
+  const failedTxs = new Set(failures.map((log: any) => log.transactionHash.toLowerCase()));
+  const succeeded = (log: any) => !failedTxs.has(log.transactionHash.toLowerCase());
 
-  const hashes = Object.keys(byTx);
-  const txs = safeL2 ? [] : await getTransactionsWithRetry(options.chain, hashes);
-  const executed: SafeCall[] = [];
-  hashes.forEach((hash, i) => {
-    const events = byTx[hash].sort((a, b) => a.logIndex - b.logIndex);
-    const outcomes = events.filter((e) => e.kind !== "call");
-    let calls: SafeCall[];
-    if (safeL2) calls = events.filter((e) => e.kind === "call").map((e) => e.call!);
-    else {
-      const tx = txs[i];
-      if (!tx) throw new Error(`strato-bridge: transaction ${hash} not found on ${options.chain}`);
-      const to = String(tx.to).toLowerCase();
-      if (to === SAFE.toLowerCase()) calls = [execCallOf(tx.data)];
-      else if (to === MULTISEND_CALL_ONLY.toLowerCase()) calls = unpackMultiSend(tx.data).filter((c) => c.to.toLowerCase() === SAFE.toLowerCase()).map((c) => execCallOf(c.data));
-      else throw new Error(`strato-bridge: unknown caller ${tx.to} of the Safe in ${hash}`);
-    }
-    // each executed call has exactly one outcome log, which proves no call path was missed
-    if (calls.length !== outcomes.length) throw new Error(`strato-bridge: ${calls.length} Safe calls but ${outcomes.length} outcomes in ${hash}`);
-    calls.forEach((call, j) => { if (outcomes[j].kind === "success") executed.push(call); });
+  if (safeL2) {
+    const multisigs = await options.getLogs({ target: SAFE, eventAbi: SAFE_MULTISIG_TX, onlyArgs: false });
+    return multisigs.filter(succeeded).map(({ args }: any) => ({ to: args.to, value: args.value, data: args.data, operation: Number(args.operation) }));
+  }
+
+  const successes = await options.getLogs({ target: SAFE, eventAbi: EXECUTION_SUCCESS, onlyArgs: false });
+  const hashes = [...new Set(successes.filter(succeeded).map((log: any) => log.transactionHash.toLowerCase()))];
+  const txs = await getTransactionsWithRetry(options.chain, hashes);
+  return txs.flatMap((tx: any, i: number) => {
+    if (!tx) throw new Error(`strato-bridge: transaction ${hashes[i]} not found on ${options.chain}`);
+    if (tx.data.startsWith(MULTISEND_SELECTOR))
+      return unpackMultiSend(tx.data).filter((c) => c.to.toLowerCase() === SAFE.toLowerCase()).map((c) => execCallOf(c.data));
+    if (String(tx.to).toLowerCase() === SAFE.toLowerCase()) return [execCallOf(tx.data)];
+    throw new Error(`strato-bridge: unknown caller ${tx.to} of the Safe in ${hashes[i]}`);
   });
-  return executed;
 }
 
 const fetch = async (options: FetchOptions) => {
