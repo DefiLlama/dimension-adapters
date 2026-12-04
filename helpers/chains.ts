@@ -449,6 +449,7 @@ export enum CHAIN {
   FETCHHUB = "fetchhub",
   ANUBI = "anubi",
   DUSK = "dusk",
+  XP = "xp",
   ETHPOW = "ethpow",
   NEWTON = "new",
 }
