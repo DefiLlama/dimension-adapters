@@ -1,6 +1,6 @@
 import { encodeBytes32String } from "ethers";
 import { Market, Suite, ZERO } from "./config";
-import { compareLogs, Log, lower } from "./events";
+import { compareLogs, Log, lower, taxCreditRoles } from "./events";
 
 // Uniswap v4 TickMath uses symmetric bounds of +/-887272, derived from
 // log base 1.0001 of 2^128. The protocol's RWA pricing helper uses the same bounds.
@@ -28,6 +28,8 @@ export type Fee = {
   fees: bigint;
   creator: bigint;
   referrer: bigint;
+  dividend?: bigint;
+  integrator?: bigint;
   revenue: bigint;
   launch: boolean;
   log: Log;
@@ -186,6 +188,38 @@ function splitCredits(suite: Suite, trade: Log, pool: Pool, treasury: string | u
   return { fees: total, creator: creatorAmount, referrer: referrerAmount, revenue: protocolAmount };
 }
 
+type TaxSplit = Required<Pick<Fee, "fees" | "creator" | "referrer" | "dividend" | "integrator" | "revenue">>;
+
+function accountTaxSwaps(logs: Log[], fromBlock: number, toBlock: number): Map<Log, TaxSplit> {
+  const splits = new Map<Log, TaxSplit>();
+  const latest = new Map<string, { trade: Log; split: TaxSplit }>();
+  const poolInTransaction = (log: Log) => `${log.transactionHash}:${lower(log.args.poolId)}`;
+
+  // Tax emits Trade before the quote-fee credits. The launch-token burn uses a separate event and currency.
+  for (const log of logs) {
+    if (log.blockNumber < fromBlock || log.blockNumber > toBlock) continue;
+    if (log.kind === "trade") {
+      const split = { fees: amount(log.args.totalFee), creator: 0n, referrer: 0n, dividend: 0n, integrator: 0n, revenue: 0n };
+      splits.set(log, split);
+      latest.set(poolInTransaction(log), { trade: log, split });
+      continue;
+    }
+
+    const role = taxCreditRoles[log.kind];
+    if (role === undefined) continue;
+    const entry = latest.get(poolInTransaction(log));
+    if (!entry || lower(log.args.currency) !== lower(entry.trade.args.feeCurrency))
+      throw new Error(`o1 Launchpad: unmatched Tax swap credit ${log.transactionHash}:${log.logIndex}`);
+    entry.split[role] += amount(log.args.amount);
+  }
+
+  for (const [trade, split] of splits) {
+    if (split.fees !== split.revenue + split.creator + split.dividend + split.integrator)
+      throw new Error(`o1 Launchpad: unbalanced Tax swap credits ${trade.transactionHash}:${trade.logIndex}`);
+  }
+  return splits;
+}
+
 /**
  * Replay one immutable suite's history and reconcile fees within an inclusive block range.
  * @param suite Deployment addresses, generation and fee configuration.
@@ -216,9 +250,13 @@ export function accountSuite(suite: Suite, cryptoQuotes: string[], logs: Log[], 
   const seen = new Set<string>();
   let supply: bigint | undefined = baseline.supply;
   let nativeFee = baseline.nativeFee;
-  const crypto = new Set(cryptoQuotes);
+  const crypto = new Set(cryptoQuotes.map(lower));
+  logs.sort(compareLogs);
+  const taxSwaps = suite.feeLayout === "inclusive-tax"
+    ? accountTaxSwaps(logs, Math.max(fromBlock, suite.firstBlock), toBlock)
+    : undefined;
 
-  for (const log of logs.sort(compareLogs)) {
+  for (const log of logs) {
     if (log.blockNumber > toBlock) continue;
     if (log.blockNumber < suite.firstBlock) {
       skip(`log predates suite ${log.transactionHash}:${log.logIndex}`);
@@ -360,8 +398,7 @@ export function accountSuite(suite: Suite, cryptoQuotes: string[], logs: Log[], 
       case "trade": {
         if (!inWindow) break;
         const id = lower(a.poolId);
-        // Minimal suites attribute by component id and never read the pool creator or
-        // treasury, so a pool first seen in this window needs no opening-block lookup.
+        // Newer suites carry fee roles in the events, so no opening-block pool lookup is needed.
         const pool = pools.get(id) ?? (suite.minimal ? { creator: ZERO } as Pool : undefined);
         const group = pending.get(log.transactionHash) ?? { credits: [], components: [] };
         pending.delete(log.transactionHash);
@@ -373,7 +410,9 @@ export function accountSuite(suite: Suite, cryptoQuotes: string[], logs: Log[], 
           skip(`cross-pool fee bundle ${identity}`);
           break;
         }
-        const split = splitCredits(suite, log, pool, treasuries.get(id), group.credits, group.components);
+        const split = taxSwaps
+          ? taxSwaps.get(log)
+          : splitCredits(suite, log, pool, treasuries.get(id), group.credits, group.components);
         if (!split) break;
         const currency = lower(a.feeCurrency);
         // Preserve the existing quote-denominated metric. Legacy launch-token fees have

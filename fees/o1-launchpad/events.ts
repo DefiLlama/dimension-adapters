@@ -4,6 +4,12 @@ export const events = {
   trade: "event Trade(bytes32 indexed poolId, address indexed executor, address indexed referrer, address feeCurrency, uint256 totalFee, bytes32 comment)",
   credit: "event Credited(address indexed recipient, address indexed currency, uint256 amount)",
   component: "event FeeComponentCredited(bytes32 indexed poolId, bytes32 indexed componentId, address indexed recipient, address currency, uint256 amount)",
+  taxProtocol: "event ProtocolFeeCredited(bytes32 indexed poolId, address indexed recipient, address currency, uint256 amount)",
+  taxSurcharge: "event AntiSnipeFeeCredited(bytes32 indexed poolId, address indexed recipient, address currency, uint256 amount)",
+  taxCreator: "event CreatorTaxCredited(bytes32 indexed poolId, address indexed recipient, address currency, uint256 amount)",
+  taxDividend: "event DividendTaxCredited(bytes32 indexed poolId, address indexed recipient, address currency, uint256 amount)",
+  taxDividendRedirect: "event DividendTaxRedirected(bytes32 indexed poolId, address indexed recipient, address indexed currency, uint256 amount)",
+  taxIntegrator: "event IntegratorTaxCredited(bytes32 indexed poolId, address indexed recipient, address currency, uint256 amount)",
   // Indexed flags differ despite sharing the same topic0. Never decode both layouts together.
   pool: "event PoolRegistered(bytes32 indexed poolId, address indexed creator, address treasury, uint16 baseFeeBps)",
   quote: "event QuoteRegistered(address indexed quote, uint8 decimals, int24 tick)",
@@ -20,6 +26,16 @@ export const events = {
 };
 
 export type EventKind = keyof typeof events;
+export const taxCreditRoles: Partial<Record<EventKind, "revenue" | "creator" | "dividend" | "integrator">> = {
+  taxProtocol: "revenue",
+  taxSurcharge: "revenue",
+  taxCreator: "creator",
+  taxDividend: "dividend",
+  taxDividendRedirect: "revenue",
+  taxIntegrator: "integrator",
+};
+export const taxCreditKinds = Object.keys(taxCreditRoles) as EventKind[];
+
 export type Log = {
   kind: EventKind;
   address: string;
