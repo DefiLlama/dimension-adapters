@@ -3,13 +3,26 @@ import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
 
-// HelmSwap fee router, deployed at the same address on every supported EVM chain:
-// - StatelessFeeRouter v1.3 on Base, BNB Chain, Ethereum, Robinhood Chain, Ink, HyperEVM and Elysium.
-// - HelmArcFeeRouter v1.3b on Arc (USDC is the gas token, so the router is ERC-20 only). It emits the same
-//   SwapWithFee / SurplusShared events, plus ReferrerPayoutRedirected when a referrer payout reverts.
-// Verified source: https://sourcify.dev/#/lookup/0x2384EFffE80523aAe945d996257810282D4E25eB
-// https://basescan.org/address/0x2384EFffE80523aAe945d996257810282D4E25eB#code
-const ROUTER = "0x2384EFffE80523aAe945d996257810282D4E25eB";
+// HelmSwap fee routers. The original v1.3 router is kept so historical volume is still counted.
+// Live routers (published as `feeRouters` at https://helmswap.com/api/config) were deployed 2026-11-21
+// (UTC) except on HyperEVM, which is still on the original router. Every version emits the same
+// SwapWithFee / SurplusShared events. Arc routers also emit ReferrerPayoutRedirected when a referrer
+// payout reverts (USDC is the gas token there, so those routers are ERC-20 only).
+// A swap is emitted by exactly one router, so watching both the live and original address does not double-count.
+const LEGACY_ROUTER = "0x2384EFffE80523aAe945d996257810282D4E25eB";
+const ROUTERS: Record<string, string[]> = {
+  // Live: Base 0xB8da…1487 (block 60294551). Ethereum / BNB / Robinhood 0xA939…4e52
+  // (ETH block 26462253, BNB 134854275, Robinhood 119740106). Ink / Elysium 0xa609…288C
+  // (Ink block 61750889, Elysium 9109351). Arc 0x917c…0FD2 (block 32364046).
+  [CHAIN.BASE]: ["0xB8da0dc565232632281738Bc0237409673D91487", LEGACY_ROUTER],
+  [CHAIN.BSC]: ["0xA93991fb66f3847Beab3B5e79B5da4F5c2184e52", LEGACY_ROUTER],
+  [CHAIN.ETHEREUM]: ["0xA93991fb66f3847Beab3B5e79B5da4F5c2184e52", LEGACY_ROUTER],
+  [CHAIN.ROBINHOOD]: ["0xA93991fb66f3847Beab3B5e79B5da4F5c2184e52", LEGACY_ROUTER],
+  [CHAIN.INK]: ["0xa6097c11a2A57bAEc02ebd180be567CA1cda288C", LEGACY_ROUTER],
+  [CHAIN.HYPERLIQUID]: [LEGACY_ROUTER],
+  [CHAIN.ELYSIUM]: ["0xa6097c11a2A57bAEc02ebd180be567CA1cda288C", LEGACY_ROUTER],
+  [CHAIN.ARC]: ["0x917c533F38283898C6E6C0EEDA238AE6B7b90FD2", LEGACY_ROUTER],
+};
 
 // HelmSwap fee treasury (FEE_ACCOUNT, published at https://helmswap.com/api/config as `feeAccount`).
 // The router is permissionless: callers pass the treasury in FeeParams, so only fees sent to this
@@ -32,13 +45,14 @@ const fetch = async (options: FetchOptions) => {
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  const swaps = await options.getLogs({ target: ROUTER, eventAbi: SwapWithFeeEvent, entireLog: true, parseLog: true });
+  const routers = ROUTERS[options.chain];
+  const swaps = await options.getLogs({ targets: routers, eventAbi: SwapWithFeeEvent, entireLog: true, parseLog: true });
   const helmTxs = new Set<string>();
 
   // Referrer shares that were redirected to the treasury (Arc only), keyed by tx hash + token.
   const redirected: Record<string, bigint> = {};
   if (options.chain === CHAIN.ARC) {
-    const redirects = await options.getLogs({ target: ROUTER, eventAbi: ReferrerPayoutRedirectedEvent, entireLog: true, parseLog: true });
+    const redirects = await options.getLogs({ targets: routers, eventAbi: ReferrerPayoutRedirectedEvent, entireLog: true, parseLog: true });
     for (const log of redirects) {
       const key = `${String(log.transactionHash).toLowerCase()}-${String(log.args.token).toLowerCase()}`;
       redirected[key] = (redirected[key] ?? 0n) + BigInt(log.args.amount);
@@ -75,7 +89,7 @@ const fetch = async (options: FetchOptions) => {
   }
 
   // Disclosed positive-slippage share: emitted in the same call as SwapWithFee and paid to its treasury.
-  const surplus = await options.getLogs({ target: ROUTER, eventAbi: SurplusSharedEvent, entireLog: true, parseLog: true });
+  const surplus = await options.getLogs({ targets: routers, eventAbi: SurplusSharedEvent, entireLog: true, parseLog: true });
   for (const log of surplus) {
     if (!helmTxs.has(String(log.transactionHash).toLowerCase())) continue;
     const { tokenOut, operatorShare } = log.args;
@@ -94,7 +108,7 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Volume: "Gross input amount of every SwapWithFee event emitted by the HelmSwap StatelessFeeRouter.",
+  Volume: "Gross input amount of every SwapWithFee event emitted by a HelmSwap fee router.",
   Fees: "Disclosed HelmSwap swap fee (feeAmount in SwapWithFee, 0.10% to 1.00% by token tier) plus the disclosed positive-slippage share (SurplusShared), counted only when paid to the HelmSwap treasury.",
   UserFees: "Users pay the disclosed HelmSwap swap fee and positive-slippage share.",
   Revenue: "Fees kept by the HelmSwap treasury after referrer payouts.",
