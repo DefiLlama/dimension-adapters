@@ -767,6 +767,8 @@ const configs: Record<string, { [chain: string]: BridgeChainConfig | boolean | R
   // Sky's native USDS/sUSDS bridge, addresses from https://chainlog.skyeco.com/api/mainnet/active.json
   // doublecounted: the Arbitrum and OP Mainnet legs lock tokens in the old DAI escrows that arbitrum-bridge and optimism-bridge
   // read as transfers, and the OFT legs (Solana, Avalanche) are also counted by bridges/layerzero.ts. Base and Unichain are not read elsewhere.
+  // Not read here: the Wormhole NTT route that carried USDS to Solana until the November 2025 move to LayerZero
+  // (NttManager 0x7d4958454a3f520bDA8be764d06591B054B0bf33). bridges/wormhole.ts counts those transfers.
   "skylink": {
     doublecounted: true,
     [CHAIN.ETHEREUM]: {
