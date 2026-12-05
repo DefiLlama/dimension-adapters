@@ -14,11 +14,20 @@ const protocolShare = 64;
 const beefyRevenueBridgeAddress = '0x02ae4716b9d5d48db1445814b0ede39f5c28264b'; // on L2s
 const beefyFeeBatch = '0x65f2145693bE3E75B8cfB2E318A3a74D057e6c7B'; // on ethereum
 
+// across SpokePool event (bytes32 fields since across v3.5)
+const acrossFilledRelayEvent = 'event FilledRelay(bytes32 inputToken, bytes32 outputToken, uint256 inputAmount, uint256 outputAmount, uint256 repaymentChainId, uint256 indexed originChainId, uint256 indexed depositId, uint32 fillDeadline, uint32 exclusivityDeadline, bytes32 exclusiveRelayer, bytes32 indexed relayer, bytes32 depositor, bytes32 recipient, bytes32 messageHash, (bytes32 updatedRecipient, bytes32 updatedMessageHash, uint256 updatedOutputAmount, uint8 fillType) relayExecutionInfo)';
+
+type AcrossFillsConfig = {
+  spokePool: string;
+  originChainIds: number[];
+}
+
 type ChainConfigType = {
   start: string;
   contract: string;
   stables: string[];
   excludeFrom?: string[];
+  excludeAcrossFills?: AcrossFillsConfig;
 }
 
 type ERC20TransferLogResult = {
@@ -26,14 +35,25 @@ type ERC20TransferLogResult = {
   from_address?: string;
   to: string;
   value: bigint;
+  transactionHash?: string;
 }
 
-function makeErc20BlacklistFromFilter(blacklistedFromAddresses: string[],): (log: ERC20TransferLogResult) => boolean {
+function makeErc20BlacklistFromFilter(blacklistedFromAddresses: string[], blacklistedTxs = new Set<string>()): (log: ERC20TransferLogResult) => boolean {
   const blacklistedFromAddressSet = new Set(blacklistedFromAddresses.map((address: string) => address.toLowerCase()));
   return (log: ERC20TransferLogResult) => {
     const from = log?.from?.toLowerCase() || log?.from_address?.toLowerCase();
-    return !blacklistedFromAddressSet.has(from || '');
+    return !blacklistedFromAddressSet.has(from || '') && !blacklistedTxs.has(String(log?.transactionHash).toLowerCase());
   };
+}
+
+// Across fills are paid by whichever relayer takes the deposit, so they cannot be excluded by sender.
+// Match the SpokePool's FilledRelay events instead and exclude the transfers in those transactions.
+async function getAcrossFillTxs(options: FetchOptions, { spokePool, originChainIds }: AcrossFillsConfig, recipient: string): Promise<Set<string>> {
+  const origins = new Set(originChainIds.map(String));
+  const fills = await options.getLogs({ target: spokePool, eventAbi: acrossFilledRelayEvent, onlyArgs: false });
+  return new Set(fills
+    .filter((log: any) => origins.has(log.args.originChainId.toString()) && `0x${log.args.recipient.slice(-40)}`.toLowerCase() === recipient.toLowerCase())
+    .map((log: any) => log.transactionHash.toLowerCase()));
 }
 
 /**
@@ -43,6 +63,15 @@ function makeErc20BlacklistFromFilter(blacklistedFromAddresses: string[],): (log
  * we can comment out real, scroll, fantom, zkevm, kava, canto etc. after backfill
  */
 const chainConfig: Partial<Record<CHAIN, ChainConfigType>> = {
+  [CHAIN.ROBINHOOD]: {
+    // swaps to USDG and bridges it to the arbitrum revenue bridge via across (excluded there by excludeAcrossFills)
+    start: '2026-07-13',
+    contract: beefyRevenueBridgeAddress,
+    stables: [ADDRESSES.robinhood.USDG],
+    excludeFrom: [
+      '0xD29C85F15DF544bA632C9E25829fd29d767d7978', // across SpokePool (https://docs.across.to/reference/contract-addresses), refunds of expired deposits (already counted when swapped)
+    ],
+  },
   [CHAIN.MONAD]: {
     start: '2025-11-25',
     contract: beefyRevenueBridgeAddress,
@@ -228,6 +257,7 @@ const chainConfig: Partial<Record<CHAIN, ChainConfigType>> = {
      *   from mantle via stargate
      *   from base via stargate
      *   from mode via across
+     *   from robinhood via across (any relayer, matched by FilledRelay originChainId)
      *   from real via real
      *   from avax via circle
      */
@@ -246,6 +276,10 @@ const chainConfig: Partial<Record<CHAIN, ChainConfigType>> = {
       '0x07aE8551Be970cB1cCa11Dd7a11F47Ae82e70E67', // across (already counted, result of bridges from: mode)
       '0xBAa850bc2eCC6A4F356445f4A853281A42bD2fBb', // real bridge (already counted, result of bridges from: real)
     ],
+    excludeAcrossFills: {
+      spokePool: '0xe35e9842fceaCA96570B734083f4a58e8F7C5f2A', // across SpokePool on arbitrum (https://docs.across.to/reference/contract-addresses)
+      originChainIds: [4663], // robinhood (already counted, result of bridges from: robinhood)
+    },
   },
   [CHAIN.ETHEREUM]: {
     /**
@@ -280,9 +314,10 @@ const fetch = async (options: FetchOptions) => {
     throw new Error(`No config for chain ${chain}`);
   }
 
-  const { excludeFrom, contract, stables } = config;
+  const { excludeFrom, contract, stables, excludeAcrossFills } = config;
 
-  const logFilter = excludeFrom && excludeFrom.length > 0 ? makeErc20BlacklistFromFilter(excludeFrom) : undefined;
+  const acrossFillTxs = excludeAcrossFills ? await getAcrossFillTxs(options, excludeAcrossFills, contract) : undefined;
+  const logFilter = makeErc20BlacklistFromFilter(excludeFrom ?? [], acrossFillTxs);
   let dailyRevenue = await addTokensReceived({
     options,
     target: contract,
