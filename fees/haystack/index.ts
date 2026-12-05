@@ -8,8 +8,10 @@ import {
   HAYLAUNCH_ADDRESS,
   HAYLAUNCH_APP_ID,
   PROTOCOL_FEE_ESCROW,
+  ROUTER_V3_APP_ID,
   ROUTER_V4_APP_ID,
   routerSwapsIn,
+  routerV3ReferrerFeesIn,
   walk,
 } from "../../helpers/haystack";
 
@@ -71,13 +73,19 @@ const fetch = async (options: FetchOptions) => {
 
   // Fees users pay that don't reach the protocol, counted when paid
   const dailySupplySideRevenue = options.createBalances();
-  const add = (assetId: number, amount: number, label: string) => addAsset(dailySupplySideRevenue, assetId, amount, label);
+  const add = (assetId: number, amount: number | bigint, label: string) => addAsset(dailySupplySideRevenue, assetId, amount, label);
 
   // The Haystack Router's referrer share (25% of the swap fee) when the swap has a referrer: with none, the escrow
-  // takes it and it is revenue
+  // takes it and it is revenue. v4 logs it in its Swap event; v3, which served the router API until 2026-11-05, pays
+  // it in its finalize call. Each swap ran on one app or the other, so the two never overlap.
   for await (const root of getAppCalls(ROUTER_V4_APP_ID, startTimestamp, endTimestamp)) {
     for (const { swap } of routerSwapsIn(root)) {
       if (swap.referrer !== PROTOCOL_FEE_ESCROW) add(swap.assetOut, swap.referrerFee, LABELS.REFERRAL_FEES);
+    }
+  }
+  for await (const root of getAppCalls(ROUTER_V3_APP_ID, startTimestamp, endTimestamp)) {
+    for (const fee of routerV3ReferrerFeesIn(root)) {
+      if (fee.referrer !== PROTOCOL_FEE_ESCROW) add(fee.assetId, fee.amount, LABELS.REFERRAL_FEES);
     }
   }
 
