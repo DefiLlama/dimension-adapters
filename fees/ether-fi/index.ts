@@ -48,7 +48,7 @@ const LIQUID_VAULTS = {
 // From the vault/accountant list of the etherfi-liquid TVL adapter, without the weETH vaults (see WEETH_BACKED_VAULTS).
 const ETHEREUM_YIELD_ONLY_VAULTS = [
   { target: '0x83599937c2C9bEA0E0E8ac096c6f32e86486b410', accountant: '0x04B8136820598A4e50bEe21b8b6a23fE25Df9Bd8' }, // Liquid Bera ETH
-  { target: '0xca8711dAF13D852ED2121E4bE3894Dae366039E4', accountant: '0x075e60550C6f77f430B284E76aF699bC31651f75' }, // Liquid Move ETH
+  { target: '0xca8711dAF13D852ED2121E4bE3894Dae366039E4', accountant: '0xb53244f7716dC83811C8fB1a91971dC188C1C5aA' }, // Liquid Move ETH
   { target: '0xC673ef7791724f0dcca38adB47Fbb3AEF3DB6C80', accountant: '0xF44BD12956a0a87c2C20113DdFe1537A442526B5' }, // Liquid Bera BTC
   { target: '0x352180974C71f84a934953Cf49C4E538a6F9c997', accountant: '0xBae19b38Bf727Be64AF0B578c34985c3D612e2Ba' }, // Liquid Elixir
 ]
@@ -192,7 +192,10 @@ const addVaultYield = async (options: FetchOptions, dailyFees: Balances, dailySu
     options.toApi.multiCall({ abi: 'uint256:getRate', calls: accountants, permitFailure: true }),
   ]);
   vaults.forEach((_, i) => {
-    if (!supplies[i] || !decimals[i] || !bases[i] || !ratesBefore[i] || !ratesAfter[i]) return;
+    // No supply at the start of the day: vault not deployed yet or empty, nothing to book
+    if (!supplies[i] || BigInt(supplies[i]) === 0n) return;
+    if (!decimals[i] || !bases[i] || !ratesBefore[i] || !ratesAfter[i])
+      throw new Error(`ether.fi liquid: failed to read rate for active vault ${vaults[i].target} on ${options.chain}`);
     const yieldRaw = BigInt(supplies[i]) * (BigInt(ratesAfter[i]) - BigInt(ratesBefore[i])) / (10n ** BigInt(decimals[i]));
     dailyFees.add(bases[i], yieldRaw, MetricLabels.VAULT_YIELD);
     dailySupplySideRevenue.add(bases[i], yieldRaw, MetricLabels.VAULT_YIELD_TO_DEPOSITORS);
