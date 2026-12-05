@@ -24,22 +24,19 @@ const SETTLED = "event Settled(uint16 clearingTick, uint256 clearingPrice, uint2
 const ROUTER_FEE = "event TradeFeePaid(bytes32 indexed id, address indexed asset, address indexed to, uint256 amount)";
 const BATCH_FEE = "event TradeFeePaid(address indexed token, uint64 indexed round, address indexed to, uint256 amount)";
 
-const abs = (x: bigint) => (x < 0n ? -x : x);
+const POOLS_PER_CALL = 100;
+const FEE_UNITS = 1_000_000n; // v4 LP fees are in pips: 1_000_000 = 100% (Uniswap v4-core, LPFeeLibrary.MAX_LP_FEE)
 
-// every pool the hook has opened: pool id -> launch token (currency0 is always native HYPE)
-async function cloakPools(options: FetchOptions): Promise<Map<string, string>> {
+// the window's swaps in Cloak launch pools: every pool the hook has opened (currency0 is always native HYPE), read
+// from the PoolManager by pool id (topic1), a batch of ids per call
+async function cloakSwaps(options: FetchOptions) {
   const toBlock = await options.getToBlock();
   const listed = await options.getLogs({ target: HOOK, eventAbi: LISTED, fromBlock: FACTORY_BLOCK, toBlock, cacheInCloud: true });
-  return new Map(listed.map((l: any) => [String(l.id).toLowerCase(), String(l.token)]));
-}
-
-// the window's swaps in Cloak launch pools, fetched pool by pool: Elysium's PoolManager is too busy to read whole
-async function cloakSwaps(options: FetchOptions) {
-  const pools = await cloakPools(options);
-  const out: { token: string; amount0: bigint; amount1: bigint; fee: bigint }[] = [];
-  for (const [id, token] of pools) {
-    const swaps = await options.getLogs({ target: POOL_MANAGER, eventAbi: SWAP, topics: [SWAP_TOPIC, id] });
-    for (const s of swaps) out.push({ token, amount0: BigInt(s.amount0), amount1: BigInt(s.amount1), fee: BigInt(s.fee) });
+  const pools = [...new Set(listed.map((l: any) => String(l.id).toLowerCase()))];
+  const out: { amount0: bigint; fee: bigint }[] = [];
+  for (let i = 0; i < pools.length; i += POOLS_PER_CALL) {
+    const swaps = await options.getLogs({ target: POOL_MANAGER, eventAbi: SWAP, topics: [SWAP_TOPIC, pools.slice(i, i + POOLS_PER_CALL)] as any });
+    for (const s of swaps) out.push({ amount0: BigInt(s.amount0), fee: BigInt(s.fee) });
   }
   return out;
 }
@@ -49,15 +46,17 @@ const fetch = async (options: FetchOptions) => {
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  // launch pools: the LP fee is taken on the input side (a negative delta is what the swapper paid in)
+  // launch pools: the LP fee is taken on the input side (a negative delta is what the swapper paid in). Launch tokens
+  // have no price feed, so every fee is valued in HYPE:
+  //  - buy (HYPE in): the fee is part of the HYPE paid in
+  //  - sale (launch token in): the fee is taken in the launch token; the HYPE paid out is what the rest of the input
+  //    bought, so the fee is worth hypeOut x fee / (1 - fee). The hook's fee is never above 50%.
   for (const s of await cloakSwaps(options)) {
-    const [asset, paid] = s.amount0 < 0n ? [NATIVE, abs(s.amount0)] : [s.token, abs(s.amount1)];
-    // v4 LP fees are in pips: 1_000_000 = 100% (Uniswap v4-core, LPFeeLibrary.MAX_LP_FEE)
-    const fee = (paid * s.fee) / 1_000_000n;
+    const fee = s.amount0 < 0n ? (-s.amount0 * s.fee) / FEE_UNITS : (s.amount0 * s.fee) / (FEE_UNITS - s.fee);
     const toCloak = (fee * PROTOCOL_SHARE_BPS) / 10_000n; // basis points: 10_000 = 100%
-    dailyFees.add(asset, fee, "Launch pool trading fees");
-    dailyRevenue.add(asset, toCloak, "Launch pool trading fees");
-    dailySupplySideRevenue.add(asset, fee - toCloak, "Launch pool trading fees to creators");
+    dailyFees.add(NATIVE, fee, "Launch pool trading fees");
+    dailyRevenue.add(NATIVE, toCloak, "Launch pool trading fees to Cloak");
+    dailySupplySideRevenue.add(NATIVE, fee - toCloak, "Launch pool trading fees to creators");
   }
 
   // launch fee on every settled raise
@@ -107,17 +106,22 @@ const adapter: SimpleAdapter = {
   methodology: {
     Fees: "Trading fees in Cloak launch pools (Uniswap v4 pools on CloakV4Hook), the 1.5% launch fee on every settled raise, and the 0.25% fee on private sales out of Cloak's vaults.",
     Revenue: "Cloak's 20% of launch pool trading fees, all launch fees and all private trade fees, sent to Cloak's treasury.",
-    ProtocolRevenue: "Same as revenue: everything Cloak earns goes to its treasury.",
+    ProtocolRevenue: "Cloak's 20% of launch pool trading fees, all launch fees and all private trade fees, all sent to Cloak's treasury.",
     SupplySideRevenue: "The 80% of launch pool trading fees paid to each launch's creator.",
   },
   breakdownMethodology: {
     Fees: {
-      "Launch pool trading fees": "The dynamic LP fee on every swap in a Cloak launch pool, taken on the input token.",
+      "Launch pool trading fees": "The dynamic LP fee on every swap in a Cloak launch pool, taken on the input token and valued in HYPE.",
       "Launch fees": "The launch fee (1.5% so far, read from each auction) of the HYPE raised by every launch that settles.",
       "Private trade fees": "0.25% of what a private sale out of Cloak's launch or ecosystem vault brings, in HYPE or USDC.",
     },
     Revenue: {
-      "Launch pool trading fees": "Cloak's 20% share of launch pool trading fees.",
+      "Launch pool trading fees to Cloak": "Cloak's 20% share of launch pool trading fees.",
+      "Launch fees": "All launch fees go to Cloak's treasury.",
+      "Private trade fees": "All private trade fees go to Cloak's treasury.",
+    },
+    ProtocolRevenue: {
+      "Launch pool trading fees to Cloak": "Cloak's 20% share of launch pool trading fees, sent to its treasury.",
       "Launch fees": "All launch fees go to Cloak's treasury.",
       "Private trade fees": "All private trade fees go to Cloak's treasury.",
     },
