@@ -1,57 +1,69 @@
 import { CHAIN } from "../../helpers/chains";
 import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types";
-import { queryDuneSql } from "../../helpers/dune";
+import { queryAllium } from "../../helpers/allium";
+import { timeFilter } from "../../helpers/alliumSolanaEvents";
 
 // The Carbium Router is the on-chain program every trade built by Carbium's quote API calls at the top level; it then
-// calls each venue in the route. dex_solana.trades tags every decoded venue hop it calls with trade_source = the router.
+// calls each venue in the route. solana.dex.trades tags every decoded venue hop it calls with outer_program_id = the router.
 // Program id: https://carbium.sh/skill/quote.md. Sample trade: 3hGYCSPKouXsvF6iN1VHikb7rmzvMAGNHxVvcFyVCTjCHqtD4dJmHkf9w1FpsHDZe978Uw7NdxYn95ejRGLceZc4
 // (outer instruction 5 is the router, which calls an Orca Whirlpool).
 const CARBIUM_ROUTER = "cqXpiki8fwAWY72xtzqPLmstzf3MZ4kjJBhRatZrWMs";
 
-// Carbium xMM is not in dex_solana.trades, so the router's hops on it are read from the raw tables: an xMM fill
-// instruction (first data byte 0x2e, the only one the router calls) under the router, valued at the token transfer
-// right after it, which is the token sold into the pool. If dex_solana.trades ever decodes xMM, its rows are left out
-// there (project_main_id, the venue's program), so an xMM hop is still counted once, from this read. Sample trade: wHPePDrSaZo1KPUe6ihe9E1vEoGZQsaSH1P8uEKALn5gm9BB9Nwm3ptc2MxVVFdJ7jRGziy6Sk11osfwdoeNyHt
+// Carbium's own market making pool, not decoded in solana.dex.trades. The router's fills on it (swap_base_input) are valued
+// at the transfer right after, the token sold into the pool. Fills signed by a wallet that runs xMM (any call but a swap or
+// ping) are self-trading. IDL: https://xmm.carbium.sh/xmm.json. Sample fill: wHPePDrSaZo1KPUe6ihe9E1vEoGZQsaSH1P8uEKALn5gm9BB9Nwm3ptc2MxVVFdJ7jRGziy6Sk11osfwdoeNyHt
 const CARBIUM_XMM = "xmm9LkUX7yWLoMNEpeGwxtVF8BZjJsNUih5bqx1in1Z";
+const XMM_FIRST_DAY = "2026-11-04";
 
-// One trade is one router instruction (tx_id, outer_instruction_index). A route can split a hop across several pools and
+const xmmOperatorCalls = (table: string, options: FetchOptions) => `
+  SELECT parent_tx_signer AS signer
+  FROM solana.raw.${table}
+  WHERE block_timestamp >= '${XMM_FIRST_DAY}'
+    AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
+    AND program_id = '${CARBIUM_XMM}'
+    AND parent_tx_success
+    AND data_hex_first2 NOT IN ('00', '06', '2e', '2f')`;
+
+// One trade is one router instruction (txn_id, instruction_index). A route can split a hop across several pools and
 // chain several hops, so a trade is valued once, at the token it starts from: the hops that sell the mint its first hop
 // sells are summed (split legs in full), and the later hops of the route are left out.
 const fetch = async (options: FetchOptions) => {
-  const tenHoursAgo = Date.now() - 10 * 60 * 60 * 1000;
-  if (options.toTimestamp * 1000 > tenHoursAgo) {
-    throw new Error("End timestamp is less than 10 hours ago, skipping due to dune indexing delay");
-  }
-
-  const data = await queryDuneSql(
-    options,
-    `
-    WITH decoded AS (
-      SELECT tx_id, outer_instruction_index AS oi, inner_instruction_index AS ii, token_sold_mint_address AS sold, amount_usd
-      FROM dex_solana.trades
-      WHERE TIME_RANGE
-        AND trade_source = '${CARBIUM_ROUTER}'
-        AND project_main_id IS DISTINCT FROM '${CARBIUM_XMM}'
+  const [row] = await queryAllium(`
+    WITH checks AS (
+      SELECT EXISTS (SELECT 1 FROM solana.dex.trades
+        WHERE block_timestamp >= TO_TIMESTAMP_NTZ(${options.endTimestamp})
+          AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp + 900})) AS indexed
+    ),
+    decoded AS (
+      SELECT txn_id, instruction_index AS oi, inner_instruction_index AS ii, token_sold_mint AS sold, usd_amount
+      FROM solana.dex.trades
+      WHERE ${timeFilter(options)}
+        AND outer_program_id = '${CARBIUM_ROUTER}'
+        AND program_id <> '${CARBIUM_XMM}'
+    ),
+    xmm_operators AS (
+      ${xmmOperatorCalls("instructions", options)}
+      UNION
+      ${xmmOperatorCalls("inner_instructions", options)}
     ),
     xmm_fills AS (
-      SELECT tx_id, outer_instruction_index AS oi, inner_instruction_index AS ii
-      FROM solana.instruction_calls
-      WHERE TIME_RANGE
-        AND executing_account = '${CARBIUM_XMM}'
-        AND outer_executing_account = '${CARBIUM_ROUTER}'
-        AND is_inner = true
-        AND tx_success = true
-        AND bytearray_substring(data, 1, 1) = 0x2e
+      SELECT txn_id, instruction_index AS oi, inner_instruction_index AS ii
+      FROM solana.raw.inner_instructions
+      WHERE ${timeFilter(options)}
+        AND program_id = '${CARBIUM_XMM}'
+        AND parent_instruction_program_id = '${CARBIUM_ROUTER}'
+        AND parent_tx_success
+        AND data_hex_first2 = '2e'
+        AND parent_tx_signer NOT IN (SELECT signer FROM xmm_operators)
     ),
     xmm AS (
-      SELECT f.tx_id, f.oi, f.ii, t.token_mint_address AS sold, t.amount_usd
+      SELECT f.txn_id, f.oi, f.ii, t.mint AS sold, t.usd_amount
       FROM xmm_fills f
-      JOIN tokens_solana.transfers t
-        ON t.tx_id = f.tx_id
-        AND t.outer_instruction_index = f.oi
+      JOIN solana.assets.transfers t
+        ON t.txn_id = f.txn_id
+        AND t.instruction_index = f.oi
         AND t.inner_instruction_index = f.ii + 1
-      WHERE t.block_time >= from_unixtime(${options.startTimestamp})
-        AND t.block_time < from_unixtime(${options.endTimestamp})
+      WHERE ${timeFilter(options, "t.")}
     ),
     hops AS (
       SELECT * FROM decoded
@@ -59,41 +71,40 @@ const fetch = async (options: FetchOptions) => {
       SELECT * FROM xmm
     ),
     entry AS (
-      SELECT tx_id, oi, min_by(sold, ii) AS mint
+      SELECT txn_id, oi, MIN_BY(sold, ii) AS mint
       FROM hops
       GROUP BY 1, 2
     ),
     trades AS (
-      SELECT h.tx_id, h.oi, SUM(h.amount_usd) AS volume
+      SELECT h.txn_id, h.oi, SUM(h.usd_amount) AS volume
       FROM hops h
-      JOIN entry e ON e.tx_id = h.tx_id AND e.oi = h.oi AND e.mint = h.sold
+      JOIN entry e ON e.txn_id = h.txn_id AND e.oi = h.oi AND e.mint = h.sold
       GROUP BY 1, 2
     )
-    SELECT COUNT(*) AS trades, SUM(volume) AS volume
-    FROM trades
-  `,
-  );
+    SELECT k.indexed, t.trades, t.volume
+    FROM checks k, (SELECT COUNT(*) AS trades, SUM(volume) AS volume FROM trades) t
+  `);
 
-  // One row always comes back. A day with no router trade is a real 0 (the router has quiet days; the 10-hour wait
-  // above covers Dune's indexing lag). Trades that come back with no USD value at all throw.
-  const row = data[0];
-  if (!row || row.trades == null) throw new Error(`Dune query failed: ${JSON.stringify(data)}`);
+  // A day with no router trade is a real 0 (the router has quiet days). Trades that come back with no USD value at all throw.
+  if (!row) throw new Error("carbium: empty Allium response");
+  if (!row.indexed) throw new Error(`carbium: Allium has not indexed Solana past ${new Date(options.endTimestamp * 1e3).toISOString()} yet`);
   if (row.trades > 0 && row.volume == null) throw new Error(`Carbium Router trades with no USD value: ${JSON.stringify(row)}`);
   return { dailyVolume: row.volume ?? 0 };
 };
 
 const adapter: SimpleAdapter = {
+  // v1: solana.dex.trades loads ~1-2.5h behind, so hourly runs right after each hour would fail the indexing check
   version: 1,
   fetch,
-  // The day of the router's first trade in dex_solana.trades.
+  // The day of the router's first trade.
   start: "2026-06-21",
   chains: [CHAIN.SOLANA],
-  dependencies: [Dependencies.DUNE],
+  dependencies: [Dependencies.ALLIUM],
   isExpensiveAdapter: true,
   methodology: {
     Volume:
       "USD value of trades routed through the Carbium Router on Solana, each counted once at the token it starts from. " +
-      "Includes the router's trades filled on Carbium xMM, Carbium's own market making pool. Hops on other venues Dune does not decode and tokens with no USD price are not counted, so it can sit slightly under the router's full volume.",
+      "Includes the router's trades filled on Carbium xMM, Carbium's own market making pool, except trades by the wallets that run that pool. Hops on other venues Allium does not decode and tokens with no USD price are not counted, so it can sit slightly under the router's full volume.",
   },
 };
 
