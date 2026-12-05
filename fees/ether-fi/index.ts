@@ -244,6 +244,9 @@ const fetch = async (options: FetchOptions) => {
 const adapter: Adapter = {
   version: 1,
   pullHourly: false,
+  // A vault's getRate() can fall (ETH vault -0.13% on 2024-10-25, -0.03% on 2025-07-24): depositors lost value
+  // that day, so the yield, and with it fees and supply side revenue, is negative. Losses are counted, not clamped.
+  allowNegativeValue: true,
   fetch,
   adapter: chainConfig,
   methodology: {
@@ -255,7 +258,7 @@ const adapter: Adapter = {
   breakdownMethodology: {
     Fees: {
       [MetricLabels.MANAGEMENT_FEES]: 'Annualized management fees charged on the TVL of the liquid vaults on Ethereum and Optimism, prorated daily.',
-      [MetricLabels.VAULT_YIELD]: 'Yield earned by vault depositors: shares outstanding at the start of the day x the change in the accountant getRate() over the day. The rate is net of fees.',
+      [MetricLabels.VAULT_YIELD]: 'Yield earned by vault depositors: shares outstanding at the start of the day x the change in the accountant getRate() over the day. The rate is net of fees. Negative on days a vault loses value.',
       [MetricLabels.stETH_STAKING_REWARDS]: 'Protocol 2.5% share of the Lido rebasing rewards on the stETH/wstETH held by the weETHs and weETHk vaults, including their restaked wstETH positions.',
     },
     Revenue: {
