@@ -1,8 +1,10 @@
+import ADDRESSES from "../../helpers/coreAssets.json";
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
 import {
   addAsset,
+  ALGO_ASSET_ID,
   getAppCalls,
   getTotalReceived,
   HAYLAUNCH_ADDRESS,
@@ -15,94 +17,87 @@ import {
   walk,
 } from "../../helpers/haystack";
 
-const USDC_ASSET_ID = 31566704;
+const USDC_ASSET_ID = Number(ADDRESSES.algorand.USDC);
 const HAY_ASSET_ID = 3160000000;
 
 // Contract account of the HAY staking app 3321763884
 const STAKING_ACCOUNT = 'OLSICPA5V6IPWORUVWQKCJTSFKLP7P5JORZBICKU6CH7W7EVMDALLWD7SQ';
-// Buyback account: receives all fees as USDC and splits them between stakers, the treasury and HAY buy-and-burn
+// Receives all fees as USDC and splits them between stakers, the treasury and HAY buy-and-burn
 const BUYBACK_ACCOUNT = 'HAYBUYTCKOLZKATO4HOZ4A7JSQ5Q6ULNBL7UJUI7HR4X23G3ULII4MBBBM';
-// Autoswap account: takes the fee escrow's assets, swaps them to USDC for the buyback account, and passes HAY fees
-// straight to the staking account
+// Swaps the fee escrow's assets and boost payments to USDC for the buyback account every 6 hours; sends HAY fees to stakers
 const AUTOSWAP_ACCOUNT = 'YM5EVOUH254B7MOSLGK5HQVDFHMNE2F7TSBVNXAKXCDR7DMZELOZSYSLPY';
-// Protocol treasury
 const TREASURY_ACCOUNT = 'R6KP6FOKGJM6I53EIJESWNCZBYS3UO4EY56SF3LZXFTNJBXIOAP7LEGCBQ';
 // ARC-54 burn account
 const BONFIRE_BURN_ACCOUNT = 'BNFIREKGRXEHCFOEQLTX3PU5SUCMRKDU7WHNBGZA4SXPW42OAHZBP7BPHY';
 
+// "Creator pool fee" notes are Pact pool fees after graduation, not Haystack fees
+const CREATOR_SWAP_FEE_NOTE = Buffer.from('Creator swap fee').toString('base64');
+
 const LABELS = {
-  HAYSTACK_FEES: METRIC.TRADING_FEES,
-  REFERRAL_FEES: 'Referral Fees',
+  HAYSTACK_FEES: 'Haystack Fees',
+  HAYSTACK_FEES_TO_PROTOCOL: 'Haystack Fees To Protocol',
+  HAYSTACK_FEES_TO_TREASURY: 'Haystack Fees To Treasury',
+  REFERRAL_FEES: 'Router Referral Fees',
+  REFERRAL_FEES_TO_REFERRERS: 'Router Fees To Referrers',
   CREATOR_FEES: METRIC.CREATOR_FEES,
+  CREATOR_FEES_TO_CREATORS: 'Creator Fees To Token Creators',
   STAKING_REWARDS: METRIC.STAKING_REWARDS,
   BUY_BACK: METRIC.TOKEN_BUY_BACK,
 };
-
-// HayLaunch pays a token's creator its share of each curve trade's fee with this note ("Creator pool fee" is the
-// creator's Pact pool fee after graduation, not a Haystack fee)
-const CREATOR_SWAP_FEE_NOTE = Buffer.from('Creator swap fee').toString('base64');
 
 const fetch = async (options: FetchOptions) => {
   const { startTimestamp, endTimestamp } = options;
   const received = (sender: string, receiver: string, assetId: number) =>
     getTotalReceived(startTimestamp, endTimestamp, sender, receiver, assetId);
 
-  // Every Haystack fee is paid to the protocol fee escrow. The autoswap account swaps what it holds to USDC for the
-  // buyback account, every 6 hours; boost payments are swept into the same USDC. So the USDC the buyback account
-  // receives is the protocol's revenue, at what its conversion brought in, boosts included.
-  const buybackUsdc = await received('', BUYBACK_ACCOUNT, USDC_ASSET_ID);
-  // HAY fees aren't swapped: the autoswap account takes them from the escrow and sends them to stakers
-  const escrowHay = await received(PROTOCOL_FEE_ESCROW, AUTOSWAP_ACCOUNT, HAY_ASSET_ID);
-
-  const treasuryUsdc = await received(BUYBACK_ACCOUNT, TREASURY_ACCOUNT, USDC_ASSET_ID);
-  const stakingUsdc = await received(BUYBACK_ACCOUNT, STAKING_ACCOUNT, USDC_ASSET_ID);
-  const stakingHay = await received(AUTOSWAP_ACCOUNT, STAKING_ACCOUNT, HAY_ASSET_ID);
-  const burnedHay = await received(BUYBACK_ACCOUNT, BONFIRE_BURN_ACCOUNT, HAY_ASSET_ID);
-
+  const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
-  dailyRevenue.addToken(String(USDC_ASSET_ID), buybackUsdc, LABELS.HAYSTACK_FEES);
-  dailyRevenue.addToken(String(HAY_ASSET_ID), escrowHay, LABELS.HAYSTACK_FEES);
-
   const dailyProtocolRevenue = options.createBalances();
-  dailyProtocolRevenue.addToken(String(USDC_ASSET_ID), treasuryUsdc, LABELS.HAYSTACK_FEES);
-
   const dailyHoldersRevenue = options.createBalances();
-  dailyHoldersRevenue.addToken(String(USDC_ASSET_ID), stakingUsdc, LABELS.STAKING_REWARDS);
-  dailyHoldersRevenue.addToken(String(HAY_ASSET_ID), stakingHay, LABELS.STAKING_REWARDS);
-  dailyHoldersRevenue.addToken(String(HAY_ASSET_ID), burnedHay, LABELS.BUY_BACK);
-
-  // Fees users pay that don't reach the protocol, counted when paid
   const dailySupplySideRevenue = options.createBalances();
-  const add = (assetId: number, amount: number | bigint, label: string) => addAsset(dailySupplySideRevenue, assetId, amount, label);
 
-  // The Haystack Router's referrer share (25% of the swap fee) when the swap has a referrer: with none, the escrow
-  // takes it and it is revenue. v4 logs it in its Swap event; v3, which served the router API until 2026-11-05, pays
-  // it in its finalize call. Each swap ran on one app or the other, so the two never overlap.
+  const addRevenue = (assetId: number, amount: number) => {
+    addAsset(dailyFees, assetId, amount, LABELS.HAYSTACK_FEES);
+    addAsset(dailyRevenue, assetId, amount, LABELS.HAYSTACK_FEES_TO_PROTOCOL);
+  };
+  const addReferralFee = (assetId: number, amount: number | bigint) => {
+    addAsset(dailyFees, assetId, amount, LABELS.REFERRAL_FEES);
+    addAsset(dailySupplySideRevenue, assetId, amount, LABELS.REFERRAL_FEES_TO_REFERRERS);
+  };
+  const addCreatorFee = (assetId: number, amount: number) => {
+    addAsset(dailyFees, assetId, amount, LABELS.CREATOR_FEES);
+    addAsset(dailySupplySideRevenue, assetId, amount, LABELS.CREATOR_FEES_TO_CREATORS);
+  };
+
+  addRevenue(USDC_ASSET_ID, await received('', BUYBACK_ACCOUNT, USDC_ASSET_ID));
+  addRevenue(HAY_ASSET_ID, await received(PROTOCOL_FEE_ESCROW, AUTOSWAP_ACCOUNT, HAY_ASSET_ID));
+
+  addAsset(dailyProtocolRevenue, USDC_ASSET_ID, await received(BUYBACK_ACCOUNT, TREASURY_ACCOUNT, USDC_ASSET_ID), LABELS.HAYSTACK_FEES_TO_TREASURY);
+  addAsset(dailyHoldersRevenue, USDC_ASSET_ID, await received(BUYBACK_ACCOUNT, STAKING_ACCOUNT, USDC_ASSET_ID), LABELS.STAKING_REWARDS);
+  addAsset(dailyHoldersRevenue, HAY_ASSET_ID, await received(AUTOSWAP_ACCOUNT, STAKING_ACCOUNT, HAY_ASSET_ID), LABELS.STAKING_REWARDS);
+  addAsset(dailyHoldersRevenue, HAY_ASSET_ID, await received(BUYBACK_ACCOUNT, BONFIRE_BURN_ACCOUNT, HAY_ASSET_ID), LABELS.BUY_BACK);
+
+  // a swap without a referrer pays the referrer share to the fee escrow, already counted as revenue
   for await (const root of getAppCalls(ROUTER_V4_APP_ID, startTimestamp, endTimestamp)) {
-    for (const { swap } of routerSwapsIn(root)) {
-      if (swap.referrer !== PROTOCOL_FEE_ESCROW) add(swap.assetOut, swap.referrerFee, LABELS.REFERRAL_FEES);
+    for (const swap of routerSwapsIn(root)) {
+      if (swap.referrer !== PROTOCOL_FEE_ESCROW) addReferralFee(swap.assetOut, swap.referrerFee);
     }
   }
   for await (const root of getAppCalls(ROUTER_V3_APP_ID, startTimestamp, endTimestamp)) {
     for (const fee of routerV3ReferrerFeesIn(root)) {
-      if (fee.referrer !== PROTOCOL_FEE_ESCROW) add(fee.assetId, fee.amount, LABELS.REFERRAL_FEES);
+      if (fee.referrer !== PROTOCOL_FEE_ESCROW) addReferralFee(fee.assetId, fee.amount);
     }
   }
 
-  // HayLaunch's creator share of bonding-curve trade fees
   for await (const root of getAppCalls(HAYLAUNCH_APP_ID, startTimestamp, endTimestamp)) {
     walk(root, (txn) => {
       if (txn.sender !== HAYLAUNCH_ADDRESS || txn.note !== CREATOR_SWAP_FEE_NOTE) return;
       const pay = txn['payment-transaction'];
       const axfer = txn['asset-transfer-transaction'];
-      if (pay) add(0, pay.amount, LABELS.CREATOR_FEES);
-      else if (axfer) add(axfer['asset-id'], axfer.amount, LABELS.CREATOR_FEES);
+      if (pay) addCreatorFee(ALGO_ASSET_ID, pay.amount);
+      else if (axfer) addCreatorFee(axfer['asset-id'], axfer.amount);
     });
   }
-
-  const dailyFees = options.createBalances();
-  dailyFees.addBalances(dailyRevenue);
-  dailyFees.addBalances(dailySupplySideRevenue);
 
   return {
     dailyFees,
@@ -131,22 +126,22 @@ const adapter: SimpleAdapter = {
   breakdownMethodology: {
     Fees: {
       [LABELS.HAYSTACK_FEES]: "Fees paid to the Haystack protocol fee escrow and boosts, as converted to USDC, and HAY fees.",
-      [LABELS.REFERRAL_FEES]: "Haystack Router swap fees paid to the swap's referrer.",
-      [LABELS.CREATOR_FEES]: "HayLaunch bonding-curve trading fees paid to the token's creator.",
+      [LABELS.REFERRAL_FEES]: "The referrer share (25%) of Haystack Router swap fees on swaps that have a referrer.",
+      [LABELS.CREATOR_FEES]: "The token creator's share of HayLaunch bonding-curve trading fees.",
     },
     Revenue: {
-      [LABELS.HAYSTACK_FEES]: "Fees paid to the Haystack protocol fee escrow and boosts, as converted to USDC, and HAY fees.",
+      [LABELS.HAYSTACK_FEES_TO_PROTOCOL]: "Fees paid to the Haystack protocol fee escrow and boosts, as converted to USDC, and HAY fees.",
     },
     ProtocolRevenue: {
-      [LABELS.HAYSTACK_FEES]: "25% of the USDC revenue, sent to the Haystack treasury.",
+      [LABELS.HAYSTACK_FEES_TO_TREASURY]: "25% of the USDC revenue, sent to the Haystack treasury.",
     },
     HoldersRevenue: {
       [LABELS.STAKING_REWARDS]: "70% of the USDC revenue and all HAY fees, sent to the HAY staking contract.",
       [LABELS.BUY_BACK]: "HAY bought with 5% of the USDC revenue and burned.",
     },
     SupplySideRevenue: {
-      [LABELS.REFERRAL_FEES]: "Haystack Router swap fees paid to the swap's referrer.",
-      [LABELS.CREATOR_FEES]: "HayLaunch bonding-curve trading fees paid to the token's creator.",
+      [LABELS.REFERRAL_FEES_TO_REFERRERS]: "The referrer share (25%) of Haystack Router swap fees, paid to the swap's referrer.",
+      [LABELS.CREATOR_FEES_TO_CREATORS]: "The token creator's share of HayLaunch bonding-curve trading fees, paid to the creator.",
     },
   },
 };
