@@ -3,9 +3,10 @@ import { CHAIN } from "../helpers/chains";
 import { METRIC } from "../helpers/metrics";
 
 // Live SpaceSwap factory on Flare (source name SpaceSwapV2Factory, on-chain version 3).
-// Deployed in block 75185178 (2026-11-22 12:54:42 UTC).
+// Deployed in block 75185178 (2026-11-23 06:46:41 UTC).
 const FACTORY = "0x04b5A9533aCE70f4Be7b8fc262659ecd3b3544d4";
 const FACTORY_START = "2026-11-22";
+const FACTORY_DEPLOY_TS = 1795416401; // block 75185178
 
 // SpaceSwap Swap event is not the Uniswap V2 shape, so getUniV2LogAdapter cannot be used.
 // AtomicAMM.sol: event Swap(address indexed sender, address indexed to, address tokenIn, uint256 amountIn, uint256 amountOut);
@@ -18,17 +19,21 @@ const PROTOCOL_FEE = 0.0005; // amountIn / 2000
 const LP_FEE = SWAP_FEE - PROTOCOL_FEE;
 
 async function fetch(options: FetchOptions) {
-  const length = await options.api.call({ target: FACTORY, abi: "uint256:allPairsLength" });
-  const pairs: string[] = await options.api.multiCall({
-    target: FACTORY,
-    abi: "function allPairs(uint256) view returns (address)",
-    calls: Array.from({ length: Number(length) }, (_, i) => i),
-  });
-
   const dailyVolume = options.createBalances();
-  if (pairs.length) {
-    const logs = await options.getLogs({ targets: pairs, eventAbi: SWAP_EVENT });
-    for (const log of logs) dailyVolume.add(log.tokenIn, log.amountIn);
+
+  // Hourly windows can end before the factory has code; calling allPairsLength then fails.
+  if (options.endTimestamp > FACTORY_DEPLOY_TS) {
+    const length = await options.api.call({ target: FACTORY, abi: "uint256:allPairsLength" });
+    const pairs: string[] = await options.api.multiCall({
+      target: FACTORY,
+      abi: "function allPairs(uint256) view returns (address)",
+      calls: Array.from({ length: Number(length) }, (_, i) => i),
+    });
+
+    if (pairs.length) {
+      const logs = await options.getLogs({ targets: pairs, eventAbi: SWAP_EVENT });
+      for (const log of logs) dailyVolume.add(log.tokenIn, log.amountIn);
+    }
   }
 
   const dailyFees = dailyVolume.clone(SWAP_FEE, METRIC.SWAP_FEES);
