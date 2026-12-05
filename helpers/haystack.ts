@@ -46,9 +46,11 @@ export function addAsset(balances: Balances, assetId: number, amount: number | b
   else balances.addToken(String(assetId), amount.toString(), label);
 }
 
-// Every root transaction (with its inner transactions) the indexer returns for a query in [start, end]
+// Every root transaction (with its inner transactions) the indexer returns for a query in [start, end). The indexer's
+// after-time and before-time are both exclusive, so after-time is a second before the start: a block on the window's
+// first second is counted here, and one on its end in the next window.
 async function* indexerTxns(query: string, startTimestamp: number, endTimestamp: number): AsyncGenerator<IndexerTxn> {
-  const base = `${INDEXER_URL}/v2/transactions?${query}&after-time=${toRFC3339(startTimestamp)}&before-time=${toRFC3339(endTimestamp)}&limit=1000`;
+  const base = `${INDEXER_URL}/v2/transactions?${query}&after-time=${toRFC3339(startTimestamp - 1)}&before-time=${toRFC3339(endTimestamp)}&limit=1000`;
   const seen = new Set<string>();
   let nextToken: string | undefined = undefined;
   do {
