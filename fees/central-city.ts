@@ -52,6 +52,11 @@ const SERVICE_FEES_TO_TREASURY = "Service Fees To Treasury";
 // that DefiLlama's x402 listing (dexs/x402) can count.
 const KIND_INCLUDED = 1;
 
+// Payers left out of volume and fees: self-funded loops. 0x64e8...2c13 pays a seller through router 3
+// (0x524c...78b1 on Base, 0x393e...f9a8 on Arc), and both the seller share (via 0xf273...b42f) and the
+// fee (from the treasury) go straight back to it. https://github.com/DefiLlama/dimension-adapters/issues/11595
+const EXCLUDED_PAYERS = new Set(["0x64e8ffb436a236da487d1c20ff2548a70cf82c13"]);
+
 const fetch = async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
@@ -60,6 +65,7 @@ const fetch = async (options: FetchOptions) => {
   const { routers, usdc } = chainConfig[options.chain];
   const logs = await options.getLogs({ targets: routers, eventAbi: FEE_CHARGED_EVENT });
   for (const log of logs) {
+    if (EXCLUDED_PAYERS.has(log.payer.toLowerCase())) continue;
     dailyFees.add(usdc, log.fee, METRIC.SERVICE_FEES);
     dailyRevenue.add(usdc, log.fee, SERVICE_FEES_TO_TREASURY);
     if (Number(log.kind) === KIND_INCLUDED) dailyVolume.add(usdc, log.gross);
