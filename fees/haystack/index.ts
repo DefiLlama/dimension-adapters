@@ -1,133 +1,110 @@
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
-import fetchURL from "../../utils/fetchURL";
+import { METRIC } from "../../helpers/metrics";
+import {
+  addAsset,
+  getAppCalls,
+  getTotalReceived,
+  HAYLAUNCH_ADDRESS,
+  HAYLAUNCH_APP_ID,
+  PROTOCOL_FEE_ESCROW,
+  ROUTER_V4_APP_ID,
+  routerSwapsIn,
+  walk,
+} from "../../helpers/haystack";
 
-async function getTotalReceived(startTimestamp: number, endTimestamp: number, senderAccount: string, receiverAccount: string, assetId: number) {
-  let receivedAmount = 0
-  const toRFC3339 = (timestamp: number) => new Date(timestamp * 1000).toISOString();
-  const startRFC3339 = toRFC3339(startTimestamp);
-  const endRFC3339 = toRFC3339(endTimestamp);
-  const baseURL = `https://mainnet-idx.4160.nodely.dev/v2/transactions`;
-  let nextToken: string | undefined = undefined;
+const USDC_ASSET_ID = 31566704;
+const HAY_ASSET_ID = 3160000000;
 
-  do {
-    let url = `${baseURL}?after-time=${startRFC3339}&before-time=${endRFC3339}&asset-id=${assetId}&address=${receiverAccount}&address-role=receiver`;
-    if (nextToken) {
-      url += `&next=${nextToken}`;
-    }
-    const response = await fetchURL(url);
-    const txns = response.transactions || [];
+// Contract account of the HAY staking app 3321763884
+const STAKING_ACCOUNT = 'OLSICPA5V6IPWORUVWQKCJTSFKLP7P5JORZBICKU6CH7W7EVMDALLWD7SQ';
+// Buyback account: receives all fees as USDC and splits them between stakers, the treasury and HAY buy-and-burn
+const BUYBACK_ACCOUNT = 'HAYBUYTCKOLZKATO4HOZ4A7JSQ5Q6ULNBL7UJUI7HR4X23G3ULII4MBBBM';
+// Autoswap account: takes the fee escrow's assets, swaps them to USDC for the buyback account, and passes HAY fees
+// straight to the staking account
+const AUTOSWAP_ACCOUNT = 'YM5EVOUH254B7MOSLGK5HQVDFHMNE2F7TSBVNXAKXCDR7DMZELOZSYSLPY';
+// Protocol treasury
+const TREASURY_ACCOUNT = 'R6KP6FOKGJM6I53EIJESWNCZBYS3UO4EY56SF3LZXFTNJBXIOAP7LEGCBQ';
+// ARC-54 burn account
+const BONFIRE_BURN_ACCOUNT = 'BNFIREKGRXEHCFOEQLTX3PU5SUCMRKDU7WHNBGZA4SXPW42OAHZBP7BPHY';
 
-    const amounts = getAmountsForReceiver(txns, senderAccount, receiverAccount, assetId);
-    for (const amount of amounts) {
-      if (typeof amount === 'number' && !isNaN(amount)) {
-        receivedAmount += amount;
-      }
-    }
+const LABELS = {
+  HAYSTACK_FEES: METRIC.TRADING_FEES,
+  REFERRAL_FEES: 'Referral Fees',
+  CREATOR_FEES: METRIC.CREATOR_FEES,
+  STAKING_REWARDS: METRIC.STAKING_REWARDS,
+  BUY_BACK: METRIC.TOKEN_BUY_BACK,
+};
 
-    nextToken = response['next-token'];
-  } while (nextToken);
-  return receivedAmount;
-}
+// HayLaunch pays a token's creator its share of each curve trade's fee with this note ("Creator pool fee" is the
+// creator's Pact pool fee after graduation, not a Haystack fee)
+const CREATOR_SWAP_FEE_NOTE = Buffer.from('Creator swap fee').toString('base64');
 
 const fetch = async (options: FetchOptions) => {
   const { startTimestamp, endTimestamp } = options;
+  const received = (sender: string, receiver: string, assetId: number) =>
+    getTotalReceived(startTimestamp, endTimestamp, sender, receiver, assetId);
 
-  const USDCAssetId = 31566704;
-  const HayAssetId = 3160000000;
-  // Haystack Boost USDC deposit address
-  const BoostAccount = 'XZDIPKN5ZEEZVNKK6PLVYPFISFRO4SW7EIVVXTWIILQXGI5OQXLI5VCVBU';
+  // Every Haystack fee is paid to the protocol fee escrow. The autoswap account swaps what it holds to USDC for the
+  // buyback account, every 6 hours; boost payments are swept into the same USDC. So the USDC the buyback account
+  // receives is the protocol's revenue, at what its conversion brought in, boosts included.
+  const buybackUsdc = await received('', BUYBACK_ACCOUNT, USDC_ASSET_ID);
+  // HAY fees aren't swapped: the autoswap account takes them from the escrow and sends them to stakers
+  const escrowHay = await received(PROTOCOL_FEE_ESCROW, AUTOSWAP_ACCOUNT, HAY_ASSET_ID);
 
-  // Contract account for App ID: 3321763884
-  const StakingAccount = 'OLSICPA5V6IPWORUVWQKCJTSFKLP7P5JORZBICKU6CH7W7EVMDALLWD7SQ';
+  const treasuryUsdc = await received(BUYBACK_ACCOUNT, TREASURY_ACCOUNT, USDC_ASSET_ID);
+  const stakingUsdc = await received(BUYBACK_ACCOUNT, STAKING_ACCOUNT, USDC_ASSET_ID);
+  const stakingHay = await received(AUTOSWAP_ACCOUNT, STAKING_ACCOUNT, HAY_ASSET_ID);
+  const burnedHay = await received(BUYBACK_ACCOUNT, BONFIRE_BURN_ACCOUNT, HAY_ASSET_ID);
 
-  // account that receives eventual autoswap fees for buy/stake distribution
-  const BuybackAccount = 'HAYBUYTCKOLZKATO4HOZ4A7JSQ5Q6ULNBL7UJUI7HR4X23G3ULII4MBBBM';
+  const dailyRevenue = options.createBalances();
+  dailyRevenue.addToken(String(USDC_ASSET_ID), buybackUsdc, LABELS.HAYSTACK_FEES);
+  dailyRevenue.addToken(String(HAY_ASSET_ID), escrowHay, LABELS.HAYSTACK_FEES);
 
-  // account that gets assets from escrow and does autoswap, etc. but also that sends HAY directly to staking contract
-  const AutoSwapAccount = 'YM5EVOUH254B7MOSLGK5HQVDFHMNE2F7TSBVNXAKXCDR7DMZELOZSYSLPY';
+  const dailyProtocolRevenue = options.createBalances();
+  dailyProtocolRevenue.addToken(String(USDC_ASSET_ID), treasuryUsdc, LABELS.HAYSTACK_FEES);
 
-  // Escrow account that receives ALL fees for the protocol
-  const TreasuryFeeEscrow = 'FJ2DSKGDEH66SDEHABYM35JMMDDVLMJFFYD5K6S2U7IIWKICMCGNIAWJ5Y'
+  const dailyHoldersRevenue = options.createBalances();
+  dailyHoldersRevenue.addToken(String(USDC_ASSET_ID), stakingUsdc, LABELS.STAKING_REWARDS);
+  dailyHoldersRevenue.addToken(String(HAY_ASSET_ID), stakingHay, LABELS.STAKING_REWARDS);
+  dailyHoldersRevenue.addToken(String(HAY_ASSET_ID), burnedHay, LABELS.BUY_BACK);
 
-  // Protocol treasury account
-  const TreasuryAccount = 'R6KP6FOKGJM6I53EIJESWNCZBYS3UO4EY56SF3LZXFTNJBXIOAP7LEGCBQ'
+  // Fees users pay that don't reach the protocol, counted when paid
+  const dailySupplySideRevenue = options.createBalances();
+  const add = (assetId: number, amount: number, label: string) => addAsset(dailySupplySideRevenue, assetId, amount, label);
 
-  // ARC54 Burn account
-  const BonfireBurnAccount = 'BNFIREKGRXEHCFOEQLTX3PU5SUCMRKDU7WHNBGZA4SXPW42OAHZBP7BPHY'
-
-  // boosts are USDC deposits from anyone to boost account
-  const boostFees = await getTotalReceived(startTimestamp, endTimestamp, '', BoostAccount, USDCAssetId);
-
-  // all USDC sent TO the buyback account (via autoswap) - are either USDC received or USDC after swapping assets into USDC - result sent to buyback (total fees)
-  const protocolFees = await getTotalReceived(startTimestamp, endTimestamp, '', BuybackAccount, USDCAssetId);
-
-  // HAY purchased from users is pulled from escrow into autoswap account then sent directly to staking account - so tracking here how much HAY was received as part of protocol revenue
-  const protocolHayFees = await getTotalReceived(startTimestamp, endTimestamp, TreasuryFeeEscrow, AutoSwapAccount, HayAssetId);
-
-  // Any USDC sent from buyback account to treasury is the % being sent to the treasury from stake/buy/burn process
-  const treasuryFees = await getTotalReceived(startTimestamp, endTimestamp, BuybackAccount, TreasuryAccount, USDCAssetId);
-
-  // USDC and HAY sent TO staking account from buyback (or autoswap in case of HAY that's passed through) is what's distributed to stakers.
-  const stakingUsdc = await getTotalReceived(startTimestamp, endTimestamp, BuybackAccount, StakingAccount, USDCAssetId);
-  const stakingHay = await getTotalReceived(startTimestamp, endTimestamp, AutoSwapAccount, StakingAccount, HayAssetId);
-
-  // HAY that's been bought and burned is sent to bonfire burn account
-  const burnHay = await getTotalReceived(startTimestamp, endTimestamp, BuybackAccount, BonfireBurnAccount, HayAssetId);
-
-  // treasury escrow receives all swap fees from the protocol
-  // the fees in various assets are sent to the autoswap acount which then swaps into USDC and sends to the buyback account.
-  // So, the buyback account receives all swap fees from the protocol (in USDC)
-  // The buyback account then sends a percentage of that to the staking contract for USDC rewards
-  // A portion of HAY is also sent to the staking contract for staking rewards
-
-  const dailyBalances = options.createBalances()
-
-  dailyBalances.addToken(USDCAssetId.toString(), protocolFees + boostFees, 'USDC');
-  dailyBalances.addToken(HayAssetId.toString(), protocolHayFees, 'HAY');
-
-  const treasuryBalances = options.createBalances()
-  treasuryBalances.addToken(USDCAssetId.toString(), treasuryFees, 'USDC');
-
-  const stakingAndBurnBalances = options.createBalances()
-
-  stakingAndBurnBalances.addToken(HayAssetId.toString(), stakingHay + burnHay, 'HAY');
-  stakingAndBurnBalances.addToken(USDCAssetId.toString(), stakingUsdc, 'USDC');
-
-  return {
-    dailyFees: dailyBalances,
-    dailyUserFees: dailyBalances,
-    dailyRevenue: dailyBalances,
-    dailyProtocolRevenue: treasuryBalances,
-    dailyHoldersRevenue: stakingAndBurnBalances,
-  };
-};
-
-function getAmountsForReceiver(transactions: any[], sender: string, receiver: string, assetId: number): number[] {
-  const amounts: number[] = [];
-
-  function searchTxns(txns: any[]) {
-    for (const txn of txns) {
-      if (
-        txn['asset-transfer-transaction'] &&
-        txn['asset-transfer-transaction'].receiver === receiver &&
-        txn['asset-transfer-transaction']['asset-id'] === assetId
-      ) {
-        // if sender was passed make sure it matches
-        if (sender !== '' && txn.sender !== sender) {
-          continue;
-        }
-        amounts.push(txn['asset-transfer-transaction'].amount);
-      }
-      if (txn['inner-txns']) {
-        searchTxns(txn['inner-txns']);
-      }
+  // The Haystack Router's referrer share (25% of the swap fee) when the swap has a referrer: with none, the escrow
+  // takes it and it is revenue
+  for await (const root of getAppCalls(ROUTER_V4_APP_ID, startTimestamp, endTimestamp)) {
+    for (const { swap } of routerSwapsIn(root)) {
+      if (swap.referrer !== PROTOCOL_FEE_ESCROW) add(swap.assetOut, swap.referrerFee, LABELS.REFERRAL_FEES);
     }
   }
 
-  searchTxns(transactions);
-  return amounts;
-}
+  // HayLaunch's creator share of bonding-curve trade fees
+  for await (const root of getAppCalls(HAYLAUNCH_APP_ID, startTimestamp, endTimestamp)) {
+    walk(root, (txn) => {
+      if (txn.sender !== HAYLAUNCH_ADDRESS || txn.note !== CREATOR_SWAP_FEE_NOTE) return;
+      const pay = txn['payment-transaction'];
+      const axfer = txn['asset-transfer-transaction'];
+      if (pay) add(0, pay.amount, LABELS.CREATOR_FEES);
+      else if (axfer) add(axfer['asset-id'], axfer.amount, LABELS.CREATOR_FEES);
+    });
+  }
+
+  const dailyFees = options.createBalances();
+  dailyFees.addBalances(dailyRevenue);
+  dailyFees.addBalances(dailySupplySideRevenue);
+
+  return {
+    dailyFees,
+    dailyUserFees: dailyFees,
+    dailyRevenue,
+    dailyProtocolRevenue,
+    dailyHoldersRevenue,
+    dailySupplySideRevenue,
+  };
+};
 
 const adapter: SimpleAdapter = {
   version: 2,
@@ -136,11 +113,34 @@ const adapter: SimpleAdapter = {
   chains: [CHAIN.ALGORAND],
   start: '2025-09-01',
   methodology: {
-    Fees: "Trading fees and Asset boosts paid by users, tracked in USDC and HAY.",
-    Revenue: "Trading fees and Asset boosts are considered platform revenue.",
-    ProtocolRevenue: "Portion of trading fees and boosts allocated to the treasury (USDC).",
-    HoldersRevenue: "A share of fees (HAY and USDC) is periodically distributed to stakers or holders via staking and burn mechanisms.",
-  }
+    Fees: "Fees users pay to Haystack: Haystack Router swap fees, HayLaunch bonding-curve trading fees and metadata fees, HayMarkets prediction fees, asset boosts, AI image and pinning payments, First Stage fees and order fees, including the shares paid to referrers and token creators. The HayMarkets market creator share (0.1%) is not counted.",
+    UserFees: "All fees are paid by users.",
+    Revenue: "Every fee paid to the Haystack protocol fee escrow, plus boosts. Counted when the autoswap converts it to USDC (every 6 hours), at the USDC the conversion brought in; HAY fees are counted when they are passed on to stakers.",
+    ProtocolRevenue: "25% of the USDC revenue, sent to the Haystack treasury.",
+    HoldersRevenue: "70% of the USDC revenue and all HAY fees go to HAY stakers; 5% of the USDC revenue buys HAY that is burned.",
+    SupplySideRevenue: "The Haystack Router's referrer share (25% of the swap fee) when a swap has a referrer, and HayLaunch token creators' share of bonding-curve trading fees, counted when paid.",
+  },
+  breakdownMethodology: {
+    Fees: {
+      [LABELS.HAYSTACK_FEES]: "Fees paid to the Haystack protocol fee escrow and boosts, as converted to USDC, and HAY fees.",
+      [LABELS.REFERRAL_FEES]: "Haystack Router swap fees paid to the swap's referrer.",
+      [LABELS.CREATOR_FEES]: "HayLaunch bonding-curve trading fees paid to the token's creator.",
+    },
+    Revenue: {
+      [LABELS.HAYSTACK_FEES]: "Fees paid to the Haystack protocol fee escrow and boosts, as converted to USDC, and HAY fees.",
+    },
+    ProtocolRevenue: {
+      [LABELS.HAYSTACK_FEES]: "25% of the USDC revenue, sent to the Haystack treasury.",
+    },
+    HoldersRevenue: {
+      [LABELS.STAKING_REWARDS]: "70% of the USDC revenue and all HAY fees, sent to the HAY staking contract.",
+      [LABELS.BUY_BACK]: "HAY bought with 5% of the USDC revenue and burned.",
+    },
+    SupplySideRevenue: {
+      [LABELS.REFERRAL_FEES]: "Haystack Router swap fees paid to the swap's referrer.",
+      [LABELS.CREATOR_FEES]: "HayLaunch bonding-curve trading fees paid to the token's creator.",
+    },
+  },
 };
 
 export default adapter;
