@@ -108,8 +108,8 @@ const adapter: SimpleAdapter = {
     Fees: "Swap and liquidity fees charged by Curve pools, plus bribes paid to veCRV voters. Fee rates are set per pool - around 0.01%-0.04% on stable pools and up to a few percent on volatile pools.",
     UserFees: "Swap and liquidity fees paid by traders. Excludes bribes, which are paid by third parties bidding for gauge votes, not by users.",
     Revenue: "The share of pool fees kept by the protocol rather than paid to liquidity providers - usually half of the fee - plus bribes.",
-    ProtocolRevenue: "10% of the protocol's share of pool fees, sent to the Curve DAO treasury since 2025-06-27; nothing before.",
-    HoldersRevenue: "90% of the protocol's share of pool fees (all of it before 2025-06-27), distributed to veCRV holders, plus all bribes.",
+    ProtocolRevenue: "The protocol's share of pool fees sent to the Curve DAO treasury: on chains in Curve's API (from 2024-01-01) the amount Curve reports; elsewhere 10% since 2025-06-27 and nothing before.",
+    HoldersRevenue: "The protocol's share of pool fees distributed to veCRV holders: on chains in Curve's API (from 2024-01-01) the amount Curve reports; elsewhere 90% since 2025-06-27 and all of it before, plus all bribes.",
     SupplySideRevenue: "The share of pool fees paid to liquidity providers - usually half of the fee."
   },
   breakdownMethodology: {

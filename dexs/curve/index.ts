@@ -655,8 +655,8 @@ const methodology = {
   Fees: "Swap fees paid by traders, set per pool (roughly 0.01% on stable pools, up to a few percent on volatile pools).",
   UserFees: "Swap fees paid by traders.",
   Revenue: "The share of swap fees taken by the protocol rather than paid to liquidity providers - usually half of the fee.",
-  ProtocolRevenue: "10% of the protocol's share, sent to the Curve DAO treasury since 2025-06-27; nothing before.",
-  HoldersRevenue: "90% of the protocol's share (all of it before 2025-06-27), distributed to veCRV holders.",
+  ProtocolRevenue: "The protocol's share sent to the Curve DAO treasury: on chains in Curve's API (from 2024-01-01) the amount Curve reports; elsewhere 10% since 2025-06-27 and nothing before.",
+  HoldersRevenue: "The protocol's share distributed to veCRV holders: on chains in Curve's API (from 2024-01-01) the amount Curve reports; elsewhere 90% since 2025-06-27 and all of it before.",
   SupplySideRevenue: "The share of swap fees paid to liquidity providers - usually half of the fee.",
 }
 
