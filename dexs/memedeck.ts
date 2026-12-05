@@ -1,61 +1,28 @@
-/**
- * MemeDeck bonding volume adapter for DefiLlama dimension-adapters.
- *
- * Copy to: dimension-adapters/dexs/memedeck.ts
- *          (or dexs/memedeck/index.ts — match upstream folder convention)
- *
- * Volume = quote-asset side (XRP/XLM) of FINAL bonding-curve trades.
- */
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import fetchURL from "../utils/fetchURL";
 
-const XRPL_VOLUME_URL = "https://xrp.memedeck.fun/api/defillama/volume";
-const STELLAR_VOLUME_URL = "https://xlm.memedeck.fun/api/defillama/volume";
-
-type VolumeResponse = {
-  volumeNative?: string | number;
-  asset?: string;
-  error?: string;
+const chainConfig: Record<string, { url: string; cgToken: string; start: string }> = {
+  [CHAIN.RIPPLE]: { url: "https://xrp.memedeck.fun/api/defillama/volume", cgToken: "ripple", start: "2026-10-05" },
+  [CHAIN.STELLAR]: { url: "https://xlm.memedeck.fun/api/defillama/volume", cgToken: "stellar", start: "2026-10-04" },
 };
 
-async function fetchChainVolume(
-  baseUrl: string,
-  cgToken: string,
-  options: FetchOptions
-) {
-  const { startTimestamp, endTimestamp } = options;
-  const url = `${baseUrl}?startTimestamp=${startTimestamp}&endTimestamp=${endTimestamp}`;
-  const data = (await fetchURL(url)) as VolumeResponse;
-  if (data?.error) throw new Error(data.error);
+const fetch = async (options: FetchOptions) => {
+  const { url, cgToken } = chainConfig[options.chain];
+  const data = await fetchURL(`${url}?startTimestamp=${options.startTimestamp}&endTimestamp=${options.endTimestamp}`);
+  if (data.error) throw new Error(data.error);
+  if (data.volumeNative == null) throw new Error(`MemeDeck ${options.chain}: volumeNative missing`);
 
-  const amount = Number(data.volumeNative ?? 0);
   const dailyVolume = options.createBalances();
-  if (Number.isFinite(amount) && amount > 0) {
-    dailyVolume.addCGToken(cgToken, amount);
-  }
+  dailyVolume.addCGToken(cgToken, Number(data.volumeNative));
   return { dailyVolume };
-}
-
-const fetchXrpl = async (options: FetchOptions) =>
-  fetchChainVolume(XRPL_VOLUME_URL, "ripple", options);
-
-const fetchStellar = async (options: FetchOptions) =>
-  fetchChainVolume(STELLAR_VOLUME_URL, "stellar", options);
+};
 
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
-  adapter: {
-    [CHAIN.RIPPLE]: {
-      fetch: fetchXrpl,
-      start: "2025-01-01",
-    },
-    [CHAIN.STELLAR]: {
-      fetch: fetchStellar,
-      start: "2025-01-01",
-    },
-  },
+  fetch,
+  adapter: chainConfig,
   methodology: {
     Volume:
       "Quote-asset side (XRP/XLM) of every FINAL trade on MemeDeck bonding curves. Graduated DEX volume is excluded to avoid double-counting XRPL DEX / Stellar DEX.",
