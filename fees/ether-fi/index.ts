@@ -154,9 +154,13 @@ const getPayoutDetails = async (options: FetchOptions, target: string) => {
 
 // Depositor yield = shares outstanding at the start of the day x growth of the accountant's getRate().
 // getRate() is net of fees: management fees accrue in feesOwedInBase and leave the vault on claimFees.
-// Ethereum only, where the etherfi-liquid TVL adapter counts the vaults.
+// Counted per chain with that chain's own share supply and accountant: shares bridged between Ethereum and
+// Optimism are burned on one chain and minted on the other, so the two supplies never overlap.
 const addVaultYield = async (options: FetchOptions, dailyFees: Balances, dailySupplySideRevenue: Balances) => {
-  const vaults = [...Object.values(LIQUID_VAULTS), ...ETHEREUM_YIELD_ONLY_VAULTS];
+  const vaults: { target: string, accountant: string }[] = [
+    ...chainConfig[options.chain].vaults,
+    ...(options.chain === CHAIN.ETHEREUM ? ETHEREUM_YIELD_ONLY_VAULTS : []),
+  ];
   const targets = vaults.map((v) => v.target);
   const accountants = vaults.map((v) => v.accountant);
   const [supplies, decimals, bases, ratesBefore, ratesAfter] = await Promise.all([
@@ -222,9 +226,9 @@ const fetch = async (options: FetchOptions) => {
     }
   }
 
-  if (options.chain === CHAIN.ETHEREUM) {
-    await addVaultYield(options, dailyFees, dailySupplySideRevenue);
+  await addVaultYield(options, dailyFees, dailySupplySideRevenue);
 
+  if (options.chain === CHAIN.ETHEREUM) {
     // Protocol share of the Lido rebase on vault stETH. The depositor share is part of the
     // weETHs/weETHk getRate() growth booked above, so it is not added again here.
     const totalSteth = await getTotalSteth(options);
