@@ -649,6 +649,10 @@ const configs: Record<string, Record<string, any>> = {
     // protocolFees() accrues, so the protocol share is read per pool
     [CHAIN.DOMA]: { factory: '0x2e50b586d5bcD04cb6125E028A6a669f7f3cF1C2', start: '2025-10-19', userFeesRatio: 1, dynamicProtocolFees: true, getRevenueRatio: slot0AverageRevenueRatio },
   },
+  'etcswap-v3': {
+    // ETCswapV3Pool.initialize hardcodes feeProtocol 68 (1/4 of each token's fee); no pool has emitted SetFeeProtocol since
+    [CHAIN.ETHEREUM_CLASSIC]: { factory: '0x2624E907BcC04f93C8f29d7C7149a8700Ceb8cDC', start: '2024-06-04', noStateReads: true, userFeesRatio: 1, revenueRatio: 0.25, protocolRevenueRatio: 0.25 },
+  },
   "virtus-protocol-cl": {
     [CHAIN.BASE]: {
       factory: '0x0e5Ab24beBdA7e5Bb3961f7E9b3532a83aE86B48',
@@ -992,6 +996,13 @@ const methodologyMap: Record<string, any> = {
     Revenue: "The protocol's per-pool share of swap fees: 10% on all pools since 2026-11-06, 0% before.",
     ProtocolRevenue: "The protocol's per-pool share of swap fees (10% on all pools since 2026-11-06, 0% before), collectable by the factory owner.",
     SupplySideRevenue: "Swap fees earned by liquidity providers: 90% of swap fees since 2026-11-06, all of them before.",
+  },
+  "etcswap-v3": {
+    Fees: "Swap fees paid by traders at each pool's fee tier (0.01%, 0.05%, 0.3% or 1%).",
+    UserFees: "Swap fees paid by traders at each pool's fee tier (0.01%, 0.05%, 0.3% or 1%).",
+    Revenue: "25% of swap fees, set as the protocol share on every pool at creation.",
+    ProtocolRevenue: "25% of swap fees, collected by the ETCswap factory owner.",
+    SupplySideRevenue: "75% of swap fees, earned by liquidity providers.",
   },
   "tradegpt": {
     Fees: "Swap fees paid by traders at each pool's fee tier.",
@@ -1468,6 +1479,15 @@ protocols['doma-dex-v3'].breakdownMethodology = {
   ProtocolRevenue: { 'Protocol fees': 'The protocol share of swap fees (slot0().feeProtocol per pool), collectable by the factory owner.' },
   SupplySideRevenue: { 'LP fees': 'The part of swap fees earned by liquidity providers.' },
 }
+
+protocols['etcswap-v3'].breakdownMethodology = {
+  Fees: { 'Token Swap Fees': "Swap fees paid by traders in ETCswap V3 pools, at the pool fee tier." },
+  UserFees: { 'Trading fees': "Swap fees paid by traders in ETCswap V3 pools, at the pool fee tier." },
+  Revenue: { 'Protocol fees': '25% of swap fees, set as the protocol share on every pool at creation.' },
+  ProtocolRevenue: { 'Protocol fees': '25% of swap fees, collected by the ETCswap factory owner.' },
+  SupplySideRevenue: { 'LP fees': '75% of swap fees, earned by liquidity providers.' },
+}
+protocols['etcswap-v3'].skipBreakdownValidation = false
 
 protocols['tradegpt'].breakdownMethodology = {
   Fees: { 'Token Swap Fees': "Swap fees paid by traders in Zia pools, at the pool fee tier." },

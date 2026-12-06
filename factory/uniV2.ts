@@ -50,10 +50,40 @@ const gt3CustomLogic = async ({ dailyVolume, filteredPairs, fetchOptions }: any)
 }
 
 const configs: Record<string, Record<string, any>> = {
+  "punkswap": {
+    // Factory from the PunkSwap TVL adapter (DefiLlama-Adapters registries/uniswapV2.js); pair source unverified, PancakeSwap V2 bytecode
+    // 0.25% swap fee measured from swap reserves; _mintFee mints 8/25 of fee growth to feeTo (team EOA), measured from feeTo LP mints (checked 2026-12-06)
+    [CHAIN.SCROLL]: { factory: '0x5640113EA7F369E6DAFbe54cBb1406E5BF153E90', start: '2023-10-11', fees: 0.0025, userFeesRatio: 1, revenueRatio: 8 / 25, protocolRevenueRatio: 8 / 25, holdersRevenueRatio: 0, noStablePairs: true },
+    [CHAIN.OP_BNB]: { factory: '0x5640113EA7F369E6DAFbe54cBb1406E5BF153E90', start: '2023-09-13', fees: 0.0025, userFeesRatio: 1, revenueRatio: 8 / 25, protocolRevenueRatio: 8 / 25, holdersRevenueRatio: 0, noStablePairs: true },
+    [CHAIN.SHIBARIUM]: { factory: '0x5640113EA7F369E6DAFbe54cBb1406E5BF153E90', start: '2023-08-24', fees: 0.0025, userFeesRatio: 1, revenueRatio: 8 / 25, protocolRevenueRatio: 8 / 25, holdersRevenueRatio: 0, noStablePairs: true },
+  },
+  "swapfish": {
+    // Factory from the SwapFish TVL adapter (DefiLlama-Adapters registries/uniswapV2.js); verified UniswapV2Pair on Sourcify: swapFee 17/10000, _mintFee mints 2/5 of fee growth to feeTo
+    // every pair at 17 and feeTo non-zero on both chains since launch (checked 2026-12-06)
+    [CHAIN.ARBITRUM]: { factory: '0x71539D09D3890195dDa87A6198B98B75211b72F3', start: '2022-11-07', fees: 0.0017, userFeesRatio: 1, revenueRatio: 0.4, protocolRevenueRatio: 0.4, holdersRevenueRatio: 0 },
+    [CHAIN.BSC]: { factory: '0x71539D09D3890195dDa87A6198B98B75211b72F3', start: '2022-12-26', fees: 0.0017, userFeesRatio: 1, revenueRatio: 0.4, protocolRevenueRatio: 0.4, holdersRevenueRatio: 0 },
+  },
+  "hebeswap": {
+    // Factory from the HebeSwap TVL adapter (DefiLlama-Adapters registries/uniswapV2.js); verified HebeswapV2Factory/Pair on ETC Blockscout:
+    // 997/1000 swap fee, _mintFee (rootK * 2) mints 1/3 of fee growth to feeTo, non-zero since deploy (checked 2026-12-06)
+    // start: launch-day pools held test liquidity only; first funded pool (WETC/HEBE) on 2022-01-07
+    // useSyncReserves: public ETC RPCs are pruned, so pool balances at a past block cannot be read
+    [CHAIN.ETHEREUM_CLASSIC]: { factory: '0x09fafa5eecbc11C3e5d30369e51B7D9aab2f3F53', start: '2022-01-07', fees: 0.003, userFeesRatio: 1, revenueRatio: 1 / 3, protocolRevenueRatio: 1 / 3, holdersRevenueRatio: 0, useSyncReserves: true, scanLogsByTopic: true, noStablePairs: true },
+  },
   "spaceswap": {
     // Factory from the SpaceSwap TVL adapter (DefiLlama-Adapters registries/uniswapV2.js)
     // Standard Uniswap V2 on Flare, deployed block 76167370 (2026-12-05 20:58:58 UTC). feeTo takes 1/6 of the 0.30% swap fee.
     [CHAIN.FLARE]: { factory: '0xa920d30743393Ea820f7fdB0399e57dB43B7B19B', start: '2026-12-05T20:58:58Z', fees: 0.003, userFeesRatio: 1, revenueRatio: 1 / 6, protocolRevenueRatio: 1 / 6, holdersRevenueRatio: 0, allowReadPairs: true, noStablePairs: true },
+  },
+  "cubiswap": {
+    // Factory from the CUBISwap TVL adapter (DefiLlama-Adapters registries/uniswapV2.js); pair source unverified, opBNB public RPCs keep recent state only
+    // 0.30% swap fee measured from swap reserves; _mintFee mints 1/3 of fee growth to feeTo (EOA 0x0Db21fEbE700675b515F2bcF12b3bD90bbAf8Ae6), measured from feeTo LP mints (checked 2026-12-06)
+    [CHAIN.OP_BNB]: { factory: '0xE6c8488a3078f474D0B75E4ac06a369e3Fb39d76', start: '2023-08-17', fees: 0.003, userFeesRatio: 1, revenueRatio: 1 / 3, protocolRevenueRatio: 1 / 3, holdersRevenueRatio: 0, useSyncReserves: true, noStablePairs: true },
+  },
+  "udonswap": {
+    // Factories from the UdonSwap TVL adapter (DefiLlama-Adapters registries/uniswapV2.js); verified UdonFactory/UdonRouter on kubscan.com:
+    // _mintFee mints 1/6 of fee growth to feeTo, set since deploy. The 2025-03-05 factory (0.30%) is added in the fetch override below
+    [CHAIN.BITKUB]: { factory: '0x18c7a4CA020A0c648976208dF2e3AE1BAA32e8d1', start: '2025-03-05', fees: 0.0025, userFeesRatio: 1, revenueRatio: 1 / 6, protocolRevenueRatio: 1 / 6, useSyncReserves: true, noStablePairs: true },
   },
   "manaswap": {
     // Factory from the ManaSwap TVL adapter (DefiLlama-Adapters registries/uniswapV2.js)
@@ -758,6 +788,12 @@ const configs: Record<string, Record<string, any>> = {
   "cl-dex": {
     [CHAIN.KLAYTN]: { factory: '0x93fa0E1deE99ac4158a617a6EC79cB941bD9a39F', userFeesRatio: 1, protocolRevenueRatio: 0.3, revenueRatio: 0.3, holdersRevenueRatio: 0 },
   },
+  "ionex-v1": {
+    // Solidly factory from https://docs.ionex.trade/docs/info-and-security/contracts, first pair 2025-09-27
+    // pair getFee() / 100000: 0.18% volatile, 0.04% stable, vAMM-INX/USDT0 overridden to 1% (checked 2026-12-06)
+    // docs give no fee split, so revenue is not split out
+    [CHAIN.PLASMA]: { factory: '0xbf05db69176E47Bf89A6b19F7492d50751D20452', start: '2025-09-27', pairFee: { abi: 'uint256:getFee', denominator: 1e5 } },
+  },
   "lynex-v1": {
     [CHAIN.LINEA]: { factory: '0xbc7695fd00e3b32d08124b7a4287493aee99f9ee', start: '2024-02-11', fees: 0.0025, stableFees: 0.0001, userFeesRatio: 1, revenueRatio: 1, protocolRevenueRatio: 0, holdersRevenueRatio: 1 },
   },
@@ -1375,6 +1411,50 @@ const optionsMap: Record<string, any> = {
 }
 
 const methodologyMap: Record<string, any> = {
+  "punkswap": {
+    Volume: "Swap volume on PunkSwap pairs on Scroll, opBNB and Shibarium.",
+    Fees: "Traders pay a 0.25% fee on every swap.",
+    UserFees: "Traders pay a 0.25% fee on every swap.",
+    Revenue: "8/25 of the 0.25% swap fee (0.08% of volume), minted as LP tokens to the PunkSwap feeTo wallet.",
+    ProtocolRevenue: "8/25 of the 0.25% swap fee (0.08% of volume), minted as LP tokens to the PunkSwap feeTo wallet.",
+    SupplySideRevenue: "17/25 of the 0.25% swap fee (0.17% of volume), kept by liquidity providers.",
+    HoldersRevenue: "No share of the swap fee goes to PUNK holders.",
+  },
+  "hebeswap": {
+    Volume: "Swap volume on HebeSwap pairs on Ethereum Classic.",
+    Fees: "Traders pay a 0.3% fee on every swap.",
+    UserFees: "Traders pay a 0.3% fee on every swap.",
+    Revenue: "One third of the 0.3% swap fee (0.1% of volume), minted as LP tokens to the HebeSwap feeTo wallet.",
+    ProtocolRevenue: "One third of the 0.3% swap fee (0.1% of volume), minted as LP tokens to the HebeSwap feeTo wallet.",
+    SupplySideRevenue: "Two thirds of the 0.3% swap fee (0.2% of volume), kept by liquidity providers.",
+    HoldersRevenue: "No share of the swap fee goes to HEBE holders.",
+  },
+  "cubiswap": {
+    Volume: "Swap volume on CUBISwap pairs on opBNB.",
+    Fees: "Traders pay a 0.3% fee on every swap.",
+    UserFees: "Traders pay a 0.3% fee on every swap.",
+    Revenue: "One third of the 0.3% swap fee (0.1% of volume), minted as LP tokens to the CUBISwap feeTo wallet.",
+    ProtocolRevenue: "One third of the 0.3% swap fee (0.1% of volume), minted as LP tokens to the CUBISwap feeTo wallet.",
+    SupplySideRevenue: "Two thirds of the 0.3% swap fee (0.2% of volume), kept by liquidity providers.",
+    HoldersRevenue: "No share of the swap fee goes to CUBI holders.",
+  },
+  "swapfish": {
+    Volume: "Swap volume on SwapFish pairs on Arbitrum and BSC.",
+    Fees: "Traders pay a 0.17% fee on every swap.",
+    UserFees: "Traders pay a 0.17% fee on every swap.",
+    Revenue: "40% of the 0.17% swap fee (0.068% of volume), minted as LP tokens to the SwapFish feeTo wallet.",
+    ProtocolRevenue: "40% of the 0.17% swap fee (0.068% of volume), minted as LP tokens to the SwapFish feeTo wallet.",
+    SupplySideRevenue: "60% of the 0.17% swap fee (0.102% of volume), kept by liquidity providers.",
+    HoldersRevenue: "No share of the swap fee goes to FISH holders.",
+  },
+  "udonswap": {
+    Volume: "Swap volume on UdonSwap pairs on KUB Chain, from both UdonSwap factories.",
+    Fees: "Traders pay a swap fee of 0.30% on pairs from the first factory (March 2025) and 0.25% on pairs from the current factory (June 2025).",
+    UserFees: "Traders pay a swap fee of 0.30% on pairs from the first factory (March 2025) and 0.25% on pairs from the current factory (June 2025).",
+    Revenue: "1/6 of the swap fee (0.05% of volume on first-factory pairs, about 0.042% on current-factory pairs), minted as LP tokens to the UdonSwap feeTo wallet.",
+    ProtocolRevenue: "1/6 of the swap fee (0.05% of volume on first-factory pairs, about 0.042% on current-factory pairs), minted as LP tokens to the UdonSwap feeTo wallet.",
+    SupplySideRevenue: "5/6 of the swap fee (0.25% of volume on first-factory pairs, about 0.208% on current-factory pairs), kept by liquidity providers.",
+  },
   "spaceswap": {
     Volume: "Swap volume on SpaceSwap Uniswap V2 pairs on Flare, counted from the standard Swap event (one side per swap).",
     Fees: "0.30% swap fee on SpaceSwap pairs (constant-product 997/1000). This rate has been unchanged since the current factory was deployed on 2026-12-05.",
@@ -1551,6 +1631,10 @@ const methodologyMap: Record<string, any> = {
     ProtocolRevenue: "Protocol takes 25% of the 0.3% swap fee (0.075% of volume).",
     SupplySideRevenue: "Liquidity providers keep 75% of the 0.3% swap fee (0.225% of volume).",
     HoldersRevenue: "Token holders receive no revenue.",
+  },
+  "ionex-v1": {
+    Volume: "Swap volume from Ionex classic stable and volatile pools on Plasma.",
+    Fees: "Swap fees paid by traders: 0.18% on volatile pools and 0.04% on stable pools, or the pool's own fee where set.",
   },
   "tealswap": {
     Volume: "Swap volume from all Tealswap V2 pairs deployed by the Tealswap factory on Oasys.",
@@ -2669,12 +2753,76 @@ protocols['rocketswap-anubis'].adapter[CHAIN.ANUBI].fetch = async (options: Fetc
     },
   })
 
+protocols['punkswap'].breakdownMethodology = {
+  Fees: { 'Token Swap Fees': methodologyMap['punkswap'].Fees },
+  UserFees: { 'Trading fees': methodologyMap['punkswap'].UserFees },
+  Revenue: { 'Protocol fees': methodologyMap['punkswap'].Revenue },
+  ProtocolRevenue: { 'Protocol fees': methodologyMap['punkswap'].ProtocolRevenue },
+  SupplySideRevenue: { 'LP fees': methodologyMap['punkswap'].SupplySideRevenue },
+  HoldersRevenue: { 'Tokenholder fees': methodologyMap['punkswap'].HoldersRevenue },
+}
+
+protocols['swapfish'].breakdownMethodology = {
+  Fees: { 'Token Swap Fees': methodologyMap['swapfish'].Fees },
+  UserFees: { 'Trading fees': methodologyMap['swapfish'].UserFees },
+  Revenue: { 'Protocol fees': methodologyMap['swapfish'].Revenue },
+  ProtocolRevenue: { 'Protocol fees': methodologyMap['swapfish'].ProtocolRevenue },
+  SupplySideRevenue: { 'LP fees': methodologyMap['swapfish'].SupplySideRevenue },
+  HoldersRevenue: { 'Tokenholder fees': methodologyMap['swapfish'].HoldersRevenue },
+}
+
+protocols['hebeswap'].breakdownMethodology = {
+  Fees: { 'Token Swap Fees': methodologyMap['hebeswap'].Fees },
+  UserFees: { 'Trading fees': methodologyMap['hebeswap'].UserFees },
+  Revenue: { 'Protocol fees': methodologyMap['hebeswap'].Revenue },
+  ProtocolRevenue: { 'Protocol fees': methodologyMap['hebeswap'].ProtocolRevenue },
+  SupplySideRevenue: { 'LP fees': methodologyMap['hebeswap'].SupplySideRevenue },
+  HoldersRevenue: { 'Tokenholder fees': methodologyMap['hebeswap'].HoldersRevenue },
+}
+
+protocols['cubiswap'].breakdownMethodology = {
+  Fees: { 'Token Swap Fees': methodologyMap['cubiswap'].Fees },
+  UserFees: { 'Trading fees': methodologyMap['cubiswap'].UserFees },
+  Revenue: { 'Protocol fees': methodologyMap['cubiswap'].Revenue },
+  ProtocolRevenue: { 'Protocol fees': methodologyMap['cubiswap'].ProtocolRevenue },
+  SupplySideRevenue: { 'LP fees': methodologyMap['cubiswap'].SupplySideRevenue },
+  HoldersRevenue: { 'Tokenholder fees': methodologyMap['cubiswap'].HoldersRevenue },
+}
+
+protocols['ionex-v1'].breakdownMethodology = {
+  Fees: { 'Token Swap Fees': methodologyMap['ionex-v1'].Fees },
+}
+
 protocols['tealswap'].breakdownMethodology = {
   Fees: { 'Token Swap Fees': methodologyMap['tealswap'].Fees },
 }
 
 protocols['defi-swap'].breakdownMethodology = {
   Fees: { 'Token Swap Fees': methodologyMap['defi-swap'].Fees },
+}
+
+protocols['udonswap'].breakdownMethodology = {
+  Fees: { 'Token Swap Fees': methodologyMap['udonswap'].Fees },
+  UserFees: { 'Trading fees': methodologyMap['udonswap'].UserFees },
+  Revenue: { 'Protocol fees': methodologyMap['udonswap'].Revenue },
+  ProtocolRevenue: { 'Protocol fees': methodologyMap['udonswap'].ProtocolRevenue },
+  SupplySideRevenue: { 'LP fees': methodologyMap['udonswap'].SupplySideRevenue },
+}
+const UDONSWAP_V1_FACTORY = '0xe8150dCfe6De2c7EFc2e9f96C09d6b83106Af1dE'
+protocols['udonswap'].adapter[CHAIN.BITKUB].fetch = async (options: FetchOptions) => {
+  const config = configs['udonswap'][CHAIN.BITKUB]
+  const results = await Promise.all([
+    getUniV2LogAdapter({ ...config, factory: UDONSWAP_V1_FACTORY, fees: 0.003 })(options),
+    getUniV2LogAdapter(config)(options),
+  ])
+  const merged: Record<string, Balances> = {}
+  for (const result of results)
+    for (const [key, value] of Object.entries(result)) {
+      if (value == null) continue
+      merged[key] ??= options.createBalances()
+      if (typeof value === 'object') merged[key].addBalances(value as Balances)
+    }
+  return merged
 }
 
 protocols['phos-swap'].breakdownMethodology = {
