@@ -2,6 +2,8 @@ import ADDRESSES from "../../helpers/coreAssets.json";
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { getCheckpointBeforeWindow, graphqlCall, queryEventNodesInWindow } from "../../helpers/sui";
+import { PromisePool } from "@supercharge/promise-pool";
+import { getStarknetBlockRange, getStarknetEvents, starknetCall } from "../../helpers/starknet";
 
 // Contracts, events and fee rates: https://popularfi.xyz/data/integrators
 const START = "2026-09-15";
@@ -61,6 +63,27 @@ const ELYSIUM_OWN_WALLETS = new Set([
   ELYSIUM_FEE_WALLET,
   "0x5dbe5c176489b9e2f7330937015daa99b3cebeb9", // team wallet, its trades are self-paid
 ]);
+
+// Starknet: POPULAR's own launchpad (Cairo), curves in STRK, ETH, USDC or strkBTC that graduate into Ekubo pools whose
+// extension is POPULAR's graduator. Every fee below is accrued by the launchpad and read from its events. Launchpad
+// deployed in tx 0x048553f07e763258f398579f5c2f61f04cf6945ad7653201427628f7cc6e8fef.
+const STARKNET_START = "2026-12-06";
+const STARKNET_LAUNCHPAD = "0x0529a12c1eb987ebf39332b00e438fe702bef668eab2e534cfbbc6fa8ffce151";
+// Block of the launchpad's deploy tx 0x048553f07e763258f398579f5c2f61f04cf6945ad7653201427628f7cc6e8fef: before it no token,
+// fee split or referrer exists, so state reads there are skipped rather than failing on a contract not found.
+const STARKNET_LAUNCHPAD_BLOCK = 19080637;
+// Event and view selectors (sn_keccak of the name).
+const SN = {
+  launched: "0x17b82d412a5152195545bf11821b5e90723e2341eb3c7af3d98c34dbb171cc5",
+  trade: "0x2e0a012a863e6b614014d113e7285b06e30d2999e42e6e03ba2ef6158b0a8f1",
+  graduated: "0x36c2bc6e1f3df003a7f84d1a6f715017a63a49e4cf2f4d6c448a3b271423543",
+  lpFeesCredited: "0x209a404b0db01f8b525c5c6a2c75bdda663c185b620a94526a22c556486c522",
+  taxLowered: "0x3ef2468cd99b860503a24a95c75c29a8814c7ef0bf098bb9abc4f0ad5e1488",
+  referrerBound: "0x910d0d03c1400c65f0418fa8d9f2b3e2bd28c068586637ec82c4d5f504de46",
+  curve: "0x2f0ee7dec5167f618066986345e64763b2d91718dfb37f9969a1b0670a83e71",
+  curveFees: "0x3ecd87ea73303ea88a2bf92b66604e8ce895b6426f7fdc16598286c7686fc53",
+  referrerOf: "0x2af4c262b9d3d335e1c997f0fe2043ff1de720db15dd34b6e458b63ae4265d6",
+};
 
 // A called package's family: its own id plus the original ids its types were defined in.
 const families: Record<string, Promise<string[]>> = {};
@@ -168,6 +191,8 @@ const LABELS = {
   site: "Site trading and service fees",
   keeper: "Open vault, lending and order fees",
   elysium: "Elysium trading fees",
+  launch: "Launch fees",
+  pool: "Graduated pool fees",
 };
 const SUPPLY = {
   creator: "Curve fees to creators",
@@ -176,6 +201,8 @@ const SUPPLY = {
   season: "Curve fees to trading season rewards",
   graduation: "Graduation fees to creators",
   lenders: "Lending interest to lenders",
+  pool: "Graduated pool fees to creators",
+  callers: "Graduation and harvest rewards to callers",
 };
 const REVENUE = {
   curve: "Bonding curve trading fees to POPULAR",
@@ -185,6 +212,8 @@ const REVENUE = {
   site: "Site trading and service fees to POPULAR",
   keeper: "Open vault, lending and order fees to POPULAR",
   elysium: "Elysium trading fees to POPULAR",
+  launch: "Launch fees to POPULAR",
+  pool: "Graduated pool fees to POPULAR",
 };
 
 // Elysium getLogs can return the same log twice when it splits a range (as in fees/kleos-launchpad.ts).
@@ -227,6 +256,161 @@ async function fetchElysium(options: FetchOptions) {
     dailyProtocolRevenue: dailyRevenue.clone(),
     dailySupplySideRevenue: options.createBalances(),
   };
+}
+
+// Starknet event data is the Cairo serde of the event's non-key fields; u256 is two felts (low, high).
+class SnReader {
+  i = 0;
+  constructor(private data: string[]) {}
+  felt() { if (this.i >= this.data.length) throw new Error("popular: short Starknet event"); return BigInt(this.data[this.i++]); }
+  addr() { return snAddr(this.felt()); }
+  u256() { const low = this.felt(); return low + (this.felt() << 128n); }
+  skipByteArray() { const words = Number(this.felt()); this.i += words + 2; }
+}
+const snAddr = (v: bigint | string) => `0x${BigInt(v).toString(16).padStart(64, "0")}`;
+
+// launchpad.cairo CurveFees, fixed per token at launch except tax_bps, which the creator can only lower.
+type SnCurveFees = { fee: bigint; creator: bigint; liquidity: bigint; referral: bigint; tax: bigint };
+const snCurveFees = (r: SnReader): SnCurveFees => {
+  const [fee, creator, liquidity, referral, tax] = [r.felt(), r.felt(), r.felt(), r.felt(), r.felt()];
+  for (let k = 0; k < 5; k++) r.felt(); // snipe_start_bps, snipe_tx_cap_bps, grad_fee_bps, grad_reward_bps, harvest_reward_bps
+  return { fee, creator, liquidity, referral, tax };
+};
+
+const snView = (selector: string, calldata: string[], block: number): Promise<string[]> => starknetCall("starknet_call", [
+  { contract_address: STARKNET_LAUNCHPAD, entry_point_selector: selector, calldata }, { block_number: block },
+]);
+
+// Mirrors `split_fee` in launchpad.cairo: of the base fee, creator, liquidity and (with a bound referrer) referral
+// shares of the trade size, the rest to POPULAR; the creator tax joins the creator fees; anything above base fee and
+// tax (the anti-snipe fee of a launch's first seconds) goes to POPULAR.
+function snFeeShares(fee: bigint, size: bigint, f: SnCurveFees, withReferrer: boolean) {
+  const bps = (rate: bigint) => (size * rate) / 10_000n;
+  const base = min(bps(f.fee), fee);
+  const tax = min(bps(f.tax), fee - base);
+  let left = base;
+  const creator = min(bps(f.creator), left);
+  left -= creator;
+  const liquidity = min(bps(f.liquidity), left);
+  left -= liquidity;
+  const referral = withReferrer ? min(bps(f.referral), left) : 0n;
+  left -= referral;
+  return { creator: creator + tax, liquidity, referral, platform: left + (fee - base - tax) };
+}
+
+async function fetchStarknet(options: FetchOptions) {
+  const dailyFees = options.createBalances();
+  const dailyRevenue = options.createBalances();
+  const dailySupplySideRevenue = options.createBalances();
+  const { fromBlock, toBlock } = await getStarknetBlockRange(options);
+  const result = () => ({ dailyFees, dailyUserFees: dailyFees.clone(), dailyRevenue, dailyProtocolRevenue: dailyRevenue.clone(), dailySupplySideRevenue });
+  if (fromBlock > toBlock) return result();
+
+  // One query for every event used; the node returns them in chain order.
+  const events = await getStarknetEvents({
+    fromBlock, toBlock, address: STARKNET_LAUNCHPAD,
+    keys: [[SN.launched, SN.trade, SN.graduated, SN.lpFeesCredited, SN.taxLowered, SN.referrerBound]],
+  });
+
+  // Tokens launched in the window take their quote and fee split from Launched; the others, and every trader's referrer,
+  // come from the launchpad's state: fee splits and referrers as before the window, quotes at its end (fixed per token).
+  const launchedIn = new Set<string>();
+  const tokens = new Set<string>();
+  const traders = new Set<string>();
+  for (const e of events) {
+    const selector = snAddr(e.keys[0]);
+    if (selector === snAddr(SN.launched)) launchedIn.add(snAddr(e.keys[1]));
+    else if (selector !== snAddr(SN.referrerBound)) tokens.add(snAddr(e.keys[1]));
+    if (selector === snAddr(SN.trade)) traders.add(snAddr(e.keys[2]));
+  }
+  const before = fromBlock - 1;
+  const stateBefore = before >= STARKNET_LAUNCHPAD_BLOCK;
+  const pending = [...tokens].filter((t) => !launchedIn.has(t));
+  const pool = <T, R>(items: T[], fn: (item: T) => Promise<R>) => PromisePool.withConcurrency(10).for(items)
+    .handleError((e) => { throw e; }).process(fn);
+  const preQuote: Record<string, string> = {};
+  const preFees: Record<string, SnCurveFees> = {};
+  const preReferred: Record<string, boolean> = {};
+  await Promise.all([
+    pool(pending, async (t) => { preQuote[t] = snAddr((await snView(SN.curve, [t], toBlock))[1]); }),
+    stateBefore && pool(pending, async (t) => { preFees[t] = snCurveFees(new SnReader(await snView(SN.curveFees, [t], before))); }),
+    stateBefore && pool([...traders], async (a) => { preReferred[a] = BigInt((await snView(SN.referrerOf, [a], before))[0]) !== 0n; }),
+  ]);
+
+  // State as the events change it, in chain order; it starts from the snapshots above.
+  const quotes: Record<string, string> = { ...preQuote };
+  const fees: Record<string, SnCurveFees> = {};
+  const launchTx: Record<string, string> = {};
+  const referred: Record<string, boolean> = { ...preReferred };
+  const quoteOf = (token: string) => quotes[token];
+  const feesOf = (token: string) => {
+    const f = fees[token] ??= preFees[token] && { ...preFees[token] };
+    if (!f) throw new Error(`popular starknet: no fee split for ${token}`);
+    return f;
+  };
+  const hasReferrer = (trader: string) => referred[trader] ?? false;
+
+  for (const e of events) {
+    const selector = snAddr(e.keys[0]);
+    const token = e.keys[1] ? snAddr(e.keys[1]) : "";
+    const r = new SnReader(e.data);
+    if (selector === snAddr(SN.launched)) {
+      const quote = r.addr();
+      r.skipByteArray(); r.skipByteArray(); r.skipByteArray(); // name, symbol, uri
+      for (let k = 0; k < 5; k++) r.felt(); // v_quote, v_tok, tokens_for_sale, lp_tokens, target_raise
+      const launchFee = r.u256();
+      r.felt(); // snipe_window
+      quotes[token] = quote;
+      fees[token] = snCurveFees(r);
+      launchTx[token] = snAddr(e.transaction_hash);
+      // The launch fee is paid in the curve's quote and accrues to POPULAR.
+      dailyFees.add(quote, launchFee, LABELS.launch);
+      dailyRevenue.add(quote, launchFee, REVENUE.launch);
+    } else if (selector === snAddr(SN.referrerBound)) {
+      referred[token] = true; // keys: trader, referrer; bound before the trade of the same call
+    } else if (selector === snAddr(SN.taxLowered)) {
+      r.felt(); // by
+      r.felt(); // from_bps
+      (feesOf(token)).tax = r.felt();
+    } else if (selector === snAddr(SN.trade)) {
+      const trader = snAddr(e.keys[2]);
+      r.felt(); // recipient
+      const isBuy = r.felt() !== 0n;
+      const quoteAmount = r.u256();
+      r.u256(); // token_amount
+      const fee = r.u256();
+      // Shares apply to the gross quote amount: what a buy spent, what a sale paid out before its fee.
+      const size = isBuy ? quoteAmount : quoteAmount + fee;
+      // The creator's launch buy never carries a referral.
+      const launchBuy = launchTx[token] === snAddr(e.transaction_hash);
+      const s = snFeeShares(fee, size, feesOf(token), !launchBuy && hasReferrer(trader));
+      const quote = quoteOf(token);
+      dailyFees.add(quote, fee, LABELS.curve);
+      dailyRevenue.add(quote, s.platform, REVENUE.curve);
+      dailySupplySideRevenue.add(quote, s.creator, SUPPLY.creator);
+      dailySupplySideRevenue.add(quote, s.liquidity, SUPPLY.liquidity);
+      dailySupplySideRevenue.add(quote, s.referral, SUPPLY.referral);
+    } else if (selector === snAddr(SN.graduated)) {
+      r.felt(); // graduator
+      r.u256(); // pool_quote
+      r.u256(); // pool_tokens
+      const gradFee = r.u256();
+      const reward = r.u256();
+      const quote = quoteOf(token);
+      dailyFees.add(quote, gradFee + reward, LABELS.graduation);
+      dailyRevenue.add(quote, gradFee, REVENUE.graduation);
+      dailySupplySideRevenue.add(quote, reward, SUPPLY.callers);
+    } else if (selector === snAddr(SN.lpFeesCredited)) {
+      // Quote side of the graduated pool's fees, collected by the graduator; the token side is burned.
+      const [amount, toCreator, toPlatform, reward] = [r.u256(), r.u256(), r.u256(), r.u256()];
+      const quote = quoteOf(token);
+      dailyFees.add(quote, amount, LABELS.pool);
+      dailyRevenue.add(quote, toPlatform, REVENUE.pool);
+      dailySupplySideRevenue.add(quote, toCreator, SUPPLY.pool);
+      dailySupplySideRevenue.add(quote, reward, SUPPLY.callers);
+    }
+  }
+  return result();
 }
 
 async function fetch(options: FetchOptions) {
@@ -349,11 +533,11 @@ async function fetch(options: FetchOptions) {
 }
 
 const methodology = {
-  Fees: "Trading fees on POPULAR bonding curves (1% plus any creator tax and the anti-snipe fee of a launch's first seconds), the 1% graduation fee, interest and default fees on POPULAR lending, and fees paid to POPULAR's fee wallet for trades routed through the site (Cetus aggregator, Blast, SuiPump, Perpsplexity), OTC, index tokens, orders, loan openings, launches and open vaults; excludes gas-sponsored trades and loans taken by POPULAR's own wallets. On Elysium: the 0.5% fee on trades routed through KyberSwap from the site, excluding POPULAR's own wallets.",
+  Fees: "Trading fees on POPULAR bonding curves (1% plus any creator tax and the anti-snipe fee of a launch's first seconds), the 1% graduation fee, interest and default fees on POPULAR lending, and fees paid to POPULAR's fee wallet for trades routed through the site (Cetus aggregator, Blast, SuiPump, Perpsplexity), OTC, index tokens, orders, loan openings, launches and open vaults; excludes gas-sponsored trades and loans taken by POPULAR's own wallets. On Elysium: the 0.5% fee on trades routed through KyberSwap from the site, excluding POPULAR's own wallets. On Starknet: trading fees on POPULAR bonding curves (1% plus any creator tax and the anti-snipe fee of a launch's first seconds), the launch fee (about $1 in the curve's quote), the 2% graduation fee plus the 0.1% reward to the graduation caller, and the quote side of the 1% fees of graduated Ekubo pools collected by POPULAR's graduator.",
   UserFees: "Fees paid by traders, token launchers, borrowers and open vault depositors.",
-  Revenue: "POPULAR's share: 0.3% of curve trades (0.25% with a referrer) plus half of the anti-snipe fee, 0.4% of a graduating raise, 10% of lending interest, lending default fees, and everything paid to its fee wallets (Sui and Elysium).",
-  ProtocolRevenue: "POPULAR's share of curve, graduation and lending fees plus everything paid to its fee wallet, kept by POPULAR.",
-  SupplySideRevenue: "Curve fees to creators (0.5% plus the creator tax), referrers (0.1%), the trading season rewards pool (0.1% plus half of the anti-snipe fee) and the graduated pool's liquidity (0.1%), 0.6% of a graduating raise to the creator, and 90% of lending interest to lenders.",
+  Revenue: "POPULAR's share: 0.3% of curve trades (0.25% with a referrer) plus half of the anti-snipe fee, 0.4% of a graduating raise, 10% of lending interest, lending default fees, and everything paid to its fee wallets (Sui and Elysium). On Starknet: 0.4% of curve trades (0.3% with a referrer) plus the anti-snipe fee, launch fees, the 2% graduation fee and 45% of graduated pool fees.",
+  ProtocolRevenue: "POPULAR's share of curve, launch, graduation, graduated pool and lending fees plus everything paid to its fee wallets, kept by POPULAR.",
+  SupplySideRevenue: "Curve fees to creators (0.5% plus the creator tax), referrers (0.1%), the trading season rewards pool (0.1% plus half of the anti-snipe fee) and the graduated pool's liquidity (0.1%), 0.6% of a graduating raise to the creator, and 90% of lending interest to lenders. On Starknet: curve fees to creators (0.5% plus the creator tax), referrers (0.1%) and the graduated pool's liquidity (0.1%), half of graduated pool fees to creators, and the graduation (0.1% of the raise) and harvest (5% of pool fees) rewards to their callers.",
 };
 
 const adapter: SimpleAdapter = {
@@ -362,34 +546,41 @@ const adapter: SimpleAdapter = {
   adapter: {
     [CHAIN.SUI]: { fetch, start: START },
     [CHAIN.ELYSIUM]: { fetch: fetchElysium, start: ELYSIUM_START },
+    [CHAIN.STARKNET]: { fetch: fetchStarknet, start: STARKNET_START },
   },
   methodology,
   breakdownMethodology: {
     Fees: {
       [LABELS.curve]: "Fees charged on buys and sells against POPULAR bonding curves, including creator tax and the anti-snipe fee.",
-      [LABELS.graduation]: "1% of the raise taken when a curve graduates to its Cetus pool.",
+      [LABELS.graduation]: "1% of the raise taken when a curve graduates to its Cetus pool on Sui; on Starknet 2% of the raise plus the 0.1% graduation caller reward when it graduates to its Ekubo pool.",
       [LABELS.interest]: "Interest paid on repaid P2P and vault loans.",
       [LABELS.defaults]: "POPULAR's cut of a defaulted P2P loan's collateral.",
       [LABELS.site]: "Fees paid to POPULAR's fee wallet in users' transactions: trades routed through the site, OTC, index tokens, orders, loan openings and launches.",
       [LABELS.keeper]: "POPULAR's share of open vault pool fees, lending fees on sold collateral and the fee of orders its keeper fills.",
       [LABELS.elysium]: "0.5% of the HYPE side of Elysium token trades routed through KyberSwap from the site, paid by the router to POPULAR's Elysium fee wallet.",
+      [LABELS.launch]: "Launch fee of about $1, paid in the curve's quote when a token launches on Starknet.",
+      [LABELS.pool]: "Quote side of the 1% fees of graduated Starknet tokens' Ekubo pools, collected by POPULAR's graduator when harvested; the token side is burned.",
     },
     Revenue: {
-      [REVENUE.curve]: "Platform share of curve trading fees plus half of the anti-snipe fee.",
-      [REVENUE.graduation]: "0.4% of a graduating raise.",
+      [REVENUE.curve]: "Platform share of curve trading fees plus half of the anti-snipe fee (all of it on Starknet).",
+      [REVENUE.graduation]: "0.4% of a graduating raise on Sui, 2% on Starknet.",
       [REVENUE.interest]: "POPULAR's 10% of the interest on repaid loans.",
       [REVENUE.defaults]: "All lending default fees.",
       [REVENUE.site]: "All site trading and service fees.",
       [REVENUE.keeper]: "All open vault, lending and order fees collected by the keeper.",
       [REVENUE.elysium]: "All Elysium trading fees.",
+      [REVENUE.launch]: "All Starknet launch fees.",
+      [REVENUE.pool]: "POPULAR's half of graduated pool fees less the 10% of that half paid to the harvest caller.",
     },
     SupplySideRevenue: {
       [SUPPLY.creator]: "Creator share of curve trading fees plus any creator tax, routed by the token's fee mode to the creator, a buyback and burn or holders.",
-      [SUPPLY.liquidity]: "Share of curve trading fees added to the token's pool when it graduates.",
+      [SUPPLY.liquidity]: "Share of curve trading fees added to the token's pool when it graduates (on Starknet, what the pool cannot take funds the token's buybacks).",
       [SUPPLY.referral]: "Share of curve trading fees accrued to referrers.",
       [SUPPLY.season]: "Share of curve trading fees and half of the anti-snipe fee paid out to traders as season rewards.",
       [SUPPLY.graduation]: "0.6% of a graduating raise, paid to the creator.",
       [SUPPLY.lenders]: "The lender's 90% of the interest on repaid loans.",
+      [SUPPLY.pool]: "Half of graduated pool fees, routed by the token's fee mode like the creator's curve fees.",
+      [SUPPLY.callers]: "0.1% of a graduating raise to whoever graduates a Starknet curve and 5% of graduated pool fees to whoever harvests them.",
     },
   },
 };
