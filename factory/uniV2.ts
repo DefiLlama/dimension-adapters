@@ -80,11 +80,6 @@ const configs: Record<string, Record<string, any>> = {
     // 0.30% swap fee measured from swap reserves; _mintFee mints 1/3 of fee growth to feeTo (EOA 0x0Db21fEbE700675b515F2bcF12b3bD90bbAf8Ae6), measured from feeTo LP mints (checked 2026-12-06)
     [CHAIN.OP_BNB]: { factory: '0xE6c8488a3078f474D0B75E4ac06a369e3Fb39d76', start: '2023-08-17', fees: 0.003, userFeesRatio: 1, revenueRatio: 1 / 3, protocolRevenueRatio: 1 / 3, holdersRevenueRatio: 0, useSyncReserves: true, noStablePairs: true },
   },
-  "udonswap": {
-    // Factories from the UdonSwap TVL adapter (DefiLlama-Adapters registries/uniswapV2.js); verified UdonFactory/UdonRouter on kubscan.com:
-    // _mintFee mints 1/6 of fee growth to feeTo, set since deploy. The 2025-03-05 factory (0.30%) is added in the fetch override below
-    [CHAIN.BITKUB]: { factory: '0x18c7a4CA020A0c648976208dF2e3AE1BAA32e8d1', start: '2025-03-05', fees: 0.0025, userFeesRatio: 1, revenueRatio: 1 / 6, protocolRevenueRatio: 1 / 6, useSyncReserves: true, noStablePairs: true },
-  },
   "manaswap": {
     // Factory from the ManaSwap TVL adapter (DefiLlama-Adapters registries/uniswapV2.js)
     // volume only: factory and pair source unverified on Sourcify, Etherscan v2, and Hyperscan
@@ -1447,14 +1442,6 @@ const methodologyMap: Record<string, any> = {
     SupplySideRevenue: "60% of the 0.17% swap fee (0.102% of volume), kept by liquidity providers.",
     HoldersRevenue: "No share of the swap fee goes to FISH holders.",
   },
-  "udonswap": {
-    Volume: "Swap volume on UdonSwap pairs on KUB Chain, from both UdonSwap factories.",
-    Fees: "Traders pay a swap fee of 0.30% on pairs from the first factory (March 2025) and 0.25% on pairs from the current factory (June 2025).",
-    UserFees: "Traders pay a swap fee of 0.30% on pairs from the first factory (March 2025) and 0.25% on pairs from the current factory (June 2025).",
-    Revenue: "1/6 of the swap fee (0.05% of volume on first-factory pairs, about 0.042% on current-factory pairs), minted as LP tokens to the UdonSwap feeTo wallet.",
-    ProtocolRevenue: "1/6 of the swap fee (0.05% of volume on first-factory pairs, about 0.042% on current-factory pairs), minted as LP tokens to the UdonSwap feeTo wallet.",
-    SupplySideRevenue: "5/6 of the swap fee (0.25% of volume on first-factory pairs, about 0.208% on current-factory pairs), kept by liquidity providers.",
-  },
   "spaceswap": {
     Volume: "Swap volume on SpaceSwap Uniswap V2 pairs on Flare, counted from the standard Swap event (one side per swap).",
     Fees: "0.30% swap fee on SpaceSwap pairs (constant-product 997/1000). This rate has been unchanged since the current factory was deployed on 2026-12-05.",
@@ -2799,30 +2786,6 @@ protocols['tealswap'].breakdownMethodology = {
 
 protocols['defi-swap'].breakdownMethodology = {
   Fees: { 'Token Swap Fees': methodologyMap['defi-swap'].Fees },
-}
-
-protocols['udonswap'].breakdownMethodology = {
-  Fees: { 'Token Swap Fees': methodologyMap['udonswap'].Fees },
-  UserFees: { 'Trading fees': methodologyMap['udonswap'].UserFees },
-  Revenue: { 'Protocol fees': methodologyMap['udonswap'].Revenue },
-  ProtocolRevenue: { 'Protocol fees': methodologyMap['udonswap'].ProtocolRevenue },
-  SupplySideRevenue: { 'LP fees': methodologyMap['udonswap'].SupplySideRevenue },
-}
-const UDONSWAP_V1_FACTORY = '0xe8150dCfe6De2c7EFc2e9f96C09d6b83106Af1dE'
-protocols['udonswap'].adapter[CHAIN.BITKUB].fetch = async (options: FetchOptions) => {
-  const config = configs['udonswap'][CHAIN.BITKUB]
-  const results = await Promise.all([
-    getUniV2LogAdapter({ ...config, factory: UDONSWAP_V1_FACTORY, fees: 0.003 })(options),
-    getUniV2LogAdapter(config)(options),
-  ])
-  const merged: Record<string, Balances> = {}
-  for (const result of results)
-    for (const [key, value] of Object.entries(result)) {
-      if (value == null) continue
-      merged[key] ??= options.createBalances()
-      if (typeof value === 'object') merged[key].addBalances(value as Balances)
-    }
-  return merged
 }
 
 protocols['phos-swap'].breakdownMethodology = {
