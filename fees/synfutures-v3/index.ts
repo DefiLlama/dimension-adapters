@@ -54,8 +54,8 @@ const fetch = async (options: FetchOptions) => {
   const graphRes = await request(endpoints[options.chain], graphQuery);
 
   for (const record of graphRes.dailyQuoteDatas) {
-    dailyFee.addToken(record.quote.id, convertDecimals(Number(record.liquidityFee) + Number(record.protocolFee) + Number(record.poolFee), record.quote.decimals))
-    dailySupplySideRevenue.addToken(record.quote.id, convertDecimals(Number(record.liquidityFee) + Number(record.poolFee), record.quote.decimals))
+    dailyFee.addToken(record.quote.id, convertDecimals(Number(record.liquidityFee) + Number(record.protocolFee), record.quote.decimals))
+    dailySupplySideRevenue.addToken(record.quote.id, convertDecimals(Number(record.liquidityFee), record.quote.decimals))
     dailyProtocolRevenue.addToken(record.quote.id, convertDecimals(Number(record.protocolFee), record.quote.decimals))
   }
 
