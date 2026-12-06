@@ -892,6 +892,15 @@ const builderConfigs: Record<string, BuilderConfig> = {
     start: "2026-05-27",
     market: "outcome",
   },
+  "hypredict": {
+    // Protocol: https://www.hypredict.app/
+    // Builder code attached to every Hypredict order (builder fee up to 1 bp, f = 10).
+    // First day with fills in the builder_fills archive for this address:
+    // https://stats-data.hyperliquid.xyz/Mainnet/builder_fills/0xaaa08f65e574adcaa3a93a6d206b5efe37a5929c/20261104.csv.lz4
+    addresses: ["0xaaa08f65e574adcaa3a93a6d206b5efe37a5929c"],
+    start: "2026-11-04",
+    market: "outcome",
+  },
   "rabby-perps": {
     addresses: ["0xad9be64fd7a35d99a138b87cb212baefbcdcf045"],
     start: "2025-08-28",
