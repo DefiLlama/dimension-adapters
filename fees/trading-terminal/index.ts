@@ -2,7 +2,7 @@
 // a Trueo market depends on this data.
 
 import ADDRESSES from '../../helpers/coreAssets.json'
-import { addGasTokensReceived, addTokensReceived } from '../../helpers/token';
+import { addGasTokensReceived, addTokensReceived, getETHReceived } from '../../helpers/token';
 // source: https://dune.com/queries/5028370/8311321
 
 import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types";
@@ -20,15 +20,30 @@ const solanaConfig = {
   feeCashbackWallet: 'DoAsxPQgiyAxyaJNvpAAUb2ups6rbJRdYrCPyWxwRxBb',
 }
 
+// From collectorFrom the routers pay each trade's fee to this fee collector instead of the Safe, and from
+// collectorSettlesFrom the collector forwards part of it to the Safe in Multicall3 aggregate3Value batches.
+// On Ethereum the routers also paid the vault 0x4201...b8b6 from 2026-04-27; its owner withdrew to the collector.
+const FEE_COLLECTOR = '0xA32381064527D25Da1A5889Dec319361EcD1773f'
+const MULTICALL3 = '0xcA11bde05977b3631167028862bE2a173976CA11'
+
 const evmChainConfig: any = {
   [CHAIN.ETHEREUM]: {
     feeWallet: '0xa74FA823bC8617fa320A966b3d11B0f722eF09eE',
+    feeCollectors: [FEE_COLLECTOR, '0x420180056bcb4cd92e8b51ffcda5fe03a881b8b6'],
+    collectorFrom: '2026-04-27',
+    collectorSettlesFrom: '2026-04-30',
   },
   [CHAIN.BSC]: {
     feeWallet: '0x2b0A28A0A9197F8Af5d1B8371C048e92Dd78B640',
+    feeCollectors: [FEE_COLLECTOR],
+    collectorFrom: '2026-04-08',
+    collectorSettlesFrom: '2026-04-29',
   },
   [CHAIN.BASE]: {
     feeWallet: '0x16388de42c5829fD0E88c8Eb001eF43bfc93F177',
+    feeCollectors: [FEE_COLLECTOR],
+    collectorFrom: '2026-05-05',
+    collectorSettlesFrom: '2026-06-03',
   },
 }
 
@@ -121,25 +136,44 @@ async function fetchSolana(options: FetchOptions) {
 
 async function fetchEvm(options: FetchOptions) {
   const config = evmChainConfig[options.chain]
-  const fees = await addGasTokensReceived({
+  // revenue: what reaches the Safe
+  const revenue = await addGasTokensReceived({
     options,
     balances: options.createBalances(),
     multisig: config.feeWallet,
   })
   await addTokensReceived({
     options,
-    balances: fees,
+    balances: revenue,
     target: config.feeWallet,
   })
-  return fees
+
+  // fees: what the routers pay, to the Safe directly or to the fee collector; the collector's
+  // Multicall3 batches into the Safe are skipped, they are part of what the collector already received
+  const collectors = options.dateString >= config.collectorFrom ? config.feeCollectors : []
+  const fromCollectors = config.feeCollectors.map((a: string) => a.toLowerCase())
+  const fees = await addGasTokensReceived({
+    options,
+    balances: options.createBalances(),
+    multisig: config.feeWallet,
+    blacklist_fromAddresses: options.dateString >= config.collectorSettlesFrom ? [MULTICALL3, FEE_COLLECTOR] : [],
+  })
+  await getETHReceived({ options, balances: fees, targets: [...collectors] })
+  await addTokensReceived({
+    options,
+    balances: fees,
+    targets: [config.feeWallet, ...collectors],
+    logFilter: (log: any) => !fromCollectors.includes(log.from),
+  })
+  return { fees, revenue }
 }
 
 export const fetch = async (options: FetchOptions) => {
   if (options.chain === CHAIN.SOLANA) return fetchSolana(options)
 
-  const fees = await fetchEvm(options)
+  const { fees, revenue } = await fetchEvm(options)
   const dailyFees = fees.clone(1, LABELS.TRADING_TERMINAL_FEES)
-  const dailyRevenue = fees.clone(1, LABELS.TRADING_TERMINAL_FEES_TO_PROTOCOL)
+  const dailyRevenue = revenue.clone(1, LABELS.TRADING_TERMINAL_FEES_TO_PROTOCOL)
 
   return {
     dailyFees,
@@ -173,9 +207,9 @@ const adapter: SimpleAdapter = {
   isExpensiveAdapter: true,
   breakdownMethodology,
   methodology: {
-    Fees: "Trading fees paid by users while using Pump Trading Terminal(previously known as Padre).",
-    Revenue: "Trading terminal fees retained by Pump.fun after cashback/referral payouts.",
-    ProtocolRevenue: "Trading terminal fees retained by Pump.fun after cashback/referral payouts.",
+    Fees: "Trading fees paid by users while using Pump Trading Terminal(previously known as Padre). On Ethereum, BSC and Base, the fees the routers pay to the Terminal's Safe or to its fee collector.",
+    Revenue: "Trading terminal fees retained by Pump.fun after cashback/referral payouts. On Ethereum, BSC and Base, the fees that reach the Terminal's Safe.",
+    ProtocolRevenue: "Trading terminal fees retained by Pump.fun after cashback/referral payouts. On Ethereum, BSC and Base, the fees that reach the Terminal's Safe.",
     SupplySideRevenue: "All outbound transfers from the cashback/referral wallet.",
   },
   allowNegativeValue: true,
