@@ -27,6 +27,7 @@ type ChainConfigType = {
   contract: string;
   stables: string[];
   excludeFrom?: string[];
+  excludeTxs?: string[];
   excludeAcrossFills?: AcrossFillsConfig;
 }
 
@@ -202,6 +203,9 @@ const chainConfig: Partial<Record<CHAIN, ChainConfigType>> = {
     start: '2023-08-23',
     contract: beefyRevenueBridgeAddress,
     stables: [ADDRESSES.mode.USDC],
+    excludeFrom: [
+      '0x3bAD7AD0728f9917d1Bf08af5782dCbD516cDd96', // across SpokePool on mode, refunds of expired deposits (already counted when first received)
+    ],
   },
   [CHAIN.AVAX]: {
     start: '2023-08-23',
@@ -256,7 +260,7 @@ const chainConfig: Partial<Record<CHAIN, ChainConfigType>> = {
      *   from polygon via stargate
      *   from mantle via stargate
      *   from base via stargate
-     *   from mode via across
+     *   from mode via across (relayer 0x07aE, plus five older fills by other relayers in excludeTxs)
      *   from robinhood via across (any relayer, matched by FilledRelay originChainId)
      *   from real via real
      *   from avax via circle
@@ -275,6 +279,14 @@ const chainConfig: Partial<Record<CHAIN, ChainConfigType>> = {
       '0x892785f33CdeE22A30AEF750F285E18c18040c3e', // stargate USDC.e pool (already counted, result of bridges from: bsc/polygon/mantle?)
       '0x07aE8551Be970cB1cCa11Dd7a11F47Ae82e70E67', // across (already counted, result of bridges from: mode)
       '0xBAa850bc2eCC6A4F356445f4A853281A42bD2fBb', // real bridge (already counted, result of bridges from: real)
+    ],
+    // across fills of mode deposits by relayers other than 0x07aE, emitted as FilledV3Relay before across v3.5 (already counted, result of bridges from: mode)
+    excludeTxs: [
+      '0x0b94534f0a9a0451d7722befd3ae72a574f46d79fa488a4423f2b827fad0332d', // 2024-07-15
+      '0xe22f2613e339cf560c416d83f223dcb6267e2c96ebbf90fc79d055fe9f67c1b7', // 2024-08-19
+      '0x0b984dbd29006f1cbf2ab789cfe2ee74dd6e34a9ef85ea79ab097d46210240ec', // 2024-11-11
+      '0x0ebf29d9d54bf0796c6f50591375ece5c3f3d4259f73636122c1a9533f423833', // 2024-12-09
+      '0x9b301fb129c7e9b07bac5bd86f416aa1e22ab3ed499066368790ff18d6d5f2d1', // 2025-01-03
     ],
     excludeAcrossFills: {
       spokePool: '0xe35e9842fceaCA96570B734083f4a58e8F7C5f2A', // across SpokePool on arbitrum (https://docs.across.to/reference/contract-addresses)
@@ -314,10 +326,11 @@ const fetch = async (options: FetchOptions) => {
     throw new Error(`No config for chain ${chain}`);
   }
 
-  const { excludeFrom, contract, stables, excludeAcrossFills } = config;
+  const { excludeFrom, excludeTxs = [], contract, stables, excludeAcrossFills } = config;
 
-  const acrossFillTxs = excludeAcrossFills ? await getAcrossFillTxs(options, excludeAcrossFills, contract) : undefined;
-  const logFilter = makeErc20BlacklistFromFilter(excludeFrom ?? [], acrossFillTxs);
+  const excludedTxs = excludeAcrossFills ? await getAcrossFillTxs(options, excludeAcrossFills, contract) : new Set<string>();
+  excludeTxs.forEach((tx) => excludedTxs.add(tx.toLowerCase()));
+  const logFilter = makeErc20BlacklistFromFilter(excludeFrom ?? [], excludedTxs);
   let dailyRevenue = await addTokensReceived({
     options,
     target: contract,
