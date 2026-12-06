@@ -5,6 +5,8 @@ import { CHAIN } from "../../helpers/chains";
 const histogramUrl = (typ: 'vol' | 'fee', pool?: string) =>
   `https://app.magmafinance.io/api/sui/histogram?date_type=day&typ=${typ}&limit=40${pool ? `&address=${pool}` : ''}`
 
+const poolsUrl = 'https://app.magmafinance.io/api/sui/stats_pools?is_vault=false&display_all_pools=true&order_by=-tvl&limit=20&offset=0'
+
 // wash trading, sample tx https://suivision.xyz/txblock/DY3oSw6KHjwuVtQCYvG1S4YoqNZwRtnWcfwWdX77L1T1
 const blPools = [
   '0xe31dbd5637fc3a104a5bcad2a28d7942198271ed4503d4949f81467494fd582e',
@@ -13,6 +15,14 @@ const blPools = [
 ]
 
 const series: { [key: string]: Promise<any[]> } = {}
+let indexedPools: Promise<boolean> | undefined
+
+function apiHasPoolBalances(): Promise<boolean> {
+  if (!indexedPools) indexedPools = fetchURL(poolsUrl)
+    .then(({ data }: any) => (data.lp_list ?? []).some((pool: any) => Number(pool.coin_a?.balance ?? 0) > 0 || Number(pool.coin_b?.balance ?? 0) > 0))
+    .catch((e: any) => { indexedPools = undefined; throw e })
+  return indexedPools
+}
 
 function daySeries(typ: 'vol' | 'fee', pool?: string): Promise<any[]> {
   const key = `${typ}|${pool ?? ''}`
@@ -37,6 +47,9 @@ async function excludingBlPools(typ: 'vol' | 'fee', date: string): Promise<numbe
 const fetch = async (options: FetchOptions): Promise<FetchResult> => {
   const date = new Date(options.startOfDay * 1000).toISOString().slice(0, 10)
   const [dailyVolume, dailyFees] = await Promise.all([excludingBlPools('vol', date), excludingBlPools('fee', date)])
+
+  if (!(dailyVolume > 0) && !(dailyFees > 0) && !await apiHasPoolBalances())
+    throw new Error(`magma api reports no volume and no fees for ${date} while holding no balance in any pool, so its zero is not a measurement`)
 
   return {
     dailyVolume,
