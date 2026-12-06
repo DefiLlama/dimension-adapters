@@ -229,6 +229,16 @@ export const getLiquityV1LogAdapter: any = (config: LiquityV1Config): FetchV2 =>
       eventAbi: borrowingEvent,
     })
 
+    let stableCoinAmount = 0n
+    borrowingLogs.forEach((log) => { stableCoinAmount += BigInt(log['_LUSDFee']) })
+    liquidationLogs.forEach((log) => { stableCoinAmount += BigInt(log['_LUSDGasCompensation']) + BigInt(log['_liquidatedDebt']) })
+    if (stableCoinAmount > 0n) {
+      const stableCoinValue = createBalances()
+      stableCoinValue.add(config.stableCoin, stableCoinAmount)
+      if (!((await stableCoinValue.getUSDValue()) > 0))
+        throw new Error(`no price for ${config.stableCoin}, so the ${stableCoinAmount} units of it this window measures as borrow fees, liquidation gas compensation and liquidated debt all read as $0, which would publish the collateral seized in liquidations as pure profit`)
+    }
+
     // get _ETHFee from event - redemption fees are holders revenue
     redemptionLogs.forEach((logs) => {
       if (config.collateralCoin) {
