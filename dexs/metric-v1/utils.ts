@@ -103,6 +103,9 @@ type BookedSwap = { log: any; amount0: bigint; amount1: bigint; volumeToken: str
 
 const abs = (value: bigint) => (value < 0n ? -value : value);
 
+const SPREAD_RATE_ONE = 1000000n;
+const LP_INVARIANT_TOLERANCE = 10n;
+
 // Curator share rounds down and Metric keeps the remainder, as in MetricOmmPool._calculateUpdatedPendingFees.
 const curatorPart = (amount: bigint, adminRate: any, protocolRate: any) => {
   const totalRate = BigInt(adminRate) + BigInt(protocolRate);
@@ -117,10 +120,9 @@ const addMetricFees = async (options: FetchOptions, fees: MetricFees, pools: Met
   if (active.length === 0) return;
 
   const immutables = await options.api.multiCall({ abi: fees.immutablesAbi, calls: active.map(({ pool }) => pool.address) });
-  const configs = await options.api.multiCall({
-    abi: fees.poolFeeConfigAbi,
-    calls: active.map(({ pool }) => ({ target: pool.factory, params: [pool.address] })),
-  });
+  const configCalls = active.map(({ pool }) => ({ target: pool.factory, params: [pool.address] }));
+  const configs = await options.api.multiCall({ abi: fees.poolFeeConfigAbi, calls: configCalls });
+  const configsBefore = await options.fromApi.multiCall({ abi: fees.poolFeeConfigAbi, calls: configCalls, permitFailure: true });
 
   active.forEach(({ pool, swaps, binLogs }, index) => {
     const scale0 = BigInt(immutables[index].token0ScaleMultiplier);
@@ -129,12 +131,17 @@ const addMetricFees = async (options: FetchOptions, fees: MetricFees, pools: Met
     const lpByTx = new Map<string, bigint>();
     for (const log of binLogs) lpByTx.set(log.transactionHash, (lpByTx.get(log.transactionHash) ?? 0n) + fees.binLpFee(log.args));
 
+    let lpTotal = 0n;
+    let spreadTotal = 0n;
+
     for (const { log, amount0, amount1, volumeToken } of swaps) {
       const [inputAmount, inputScale] = amount0 > 0n ? [amount0, scale0] : [amount1, scale1];
       if (inputAmount <= 0n) continue;
       const lp = lpByTx.get(log.transactionHash) ?? 0n;
       lpByTx.delete(log.transactionHash);
       const { spread, notional } = fees.platformLegs(log.args);
+      lpTotal += lp;
+      spreadTotal += spread;
       const curatorScaled = curatorPart(spread, config.adminSpreadFeeE6, config.protocolSpreadFeeE6) + curatorPart(notional, config.adminNotionalFeeE8, config.protocolNotionalFeeE8);
       const volumeAmount = volumeToken === pool.token0 ? abs(amount0) : abs(amount1);
       // Scaled input-token amount → booked token, at the swap's own exchange rate.
@@ -146,6 +153,22 @@ const addMetricFees = async (options: FetchOptions, fees: MetricFees, pools: Met
       balances.dailySupplySideRevenue.add(volumeToken, lpFee, LABELS.lps);
       balances.dailySupplySideRevenue.add(volumeToken, curator, LABELS.curators);
       balances.dailyRevenue.add(volumeToken, protocol, LABELS.protocol);
+    }
+
+    const spreadRates = [configsBefore[index], config]
+      .filter((c) => c)
+      .map((c) => BigInt(c.protocolSpreadFeeE6) + BigInt(c.adminSpreadFeeE6))
+      .filter((rate) => rate > 0n && rate < SPREAD_RATE_ONE);
+    if (spreadTotal > 0n && spreadRates.length) {
+      const expectedLp = spreadRates
+        .map((rate) => (spreadTotal * (SPREAD_RATE_ONE - rate)) / rate)
+        .reduce((a, b) => (b > a ? b : a));
+      if (lpTotal > LP_INVARIANT_TOLERANCE * expectedLp)
+        throw new Error(
+          `Metric pool ${pool.address} logged ${lpTotal} of LP fee in BinSwapped against ${spreadTotal} of platform spread in Swap, ` +
+            `but poolFeeConfig leaves liquidity providers ${expectedLp} at a platform spread rate of ${spreadRates.join(' or ')} per ${SPREAD_RATE_ONE}, ` +
+            `so this window would publish the LP share at ${Number(lpTotal) / Number(expectedLp)}x its configured value`,
+        );
     }
   });
 };
