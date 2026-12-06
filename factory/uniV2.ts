@@ -50,6 +50,11 @@ const gt3CustomLogic = async ({ dailyVolume, filteredPairs, fetchOptions }: any)
 }
 
 const configs: Record<string, Record<string, any>> = {
+  "spaceswap": {
+    // Factory from the SpaceSwap TVL adapter (DefiLlama-Adapters registries/uniswapV2.js)
+    // Standard Uniswap V2 on Flare, deployed block 76167370 (2026-12-05 20:58:58 UTC). feeTo takes 1/6 of the 0.30% swap fee.
+    [CHAIN.FLARE]: { factory: '0xa920d30743393Ea820f7fdB0399e57dB43B7B19B', start: '2026-12-05T20:58:58Z', fees: 0.003, userFeesRatio: 1, revenueRatio: 1 / 6, protocolRevenueRatio: 1 / 6, holdersRevenueRatio: 0, allowReadPairs: true, noStablePairs: true },
+  },
   "manaswap": {
     // Factory from the ManaSwap TVL adapter (DefiLlama-Adapters registries/uniswapV2.js)
     // volume only: factory and pair source unverified on Sourcify, Etherscan v2, and Hyperscan
@@ -1370,6 +1375,15 @@ const optionsMap: Record<string, any> = {
 }
 
 const methodologyMap: Record<string, any> = {
+  "spaceswap": {
+    Volume: "Swap volume on SpaceSwap Uniswap V2 pairs on Flare, counted from the standard Swap event (one side per swap).",
+    Fees: "0.30% swap fee on SpaceSwap pairs (constant-product 997/1000). This rate has been unchanged since the current factory was deployed on 2026-12-05.",
+    UserFees: "Same as Fees: traders pay the 0.30% swap fee.",
+    Revenue: "The 0.05% treasury cut (1/6 of the 0.30% fee), accrued to feeTo (SpaceSwap treasury 0xdAf66cDe6A3e77766cc21bE899575c485598Cd48).",
+    ProtocolRevenue: "Same as Revenue: the 0.05% treasury cut.",
+    SupplySideRevenue: "The remaining 0.25% of each swap, which stays in the pool for liquidity providers.",
+    HoldersRevenue: "No share of the swap fee is paid to token holders. FTSO LP rewards sit in a separate rewardReserve and are not counted here.",
+  },
   "mochiswap": {
     Volume: "Swap volume on MochiSwap pairs.",
   },
