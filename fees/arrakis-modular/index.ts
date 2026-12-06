@@ -70,6 +70,12 @@ const COLLECT_EVENT =
 const BURN_EVENT =
   "event Burn(address indexed owner, int24 indexed tickLower, int24 indexed tickUpper, uint128 amount, uint256 amount0, uint256 amount1)";
 
+// pool() is mutable: setPool() removes all liquidity from the old pool, collecting its fees, then
+// switches pools and emits this event. A module that changed pools inside the window is matched on
+// both pools, not only on the one pool() returns at the end of the window.
+const SET_POOL_EVENT =
+  "event LogSetPool(address oldPool, address pool, tuple(tuple(uint128 liquidity, tuple(int24 lowerTick, int24 upperTick) range)[] burns, tuple(uint128 liquidity, tuple(int24 lowerTick, int24 upperTick) range)[] mints, tuple(bytes payload, address router, uint256 amountIn, uint256 expectedMinReturn, bool zeroForOne) swap, uint256 minBurn0, uint256 minBurn1, uint256 minDeposit0, uint256 minDeposit1) rebalance)";
+
 type ModuleEvent =
   | { block: number; logIndex: number; kind: "fee"; amounts: bigint[] }
   | { block: number; logIndex: number; kind: "gross"; amounts: bigint[]; tokens: string[] }
@@ -132,11 +138,22 @@ const fetch = async (options: FetchOptions) => {
   });
 
   const pools: (string | null)[] = await api.multiCall({ abi: abis.pool, calls: modules, permitFailure: true });
-  const poolModules: Record<string, Set<string>> = {};
-  pools.forEach((pool, i) => {
-    if (!pool || pool === ADDRESSES.null) return;
-    (poolModules[pool.toLowerCase()] ??= new Set()).add(modules[i].toLowerCase());
+  const setPoolLogs = await getLogs({
+    targets: modules,
+    eventAbi: SET_POOL_EVENT,
+    entireLog: true,
+    parseLog: true,
   });
+  const poolModules: Record<string, Set<string>> = {};
+  const addPool = (pool: string | null, module: string) => {
+    if (!pool || pool === ADDRESSES.null) return;
+    (poolModules[pool.toLowerCase()] ??= new Set()).add(module.toLowerCase());
+  };
+  pools.forEach((pool, i) => addPool(pool, modules[i]));
+  for (const log of setPoolLogs) {
+    addPool(log.args.oldPool, log.address);
+    addPool(log.args.pool, log.address);
+  }
   const poolTargets = Object.keys(poolModules);
   const poolLogs = async (eventAbi: string) =>
     poolTargets.length ? getLogs({ targets: poolTargets, eventAbi, entireLog: true, parseLog: true }) : [];
