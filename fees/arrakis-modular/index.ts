@@ -246,7 +246,7 @@ const adapter: Adapter = {
     [CHAIN.BASE]: { start: "2024-08-16" },
     [CHAIN.ARBITRUM]: { start: "2024-08-16" },
     [CHAIN.PLASMA]: { start: "2025-11-21" },
-    [CHAIN.ROBINHOOD]: { start: "2026-07-03" },
+    [CHAIN.ROBINHOOD]: { start: "2026-07-04" },
   },
   methodology,
   breakdownMethodology,
