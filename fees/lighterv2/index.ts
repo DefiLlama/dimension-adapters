@@ -49,16 +49,15 @@ interface OrderBookDetailsResponse {
 /** Fetches LIT buyback USD value from treasury account trades within a time range.
  * Buybacks occur on market_index 2049 (LIT/USDC), where the treasury is the bidder.
  */
-async function fetchBuybacks(startTimestamp: number, endTimestamp: number): Promise<number> {
+async function fetchBuybacks({ startTimestamp, endTimestamp, dateString }: FetchOptions): Promise<number> {
   const query = `market_id=${BUYBACK_MARKET_INDEX}&account_index=${TREASURY_ACCOUNT_INDEX}&sort_by=timestamp&limit=${MAX_TRADES_PER_REQUEST}`
-  const day = new Date(startTimestamp * 1000).toISOString().slice(0, 10)
   let url = `${API_BASE}/trades?${query}&from=${endTimestamp}`
   let totalBuybackUsd = 0
 
   for (let page = 0; page < MAX_TRADE_PAGES; page++) {
     const res: TradesResponse = await fetchURL(url)
     const trades = res?.trades
-    if (!Array.isArray(trades)) throw new Error(`Lighter buybacks: no trades in the response for ${day}`)
+    if (!Array.isArray(trades)) throw new Error(`Lighter buybacks: no trades in the response for ${dateString}`)
 
     for (const trade of trades) {
       const tradeTime = Math.floor(Number(trade.timestamp) / 1000)
@@ -66,7 +65,7 @@ async function fetchBuybacks(startTimestamp: number, endTimestamp: number): Prom
       if (tradeTime < startTimestamp) return totalBuybackUsd
       if (Number(trade.bid_account_id) !== TREASURY_ACCOUNT_INDEX) continue
       const usdAmount = Number(trade.usd_amount)
-      if (!Number.isFinite(usdAmount)) throw new Error(`Lighter buybacks: trade without a usd_amount on ${day}`)
+      if (!Number.isFinite(usdAmount)) throw new Error(`Lighter buybacks: trade without a usd_amount on ${dateString}`)
       totalBuybackUsd += usdAmount
     }
 
@@ -74,7 +73,7 @@ async function fetchBuybacks(startTimestamp: number, endTimestamp: number): Prom
     url = `${API_BASE}/trades?${query}&cursor=${encodeURIComponent(res.next_cursor)}`
   }
 
-  throw new Error(`Lighter buybacks: market ${BUYBACK_MARKET_INDEX} trades for account ${TREASURY_ACCOUNT_INDEX} do not reach ${day} in ${MAX_TRADE_PAGES} pages`)
+  throw new Error(`Lighter buybacks: market ${BUYBACK_MARKET_INDEX} trades for account ${TREASURY_ACCOUNT_INDEX} do not reach ${dateString} in ${MAX_TRADE_PAGES} pages`)
 }
 
 async function fetchExchangeMetricByMarket(kind: string, symbol: string, startOfDay: number): Promise<number> {
@@ -168,7 +167,7 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
   const tradingFees = totalMakerFee + totalTakerFee
 
   // Fetch buybacks from explorer API
-  const dailyBuybackUsd = await fetchBuybacks(options.startTimestamp, options.endTimestamp)
+  const dailyBuybackUsd = await fetchBuybacks(options)
 
   // Create balances
   const dailyFees = options.createBalances()
