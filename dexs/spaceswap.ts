@@ -1,90 +1,74 @@
-import { FetchOptions, SimpleAdapter } from "../adapters/types";
+import { FetchOptions } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
-import { METRIC } from "../helpers/metrics";
+import { uniV2Exports } from "../helpers/uniswap";
 
-// Live SpaceSwap factory on Flare (source name SpaceSwapV2Factory, on-chain version 3).
-// Deployed in block 75185178 (2026-11-23 06:46:41 UTC).
-const FACTORY = "0x04b5A9533aCE70f4Be7b8fc262659ecd3b3544d4";
-const FACTORY_START = "2026-11-22";
-const FACTORY_DEPLOY_TS = 1795416401; // block 75185178
-
-// SpaceSwap Swap event is not the Uniswap V2 shape, so getUniV2LogAdapter cannot be used.
-// AtomicAMM.sol: event Swap(address indexed sender, address indexed to, address tokenIn, uint256 amountIn, uint256 amountOut);
-const SWAP_EVENT = "event Swap(address indexed sender, address indexed to, address tokenIn, uint256 amountIn, uint256 amountOut)";
-
-// Constant-product fee is 0.30% of amountIn (amountIn * 997 / 1000 in AtomicAMM.sol).
-// Of that, the treasury accrues amountIn / 2000 = 0.05%, and LPs keep the remaining 0.25%.
-const SWAP_FEE = 0.003;
-const PROTOCOL_FEE = 0.0005; // amountIn / 2000
-const LP_FEE = SWAP_FEE - PROTOCOL_FEE;
-
-async function fetch(options: FetchOptions) {
-  const dailyVolume = options.createBalances();
-
-  // Hourly windows can end before the factory has code; calling allPairsLength then fails.
-  if (options.endTimestamp > FACTORY_DEPLOY_TS) {
-    const length = await options.api.call({ target: FACTORY, abi: "uint256:allPairsLength" });
-    const pairs: string[] = await options.api.multiCall({
-      target: FACTORY,
-      abi: "function allPairs(uint256) view returns (address)",
-      calls: Array.from({ length: Number(length) }, (_, i) => i),
-    });
-
-    if (pairs.length) {
-      const logs = await options.getLogs({ targets: pairs, eventAbi: SWAP_EVENT });
-      for (const log of logs) dailyVolume.add(log.tokenIn, log.amountIn);
-    }
-  }
-
-  const dailyFees = dailyVolume.clone(SWAP_FEE, METRIC.SWAP_FEES);
-  const dailyProtocolRevenue = dailyVolume.clone(PROTOCOL_FEE, METRIC.PROTOCOL_FEES);
-  const dailySupplySideRevenue = dailyVolume.clone(LP_FEE, METRIC.LP_FEES);
-
-  return {
-    dailyVolume,
-    dailyFees,
-    dailyUserFees: dailyFees.clone(),
-    dailyRevenue: dailyProtocolRevenue.clone(),
-    dailyProtocolRevenue,
-    dailySupplySideRevenue,
-  };
-}
+// SpaceSwap Uniswap V2 factory on Flare, deployed in block 76167370 (2026-12-05 20:58:58 UTC).
+// The previous custom diamond factory 0x04b5A9533aCE70f4Be7b8fc262659ecd3b3544d4 is retired and is not counted.
+const FACTORY = "0xa920d30743393Ea820f7fdB0399e57dB43B7B19B";
+const FACTORY_START = "2026-12-05";
+const FACTORY_DEPLOY_TS = 1796504338; // block 76167370
 
 const methodology = {
-  Volume: "Swap volume on SpaceSwap pairs, counted once on the input token (amountIn from the Swap event).",
-  Fees: "0.30% swap fee charged on amountIn (constant-product 997/1000 in AtomicAMM.sol). This rate has been unchanged since the live factory was deployed on 2026-11-22.",
+  Volume: "Swap volume on SpaceSwap Uniswap V2 pairs, counted from the standard Swap event (one side per swap).",
+  Fees: "0.30% swap fee on SpaceSwap pairs (constant-product 997/1000). This rate has been unchanged since the current factory was deployed on 2026-12-05.",
   UserFees: "Same as Fees: traders pay the 0.30% swap fee.",
-  Revenue: "The 0.05% treasury cut of amountIn (amountIn / 2000), accrued in the pair and later withdrawn to the SpaceSwap treasury.",
+  Revenue: "The 0.05% treasury cut (1/6 of the 0.30% fee), accrued to feeTo (SpaceSwap treasury 0xdAf66cDe6A3e77766cc21bE899575c485598Cd48).",
   ProtocolRevenue: "Same as Revenue: the 0.05% treasury cut.",
-  SupplySideRevenue: "The remaining 0.25% of amountIn, which stays in the pool for liquidity providers.",
+  SupplySideRevenue: "The remaining 0.25% of each swap, which stays in the pool for liquidity providers.",
+  HoldersRevenue: "No share of the swap fee is paid to token holders. FTSO LP rewards sit in a separate rewardReserve and are not counted here.",
 };
 
 const breakdownMethodology = {
   Fees: {
-    [METRIC.SWAP_FEES]: "0.30% of each swap's amountIn.",
+    "Token Swap Fees": "0.30% of swap volume.",
   },
   UserFees: {
-    [METRIC.SWAP_FEES]: "0.30% of each swap's amountIn.",
+    "Trading fees": "0.30% of swap volume, paid by traders.",
   },
   Revenue: {
-    [METRIC.PROTOCOL_FEES]: "0.05% of each swap's amountIn, accrued for the treasury.",
+    "Protocol fees": "0.05% of swap volume (1/6 of the swap fee), accrued to the treasury.",
   },
   ProtocolRevenue: {
-    [METRIC.PROTOCOL_FEES]: "0.05% of each swap's amountIn, accrued for the treasury.",
+    "Protocol fees": "0.05% of swap volume (1/6 of the swap fee), accrued to the treasury.",
   },
   SupplySideRevenue: {
-    [METRIC.LP_FEES]: "0.25% of each swap's amountIn, kept in the pool for LPs.",
+    "LP fees": "0.25% of swap volume, kept in the pool for LPs.",
+  },
+  HoldersRevenue: {
+    "Tokenholder fees": "No share of the swap fee is paid to token holders.",
   },
 };
 
-const adapter: SimpleAdapter = {
-  version: 2,
-  pullHourly: true,
-  fetch,
-  chains: [CHAIN.FLARE],
-  start: FACTORY_START,
-  methodology,
-  breakdownMethodology,
+const adapter = uniV2Exports({
+  [CHAIN.FLARE]: {
+    factory: FACTORY,
+    start: FACTORY_START,
+    fees: 0.003,
+    userFeesRatio: 1,
+    revenueRatio: 1 / 6,
+    protocolRevenueRatio: 1 / 6,
+    holdersRevenueRatio: 0,
+    allowReadPairs: true,
+    noStablePairs: true,
+  },
+}, { methodology, breakdownMethodology });
+
+const innerFetch = adapter.adapter![CHAIN.FLARE].fetch;
+adapter.adapter![CHAIN.FLARE].fetch = async (options: FetchOptions) => {
+  // Hourly windows can end before the factory has code; allPairsLength then fails.
+  if (options.endTimestamp <= FACTORY_DEPLOY_TS) {
+    const empty = options.createBalances();
+    return {
+      dailyVolume: empty,
+      dailyFees: empty,
+      dailyUserFees: empty,
+      dailyRevenue: empty,
+      dailyProtocolRevenue: empty,
+      dailySupplySideRevenue: empty,
+      dailyHoldersRevenue: 0,
+    };
+  }
+  return innerFetch(options);
 };
 
 export default adapter;
