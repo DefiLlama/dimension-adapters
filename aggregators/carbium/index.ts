@@ -7,7 +7,8 @@ import { timeFilter } from "../../helpers/alliumSolanaEvents";
 // calls each venue in the route. solana.dex.trades tags every decoded venue hop it calls with outer_program_id = the router.
 // Program id: https://carbium.sh/skill/quote.md. Sample trade: 3hGYCSPKouXsvF6iN1VHikb7rmzvMAGNHxVvcFyVCTjCHqtD4dJmHkf9w1FpsHDZe978Uw7NdxYn95ejRGLceZc4
 // (outer instruction 5 is the router, which calls an Orca Whirlpool).
-const CARBIUM_ROUTER = "cqXpiki8fwAWY72xtzqPLmstzf3MZ4kjJBhRatZrWMs";
+// The router has had two program ids: the current one, and the one before it (first trade 2026-05-13, last 2026-11-23).
+const CARBIUM_ROUTERS = "'cqXpiki8fwAWY72xtzqPLmstzf3MZ4kjJBhRatZrWMs', 'cq1TZMvSCh1YEFoN3qu1sbFVFuHD8JUBNuPAm4krgZQ'";
 
 // Carbium's own market making pool, not decoded in solana.dex.trades. The router's fills on it (swap_base_input) are valued
 // at the transfer right after, the token sold into the pool. Fills signed by a wallet that runs xMM (any call but a swap or
@@ -38,7 +39,7 @@ const fetch = async (options: FetchOptions) => {
       SELECT txn_id, instruction_index AS oi, inner_instruction_index AS ii, token_sold_mint AS sold, usd_amount
       FROM solana.dex.trades
       WHERE ${timeFilter(options)}
-        AND outer_program_id = '${CARBIUM_ROUTER}'
+        AND outer_program_id IN (${CARBIUM_ROUTERS})
         AND program_id <> '${CARBIUM_XMM}'
     ),
     xmm_operators AS (
@@ -51,7 +52,7 @@ const fetch = async (options: FetchOptions) => {
       FROM solana.raw.inner_instructions
       WHERE ${timeFilter(options)}
         AND program_id = '${CARBIUM_XMM}'
-        AND parent_instruction_program_id = '${CARBIUM_ROUTER}'
+        AND parent_instruction_program_id IN (${CARBIUM_ROUTERS})
         AND parent_tx_success
         AND data_hex_first2 = '2e'
         AND parent_tx_signer NOT IN (SELECT signer FROM xmm_operators)
@@ -97,7 +98,7 @@ const adapter: SimpleAdapter = {
   version: 1,
   fetch,
   // The day of the router's first trade.
-  start: "2026-06-21",
+  start: "2026-05-13",
   chains: [CHAIN.SOLANA],
   dependencies: [Dependencies.ALLIUM],
   isExpensiveAdapter: true,
