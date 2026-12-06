@@ -49,14 +49,15 @@ const fetch = async (options: FetchOptions) => {
 	if (!lastEvent || lastEvent < options.endTimestamp - MAX_INGESTION_GAP_SECONDS)
 		throw new Error(`bluefin7k: Allium sui.raw.events is incomplete for ${options.startTimestamp}-${options.endTimestamp} (last event ${rows[0]?.last_event})`);
 
+	// settle() takes amount_in as a plain caller-supplied number but reads amount_out from the output coin, so the output side is priced first
 	for (const row of rows) {
 		if (!row.coin_in) continue;
 		addOneToken({
 			balances: dailyVolume,
-			token0: toCoinType(row.coin_in),
-			amount0: row.amount_in,
-			token1: toCoinType(row.coin_out),
-			amount1: row.amount_out,
+			token0: toCoinType(row.coin_out),
+			amount0: row.amount_out,
+			token1: toCoinType(row.coin_in),
+			amount1: row.amount_in,
 		});
 	}
 
@@ -72,7 +73,7 @@ const adapter: SimpleAdapter = {
 	chains: [CHAIN.SUI],
 	start: '2025-06-03',
 	methodology: {
-		Volume: 'Value of swaps routed through the Bluefin7K aggregator on Sui, read from the settle Swap events its routers emit for every swap. Each swap is counted once, on its major coin (SUI, USDC, ...) where it has one, including when two routers log it in the same transaction.',
+		Volume: 'Value of swaps routed through the Bluefin7K aggregator on Sui, read from the settle Swap events its routers emit for every swap. Each swap is counted once, including when two routers log it in the same transaction. It is valued on the coin the user received when that is a major coin (SUI, USDC, ...), otherwise on the coin they paid. This excludes fake swaps that claim a large input but return only dust.',
 	},
 };
 
