@@ -33,7 +33,7 @@ interface ChainConfig {
   venue: string; // the venue key of ATOMA's API
   lighter?: { accountIndex: string; partnerStatsFrom: string };
   hyperliquidBuilderFrom?: string;
-  movedToAnotherChainOn?: string;
+  deadFrom?: string;
 }
 
 const chainConfig: Record<string, ChainConfig> = {
@@ -42,7 +42,7 @@ const chainConfig: Record<string, ChainConfig> = {
   // trade[XYZ] and Entropy, HIP-3 dexes of Hyperliquid
   [CHAIN.HYPERLIQUID]: { start: "2026-07-11", venue: "xyz", hyperliquidBuilderFrom: "2026-11-25" },
   // Extended moved from Starknet to Arc on 2026-10-22, as in dexs/extended
-  [CHAIN.STARKNET]: { start: "2026-05-03", venue: "extended", movedToAnotherChainOn: "2026-10-22" },
+  [CHAIN.STARKNET]: { start: "2026-05-03", venue: "extended", deadFrom: "2026-10-22" },
   [CHAIN.ARC]: { start: "2026-10-22", venue: "extended" },
   // Nado is a perps exchange on Ink
   [CHAIN.INK]: { start: "2026-05-03", venue: "nado" },
@@ -62,7 +62,7 @@ const prefetch = async (options: FetchOptions): Promise<any> => {
 };
 
 const fetch = async (options: FetchOptions) => {
-  const { venue, lighter, hyperliquidBuilderFrom, movedToAnotherChainOn } = chainConfig[options.chain];
+  const { venue, lighter, hyperliquidBuilderFrom } = chainConfig[options.chain];
 
   if (lighter && options.dateString >= lighter.partnerStatsFrom) {
     const { dailyVolume } = await fetchLighterPartnerStats(options, lighter.accountIndex);
@@ -72,8 +72,6 @@ const fetch = async (options: FetchOptions) => {
     const { dailyVolume } = await fetchBuilderCodeDataV2({ options, builderAddresses: [HL_BUILDER_ADDRESS], market: "perps" });
     return { dailyVolume };
   }
-  if (movedToAnotherChainOn && options.dateString >= movedToAnotherChainOn) return { dailyVolume: 0 };
-
   const volumeOfDay: AtomaVolumeOfDay = options.preFetchedResults;
   // a venue ATOMA did not trade on that day is not in the answer
   return { dailyVolume: Number(volumeOfDay.venues[venue] ?? 0) };
