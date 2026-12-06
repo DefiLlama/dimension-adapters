@@ -27,6 +27,7 @@ const abis = {
   token1: "address:token1",
   managerFeePIPS: "uint256:managerFeePIPS",
   isInversed: "bool:isInversed",
+  pool: "address:pool",
 };
 
 // The Uniswap V4 module family emitted LogWithdrawManagerBalance in pool currency order,
@@ -44,9 +45,10 @@ const UNIV4_TOKEN_ORDER_FIX_BLOCK: Record<string, number> = {
 
 // Emitted whenever the manager fee is actually taken out of the position, on rebalance, on
 // withdraw and on withdrawManagerBalance(). The amounts are not reliably in token0/token1
-// order, see UNIV4_TOKEN_ORDER_FIX_BLOCK. UniswapV3StandardModulePrivate is the one module
-// family that never emits it at all, it pays the manager by plain token transfer instead,
-// so those vaults are not covered here.
+// order, see UNIV4_TOKEN_ORDER_FIX_BLOCK. The modules that hold their position directly in a
+// Uniswap V3 style pool (the Uniswap V3 family and the unstaked Metadex and Aerodrome modules)
+// never emit it, they pay the manager by plain token transfer, so their fees are read from the
+// position itself, see COLLECT_EVENT.
 const MANAGER_FEE_EVENT =
   "event LogWithdrawManagerBalance(address manager, uint256 amount0, uint256 amount1)";
 
@@ -57,8 +59,20 @@ const MANAGER_FEE_EVENT =
 const FEE_RATE_EVENT =
   "event LogSetManagerFeePIPS(uint256 oldFee, uint256 newFee)";
 
+// A module that owns its position in a Uniswap V3 style pool burns and collects it in the
+// same call, and the fee it earned is what it collects on top of what it burned. So the gross
+// fee of a module in a transaction is Collect - Burn summed over its positions in that
+// transaction. Uniswap V4 style modules have no pool(); PancakeSwap V3 modules hold their
+// position through the NonfungiblePositionManager and staked modules through the gauge, so
+// neither ever shows up as the owner here.
+const COLLECT_EVENT =
+  "event Collect(address indexed owner, address recipient, int24 indexed tickLower, int24 indexed tickUpper, uint128 amount0, uint128 amount1)";
+const BURN_EVENT =
+  "event Burn(address indexed owner, int24 indexed tickLower, int24 indexed tickUpper, uint128 amount, uint256 amount0, uint256 amount1)";
+
 type ModuleEvent =
   | { block: number; logIndex: number; kind: "fee"; amounts: bigint[] }
+  | { block: number; logIndex: number; kind: "gross"; amounts: bigint[]; tokens: string[] }
   | { block: number; logIndex: number; kind: "rate"; oldFee: bigint; newFee: bigint };
 
 const toToken = (token: string) =>
@@ -117,18 +131,31 @@ const fetch = async (options: FetchOptions) => {
     parseLog: true,
   });
 
+  const pools: (string | null)[] = await api.multiCall({ abi: abis.pool, calls: modules, permitFailure: true });
+  const poolModules: Record<string, Set<string>> = {};
+  pools.forEach((pool, i) => {
+    if (!pool || pool === ADDRESSES.null) return;
+    (poolModules[pool.toLowerCase()] ??= new Set()).add(modules[i].toLowerCase());
+  });
+  const poolTargets = Object.keys(poolModules);
+  const poolLogs = async (eventAbi: string) =>
+    poolTargets.length ? getLogs({ targets: poolTargets, eventAbi, entireLog: true, parseLog: true }) : [];
+  const collectLogs = await poolLogs(COLLECT_EVENT);
+  const burnLogs = await poolLogs(BURN_EVENT);
+
   const tokenOrderFixBlock = UNIV4_TOKEN_ORDER_FIX_BLOCK[options.chain];
   const ignorePrn =
     options.chain === CHAIN.ETHEREUM && options.dateString <= PRN_LISTING_DATE;
 
   const moduleInfo: Record<
     string,
-    { tokens: string[]; startFeePIPS: bigint; inversed: boolean }
+    { tokens: string[]; startFeePIPS: bigint; startFeeKnown: boolean; inversed: boolean }
   > = {};
   modules.forEach((module: string, i: number) => {
     moduleInfo[module.toLowerCase()] = {
       tokens: [toToken(token0s[i]), toToken(token1s[i])],
       startFeePIPS: BigInt(feePIPSAtWindowStart[i] ?? 0),
+      startFeeKnown: feePIPSAtWindowStart[i] != null,
       inversed: isInversed[i] === true,
     };
   });
@@ -159,6 +186,54 @@ const fetch = async (options: FetchOptions) => {
     });
   }
 
+  // Collect - Burn per position and transaction, then summed per module and transaction.
+  type Gross = { pool: string; module: string; block: number; logIndex: number; amounts: bigint[] };
+  const positions: Record<string, Gross> = {};
+  const addPositionLog = (log: any, sign: bigint) => {
+    const pool = log.address.toLowerCase();
+    const module = log.args.owner.toLowerCase();
+    if (!poolModules[pool]?.has(module)) return;
+    const key = [log.transactionHash, module, log.args.tickLower, log.args.tickUpper].join(":");
+    const position = (positions[key] ??= { pool, module, block: Number(log.blockNumber), logIndex: -1, amounts: [0n, 0n] });
+    position.amounts[0] += sign * BigInt(log.args.amount0);
+    position.amounts[1] += sign * BigInt(log.args.amount1);
+    if (sign > 0n) position.logIndex = Math.max(position.logIndex, Number(log.logIndex));
+  };
+  collectLogs.forEach((log: any) => addPositionLog(log, 1n));
+  burnLogs.forEach((log: any) => addPositionLog(log, -1n));
+
+  const grossByModuleTx: Record<string, Gross> = {};
+  for (const [key, position] of Object.entries(positions)) {
+    if (position.logIndex < 0) continue; // burned but nothing collected in this transaction
+    const txKey = `${position.module}:${key.split(":")[0]}`;
+    const gross = (grossByModuleTx[txKey] ??= { ...position, amounts: [0n, 0n] });
+    gross.amounts[0] += position.amounts[0];
+    gross.amounts[1] += position.amounts[1];
+    gross.logIndex = Math.max(gross.logIndex, position.logIndex);
+  }
+  const grossEvents = Object.values(grossByModuleTx)
+    .map((gross) => ({ ...gross, amounts: gross.amounts.map((amount) => (amount > 0n ? amount : 0n)) }))
+    .filter((gross) => gross.amounts.some((amount) => amount > 0n));
+
+  // Pool amounts are in pool token order, so they are booked on the pool's own tokens.
+  const grossPools = [...new Set(grossEvents.map((gross) => gross.pool))];
+  const poolTokens: Record<string, string[]> = {};
+  if (grossPools.length) {
+    const pool0s = await api.multiCall({ abi: abis.token0, calls: grossPools });
+    const pool1s = await api.multiCall({ abi: abis.token1, calls: grossPools });
+    grossPools.forEach((pool, i) => (poolTokens[pool] = [pool0s[i], pool1s[i]]));
+  }
+
+  for (const gross of grossEvents) {
+    push(gross.module, {
+      block: gross.block,
+      logIndex: gross.logIndex,
+      kind: "gross",
+      amounts: gross.amounts,
+      tokens: poolTokens[gross.pool],
+    });
+  }
+
   for (const [module, events] of Object.entries(eventsByModule)) {
     const info = moduleInfo[module];
 
@@ -177,9 +252,29 @@ const fetch = async (options: FetchOptions) => {
         ? firstRateChange.oldFee
         : info.startFeePIPS;
 
+    // Within a window, a module that emitted LogWithdrawManagerBalance is counted from that
+    // event only, and Collect - Burn is used for modules without one. Its rate has to be known:
+    // read at the window start, or carried by a rate event (initialize emits one, 0 -> rate).
+    const hasFeeEvents = events.some((event) => event.kind === "fee");
+    const rateKnown = info.startFeeKnown || firstRateChange !== undefined;
+
     for (const event of events) {
       if (event.kind === "rate") {
         feePIPS = event.newFee;
+        continue;
+      }
+
+      if (event.kind === "gross") {
+        if (hasFeeEvents || !rateKnown) continue;
+        event.amounts.forEach((grossFees, i) => {
+          if (grossFees === 0n) return;
+          const token = event.tokens[i];
+          if (ignorePrn && token.toLowerCase() === PRN) return;
+          const managerFee = (grossFees * feePIPS) / PIPS;
+          dailyFees.add(token, grossFees, METRIC.LP_FEES);
+          dailyRevenue.add(token, managerFee, METRIC.MANAGEMENT_FEES);
+          dailySupplySideRevenue.add(token, grossFees - managerFee, "LP Fees To Depositors");
+        });
         continue;
       }
 
@@ -216,7 +311,7 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "Gross trading fees earned by Arrakis Modular vault positions, recovered from the manager fee actually taken out of each position and the manager fee share that was in force for that vault at the moment the fee was taken. Vaults on the Uniswap V3 module, which pays the manager without emitting an event, are not included.",
+  Fees: "Gross trading fees earned by Arrakis Modular vault positions, recovered from the manager fee actually taken out of each position and the manager fee share that was in force for that vault at the moment the fee was taken. For modules that hold their position directly in a Uniswap V3 style pool (Uniswap V3, and the unstaked Metadex and Aerodrome modules), which pay the manager without emitting that event, the gross fees are read from the position itself as collected minus burned amounts.",
   Revenue: "Manager fee taken by Arrakis out of the trading fees earned by vault positions.",
   ProtocolRevenue: "Same as Revenue, the manager fee is paid to the Arrakis manager.",
   SupplySideRevenue: "Trading fees left to vault depositors after the manager fee.",
