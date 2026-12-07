@@ -13,6 +13,9 @@ const fillV2Abi = "event Fill(address indexed base, uint64 indexed fillSeq, addr
 // Since v2.2 the entrypoint emits nothing and each fill is a Swap on the filling PropVault.
 // Vaults are listed by entrypoint.routedBases() and entrypoint.vaultsFor(base).
 // https://docs.baibai.cx/takers/deployments.md
+const vaultRegisteredAbi = "event VaultRegistered(address indexed base, address indexed vault)";
+// entrypoint.quoteToken(), the quote side of every vault
+const USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 const swapAbi = "event Swap(address indexed base, address indexed taker, address indexed to, bool baseIn, uint256 amountIn, uint256 amountOut, uint256 fee, uint256 protocolFee, int128 cumAtoms)";
 
 const fetch = async (options: FetchOptions) => {
@@ -24,13 +27,23 @@ const fetch = async (options: FetchOptions) => {
   // amountIn is the full amount the taker paid, so volume is gross of any fee.
   for (const fill of [...v1Fills, ...v2Fills]) dailyVolume.add(fill.tokenIn, fill.amountIn);
 
-  const bases: string[] = await options.toApi.call({ target: ENTRYPOINT, abi: "address[]:routedBases", permitFailure: true }) ?? [];
-  if (bases.length) {
-    const quoteToken = await options.toApi.call({ target: ENTRYPOINT, abi: "address:quoteToken" });
-    const vaultLists = await options.toApi.multiCall({ target: ENTRYPOINT, abi: "function vaultsFor(address base) view returns (address[])", calls: bases });
-    const vaults = [...new Set(vaultLists.flat())] as string[];
+  // A vault can be deregistered inside the window, so take the registry at both ends of the window
+  // plus every vault registered during it.
+  const vaultsAt = async (api: any): Promise<string[]> => {
+    const bases: string[] = await api.call({ target: ENTRYPOINT, abi: "address[]:routedBases", permitFailure: true }) ?? [];
+    if (!bases.length) return [];
+    const lists = await api.multiCall({ target: ENTRYPOINT, abi: "function vaultsFor(address base) view returns (address[])", calls: bases });
+    return lists.flat();
+  };
+  const [startVaults, endVaults, registered] = await Promise.all([
+    vaultsAt(options.fromApi),
+    vaultsAt(options.toApi),
+    options.getLogs({ target: ENTRYPOINT, eventAbi: vaultRegisteredAbi }),
+  ]);
+  const vaults = [...new Set([...startVaults, ...endVaults, ...registered.map((e: any) => e.vault)].map((v: string) => v.toLowerCase()))];
+  if (vaults.length) {
     const swaps = await options.getLogs({ targets: vaults, eventAbi: swapAbi });
-    for (const swap of swaps) dailyVolume.add(swap.baseIn ? swap.base : quoteToken, swap.amountIn);
+    for (const swap of swaps) dailyVolume.add(swap.baseIn ? swap.base : USDC, swap.amountIn);
   }
   return { dailyVolume };
 };
