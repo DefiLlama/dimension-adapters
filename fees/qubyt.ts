@@ -3,6 +3,7 @@ import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { METRIC } from "../helpers/metrics";
 import { getStarknetBlockRange, getStarknetEvents } from "../helpers/starknet";
+import ADDRESSES from "../helpers/coreAssets.json";
 
 // Two instances of the same non-upgradeable launcher contract: STRK/ETH/USDC/strkBTC/ZEC pairs, and QBYT pairs.
 // Source: https://github.com/Qubytfun/qubyt-contracts (src/launcher.cairo)
@@ -11,7 +12,7 @@ const LAUNCHERS = [
   "0x15ad1a0a686ec1d86706be04c615f4abfe31d8f926052b6909a911006977be3",
 ];
 const EKUBO_CORE = "0x5dd3d2f4429af886cd1a3b08289dbcea99a294197e9eb43b0e0325b4b";
-const STRK = "0x4718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938d";
+const STRK = ADDRESSES.starknet.STRK;
 
 const LAUNCHED = "0x17b82d412a5152195545bf11821b5e90723e2341eb3c7af3d98c34dbb171cc5"; // selector of Launched
 const SWAPPED = "0x157717768aca88da4ac4279765f09f4d0151823d573537fbbeb950cdbd9a870"; // selector of Ekubo Core Swapped
@@ -89,7 +90,6 @@ export const fetchPoolFees = async (options: FetchOptions) => {
   // Ekubo does not key Swapped by pool, so read Core's swaps and keep the ones in Qubyt pools
   const swaps = await getStarknetEvents({ fromBlock, toBlock, keys: [[SWAPPED]], address: EKUBO_CORE });
   for (const { data: d } of swaps) {
-    if (d.length < 18) continue;
     const token0 = hex(d[1]);
     const token1 = hex(d[2]);
     // In a QBYT pair both sides are Qubyt launches: the pool belongs to the one quoted in the other.
@@ -108,7 +108,6 @@ export const fetchPoolFees = async (options: FetchOptions) => {
     // a positive delta (sign 0) is what the trader paid in; Ekubo charges the fee on that side
     const [tokenIn, amountIn, amountOut] = sign0 === 0n ? [token0, amount0, amount1] : [token1, amount1, amount0];
     const feeIn = ceilDiv(amountIn * poolFee, Q128);
-    if (amountIn <= feeIn) continue;
     // sells pay the fee in the launched token: value it in the quote token at the swap's own price
     const fee = tokenIn === launch.quote ? feeIn : feeIn * amountOut / (amountIn - feeIn);
 
