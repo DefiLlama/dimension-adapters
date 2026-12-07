@@ -28,8 +28,8 @@ const adapter: SimpleAdapter = {
     [CHAIN.CHAIN_GLOBAL]: { start: OPHIS_START },
   },
   methodology: {
-    ActiveUsers: "Unique Ophis-attributed user wallets with at least one successfully settled fill during the UTC day, deduplicated across configured reporting chains and sourced from Ophis' validated settlement-fill ledger. Unichain, OP Mainnet and Robinhood Chain are temporarily excluded while their reporting sources are unavailable.",
-    Transactions: "Distinct onchain settlement transaction hashes containing successfully settled Ophis-attributed fills during the UTC day. Unichain, OP Mainnet and Robinhood Chain are temporarily excluded while their reporting sources are unavailable.",
+    ActiveUsers: "Unique Ophis-attributed user wallets with at least one successfully settled fill during the UTC day, deduplicated across configured reporting chains and sourced from Ophis' validated settlement-fill ledger. Historical Unichain coverage is paused pending source reconciliation.",
+    Transactions: "Distinct EVM settlement transaction hashes and finalized Solana settlement signatures containing successfully settled Ophis-attributed fills during the UTC day. Historical Unichain coverage is paused pending source reconciliation.",
   },
   breakdownMethodology: {
     ActiveUsers: {

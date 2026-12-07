@@ -15,7 +15,7 @@ const adapter: SimpleAdapter = {
   fetch,
   adapter: ophisChainConfig,
   methodology: {
-    Volume: "USD notional of successfully settled swaps routed through Ophis. Each GPv2Settlement Trade fill is counted once at settlement time, including partial fills, and underlying DEX hops are not double-counted. Unichain, OP Mainnet and Robinhood Chain are temporarily excluded while their reporting sources are unavailable.",
+    Volume: "USD notional of successfully settled swaps routed through Ophis. Counts each attributed EVM settlement fill or finalized native Solana program fill once on its UTC settlement date. Excludes underlying routing hops and cross-chain transfers. Historical Unichain coverage is paused pending source reconciliation.",
   },
   breakdownMethodology: {
     Volume: {
