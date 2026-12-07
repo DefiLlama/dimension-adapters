@@ -22,23 +22,23 @@ const FEE_TAKEN_EVENT =
 
 const NATIVE = '0x0000000000000000000000000000000000000000'
 
-const config: Record<string, { executor: string; weth: string; start: string }> = {
+const chainConfig: Record<string, { executor: string; weth: string; start: string }> = {
   // SwapExecutor v6, deployed 2026-11-10 (block 55726304)
   [CHAIN.BASE]: {
     executor: '0x5f3FCcfF3339DAa9eA7D2EBC3f77017D65467132',
-    weth: '0x4200000000000000000000000000000000000006',
+    weth: '0x4200000000000000000000000000000000000006', // WETH9 OP Stack predeploy
     start: '2026-11-10',
   },
   // SwapExecutor v6, deployed 2026-11-23 (block 121614235)
   [CHAIN.ROBINHOOD]: {
     executor: '0xC261E57cF5739A8a538884405600E4e45dF24802',
-    weth: '0x0bd7d308f8e1639fab988df18a8011f41eacad73',
+    weth: '0x0bd7d308f8e1639fab988df18a8011f41eacad73', // WETH on Robinhood Chain, the wrapped token the chain's DEX pools pair against
     start: '2026-11-23',
   },
 }
 
 const fetch = async (options: FetchOptions) => {
-  const { executor, weth } = config[options.chain]
+  const { executor, weth } = chainConfig[options.chain]
   const dailyVolume = options.createBalances()
   const dailyFees = options.createBalances()
   const dailyRevenue = options.createBalances()
@@ -73,10 +73,7 @@ const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
   fetch,
-  adapter: {
-    [CHAIN.BASE]: { start: config[CHAIN.BASE].start },
-    [CHAIN.ROBINHOOD]: { start: config[CHAIN.ROBINHOOD].start },
-  },
+  adapter: chainConfig,
   methodology,
   breakdownMethodology,
 }
