@@ -19,7 +19,7 @@ const adapter: SimpleAdapter = {
   },
   breakdownMethodology: {
     Volume: {
-      [OPHIS_SETTLED_VOLUME]: "USD notional from Ophis' validated settlement-fill ledger.",
+      [OPHIS_SETTLED_VOLUME]: "EVM uses the Ophis settlement ledger. Solana pairs each finalized program fill with its public orderbook record, values USDC and USDT at $1 and otherwise uses historical token prices at settlement.",
     },
   },
 };

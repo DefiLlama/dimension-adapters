@@ -1,5 +1,6 @@
 import { FetchOptions } from "../adapters/types";
 import { CHAIN } from "./chains";
+import { fetchOphisSolanaDay } from "./ophisSolana";
 import fetchURL from "../utils/fetchURL";
 
 const API = "https://rebates.ophis.fi/defillama";
@@ -30,8 +31,8 @@ export const ophisChainConfig: Record<string, { id: number; start: string }> = {
 export interface OphisChainDay {
   chainId: number;
   volumeUsd: number;
-  feesUsd: number | null;
-  revenueUsd: number | null;
+  feesUsd: number;
+  revenueUsd: number;
   supplySideRevenueUsd: number;
   trades: number;
   transactions: number;
@@ -60,32 +61,52 @@ const isNonNegativeFinite = (value: unknown): value is number =>
 const isNonNegativeInteger = (value: unknown): value is number =>
   isNonNegativeFinite(value) && Number.isInteger(value);
 
-const validateMetrics = (value: unknown, date: string, includesSolana: boolean): OphisProtocolDay => {
-  if (!isRecord(value) || !isNonNegativeFinite(value.volumeUsd) || !isNonNegativeFinite(value.supplySideRevenueUsd))
-    throw new Error(`ophis: invalid USD values for ${date}`);
-  for (const field of ["trades", "transactions", "users"] as const)
-    if (!isNonNegativeInteger(value[field])) throw new Error(`ophis: invalid ${field} for ${date}`);
-  const row = value as unknown as OphisProtocolDay;
+const validateChainDay = (value: unknown, date: string): OphisChainDay => {
+  if (!isRecord(value) || !isNonNegativeInteger(value.chainId))
+    throw new Error(`ophis: invalid chain row for ${date}`);
+
+  const usdFields = ["volumeUsd", "feesUsd", "revenueUsd", "supplySideRevenueUsd"] as const;
+  const countFields = ["trades", "transactions", "users"] as const;
+  for (const field of usdFields)
+    if (!isNonNegativeFinite(value[field]))
+      throw new Error(`ophis: invalid ${field} for chain ${value.chainId} on ${date}`);
+  for (const field of countFields)
+    if (!isNonNegativeInteger(value[field]))
+      throw new Error(`ophis: invalid ${field} for chain ${value.chainId} on ${date}`);
+
+  const row = value as unknown as OphisChainDay;
   if (row.transactions > row.trades || row.users > row.trades)
-    throw new Error(`ophis: inconsistent activity counts for ${date}`);
-  // A finalized, priced Solana fill can still be awaiting historical fee attribution.
-  if (includesSolana && row.trades > 0 && row.feesUsd === null && row.revenueUsd === null) return row;
-  if (row.feesUsd === null || row.revenueUsd === null || !isNonNegativeFinite(row.feesUsd) || !isNonNegativeFinite(row.revenueUsd))
-    throw new Error(`ophis: invalid fees for ${date}`);
-  const tolerance = Math.max(1e-9, row.feesUsd * 1e-12);
-  if (Math.abs(row.feesUsd - row.revenueUsd - row.supplySideRevenueUsd) > tolerance)
-    throw new Error(`ophis: unbalanced fee split for ${date}`);
+    throw new Error(`ophis: inconsistent activity counts for chain ${row.chainId} on ${date}`);
+
+  // Accommodate only JSON floating-point rounding, not an accounting mismatch.
+  const feeTolerance = Math.max(1e-9, row.feesUsd * 1e-12);
+  if (Math.abs(row.feesUsd - row.revenueUsd - row.supplySideRevenueUsd) > feeTolerance)
+    throw new Error(`ophis: unbalanced fee split for chain ${row.chainId} on ${date}`);
+
   return row;
 };
 
-const validateChainDay = (value: unknown, date: string): OphisChainDay => {
-  if (!isRecord(value) || typeof value.chainId !== "number" || !supportedChainIds.has(value.chainId))
-    throw new Error(`ophis: invalid chain row for ${date}`);
-  const isSolana = value.chainId === ophisChainConfig[CHAIN.SOLANA].id;
-  validateMetrics(value, date, isSolana);
-  if (isSolana && value.supplySideRevenueUsd !== 0)
-    throw new Error(`ophis: unexpected hosted-chain share on Solana for ${date}`);
-  return value as unknown as OphisChainDay;
+const validateProtocolDay = (value: unknown, date: string): OphisProtocolDay => {
+  if (!isRecord(value)) throw new Error(`ophis: invalid protocol totals for ${date}`);
+
+  const usdFields = ["volumeUsd", "feesUsd", "revenueUsd", "supplySideRevenueUsd"] as const;
+  const countFields = ["trades", "transactions", "users"] as const;
+  for (const field of usdFields)
+    if (!isNonNegativeFinite(value[field]))
+      throw new Error(`ophis: invalid protocol ${field} for ${date}`);
+  for (const field of countFields)
+    if (!isNonNegativeInteger(value[field]))
+      throw new Error(`ophis: invalid protocol ${field} for ${date}`);
+
+  const totals = value as unknown as OphisProtocolDay;
+  if (totals.transactions > totals.trades || totals.users > totals.trades)
+    throw new Error(`ophis: inconsistent protocol activity counts for ${date}`);
+
+  const feeTolerance = Math.max(1e-9, totals.feesUsd * 1e-12);
+  if (Math.abs(totals.feesUsd - totals.revenueUsd - totals.supplySideRevenueUsd) > feeTolerance)
+    throw new Error(`ophis: unbalanced protocol fee split for ${date}`);
+
+  return totals;
 };
 
 const fetchOphisDay = (date: string, chainIds: number[]): Promise<OphisDayResponse> => {
@@ -98,11 +119,12 @@ const fetchOphisDay = (date: string, chainIds: number[]): Promise<OphisDayRespon
     const response: unknown = await fetchURL(`${API}?date=${encodeURIComponent(date)}&chainIds=${chainIds.join(",")}`);
     if (!isRecord(response) || response.ok !== true || response.date !== date || !Array.isArray(response.chains))
       throw new Error(`ophis: incomplete reporting response for ${date}`);
-    if (!Array.isArray(response.chainIds) || response.chainIds.length !== chainIds.length
-      || !chainIds.every((id, index) => response.chainIds[index] === id))
+    const returnedScope = response.chainIds;
+    if (!Array.isArray(returnedScope) || returnedScope.length !== chainIds.length
+      || !chainIds.every((id, index) => returnedScope[index] === id))
       throw new Error(`ophis: incorrect reporting scope for ${date}`);
 
-    const totals = validateMetrics(response.totals, date, chainIds.includes(ophisChainConfig[CHAIN.SOLANA].id));
+    const totals = validateProtocolDay(response.totals, date);
     const chains = response.chains.map((row) => validateChainDay(row, date));
     const returnedChainIds = new Set<number>();
     for (const row of chains) {
@@ -115,13 +137,9 @@ const fetchOphisDay = (date: string, chainIds: number[]): Promise<OphisDayRespon
 
     const additiveUsdFields = ["volumeUsd", "feesUsd", "revenueUsd", "supplySideRevenueUsd"] as const;
     for (const field of additiveUsdFields) {
-      const total = totals[field];
-      if (chains.some(row => row[field] === null)) {
-        if (total !== null) throw new Error(`ophis: incomplete protocol ${field} for ${date}`);
-        continue;
-      }
-      const chainSum = chains.reduce((sum, row) => sum + row[field]!, 0);
-      if (total === null || Math.abs(total - chainSum) > Math.max(1e-9, Math.abs(total) * 1e-12))
+      const chainSum = chains.reduce((sum, row) => sum + row[field], 0);
+      const tolerance = Math.max(1e-9, Math.abs(totals[field]) * 1e-12);
+      if (Math.abs(totals[field] - chainSum) > tolerance)
         throw new Error(`ophis: protocol ${field} does not match chain sum for ${date}`);
     }
     for (const field of ["trades", "transactions"] as const) {
@@ -154,7 +172,8 @@ const fetchOphisDay = (date: string, chainIds: number[]): Promise<OphisDayRespon
  * @throws If the chain is unsupported or the API response is stale, malformed,
  * duplicated, incomplete, or internally inconsistent.
  */
-export const fetchOphisChainDay = async (options: FetchOptions): Promise<OphisChainDay | undefined> => {
+export const fetchOphisChainDay = async (options: FetchOptions): Promise<OphisChainDay | Awaited<ReturnType<typeof fetchOphisSolanaDay>> | undefined> => {
+  if (options.chain === CHAIN.SOLANA) return fetchOphisSolanaDay(options.dateString);
   const config = ophisChainConfig[options.chain];
   if (!config) throw new Error(`ophis: unsupported DefiLlama chain ${options.chain}`);
   const response = await fetchOphisDay(options.dateString, [config.id]);
@@ -162,6 +181,13 @@ export const fetchOphisChainDay = async (options: FetchOptions): Promise<OphisCh
 };
 
 /** Fetches totals over configured reporting chains, with cross-chain user deduplication. */
-export const fetchOphisProtocolDay = async (options: FetchOptions): Promise<OphisProtocolDay> =>
-  (await fetchOphisDay(options.dateString, Object.values(ophisChainConfig)
-    .filter(({ start }) => start <= options.dateString).map(({ id }) => id))).totals;
+export const fetchOphisProtocolDay = async (options: FetchOptions) => {
+  const activeEvmIds = Object.entries(ophisChainConfig)
+    .filter(([chain, config]) => chain !== CHAIN.SOLANA && config.start <= options.dateString)
+    .map(([, config]) => config.id);
+  const { totals } = await fetchOphisDay(options.dateString, activeEvmIds);
+  if (options.dateString < ophisChainConfig[CHAIN.SOLANA].start) return totals;
+  const solana = await fetchOphisSolanaDay(options.dateString);
+  // Solana account keys are 32 bytes and cannot duplicate EVM's 20-byte addresses.
+  return { users: totals.users + solana.users, transactions: totals.transactions + solana.transactions };
+};
