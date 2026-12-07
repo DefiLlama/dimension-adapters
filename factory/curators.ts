@@ -8,7 +8,31 @@ const zerolendMultisigs = [
   '0x1f906603A027E686b43Fab7f395C11228EbE8ff4',
 ];
 
+// Lagoon share prices move at each settlement: hourly windows value each one on its own opening supply and price
+const lagoonCurator = (curator: string) => ({
+  breakdownFees: true,
+  pullHourly: true,
+  methodology: {
+    Fees: `Total yield earned by the Lagoon vaults curated by ${curator} at each NAV settlement (the change in depositors' share value plus the performance fee), plus management, entry and exit fees. NAV losses reduce it.`,
+    Revenue: `Performance, management, entry and exit fees minted as vault shares to ${curator}'s fee receiver, after Lagoon's protocol share.`,
+    ProtocolRevenue: `Performance, management, entry and exit fees minted as vault shares to ${curator}'s fee receiver, after Lagoon's protocol share.`,
+    SupplySideRevenue: "Yield credited to vault depositors through the share price after all fees, plus Lagoon's protocol share of the fees.",
+  },
+});
+
 const configs: Record<string, CuratorConfig> = {
+  "1212-capital": {
+    ...lagoonCurator('1212 Capital'),
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        lagoonVaults: [
+          { address: '0xbb30c3b6046debcbe941281218d18dec8ecebeb5', initializedAt: 1764354311 }, // 1212.Stable
+          { address: '0xc35ce0c1acfc448d18ddacbf641b09f2a18e1958', initializedAt: 1780585835 }, // 1212.Alpha
+        ],
+        start: '2025-11-28',
+      },
+    },
+  },
   "9summits": {
     vaults: {
       [CHAIN.ETHEREUM]: {
@@ -17,6 +41,18 @@ const configs: Record<string, CuratorConfig> = {
       },
       [CHAIN.BASE]: {
         morphoVaultOwners: ['0x23E6aecB76675462Ad8f2B31eC7C492060c2fAEF'],
+      },
+    },
+  },
+  "almanak": {
+    ...lagoonCurator('Almanak'),
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        lagoonVaults: [
+          { address: '0xDCD0f5ab30856F28385F641580Bbd85f88349124', initializedAt: 1749523487 }, // alUSD
+          { address: '0x5a97B0B97197299456Af841F8605543b13b12eE3', initializedAt: 1755667979 }, // alpUSD
+        ],
+        start: '2025-07-10',
       },
     },
   },
@@ -274,6 +310,25 @@ const configs: Record<string, CuratorConfig> = {
       },
     },
   },
+  "damm-capital": {
+    ...lagoonCurator('DAMM Capital'),
+    // flagship vaults only, the Algo vaults they invest in charge no fees
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        lagoonVaults: [
+          { address: '0x3c63f3ce75dc83735745cf4e86b63414d95ee355', initializedAt: 1759271171 }, // DAMMeth
+          { address: '0x7ededf832b5c9d8afa8f7365936100581a6db756', initializedAt: 1785446495 }, // DAMMbtc
+        ],
+        start: '2025-09-30',
+      },
+      [CHAIN.ARBITRUM]: {
+        lagoonVaults: [
+          { address: '0xe5d6eb448ac5a762c1ebe8cd1692b9cd08025176', initializedAt: 1755004942 }, // DAMMstable
+        ],
+        start: '2025-08-12',
+      },
+    },
+  },
   "edge-capital": {
     vaults: {
       [CHAIN.TAC]: {
@@ -350,6 +405,32 @@ const configs: Record<string, CuratorConfig> = {
       },
     },
   },
+  "gami-labs": {
+    ...lagoonCurator('Gami Labs'),
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        // Lagoon vaults the TVL adapter lists for these chains, except Coinshift Leveraged USPC
+        // (0x09252d2c4afca9b1479efdd39faa53de9ff23114): Gami USDC holds ~99% of its shares,
+        // so its yield is already in Gami USDC's share price
+        lagoonVaults: [
+          { address: '0xdae854d0896ad2fee335689a3f7b4a95fd1a3e46', initializedAt: 1760724647 }, // Gami USDC
+          { address: '0x33e1339567c183fbadcb43f72d11c47229d468ab', initializedAt: 1762176815 }, // Gami Stake DAO USDC
+          { address: '0x2a676c2744421b4fae65ce86b47adacb620047d4', initializedAt: 1768498907 }, // Gami hemiBTC
+          { address: '0x2031eceec018549a2c729cacd6c0bfc4be2524ed', initializedAt: 1769240855 }, // Gami ETH
+          { address: '0xfab0f56c28e3f874b15922b213e696f37b670916', initializedAt: 1772442083 }, // Coinshift Conservative USPC
+          { address: '0x57e6824a8b15b709cefb4ccef644ba1349057e77', initializedAt: 1779906995 }, // xBTCY
+          { address: '0x9ff1883ec71d6f6990cb50575cce8ee83f9b8fed', initializedAt: 1794833099 }, // Gami USDC High Yield
+        ],
+        start: '2025-10-17',
+      },
+      [CHAIN.AVAX]: {
+        lagoonVaults: [
+          { address: '0xb3a2bcb30c1460d88db18b42a29fae2399952874', initializedAt: 1773404107 }, // USDC Avalanche Core
+        ],
+        start: '2026-03-13',
+      },
+    },
+  },
   "gamma-research": {
     breakdownFees: true,
     doublecounted: true, // also in fees/upshift
@@ -414,6 +495,27 @@ const configs: Record<string, CuratorConfig> = {
       [CHAIN.HYPERLIQUID]: {
         morphoVaultOwners: ['0x51afd54ff95c77A15E40E83DB020908f33557c97'],
         start: '2025-07-09', // hyperUSDT0, the earliest vault
+      },
+    },
+  },
+  "kamui-finance": {
+    ...lagoonCurator('Kamui'),
+    methodology: {
+      Fees: 'Yield earned by the Kamui Lagoon vaults on Ethereum at each NAV settlement, plus any management, performance, entry and exit fees. NAV losses reduce it.',
+      Revenue: "Kamui's share of the vault fees. The vaults currently charge no management, performance, entry or exit fee, so it is 0.",
+      ProtocolRevenue: "Kamui's share of the vault fees. The vaults currently charge no management, performance, entry or exit fee, so it is 0.",
+      SupplySideRevenue: "Yield credited to vault depositors through the share price after fees, plus Lagoon's protocol share of any fees.",
+    },
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        // The Lagoon vaults the Kamui TVL adapter lists; all four run Lagoon v0.6.0 with every fee rate at 0
+        lagoonVaults: [
+          { address: '0xcda323c2df692d989b24ba51d0acca924cf9a344', initializedAt: 1787763527 }, // Kamui Stable Vault (USDst)
+          { address: '0xa5ae405242f42c47996a0c6857ff10a77f9bdee6', initializedAt: 1787780975 }, // Kamui Balanced Vault (USDbl)
+          { address: '0x9e0db8f43bb91e2148b0db920e21370525cf3aab', initializedAt: 1787781047 }, // Kamui Boosted Vault (USDbt)
+          { address: '0xe9fc51df9168361c9cf00383c644ae9dcf2ad6b0', initializedAt: 1792577903 }, // Kamui kGear (leveraged, Gearbox)
+        ],
+        start: '2026-08-26',
       },
     },
   },
@@ -774,6 +876,19 @@ const configs: Record<string, CuratorConfig> = {
       },
     },
   },
+  "sigma-labs": {
+    ...lagoonCurator('σ-Labs'),
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        lagoonVaults: [
+          { address: '0x2746f31096f23670Caf4043f8b30D8D02405a257', initializedAt: 1780775831 }, // rcETH
+          { address: '0xF02030AB0d7385CE4CC2f7F64b7B44430fB44c89', initializedAt: 1782503831 }, // sigmaUSDC
+          { address: '0x8595f5eE036e1F7C4f3ca66327Ba5f38C21cb7Fb', initializedAt: 1793026523 }, // sigmaLPP
+        ],
+        start: '2026-06-06',
+      },
+    },
+  },
   "singularv": {
     breakdownFees: true,
     vaults: {
@@ -909,6 +1024,25 @@ const configs: Record<string, CuratorConfig> = {
           'CEGA5ps5JvDjYrp6a3RbzJypanxwFzZ3PW5T7MrpdzCC', // Steakhouse USDT, 5%, empty today
         ],
         start: '2025-04-02', // first metrics snapshot of HDsayq..., the oldest of the six
+      },
+    },
+  },
+  "syntropia": {
+    ...lagoonCurator('Syntropia'),
+    methodology: {
+      Fees: "Returns of Syntropia's delta-neutral market-making and perpetual funding arbitrage strategies, earned by its Lagoon vaults on Ethereum at each NAV settlement, plus any management, performance, entry and exit fees. NAV losses reduce it.",
+      Revenue: "Syntropia's share of the vault fees. The vaults currently charge no management, performance, entry or exit fee, so it is 0.",
+      ProtocolRevenue: "Syntropia's share of the vault fees. The vaults currently charge no management, performance, entry or exit fee, so it is 0.",
+      SupplySideRevenue: "Strategy returns credited to vault depositors through the share price after fees, plus Lagoon's protocol share of any fees.",
+    },
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        lagoonVaults: [
+          { address: '0x1b2cb79a4564206f53ba80b4d780f251b4ae6765', initializedAt: 1759931243 }, // synUSD (Syntropia USDC Core)
+          { address: '0xd17049ed25d8f99fe3bfd10cef2263da9995cfd8', initializedAt: 1753707203 }, // synUSD+ (Syntropia USDC)
+          { address: '0x8df3deba711ae4a9af16cbca5e4fbb1402f036d5', initializedAt: 1759932239 }, // synUSDx (Syntropia Boosted)
+        ],
+        start: '2025-10-15',
       },
     },
   },
