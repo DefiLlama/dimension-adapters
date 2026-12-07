@@ -16,6 +16,9 @@ const GUARDS = [
 ];
 const FEE_SPLITTER = "0xFbaE53BC7969b229F0aA46AD144dd2Eb5A23C9a0";
 const HYPERLIQUID_BUILDER = "0x01cdf3f5e76e72eac2b634535c281ae680696b26";
+// $SPIN is priced by its CoinGecko id, not by its Robinhood Chain address.
+const SPIN = "0x4497957bacc03d67012dec81b27faece952b1111";
+const SPIN_COINGECKO_ID = "spin-2";
 
 const TRADED = "event Traded(address indexed account, address indexed venue, int256 ethDelta, uint256 fee, uint256 gasRefund)";
 const ACTIVATED = "event Activated(uint256 indexed tokenId, address indexed holder, uint256 fee, uint256 burned)";
@@ -36,6 +39,11 @@ const MINT_TO_TREASURY = "Mint Fees To Treasury";
 const BUILDER_TO_TREASURY = "Builder Code Fees To Treasury";
 
 const pad = (address: string) => "0x" + address.toLowerCase().slice(2).padStart(64, "0");
+
+const addToken = (balances: ReturnType<FetchOptions["createBalances"]>, token: string, amount: bigint, label: string) => {
+  if (token.toLowerCase() === SPIN) balances.addCGToken(SPIN_COINGECKO_ID, Number(amount) / 1e18, label);
+  else balances.add(token, amount, label);
+};
 
 const fetchRobinhood = async (options: FetchOptions) => {
   const { api, createBalances, getLogs } = options;
@@ -68,10 +76,10 @@ const fetchRobinhood = async (options: FetchOptions) => {
     const fee = BigInt(log.fee);
     const burned = BigInt(log.burned);
     if (fee === 0n) continue;
-    dailyFees.add(activationToken, fee, ACTIVATION_FEES);
-    dailyRevenue.add(activationToken, fee, ACTIVATION_FEES);
-    dailyHoldersRevenue.add(activationToken, burned, ACTIVATION_BURNED);
-    dailyProtocolRevenue.add(activationToken, fee - burned, ACTIVATION_TO_TREASURY);
+    addToken(dailyFees, activationToken, fee, ACTIVATION_FEES);
+    addToken(dailyRevenue, activationToken, fee, ACTIVATION_FEES);
+    addToken(dailyHoldersRevenue, activationToken, burned, ACTIVATION_BURNED);
+    addToken(dailyProtocolRevenue, activationToken, fee - burned, ACTIVATION_TO_TREASURY);
   }
 
   // A mint's price goes from the minter to the treasury in the mint's own transaction.
@@ -87,9 +95,9 @@ const fetchRobinhood = async (options: FetchOptions) => {
     for (const log of paid) {
       if (!mintTxs.has(log.transactionHash.toLowerCase())) continue;
       const value = BigInt(log.args.value);
-      dailyFees.add(paymentToken, value, MINT_FEES);
-      dailyRevenue.add(paymentToken, value, MINT_FEES);
-      dailyProtocolRevenue.add(paymentToken, value, MINT_TO_TREASURY);
+      addToken(dailyFees, paymentToken, value, MINT_FEES);
+      addToken(dailyRevenue, paymentToken, value, MINT_FEES);
+      addToken(dailyProtocolRevenue, paymentToken, value, MINT_TO_TREASURY);
     }
   }
 
