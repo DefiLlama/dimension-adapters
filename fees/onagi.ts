@@ -4,6 +4,7 @@ import { CHAIN } from "../helpers/chains";
 import { addTokensReceived } from "../helpers/token";
 import ADDRESSES from "../helpers/coreAssets.json";
 import { getOnagiSolanaTrades } from "../dexs/onagi";
+import { getOnagiSplit } from "../helpers/onagi";
 
 // Onagi: trading app with an AI agent on Robinhood Chain and Solana (https://onagi.si).
 // On Robinhood Chain two income sources, pooled together and split the same way:
@@ -14,7 +15,7 @@ import { getOnagiSolanaTrades } from "../dexs/onagi";
 // in dexs/onagi-perps.ts and under onagi-predict in factory/polymarket.ts.
 // On Solana every token trade pays the platform fee in USDC into Onagi's Solana fee account (read in dexs/onagi.ts).
 // That account is not part of the pooled split: the fee is kept by Onagi, so it is protocol revenue only.
-// Docs: https://onagi.si/docs , live split and payout ledger: https://onagi.si/data/cycles.json
+// Docs: https://onagi.si/docs , split and payout ledger of every cycle: https://onagi.si/data/cycles.json
 const FEE_VAULT = "0xe2f197bA0D1C0864b86FA36186c0c80B57f54F49";
 const USDG = ADDRESSES.robinhood.USDG;
 
@@ -25,12 +26,7 @@ const ONAGI_POOL_ID = "0x7854e6e94a0d3ad53a35c793e2633ed2bc0d7674e8baeadb6bbe090
 const CURVE_FEES_SWEPT = "event FeesSwept(uint256 protocolAmount, uint256 buybackAmount, uint256 creatorAmount)";
 const POOL_FEES_SWEPT = "event PoolFeesSwept(bytes32 indexed poolId, uint256 protocolAmount, uint256 buybackAmount, uint256 creatorAmount, uint256 tokensLocked)";
 
-// Onagi's published split of everything it keeps: 50% paid to ONAGI holders in USDG,
-// 25% buys ONAGI and burns it, 25% treasury (split.payoutBps / buybackBps / treasuryBps in cycles.json).
-const HOLDERS_PAYOUT_BPS = 5000;
-const BUYBACK_BURN_BPS = 2500;
-const TREASURY_BPS = 2500;
-const BPS = 10000;
+// The split of what Onagi keeps is read for each period from the cycle ledger (getOnagiSplit in helpers/onagi.ts).
 
 const LABELS = {
   PLATFORM_FEES: "Platform Trading Fees",
@@ -79,10 +75,10 @@ const fetch = async (options: FetchOptions) => {
     kept.addGasToken(creator);
   }
 
-  const share = (bps: number) => kept.clone(bps / BPS);
-  dailyHoldersRevenue.addBalances(share(HOLDERS_PAYOUT_BPS), LABELS.HOLDER_PAYOUTS);
-  dailyHoldersRevenue.addBalances(share(BUYBACK_BURN_BPS), LABELS.BUYBACK_BURN);
-  dailyProtocolRevenue.addBalances(share(TREASURY_BPS), LABELS.TREASURY);
+  const split = await getOnagiSplit(options.startTimestamp);
+  if (split.payout) dailyHoldersRevenue.addBalances(kept.clone(split.payout), LABELS.HOLDER_PAYOUTS);
+  if (split.buybackBurn) dailyHoldersRevenue.addBalances(kept.clone(split.buybackBurn), LABELS.BUYBACK_BURN);
+  if (split.kept) dailyProtocolRevenue.addBalances(kept.clone(split.kept), LABELS.TREASURY);
 
   return {
     dailyFees,
@@ -112,8 +108,8 @@ const methodology = {
   UserFees: "Platform fees paid on every token and stock token trade made in Onagi (USDG on Robinhood Chain, USDC on Solana), plus all Pons V2 swap fees and creator tax charged on ONAGI token trades (curve and graduated pool sweep events).",
   Revenue: "Platform fees plus the creator share of ONAGI token swap fees that Pons credits to Onagi.",
   SupplySideRevenue: "The Pons protocol and Pons buyback share of ONAGI token swap fees, not kept by Onagi.",
-  HoldersRevenue: "75% of Robinhood Chain revenue: 50% is paid to eligible ONAGI holders in USDG and 25% buys ONAGI and sends it to the burn address. Computed from Onagi's published split.",
-  ProtocolRevenue: "25% of Robinhood Chain revenue goes to the Onagi treasury. Solana platform fees stay in Onagi's Solana fee account, outside the holder split, so all of them are protocol revenue.",
+  HoldersRevenue: "The share of Robinhood Chain revenue that goes to ONAGI holders: USDG paid to eligible holders and ONAGI bought and sent to the burn address. The shares are read for each period from the split Onagi records on every cycle in https://onagi.si/data/cycles.json.",
+  ProtocolRevenue: "The rest of Robinhood Chain revenue, kept by Onagi, per the same published split. Solana platform fees stay in Onagi's Solana fee account, outside the split, so all of them are protocol revenue.",
 };
 
 const breakdownMethodology = {
@@ -133,11 +129,11 @@ const breakdownMethodology = {
     [LABELS.ONAGI_TOKEN_FEES_TO_PONS]: "protocolAmount + buybackAmount of each ONAGI sweep.",
   },
   HoldersRevenue: {
-    [LABELS.HOLDER_PAYOUTS]: "50% of revenue, paid to eligible ONAGI holders in USDG.",
-    [LABELS.BUYBACK_BURN]: "25% of revenue, used to buy ONAGI and burn it.",
+    [LABELS.HOLDER_PAYOUTS]: "split.payoutBps share of Robinhood Chain revenue, paid to eligible ONAGI holders in USDG.",
+    [LABELS.BUYBACK_BURN]: "split.buybackBps share of Robinhood Chain revenue, used to buy ONAGI and burn it.",
   },
   ProtocolRevenue: {
-    [LABELS.TREASURY]: "25% of Robinhood Chain revenue, kept by the Onagi treasury.",
+    [LABELS.TREASURY]: "The rest of Robinhood Chain revenue (split.treasuryBps and any other share Onagi keeps).",
     [LABELS.SOLANA_PLATFORM_FEES_TO_TREASURY]: "All Solana platform fees, kept in the Onagi Solana fee account.",
   },
 };
