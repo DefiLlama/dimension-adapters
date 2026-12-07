@@ -6,7 +6,7 @@ import { FetchOptions } from "../../adapters/types";
 import { getDefaultDexTokensBlacklisted, getDefaultDexTokensWhitelisted } from "../../helpers/lists";
 import { formatAddress } from "../../utils/utils";
 import { evmToTronAddress } from "@defillama/sdk/build/generalUtil";
-import { queryEventsInWindow } from "../../helpers/sui";
+import { queryEventNodesInWindow } from "../../helpers/sui";
 
 interface IData {
 	chain: string;
@@ -151,11 +151,11 @@ const SUI_WASH_TO = Date.UTC(2026, 0, 2) / 1e3;
 
 const fetchSui = async (options: FetchOptions) => {
 	const dailyVolume = options.createBalances()
-	const excludeWash = options.startTimestamp < SUI_WASH_TO && options.endTimestamp > SUI_WASH_FROM
 
-	const events = await queryEventsInWindow(SUI_SWAP_LOG, options)
-	for (const event of events) {
-		if (excludeWash && (event.token_in === SUI_WASH_TOKEN || event.token_out === SUI_WASH_TOKEN)) continue
+	const nodes = await queryEventNodesInWindow(SUI_SWAP_LOG, options)
+	for (const { json: event, timestamp } of nodes) {
+		const washDay = timestamp >= SUI_WASH_FROM && timestamp < SUI_WASH_TO
+		if (washDay && (event.token_in === SUI_WASH_TOKEN || event.token_out === SUI_WASH_TOKEN)) continue
 		dailyVolume.add('0x' + event.token_in, event.amount_in)
 	}
 
