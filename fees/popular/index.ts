@@ -64,22 +64,15 @@ const ELYSIUM_OWN_WALLETS = new Set([
   "0x5dbe5c176489b9e2f7330937015daa99b3cebeb9", // team wallet, its trades are self-paid
 ]);
 
-// Starknet: POPULAR's own launchpad (Cairo), curves in STRK, ETH, USDC or strkBTC that graduate into Ekubo pools whose
-// extension is POPULAR's graduator. Every fee below is accrued by the launchpad and read from its events. Launchpad
-// deployed in tx 0x048553f07e763258f398579f5c2f61f04cf6945ad7653201427628f7cc6e8fef.
+// Starknet: POPULAR's own launchpad; its curves graduate into Ekubo pools whose extension is POPULAR's graduator.
 const STARKNET_START = "2026-12-06";
-const STARKNET_LAUNCHPAD = "0x0529a12c1eb987ebf39332b00e438fe702bef668eab2e534cfbbc6fa8ffce151";
-// Block of the launchpad's deploy tx 0x048553f07e763258f398579f5c2f61f04cf6945ad7653201427628f7cc6e8fef: before it no token,
-// fee split or referrer exists, so state reads there are skipped rather than failing on a contract not found.
-const STARKNET_LAUNCHPAD_BLOCK = 19080637;
+const STARKNET_LAUNCHPAD = "0x0529a12c1eb987ebf39332b00e438fe702bef668eab2e534cfbbc6fa8ffce151"; // deploy tx 0x048553f07e763258f398579f5c2f61f04cf6945ad7653201427628f7cc6e8fef
 // Event and view selectors (sn_keccak of the name).
 const SN = {
   launched: "0x17b82d412a5152195545bf11821b5e90723e2341eb3c7af3d98c34dbb171cc5",
   trade: "0x2e0a012a863e6b614014d113e7285b06e30d2999e42e6e03ba2ef6158b0a8f1",
   graduated: "0x36c2bc6e1f3df003a7f84d1a6f715017a63a49e4cf2f4d6c448a3b271423543",
   lpFeesCredited: "0x209a404b0db01f8b525c5c6a2c75bdda663c185b620a94526a22c556486c522",
-  taxLowered: "0x3ef2468cd99b860503a24a95c75c29a8814c7ef0bf098bb9abc4f0ad5e1488",
-  referrerBound: "0x910d0d03c1400c65f0418fa8d9f2b3e2bd28c068586637ec82c4d5f504de46",
   curve: "0x2f0ee7dec5167f618066986345e64763b2d91718dfb37f9969a1b0670a83e71",
   curveFees: "0x3ecd87ea73303ea88a2bf92b66604e8ce895b6426f7fdc16598286c7686fc53",
   referrerOf: "0x2af4c262b9d3d335e1c997f0fe2043ff1de720db15dd34b6e458b63ae4265d6",
@@ -258,44 +251,24 @@ async function fetchElysium(options: FetchOptions) {
   };
 }
 
-// Starknet event data is the Cairo serde of the event's non-key fields; u256 is two felts (low, high).
-class SnReader {
-  i = 0;
-  constructor(private data: string[]) {}
-  felt() { if (this.i >= this.data.length) throw new Error("popular: short Starknet event"); return BigInt(this.data[this.i++]); }
-  addr() { return snAddr(this.felt()); }
-  u256() { const low = this.felt(); return low + (this.felt() << 128n); }
-  skipByteArray() { const words = Number(this.felt()); this.i += words + 2; }
-}
-const snAddr = (v: bigint | string) => `0x${BigInt(v).toString(16).padStart(64, "0")}`;
-
-// launchpad.cairo CurveFees, fixed per token at launch except tax_bps, which the creator can only lower.
-type SnCurveFees = { fee: bigint; creator: bigint; liquidity: bigint; referral: bigint; tax: bigint };
-const snCurveFees = (r: SnReader): SnCurveFees => {
-  const [fee, creator, liquidity, referral, tax] = [r.felt(), r.felt(), r.felt(), r.felt(), r.felt()];
-  for (let k = 0; k < 5; k++) r.felt(); // snipe_start_bps, snipe_tx_cap_bps, grad_fee_bps, grad_reward_bps, harvest_reward_bps
-  return { fee, creator, liquidity, referral, tax };
-};
+const snAddr = (v: string) => `0x${BigInt(v).toString(16).padStart(64, "0")}`;
+// Cairo serde: a u256 is two felts (low, high).
+const u256 = (data: string[], i: number) => BigInt(data[i]) + (BigInt(data[i + 1]) << 128n);
 
 const snView = (selector: string, calldata: string[], block: number): Promise<string[]> => starknetCall("starknet_call", [
   { contract_address: STARKNET_LAUNCHPAD, entry_point_selector: selector, calldata }, { block_number: block },
 ]);
 
-// Mirrors `split_fee` in launchpad.cairo: of the base fee, creator, liquidity and (with a bound referrer) referral
-// shares of the trade size, the rest to POPULAR; the creator tax joins the creator fees; anything above base fee and
-// tax (the anti-snipe fee of a launch's first seconds) goes to POPULAR.
-function snFeeShares(fee: bigint, size: bigint, f: SnCurveFees, withReferrer: boolean) {
+// launchpad.cairo split_fee: creator, liquidity and (with a referrer) referral shares of the trade size come out of the
+// base fee, the creator tax goes to the creator, and the rest, anti-snipe fee included, to POPULAR.
+function snFeeShares(fee: bigint, size: bigint, [feeBps, creatorBps, liquidityBps, referralBps, taxBps]: bigint[], withReferrer: boolean) {
   const bps = (rate: bigint) => (size * rate) / 10_000n;
-  const base = min(bps(f.fee), fee);
-  const tax = min(bps(f.tax), fee - base);
-  let left = base;
-  const creator = min(bps(f.creator), left);
-  left -= creator;
-  const liquidity = min(bps(f.liquidity), left);
-  left -= liquidity;
-  const referral = withReferrer ? min(bps(f.referral), left) : 0n;
-  left -= referral;
-  return { creator: creator + tax, liquidity, referral, platform: left + (fee - base - tax) };
+  const base = min(bps(feeBps), fee);
+  const tax = min(bps(taxBps), fee - base);
+  const creator = min(bps(creatorBps), base);
+  const liquidity = min(bps(liquidityBps), base - creator);
+  const referral = withReferrer ? min(bps(referralBps), base - creator - liquidity) : 0n;
+  return { creator: creator + tax, liquidity, referral, platform: fee - creator - tax - liquidity - referral };
 }
 
 async function fetchStarknet(options: FetchOptions) {
@@ -303,114 +276,67 @@ async function fetchStarknet(options: FetchOptions) {
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
   const { fromBlock, toBlock } = await getStarknetBlockRange(options);
-  const result = () => ({ dailyFees, dailyUserFees: dailyFees.clone(), dailyRevenue, dailyProtocolRevenue: dailyRevenue.clone(), dailySupplySideRevenue });
-  if (fromBlock > toBlock) return result();
-
-  // One query for every event used; the node returns them in chain order.
   const events = await getStarknetEvents({
     fromBlock, toBlock, address: STARKNET_LAUNCHPAD,
-    keys: [[SN.launched, SN.trade, SN.graduated, SN.lpFeesCredited, SN.taxLowered, SN.referrerBound]],
+    keys: [[SN.launched, SN.trade, SN.graduated, SN.lpFeesCredited]],
+  });
+  const isEvent = (keys: string[], selector: string) => BigInt(keys[0]) === BigInt(selector);
+
+  // Each token's quote and fee split, and each trader's referrer, as of the window end.
+  const tokens = [...new Set(events.map((e) => e.keys[1]))];
+  const traders = [...new Set(events.filter((e) => isEvent(e.keys, SN.trade)).map((e) => e.keys[2]))];
+  const quotes: Record<string, string> = {};
+  const curveFees: Record<string, bigint[]> = {};
+  const hasReferrer: Record<string, boolean> = {};
+  const inPool = <T>(items: T[], fn: (item: T) => Promise<void>) => PromisePool.withConcurrency(10).for(items)
+    .handleError((e) => { throw e; }).process(fn);
+  await inPool(tokens, async (token) => {
+    quotes[token] = snAddr((await snView(SN.curve, [token], toBlock))[1]);
+    curveFees[token] = (await snView(SN.curveFees, [token], toBlock)).map(BigInt);
+  });
+  await inPool(traders, async (trader) => {
+    hasReferrer[trader] = BigInt((await snView(SN.referrerOf, [trader], toBlock))[0]) !== 0n;
   });
 
-  // Tokens launched in the window take their quote and fee split from Launched; the others, and every trader's referrer,
-  // come from the launchpad's state: fee splits and referrers as before the window, quotes at its end (fixed per token).
-  const launchedIn = new Set<string>();
-  const tokens = new Set<string>();
-  const traders = new Set<string>();
-  for (const e of events) {
-    const selector = snAddr(e.keys[0]);
-    if (selector === snAddr(SN.launched)) launchedIn.add(snAddr(e.keys[1]));
-    else if (selector !== snAddr(SN.referrerBound)) tokens.add(snAddr(e.keys[1]));
-    if (selector === snAddr(SN.trade)) traders.add(snAddr(e.keys[2]));
-  }
-  const before = fromBlock - 1;
-  const stateBefore = before >= STARKNET_LAUNCHPAD_BLOCK;
-  const pending = [...tokens].filter((t) => !launchedIn.has(t));
-  const pool = <T, R>(items: T[], fn: (item: T) => Promise<R>) => PromisePool.withConcurrency(10).for(items)
-    .handleError((e) => { throw e; }).process(fn);
-  const preQuote: Record<string, string> = {};
-  const preFees: Record<string, SnCurveFees> = {};
-  const preReferred: Record<string, boolean> = {};
-  await Promise.all([
-    pool(pending, async (t) => { preQuote[t] = snAddr((await snView(SN.curve, [t], toBlock))[1]); }),
-    stateBefore && pool(pending, async (t) => { preFees[t] = snCurveFees(new SnReader(await snView(SN.curveFees, [t], before))); }),
-    stateBefore && pool([...traders], async (a) => { preReferred[a] = BigInt((await snView(SN.referrerOf, [a], before))[0]) !== 0n; }),
-  ]);
-
-  // State as the events change it, in chain order; it starts from the snapshots above.
-  const quotes: Record<string, string> = { ...preQuote };
-  const fees: Record<string, SnCurveFees> = {};
-  const launchTx: Record<string, string> = {};
-  const referred: Record<string, boolean> = { ...preReferred };
-  const quoteOf = (token: string) => quotes[token];
-  const feesOf = (token: string) => {
-    const f = fees[token] ??= preFees[token] && { ...preFees[token] };
-    if (!f) throw new Error(`popular starknet: no fee split for ${token}`);
-    return f;
-  };
-  const hasReferrer = (trader: string) => referred[trader] ?? false;
-
-  for (const e of events) {
-    const selector = snAddr(e.keys[0]);
-    const token = e.keys[1] ? snAddr(e.keys[1]) : "";
-    const r = new SnReader(e.data);
-    if (selector === snAddr(SN.launched)) {
-      const quote = r.addr();
-      r.skipByteArray(); r.skipByteArray(); r.skipByteArray(); // name, symbol, uri
-      for (let k = 0; k < 5; k++) r.felt(); // v_quote, v_tok, tokens_for_sale, lp_tokens, target_raise
-      const launchFee = r.u256();
-      r.felt(); // snipe_window
-      quotes[token] = quote;
-      fees[token] = snCurveFees(r);
-      launchTx[token] = snAddr(e.transaction_hash);
-      // The launch fee is paid in the curve's quote and accrues to POPULAR.
+  for (const { keys, data } of events) {
+    const token = keys[1];
+    const quote = quotes[token];
+    if (isEvent(keys, SN.launched)) {
+      // data: quote, then the name, symbol and uri ByteArrays (word count, words, pending word, pending length)
+      let i = 1;
+      for (let k = 0; k < 3; k++) i += Number(data[i]) + 3;
+      const launchFee = u256(data, i + 5); // after v_quote, v_tok, tokens_for_sale, lp_tokens, target_raise
       dailyFees.add(quote, launchFee, LABELS.launch);
       dailyRevenue.add(quote, launchFee, REVENUE.launch);
-    } else if (selector === snAddr(SN.referrerBound)) {
-      referred[token] = true; // keys: trader, referrer; bound before the trade of the same call
-    } else if (selector === snAddr(SN.taxLowered)) {
-      r.felt(); // by
-      r.felt(); // from_bps
-      (feesOf(token)).tax = r.felt();
-    } else if (selector === snAddr(SN.trade)) {
-      const trader = snAddr(e.keys[2]);
-      r.felt(); // recipient
-      const isBuy = r.felt() !== 0n;
-      const quoteAmount = r.u256();
-      r.u256(); // token_amount
-      const fee = r.u256();
-      // Shares apply to the gross quote amount: what a buy spent, what a sale paid out before its fee.
+    } else if (isEvent(keys, SN.trade)) {
+      // data: recipient, is_buy, quote_amount, token_amount, fee
+      const isBuy = BigInt(data[1]) !== 0n;
+      const quoteAmount = u256(data, 2);
+      const fee = u256(data, 6);
       const size = isBuy ? quoteAmount : quoteAmount + fee;
-      // The creator's launch buy never carries a referral.
-      const launchBuy = launchTx[token] === snAddr(e.transaction_hash);
-      const s = snFeeShares(fee, size, feesOf(token), !launchBuy && hasReferrer(trader));
-      const quote = quoteOf(token);
+      const s = snFeeShares(fee, size, curveFees[token], hasReferrer[keys[2]]);
       dailyFees.add(quote, fee, LABELS.curve);
       dailyRevenue.add(quote, s.platform, REVENUE.curve);
       dailySupplySideRevenue.add(quote, s.creator, SUPPLY.creator);
       dailySupplySideRevenue.add(quote, s.liquidity, SUPPLY.liquidity);
       dailySupplySideRevenue.add(quote, s.referral, SUPPLY.referral);
-    } else if (selector === snAddr(SN.graduated)) {
-      r.felt(); // graduator
-      r.u256(); // pool_quote
-      r.u256(); // pool_tokens
-      const gradFee = r.u256();
-      const reward = r.u256();
-      const quote = quoteOf(token);
+    } else if (isEvent(keys, SN.graduated)) {
+      // data: graduator, pool_quote, pool_tokens, grad_fee, reward
+      const gradFee = u256(data, 5);
+      const reward = u256(data, 7);
       dailyFees.add(quote, gradFee + reward, LABELS.graduation);
       dailyRevenue.add(quote, gradFee, REVENUE.graduation);
       dailySupplySideRevenue.add(quote, reward, SUPPLY.callers);
-    } else if (selector === snAddr(SN.lpFeesCredited)) {
-      // Quote side of the graduated pool's fees, collected by the graduator; the token side is burned.
-      const [amount, toCreator, toPlatform, reward] = [r.u256(), r.u256(), r.u256(), r.u256()];
-      const quote = quoteOf(token);
+    } else if (isEvent(keys, SN.lpFeesCredited)) {
+      // Quote side of the graduated pool's fees; the token side is burned. data: amount, to_creator, to_platform, reward
+      const [amount, toCreator, toPlatform, reward] = [0, 2, 4, 6].map((i) => u256(data, i));
       dailyFees.add(quote, amount, LABELS.pool);
       dailyRevenue.add(quote, toPlatform, REVENUE.pool);
       dailySupplySideRevenue.add(quote, toCreator, SUPPLY.pool);
       dailySupplySideRevenue.add(quote, reward, SUPPLY.callers);
     }
   }
-  return result();
+  return { dailyFees, dailyUserFees: dailyFees.clone(), dailyRevenue, dailyProtocolRevenue: dailyRevenue.clone(), dailySupplySideRevenue };
 }
 
 async function fetch(options: FetchOptions) {
