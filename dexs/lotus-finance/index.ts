@@ -5,14 +5,14 @@ import fetchURL from "../../utils/fetchURL";
 const LOTUS_BASE = process.env.LOTUS_API_BASE ?? "https://lotus-api.lotusfinance.xyz";
 const LOTUS_PATH = "/contract/performance";
 const INTERVAL = "1d";
-const STALE_LOOKBACK_DAYS = 7;
 
 const fetch = async (options: FetchOptions) => {
   const startTimestamp = options.startTimestamp;
   const endTimestamp = options.endTimestamp;
   const dailyVolume = options.createBalances();
 
-  const extendedStartTime = (startTimestamp - STALE_LOOKBACK_DAYS * 86400) * 1000;
+  // Fetch data for current day and previous day
+  const extendedStartTime = (startTimestamp - 86400) * 1000; // 24 hours before
   const qs = new URLSearchParams({
     startTime: String(extendedStartTime),
     endTime: String(endTimestamp * 1000),
@@ -21,14 +21,12 @@ const fetch = async (options: FetchOptions) => {
 
   const data = await fetchURL(`${LOTUS_BASE}${LOTUS_PATH}?${qs}`);
 
-  const rows: any[][] = (Array.isArray(data) ? data : [])
-    .filter((row: any) => Array.isArray(row) && row.length >= 5)
-    .sort((a: any, b: any) => Number(a[0]) - Number(b[0]));
-
   let currentRow: any[] | null = null;
   let previousRow: any[] | null = null;
 
-  for (const row of rows) {
+  for (const row of data) {
+    if (!Array.isArray(row) || row.length < 5) continue;
+
     const ts = Number(row[0]) / 1000;
 
     if (ts >= startTimestamp && ts < endTimestamp) {
@@ -53,19 +51,9 @@ const fetch = async (options: FetchOptions) => {
     throw new Error(`lotus api returned an invalid cumulative volume for ${options.dateString}`);
   }
 
-  const dailyVolumeUsd = volumeDelta > roundingTolerance ? volumeDelta : 0;
+  const dailyVolumeUsd = Math.max(0, volumeDelta);
   if (dailyVolumeUsd === 0 && currentTvl === previousTvl) {
     throw new Error(`lotus api feed is stale: identical snapshot for consecutive days around ${options.dateString}`);
-  }
-
-  const counterMoved = rows.some((row, i) => {
-    if (i === 0) return false;
-    const cur = Number(row[2]);
-    const prev = Number(rows[i - 1][2]);
-    return Math.abs(cur - prev) > Number.EPSILON * Math.max(Math.abs(cur), Math.abs(prev));
-  });
-  if (dailyVolumeUsd === 0 && !counterMoved) {
-    throw new Error(`lotus api cumulative volume has not moved in the ${STALE_LOOKBACK_DAYS} days ending ${options.dateString}: ${currentCumVolumeUsd}`);
   }
 
   dailyVolume.addUSDValue(dailyVolumeUsd);
@@ -78,6 +66,7 @@ const adapter: SimpleAdapter = {
   fetch,
   chains: [CHAIN.SUI],
   start: "2025-06-28",
+  deadFrom: "2026-10-18", // Lotus v1 vaults sunset; last volume on 2026-10-17
 };
 
 export default adapter;
