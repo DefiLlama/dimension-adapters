@@ -198,7 +198,9 @@ const configs: Record<string, Record<string, any>> = {
   },
   "candycity": {
     // V2 factory and 15/10000 swap invariant: https://sourcify.dev/server/v2/contract/25/0x84343b84eed78228ccfb65eadee7659f246023bf?fields=all
-    [CHAIN.CRONOS]: { factory: '0x84343b84EEd78228CCFB65EAdEe7659F246023bf', fees: 0.0015, customLogic: grossSwapFeesOnly },
+    // scanLogsByTopic on every Cronos fork in this file: Cronos RPCs cap eth_getLogs at 1,000-2,000 blocks, so a daily
+    // window is ~80-150 requests per pair. One scan of the Swap topic (~80 logs per 2,000 blocks chain-wide) serves all pairs.
+    [CHAIN.CRONOS]: { factory: '0x84343b84EEd78228CCFB65EAdEe7659F246023bf', scanLogsByTopic: true, fees: 0.0015, customLogic: grossSwapFeesOnly },
   },
   "cafeswap": {
     // Both factories create V2 pairs with a 2/1000 swap invariant:
@@ -276,7 +278,7 @@ const configs: Record<string, Record<string, any>> = {
   "cronaswap": {
     // Factory: https://docs.cronaswap.org/contract-detail
     // V2 Swap and 0.25% invariant: https://cronos.org/explorer/address/0xc9B718963aeF15D7558f6114e717058bB013204a/contracts
-    [CHAIN.CRONOS]: { factory: '0x73A48f8f521EB31c55c0e1274dB0898dE599Cb11', fees: 0.0025, customLogic: grossSwapFeesOnly },
+    [CHAIN.CRONOS]: { factory: '0x73A48f8f521EB31c55c0e1274dB0898dE599Cb11', scanLogsByTopic: true, fees: 0.0025, customLogic: grossSwapFeesOnly },
   },
   "spartadex": {
     // V2 pair creation and 0.3% swap invariant: https://sourcify.dev/server/v2/contract/42161/0xFe8EC10Fe07A6a6f4A2584f8cD9FE232930eAF55?fields=all
@@ -350,6 +352,7 @@ const configs: Record<string, Record<string, any>> = {
   "ebisus-bay-dex": {
     [CHAIN.CRONOS]: {
       factory: '0x5f1d751f447236f486f4268b883782897a902379',
+      scanLogsByTopic: true,
       start: '2024-03-27',
     },
     [CHAIN.CRONOS_ZKEVM]: {
@@ -494,7 +497,8 @@ const configs: Record<string, Record<string, any>> = {
     [CHAIN.ETHEREUM]: { factory: '0x5fbe219e88f6c6f214ce6f5b1fcaa0294f31ae1b' },
   },
   "equalizer-exchange": {
-    [CHAIN.FANTOM]: { factory: '0xc6366efd0af1d09171fe0ebf32c7943bb310832a' },
+    // scanLogsByTopic: the per-pair getLogs (42 pairs, ~700 requests a run) got 429 from every public Fantom RPC
+    [CHAIN.FANTOM]: { factory: '0xc6366efd0af1d09171fe0ebf32c7943bb310832a', scanLogsByTopic: true },
     [CHAIN.SONIC]: { factory: '0xDDD9845Ba0D8f38d3045f804f67A1a8B9A528FcC' },
   },
   "equilibre": {
@@ -561,7 +565,7 @@ const configs: Record<string, Record<string, any>> = {
     [CHAIN.POLYGON]: { factory: '0xEaF188cdd22fEEBCb345DCb529Aa18CA9FcB4FBd' },
   },
   "photonswap-finance": {
-    [CHAIN.CRONOS]: { factory: '0x462C98Cae5AffEED576c98A55dAA922604e2D875' },
+    [CHAIN.CRONOS]: { factory: '0x462C98Cae5AffEED576c98A55dAA922604e2D875', scanLogsByTopic: true },
   },
   "ramses-exchange": {
     [CHAIN.ARBITRUM]: { factory: '0xaaa20d08e59f6561f242b08513d36266c5a29415' },
@@ -687,7 +691,7 @@ const configs: Record<string, Record<string, any>> = {
     [CHAIN.BASE]: { factory: '0x12508dd9108Abab2c5fD8fC6E4984E46a3CF7824' },
     [CHAIN.BLAST]: { factory: '0x12508dd9108Abab2c5fD8fC6E4984E46a3CF7824' },
     [CHAIN.BSC]: { factory: '0x12508dd9108Abab2c5fD8fC6E4984E46a3CF7824' },
-    [CHAIN.CRONOS]: { factory: '0x12508dd9108Abab2c5fD8fC6E4984E46a3CF7824' },
+    [CHAIN.CRONOS]: { factory: '0x12508dd9108Abab2c5fD8fC6E4984E46a3CF7824', scanLogsByTopic: true },
     [CHAIN.ETHEREUM]: { factory: '0xE8E2b714C57937E0b29c6ABEAF00B52388cAb598' },
     [CHAIN.FANTOM]: { factory: '0x12508dd9108Abab2c5fD8fC6E4984E46a3CF7824' },
     [CHAIN.FILECOIN]: { factory: '0x12508dd9108Abab2c5fD8fC6E4984E46a3CF7824' },
@@ -962,7 +966,7 @@ const configs: Record<string, Record<string, any>> = {
   },
   "empiredex": {
     [CHAIN.BSC]: { factory: '0x06530550A48F990360DFD642d2132354A144F31d', fees: 0.003, userFeesRatio: 1, revenueRatio: 0 },
-    [CHAIN.CRONOS]: { factory: '0x06530550A48F990360DFD642d2132354A144F31d', fees: 0.003, userFeesRatio: 1, revenueRatio: 0 },
+    [CHAIN.CRONOS]: { factory: '0x06530550A48F990360DFD642d2132354A144F31d', scanLogsByTopic: true, fees: 0.003, userFeesRatio: 1, revenueRatio: 0 },
     [CHAIN.XDAI]: { factory: '0x06530550A48F990360DFD642d2132354A144F31d', fees: 0.003, userFeesRatio: 1, revenueRatio: 0 },
     [CHAIN.POLYGON]: { factory: '0x06530550A48F990360DFD642d2132354A144F31d', fees: 0.003, userFeesRatio: 1, revenueRatio: 0 },
     [CHAIN.FANTOM]: { factory: '0x06530550A48F990360DFD642d2132354A144F31d', fees: 0.003, userFeesRatio: 1, revenueRatio: 0 },
@@ -1002,7 +1006,7 @@ const configs: Record<string, Record<string, any>> = {
   },
   "sphynx": {
     [CHAIN.BSC]: { factory: '0x8BA1a4C24DE655136DEd68410e222cCA80d43444', fees: 0.003, userFeesRatio: 1, revenueRatio: 0 },
-    [CHAIN.CRONOS]: { factory: '0x5019EF5dd93A7528103BB759Bb2F784D065b826a', fees: 0.003, userFeesRatio: 1, revenueRatio: 0 },
+    [CHAIN.CRONOS]: { factory: '0x5019EF5dd93A7528103BB759Bb2F784D065b826a', scanLogsByTopic: true, fees: 0.003, userFeesRatio: 1, revenueRatio: 0 },
   },
   "sparkdex-v2": {
     [CHAIN.FLARE]: { factory: '0x16b619B04c961E8f4F06C10B42FDAbb328980A89', start: '2024-06-27', userFeesRatio: 1, revenueRatio: 0 },
@@ -1054,7 +1058,7 @@ const configs: Record<string, Record<string, any>> = {
     [CHAIN.POLYGON]: { factory: '0x800b052609c355cA8103E06F022aA30647eAd60a', start: '2021-06-01', fees: 0.005, userFeesRatio: 1, revenueRatio: 0 },
   },
   "crodex": {
-    [CHAIN.CRONOS]: { factory: '0xe9c29cB475C0ADe80bE0319B74AD112F1e80058F', start: '2021-12-01', userFeesRatio: 1, revenueRatio: 0 },
+    [CHAIN.CRONOS]: { factory: '0xe9c29cB475C0ADe80bE0319B74AD112F1e80058F', scanLogsByTopic: true, start: '2021-12-01', userFeesRatio: 1, revenueRatio: 0 },
   },
   "dinosaur-eggs": {
     [CHAIN.BSC]: { factory: '0x73d9f93d53505cb8c4c7f952ae42450d9e859d10', fees: 0.003, userFeesRatio: 1, revenueRatio: 0 },
@@ -1334,7 +1338,7 @@ const configs: Record<string, Record<string, any>> = {
   },
   "mm-finance": {
     // MeerkatPair: swapFee 17/10000 by default (settable per pair), 2/5 of fees minted to feeTo, feeTo is set
-    [CHAIN.CRONOS]: { factory: '0xd590cC180601AEcD6eeADD9B7f2B7611519544f4', start: '2021-12-06', fees: 0.0017, userFeesRatio: 1, revenueRatio: 2 / 5, protocolRevenueRatio: 2 / 5 },
+    [CHAIN.CRONOS]: { factory: '0xd590cC180601AEcD6eeADD9B7f2B7611519544f4', scanLogsByTopic: true, start: '2021-12-06', fees: 0.0017, userFeesRatio: 1, revenueRatio: 2 / 5, protocolRevenueRatio: 2 / 5 },
   },
   "binaryswap": {
     // The first factory pair (0x1A9b0B70e57c288AB601d5090a743D1f86dA1Fa4) uses a 3/1000 invariant at opBNB block 210283121.
