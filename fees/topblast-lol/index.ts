@@ -50,6 +50,7 @@ const LABELS = {
   URANUS_PARTNER: "Uranus Partner Fees",
   POOL_CREATOR: "Graduated Pool Creator Fees",
   POOL_LP: "Graduated Pool LP Fees",
+  LAUNCHPAD_RETAINED: "Launchpad Fees Retained",
 };
 
 // Payout opcode -> opcode of the request that triggered it -> label. Both payout opcodes are also sent for
@@ -72,7 +73,12 @@ async function getV2Curves(endTimestamp: number): Promise<Set<string>> {
 
 const fetch = async (options: FetchOptions): Promise<FetchResult> => {
   const dailyFees = options.createBalances();
+  const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
+  const addFee = (value: any, label: string, revenueLabel = label) => {
+    dailyFees.addGasToken(value, label);
+    dailyRevenue.addGasToken(value, revenueLabel);
+  };
   const curves = await getV2Curves(options.endTimestamp);
   // deduped by hash and restricted to [start, end) by the helper
   const txs = await pageToncenterTxs({
@@ -98,14 +104,14 @@ const fetch = async (options: FetchOptions): Promise<FetchResult> => {
 
     if (destination === V2_FEE_MULTISIG) {
       // plain TON transfer from a V2 curve: its fee on a buy or sell, its graduation fee, or its share of harvested pool fees
-      if (curves.has(source) && !inMsg.opcode) dailyFees.addGasToken(inMsg.value, LABELS.V2_CURVE);
+      if (curves.has(source) && !inMsg.opcode) addFee(inMsg.value, LABELS.V2_CURVE);
       continue;
     }
     if (destination !== LAUNCHPAD_WALLET && destination !== HOUSE_WALLET) continue;
     if (source === LAUNCHPAD_WALLET || source === HOUSE_WALLET) continue;
 
     if (inMsg.message_content?.decoded?.comment === "Topblast Launch") {
-      dailyFees.addGasToken(inMsg.value, LAUNCH_FEES);
+      addFee(inMsg.value, LAUNCH_FEES);
     } else if (destination === LAUNCHPAD_WALLET && TRACE_PAYOUTS[inMsg.opcode]) {
       if (!tx.trace_id) throw new Error(`Missing trace ID for payout ${tx.hash}`);
       payouts.push(tx);
@@ -125,11 +131,9 @@ const fetch = async (options: FetchOptions): Promise<FetchResult> => {
     const sender = traceTxs.get(tx.trace_id)!.find(t => t.out_msgs?.some((m: any) => m.hash === tx.in_msg.hash));
     if (!sender) throw new Error(`Missing payout sender: ${tx.hash}`);
     const label = TRACE_PAYOUTS[tx.in_msg.opcode][sender.in_msg?.opcode];
-    if (label) dailyFees.addGasToken(tx.in_msg.value, label);
+    if (label) addFee(tx.in_msg.value, label, LABELS.LAUNCHPAD_RETAINED);
   }
-
-  const dailyRevenue = dailyFees.clone();
-  dailyRevenue.subtract(dailySupplySideRevenue, METRIC.CREATOR_FEES);
+  dailyRevenue.subtract(dailySupplySideRevenue, LABELS.LAUNCHPAD_RETAINED);
 
   return {
     dailyFees,
@@ -158,11 +162,17 @@ const feeBreakdown = {
   [LAUNCH_FEES]: "TON sent with the comment 'Topblast Launch' to groypfilaunchpad.ton or groypfihouse.ton when a token is launched.",
 };
 
+const revenueBreakdown = {
+  [LABELS.V2_CURVE]: feeBreakdown[LABELS.V2_CURVE],
+  [LAUNCH_FEES]: feeBreakdown[LAUNCH_FEES],
+  [LABELS.LAUNCHPAD_RETAINED]: "Uranus partner fees and graduated-pool creator and LP fees claimed by groypfilaunchpad.ton, minus the creator rewards it pays out; negative on days a payout covers fees claimed earlier.",
+};
+
 const breakdownMethodology = {
   Fees: feeBreakdown,
   UserFees: feeBreakdown,
-  Revenue: { ...feeBreakdown, [METRIC.CREATOR_FEES]: "Creator rewards paid out of groypfilaunchpad.ton, subtracted." },
-  ProtocolRevenue: { ...feeBreakdown, [METRIC.CREATOR_FEES]: "Creator rewards paid out of groypfilaunchpad.ton, subtracted." },
+  Revenue: revenueBreakdown,
+  ProtocolRevenue: revenueBreakdown,
   SupplySideRevenue: { [METRIC.CREATOR_FEES]: "Creator rewards paid out of groypfilaunchpad.ton to token creators." },
 };
 
@@ -173,6 +183,7 @@ const adapter: SimpleAdapter = {
   start: "2026-05-01",
   methodology,
   breakdownMethodology,
+  allowNegativeValue: true, // creator rewards are paid from fees groypfilaunchpad.ton claimed on earlier days
 };
 
 export default adapter;
