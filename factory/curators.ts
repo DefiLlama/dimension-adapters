@@ -468,6 +468,18 @@ const configs: Record<string, CuratorConfig> = {
       },
     },
   },
+  "hub-capital": {
+    ...lagoonCurator('Hub Capital'),
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        // the Lagoon vault the Hub Capital TVL adapter lists
+        lagoonVaults: [
+          { address: '0xca790385506b790554571cbc9da73f0130cdcfd5', initializedAt: 1756996823 }, // Hub Capital USDC
+        ],
+        start: '2025-09-04',
+      },
+    },
+  },
   "hyperithm": {
     vaults: {
       [CHAIN.ETHEREUM]: {
