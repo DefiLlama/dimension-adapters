@@ -8,7 +8,7 @@ const REWARD_PAID_ABI = 'event RewardPaid(address indexed user, uint256 reward)'
 const LABEL_FARMING_REWARDS = 'Farming Rewards'
 
 const fetch = async (options: FetchOptions) => {
-  const tokenIncentives = options.createBalances()
+  const dailyTokenIncentives = options.createBalances()
 
   const logs = await options.getLogs({
     target: INCENTIVES,
@@ -16,10 +16,10 @@ const fetch = async (options: FetchOptions) => {
   })
 
   for (const log of logs) {
-    tokenIncentives.add(SKY_TOKEN, log.reward, LABEL_FARMING_REWARDS)
+    dailyTokenIncentives.add(SKY_TOKEN, log.reward, LABEL_FARMING_REWARDS)
   }
 
-  return { tokenIncentives }
+  return { dailyTokenIncentives }
 }
 
 const adapter: SimpleAdapter = {

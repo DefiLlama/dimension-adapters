@@ -8,7 +8,7 @@ const ORE_MINING_ACCOUNT = 'GwZS8yBuPPkPgY4uh7eEhHN5EEdpkf7EBZ1za6nuP3wF'
 const LABEL_MINING = 'Mining'
 
 const fetch = async (options: FetchOptions) => {
-  const tokenIncentives = options.createBalances()
+  const dailyTokenIncentives = options.createBalances()
 
   const rows = await queryAllium(`
     SELECT COALESCE(SUM(raw_amount), 0) AS amount
@@ -22,10 +22,10 @@ const fetch = async (options: FetchOptions) => {
 
   const amount = rows[0]?.amount
   if (amount) {
-    tokenIncentives.add(ORE_MINT, amount, LABEL_MINING)
+    dailyTokenIncentives.add(ORE_MINT, amount, LABEL_MINING)
   }
 
-  return { tokenIncentives }
+  return { dailyTokenIncentives }
 }
 
 const adapter: SimpleAdapter = {
