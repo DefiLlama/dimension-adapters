@@ -99,6 +99,15 @@ const curatorConfig: CuratorConfig = {
       ],
       start: '2026-06-30',
     },
+    // Morpho V2; listed explicitly (no Morpho vault factory is configured for xlayer).
+    // Same vaults as the TVL adapter; both created on 2026-11-04, performanceFee and managementFee read 0.
+    [CHAIN.XLAYER]: {
+      morphoV2: [
+        '0x4802f950Ec247bcc9126ADF8e10ea025dEC3BB92', // Gauntlet USDC Earn
+        '0xA957913c1F87EbD180eE917c24A3579734c59A2a', // Gauntlet USDC Frontier
+      ],
+      start: '2026-11-04',
+    },
     // Moolah (Morpho V1 fork), 10% performance fee
     [CHAIN.BSC]: {
       morpho: [
