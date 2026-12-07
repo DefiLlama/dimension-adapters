@@ -31,7 +31,7 @@ const fetch = async (options: FetchOptions) => {
   dailyVolume.addUSDValue(Number(stats.total_volume));
   dailyFees.addUSDValue(Number(stats.total_fees_earned), LABELS.PERPS_TRADING_FEES);
 
-  const split = await getOnagiSplit(options.startTimestamp);
+  const split = await getOnagiSplit(options.startTimestamp, options.endTimestamp);
   const dailyProtocolRevenue = options.createBalances();
   if (split.payout) dailyHoldersRevenue.addBalances(dailyFees.clone(split.payout), LABELS.HOLDER_PAYOUTS);
   if (split.buybackBurn) dailyHoldersRevenue.addBalances(dailyFees.clone(split.buybackBurn), LABELS.BUYBACK_BURN);

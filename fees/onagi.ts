@@ -75,7 +75,7 @@ const fetch = async (options: FetchOptions) => {
     kept.addGasToken(creator);
   }
 
-  const split = await getOnagiSplit(options.startTimestamp);
+  const split = await getOnagiSplit(options.startTimestamp, options.endTimestamp);
   if (split.payout) dailyHoldersRevenue.addBalances(kept.clone(split.payout), LABELS.HOLDER_PAYOUTS);
   if (split.buybackBurn) dailyHoldersRevenue.addBalances(kept.clone(split.buybackBurn), LABELS.BUYBACK_BURN);
   if (split.kept) dailyProtocolRevenue.addBalances(kept.clone(split.kept), LABELS.TREASURY);
