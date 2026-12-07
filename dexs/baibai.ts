@@ -1,5 +1,6 @@
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
+import ADDRESSES from "../helpers/coreAssets.json";
 
 // BaiBai PropAMM on Base: makers post curves on-chain and every taker swap goes through
 // BaibaiEntrypoint.swapExactAmountIn, which emits one Fill per swap.
@@ -15,7 +16,7 @@ const fillV2Abi = "event Fill(address indexed base, uint64 indexed fillSeq, addr
 // https://docs.baibai.cx/takers/deployments.md
 const vaultRegisteredAbi = "event VaultRegistered(address indexed base, address indexed vault)";
 // entrypoint.quoteToken(), the quote side of every vault
-const USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+const USDC = ADDRESSES.base.USDC;
 const swapAbi = "event Swap(address indexed base, address indexed taker, address indexed to, bool baseIn, uint256 amountIn, uint256 amountOut, uint256 fee, uint256 protocolFee, int128 cumAtoms)";
 
 const fetch = async (options: FetchOptions) => {
