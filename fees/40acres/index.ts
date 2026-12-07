@@ -17,37 +17,31 @@ const LOAN_ADDRESS: any = {
 // and the fee on portfolios without debt go to the treasury, and the lender premium goes to the lending vault
 // through LoanV2.depositRewards, which emits no RewardsReceived.
 const PORTFOLIO_MANAGER = '0x40ac2e40acb7bdd6ec83e468143262fe216529ec';
-// day of the first fee event from a registered portfolio
-const PORTFOLIO_START: Record<string, string> = {
-  [CHAIN.BASE]: '2026-04-09',
-  [CHAIN.OPTIMISM]: '2026-05-06',
+// date: day of the first fee event from a portfolio; block: first PortfolioRegistered
+const PORTFOLIO_START: Record<string, { date: string, block: number }> = {
+  [CHAIN.BASE]: { date: '2026-04-09', block: 44186008 },
+  [CHAIN.OPTIMISM]: { date: '2026-05-06', block: 150861691 },
 };
 const portfolioEvent = (name: string) => `event ${name}(uint256 epoch, uint256 indexed tokenId, uint256 amount, address user, address asset)`;
 
 async function addPortfolioFees(options: FetchOptions, dailyRevenue: any, dailySupplySideRevenue: any) {
   const start = PORTFOLIO_START[options.chain];
-  if (!start || options.startTimestamp < Date.parse(start) / 1000) return;
+  if (!start || options.startTimestamp < Date.parse(start.date) / 1000) return;
+
+  const portfolios = (await options.getLogs({
+    target: PORTFOLIO_MANAGER,
+    eventAbi: 'event PortfolioRegistered(address indexed portfolio, address indexed factory, address indexed owner)',
+    fromBlock: start.block,
+    cacheInCloud: true,
+  })).map((log: any) => log.portfolio);
+  if (!portfolios.length) return;
 
   const [protocolFees, zeroBalanceFees, lenderPremiums] = await Promise.all(
     ['ProtocolFeePaid', 'ZeroBalanceFeePaid', 'LenderPremiumPaid'].map(name =>
-      options.getLogs({ noTarget: true, entireLog: true, parseLog: true, allowParseFailure: true, eventAbi: portfolioEvent(name) })));
+      options.getLogs({ targets: portfolios, eventAbi: portfolioEvent(name) })));
 
-  const emitters = [...new Set([...protocolFees, ...zeroBalanceFees, ...lenderPremiums].map((log: any) => log.address.toLowerCase()))];
-  if (!emitters.length) return;
-  const registered = await options.api.multiCall({
-    target: PORTFOLIO_MANAGER,
-    abi: 'function isPortfolioRegistered(address) view returns (bool)',
-    calls: emitters,
-    permitFailure: true,
-  });
-  const portfolios = new Set(emitters.filter((_, i) => registered[i]));
-
-  const add = (logs: any[], balances: any, label?: string) => logs.forEach((log: any) => {
-    if (log.args && portfolios.has(log.address.toLowerCase())) balances.add(log.args.asset, log.args.amount, label);
-  });
-  add(protocolFees, dailyRevenue);
-  add(zeroBalanceFees, dailyRevenue);
-  add(lenderPremiums, dailySupplySideRevenue, METRIC.BORROW_INTEREST);
+  protocolFees.concat(zeroBalanceFees).forEach((log: any) => dailyRevenue.add(log.asset, log.amount, METRIC.PROTOCOL_FEES));
+  lenderPremiums.forEach((log: any) => dailySupplySideRevenue.add(log.asset, log.amount, METRIC.BORROW_INTEREST));
 }
 
 const fetch = async (options: FetchOptions) => {
@@ -63,11 +57,13 @@ const fetch = async (options: FetchOptions) => {
     dailySupplySideRevenue.addUSDValue(Number(amount), METRIC.BORROW_INTEREST)
   });
 
-  const dailyRevenue = await addTokensReceived({
+  const treasuryTransfers = await addTokensReceived({
     fromAdddesses: LOAN_ADDRESS[options.chain],
     options,
     targets: feeCollector
   });
+  const dailyRevenue = options.createBalances();
+  dailyRevenue.addBalances(treasuryTransfers, METRIC.PROTOCOL_FEES);
 
   await addPortfolioFees(options, dailyRevenue, dailySupplySideRevenue);
 
