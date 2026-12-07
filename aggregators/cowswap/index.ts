@@ -28,6 +28,9 @@ const adapter: any = {
     [CHAIN.AVAX]: { start: '2025-03-10', },
     [CHAIN.LENS]: { start: '2025-06-16', },
     [CHAIN.BSC]: { start: '2025-09-04', },
+    [CHAIN.LINEA]: { start: '2025-10-23', },
+    [CHAIN.PLASMA]: { start: '2025-12-05', },
+    [CHAIN.INK]: { start: '2026-02-06', },
   },
 };
 

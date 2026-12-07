@@ -1,81 +1,50 @@
 import { CHAIN } from "../../helpers/chains";
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 
-// Gate is the SynFutures V3 entry point on Base. It exposes
-// `getAllInstruments() returns (address[])` which enumerates every deployed
-// Instrument contract; new markets show up here automatically, so the adapter
-// is forward-compatible with future SynFutures listings without manual config.
-// Docs: https://docs.synfutures.com/protocol/smart-contract-addresses/base-network
+const GATE = "0x208B443983D8BcC8578e9D86Db23FbA547071270";
+const OBSERVER = "0xDb166a6E454d2a273Cd50CCD6420703564B2a830";
 
-const chainConfig = {
-  [CHAIN.BASE]: {
-    gate: "0x208B443983D8BcC8578e9D86Db23FbA547071270",
-  },
-  [CHAIN.BLAST]: {
-    gate: "0x6A372dBc1968f4a07cf2ce352f410962A972c257",
-  }
-}
-
-// Each Instrument contract emits exactly one Trade event per taker fill. The
-// `entryNotional` field is the position's notional value in the quote token,
-// scaled internally to 18 decimals regardless of the quote token's native
-// decimals — so `entryNotional / 1e18` is the trade's USD-equivalent notional
-// directly. Verified against the subgraph: a full 65-instrument sweep over
-// 24h on 2026-05-20 sums to $65.49M, matching the v3-base subgraph's $64.6M
-// for the same window within ~1%.
-const TRADE_EVENT_ABI =
-  "event Trade(uint32 indexed expiry, address indexed trader, int256 size, " +
-  "uint256 amount, int256 takenSize, uint256 takenValue, uint256 entryNotional, " +
-  "uint16 feeRatio, uint160 sqrtPX96, uint256 mark)";
+const abis = {
+  getAllInstruments: "function getAllInstruments() view returns (address[])",
+  getSetting: "function getSetting(address instrument) view returns (tuple(string symbol, address config, address gate, address market, address quote, uint8 decimals, uint16 initialMarginRatio, uint16 maintenanceMarginRatio, tuple(uint128 minMarginAmount, uint16 tradingFeeRatio, uint16 protocolFeeRatio, uint64 stabilityFeeRatioParam, uint8 qtype, uint128 tip) param))",
+  Trade: "event Trade(uint32 indexed expiry, address indexed trader, int256 size, uint256 amount, int256 takenSize, uint256 takenValue, uint256 entryNotional, uint16 feeRatio, uint160 sqrtPX96, uint256 mark)",
+  Sweep: "event Sweep(uint32 indexed expiry, address indexed trader, int256 size, int256 takenSize, uint256 takenValue, uint256 entryNotional, uint16 feeRatio, uint160 sqrtPX96, uint256 mark, address operator)",
+};
 
 const fetch = async (options: FetchOptions) => {
   const dailyVolume = options.createBalances();
 
-  const GATE = chainConfig[options.chain].gate;
+  const instruments: string[] = await options.api.call({ target: GATE, abi: abis.getAllInstruments });
+  const settings = await options.api.multiCall({ target: OBSERVER, abi: abis.getSetting, calls: instruments });
+  const trades = await options.getLogs({ targets: instruments, eventAbi: abis.Trade, flatten: false });
+  const sweeps = await options.getLogs({ targets: instruments, eventAbi: abis.Sweep, flatten: false });
 
-  const instruments: string[] = await options.api.call({
-    target: GATE,
-    abi: "function getAllInstruments() view returns (address[])",
+  instruments.forEach((_, i) => {
+    let notionalWad = 0n;
+    for (const fill of [...trades[i], ...sweeps[i]]) notionalWad += BigInt(fill.entryNotional);
+    if (notionalWad === 0n) return;
+
+    const { quote, decimals } = settings[i];
+    dailyVolume.add(quote, notionalWad * 10n ** BigInt(decimals) / 10n ** 18n);
   });
-
-  const logs = await options.getLogs({
-    targets: instruments,
-    eventAbi: TRADE_EVENT_ABI,
-    flatten: true,
-  });
-
-  for (const log of logs) {
-    dailyVolume.addUSDValue(Number(log.entryNotional) / 1e18);
-  }
 
   return { dailyVolume };
 };
 
 const methodology = {
-  Volume:
-    "Taker-side notional volume summed from the on-chain `Trade(... uint256 " +
-    "entryNotional ...)` event that every SynFutures V3 Instrument contract " +
-    "emits once per fill. The full list of Instrument addresses is enumerated " +
-    "per-fetch via `Gate.getAllInstruments()` (no hard-coded contract list, so " +
-    "new markets are picked up automatically). The protocol scales " +
-    "`entryNotional` internally to 18 decimals regardless of the quote token's " +
-    "native decimals, so `entryNotional / 1e18` is the trade's USD-equivalent " +
-    "notional directly. Replaces the previous subgraph-based query for a " +
-    "trustless data source.",
+  Volume: "Notional value of taker fills (market orders and liquidations) on SynFutures V3 instruments, valued in each instrument's quote token.",
+};
+
+const fetchBlast = async (): Promise<any> => {
+  throw new Error("Blast has no Observer to read instrument quote tokens; refusing to overwrite stored history");
 };
 
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
-  fetch,
   adapter: {
-    [CHAIN.BASE]: {
-      start: "2024-06-26",
-    },
-    [CHAIN.BLAST]: {
-      start: "2024-02-29",
-      deadFrom: "2025-04-11", //sunset
-    },
+    [CHAIN.BASE]: { fetch, start: "2024-06-27" },
+    [CHAIN.BLAST]: { fetch: fetchBlast, start: "2024-02-29", deadFrom: "2025-04-11" }, // sunset 2025-04-11
   },
   methodology,
 };

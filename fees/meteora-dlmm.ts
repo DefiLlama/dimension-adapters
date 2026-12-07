@@ -14,6 +14,8 @@ import { METRIC } from '../helpers/metrics';
 
 const DLMM_PROGRAM = 'LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo';
 const NO_TRADE_ROW_CALLS = ['swap_exact_out', 'swap_exact_out2', 'swap_with_price_impact', 'swap_with_price_impact2'];
+// a few CPI swaps a day have no decoded call on Dune; without a fee token they cannot be valued and are skipped
+const MAX_SHARE_WITHOUT_FEE_TOKEN = 0.001;
 
 // Referral Staking (https://meteora.ag/referral, since 2026-07-21): 10% of DLMM protocol fees to MET stakers plus
 // referrer (8%) / referred-LP (2%) rewards, paid in USDC via one merkle distributor per monthly cycle
@@ -217,9 +219,13 @@ const fetch = async (options: FetchOptions) => {
 
   let swaps = 0;
   let unpriced = 0;
+  let swapsWithoutFeeToken = 0;
   for (const row of rows) {
-    if (!row.fee_mint) throw new Error(`meteora-dlmm fees: ${row.n_swaps} swap(s) with no trade row and no ${NO_TRADE_ROW_CALLS.join('/')} call to read the fee token from`);
     swaps += Number(row.n_swaps);
+    if (!row.fee_mint) {
+      swapsWithoutFeeToken += Number(row.n_swaps);
+      continue;
+    }
     unpriced += Number(row.n_unpriced);
 
     const feeUsd = Number(row.priced_fee_usd);
@@ -235,7 +241,9 @@ const fetch = async (options: FetchOptions) => {
     dailyRevenue.add(row.fee_mint, unpricedProtocol, METRIC.PROTOCOL_FEES);
     dailySupplySideRevenue.add(row.fee_mint, unpricedFee - unpricedProtocol, METRIC.LP_FEES);
   }
-  options.api.log(`meteora-dlmm fees: ${swaps} swaps, ${unpriced} without a Dune trade price (DefiLlama-priced instead)`);
+  if (swapsWithoutFeeToken > swaps * MAX_SHARE_WITHOUT_FEE_TOKEN)
+    throw new Error(`meteora-dlmm fees: ${swapsWithoutFeeToken} of ${swaps} swaps have no trade row and no decoded swap call to read the fee token from`);
+  options.api.log(`meteora-dlmm fees: ${swaps} swaps, ${unpriced} without a Dune trade price (DefiLlama-priced instead), ${swapsWithoutFeeToken} skipped without a fee token`);
 
   // Referral Staking USDC claims; a day without claims is a real 0
   const dailyHoldersRevenue = options.createBalances();

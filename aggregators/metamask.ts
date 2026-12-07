@@ -141,6 +141,10 @@ const SWAP_EVENT = 'event Swap(string indexed aggregatorId, address indexed send
 // MetaMask smart accounts (EIP-7702 EOAs delegated to 0x63c0c19a282a1B52b07dD5a65b58948A07DAE32B) swap by calling execute(bytes32,bytes)
 // on their own address, so the router call is internal, e.g. Arbitrum 0x3d718d4c7b384e59b8b47cdeda3d0ceb62eaa9e201174e46a744d6178b0670c2
 const EXECUTE_SELECTOR = '0xe9ae5c53'
+// Gasless swaps: a relayer calls redeemDelegations(bytes[],bytes32[],bytes[]) on MetaMask's DelegationManager (same address on
+// every chain), which has the user's account call the router, e.g. Base 0xd5b7ff47031a7bc0cffdd14c7f9298d28a5ae072d364339ed8649da7afb271cc
+const DELEGATION_MANAGER = '0xdb9b1e94b5b69df7e401ddbede43491141047db3'
+const REDEEM_DELEGATIONS_SELECTOR = '0xcef6d209'
 // swap(string,address,uint256,bytes) selector followed by the offset word of its string argument
 const EMBEDDED_SWAP = '5f575529' + '80'.padStart(64, '0')
 // longer hash lists hit HTTP 414 on the indexer
@@ -162,7 +166,10 @@ const addSmartAccountSwaps = async (options: FetchOptions, dailyVolume: sdk.Bala
   if (txs.length !== hashes.length) throw new Error(`metamask: indexer returned ${txs.length} of ${hashes.length} ${options.chain} swap txs`)
 
   for (const tx of txs) {
-    if (tx.to?.toLowerCase() !== tx.from.toLowerCase() || !tx.input.startsWith(EXECUTE_SELECTOR)) continue
+    const to = tx.to?.toLowerCase()
+    const selfExecute = to === tx.from.toLowerCase() && tx.input.startsWith(EXECUTE_SELECTOR)
+    const redeemDelegations = to === DELEGATION_MANAGER && tx.input.startsWith(REDEEM_DELEGATIONS_SELECTOR)
+    if (!selfExecute && !redeemDelegations) continue
     const input = tx.input.toLowerCase()
     let found = 0
     for (let i = input.indexOf(EMBEDDED_SWAP); i !== -1 && found < swapsPerTx[tx.hash.toLowerCase()]; i = input.indexOf(EMBEDDED_SWAP, i + 8)) {

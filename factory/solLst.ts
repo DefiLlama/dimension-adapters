@@ -99,6 +99,9 @@ interface SolLstConfig {
   // Exclude mint transfers when computing revenue (fee account receives minted LST)
   excludeMintsForRevenue?: boolean;
 
+  // Count only the epoch fee mints: drops withdrawal fees from both fees and revenue
+  excludeWithdrawalFees?: boolean;
+
   // validator identities whose SOL transfers to the reserve count as rewards
   reserveTransfers?: ReserveTransfersConfig;
 
@@ -205,6 +208,12 @@ function withMevBreakdown(config: SolLstConfig, breakdown?: Record<string, Recor
   return out;
 }
 
+function revenueActionFilter(config: SolLstConfig): string {
+  if (config.excludeMintsForRevenue) return "AND action!='mint'";
+  if (config.excludeWithdrawalFees) return "AND action='mint'";
+  return "";
+}
+
 // --- validator transfers to the reserve, appended like the priority fee row of fees/jupiter-staked-sol ---
 
 function reserveTransfersSql(config: SolLstConfig, options: FetchOptions): string {
@@ -234,7 +243,7 @@ function createSolLstAdapter(config: SolLstConfig): SimpleAdapter {
       stake_pool_withdraw_authority: config.stakePoolWithdrawAuthority,
       lst_fee_token_account: lstFeeTokenAccount,
       lst_mint: config.lstMint,
-      exclude_mints_filter: config.excludeMintsForRevenue ? "AND action!='mint'" : "",
+      exclude_mints_filter: revenueActionFilter(config),
     }) + reserveTransfersSql(config, options);
 
     const results = await queryDuneSql(options, query);
@@ -314,7 +323,7 @@ function createSolLstAdapter(config: SolLstConfig): SimpleAdapter {
             dailyFees.addToken(rev.mint, Number(row.amount) * 1e9 || 0);
           }
         }
-      } else if (row.metric_type === "dailyUserFees" && !config.revenueFeedback.addToFees) {
+      } else if (row.metric_type === "dailyUserFees" && !config.revenueFeedback.addToFees && !config.excludeWithdrawalFees) {
           const rev = config.revenue;
           const metric = config.revenueFeedback.userFeesMetric;
           if (rev.type === "addCGToken") {
@@ -657,10 +666,11 @@ const configs: Record<string, SolLstConfig> = {
     lstFeeTokenAccount: "65Yk58ozpXDEgywHewvP1Z7KWhW4w7aSftwiDrsj48V8",
     lstMint: "cPQPBN7WubB3zyQDpzTK2ormx1BMdAym9xkrYUJsctm",
     start: "2025-11-11",
+    excludeWithdrawalFees: true, // ~99.6% of withdrawal fees were paid by Forward's own treasury wallets (Aromgh1T…, Gft3xmzn…, 6Zb5xoEh…) unstaking
     methodology: {
       Fees: "Staking rewards from staked SOL on forward industries staked solana",
-      Revenue: "Includes withdrawal fees and management fees collected by fee collector",
-      ProtocolRevenue: "Revenue going to treasury/team",
+      Revenue: "2.5% epoch fee on staking rewards, minted as fwdSOL to the pool manager. The 0.1% withdrawal fee is excluded because Forward Industries' own treasury paid nearly all of it",
+      ProtocolRevenue: "2.5% epoch fee on staking rewards, minted as fwdSOL to the pool manager",
     },
   }),
 
