@@ -73,12 +73,17 @@ const breakdownMethodology = {
   },
 };
 
+const fetchBlast = async (): Promise<any> => {
+  throw new Error("Blast has no Observer to read instrument settings; refusing to overwrite stored history");
+};
+
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
-  fetch,
-  chains: [CHAIN.BASE],
-  start: "2024-06-27",
+  adapter: {
+    [CHAIN.BASE]: { fetch, start: "2024-06-27" },
+    [CHAIN.BLAST]: { fetch: fetchBlast, start: "2024-02-27", deadFrom: "2025-04-11" }, // sunset 2025-04-11
+  },
   methodology,
   breakdownMethodology,
 };
