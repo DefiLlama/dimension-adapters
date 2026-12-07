@@ -310,6 +310,17 @@ const configs: Record<string, CuratorConfig> = {
       },
     },
   },
+  "dacm": {
+    ...lagoonCurator('DACM'),
+    vaults: {
+      [CHAIN.ARBITRUM]: {
+        lagoonVaults: [
+          { address: '0x018282d5b510f00dcacb8f4a81c3901d2fc9da51', initializedAt: 1771550855 }, // DACM LIT Strategy
+        ],
+        start: '2026-02-20',
+      },
+    },
+  },
   "damm-capital": {
     ...lagoonCurator('DAMM Capital'),
     // flagship vaults only, the Algo vaults they invest in charge no fees
@@ -640,6 +651,19 @@ const configs: Record<string, CuratorConfig> = {
       }
     },
   },
+  "mt-pelerin": {
+    ...lagoonCurator('Mt Pelerin'),
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        lagoonVaults: [
+          { address: '0x28663161f9fa2963eb6102b88a741e195e974df6', initializedAt: 1768388555 }, // Mt Pelerin USD strategy pool
+          { address: '0xb118de4917f4bac5c3a453ea8de915a7cd84891c', initializedAt: 1769862251 }, // Mt Pelerin ETH strategy pool
+          { address: '0xbc6a48b30405cc1660627d8dfb3872505f14bca0', initializedAt: 1763746391 }, // Mt Pelerin BTC strategy pool
+        ],
+        start: '2025-11-21',
+      },
+    },
+  },
   "muscadine": {
     vaults: {
       [CHAIN.BASE]: {
@@ -683,6 +707,31 @@ const configs: Record<string, CuratorConfig> = {
           },
         ],
         start: '2026-03-11',
+      },
+    },
+  },
+  "nova-nlp": {
+    ...lagoonCurator('Nova NLP'),
+    vaults: {
+      [CHAIN.HYPERLIQUID]: {
+        lagoonVaults: [
+          { address: '0xEeEd7BB939d65938Fe8f40dd898Cd5942E32f09E', initializedAt: 1779202615 }, // Nova NLP (sNLP)
+        ],
+        start: '2026-05-19',
+      },
+    },
+  },
+  "odyssey-digital-am": {
+    ...lagoonCurator('Odyssey Digital AM'),
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        // the vaults the Odyssey Digital AM TVL adapter lists; their on-chain names read "Moon Digital AM"
+        lagoonVaults: [
+          { address: '0xa00f63e85b3d242568a9edecb48f5e2cf879b07b', initializedAt: 1747927403 }, // USDC
+          { address: '0x2f945864126c6ba1dcadcb97ad114c9ef94f1379', initializedAt: 1748454059 }, // BTC
+          { address: '0x08d7eef35f3e317001fe12c19a32f93307b008b4', initializedAt: 1747927751 }, // ETH
+        ],
+        start: '2025-05-22',
       },
     },
   },
