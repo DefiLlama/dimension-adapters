@@ -901,6 +901,12 @@ const configs: Record<string, CuratorConfig> = {
         ],
         start: '2026-09-15',
       },
+      [CHAIN.HYPERLIQUID]: {
+        // "RockawayX Liminal USDC" (Morpho V2, performanceFee 10%), owned and curated by the same
+        // RockawayX safe 0xbBac...f918; the TVL side lists the same address.
+        morphoV2: ['0x83107E84F9C5EAAf31F6D2e2B06e0aa14121370e'],
+        start: '2026-10-14',
+      },
       [CHAIN.SOLANA]: {
         // Kamino kvaults curated by RockawayX. Both share vaultAdminAuthority
         // 5WodE5oHa6Uy16zg4eTep9t6DqJKx7jFN6bomAm7bVQv, which owns exactly these
