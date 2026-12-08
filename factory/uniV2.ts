@@ -2822,7 +2822,7 @@ protocols['bitblocks-finance-v2'].adapter[CHAIN.BSC].fetch = async (options: Fet
 // Count one quote-token leg per confirmed Swap event, without requiring a GEBA price.
 // This does not change the shared V2 helper or any other protocol.
 const gerbamiFetch = async (options: FetchOptions) => {
-  const factory = configs['gerbami-v2'][CHAIN.HYPERLIQUID].factory
+  const factory = configs['gerbami-v2'][options.chain].factory
   const { api, createBalances } = options
   const feeTo = await api.call({ target: factory, abi: 'address:feeTo' })
   const setter = await api.call({ target: factory, abi: 'address:feeToSetter' })
@@ -2864,12 +2864,18 @@ const gerbamiFetch = async (options: FetchOptions) => {
   }
   return { dailyVolume }
 }
-protocols['gerbami-v2'].adapter[CHAIN.HYPERLIQUID].fetch = gerbamiFetch
-protocols['gerbami-v2'].skipBreakdownValidation = false
-protocols['gerbami-v2'].methodology = {
-  Volume: 'One quote-token leg per Swap event in Gerbami factory pools; pools without a core asset retain actual input amounts. Counts pool executions, not a second LI.FI or bridge volume.',
+// The factory registry keeps the V2 config; this single-chain export uses one start.
+protocols['gerbami-v2'] = {
+  version: 2,
+  pullHourly: true,
+  chains: [CHAIN.HYPERLIQUID],
+  start: configs['gerbami-v2'][CHAIN.HYPERLIQUID].start,
+  fetch: gerbamiFetch,
+  methodology: {
+    Volume: 'One quote-token leg per Swap event in Gerbami factory pools; pools without a core asset retain actual input amounts. Counts pool executions, not a second LI.FI or bridge volume.',
+  },
+  note: 'Volume-only submission. GEBA price coverage is pending; fees are proposed separately and must not be published as incomplete USD totals.',
 }
-protocols['gerbami-v2'].note = 'Volume-only submission. GEBA price coverage is pending; fees are proposed separately and must not be published as incomplete USD totals.'
 
 export const { protocolList, getAdapter } = createFactoryExports(protocols)
 export const fees = createFactoryExports(feesProtocols)
