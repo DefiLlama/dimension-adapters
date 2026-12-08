@@ -275,15 +275,23 @@ const BLACKLISTED_TXS: Record<string, Set<string>> = {
   ]),
 };
 
-// logFilter excluding blacklisted txs and synths coming back from the treasury's own Aero LP
-// positions (principal or LP fees, the latter counted under the pool label). Handles both the
-// indexer (`transaction_hash`) and the getLogs fallback (`transactionHash`) field names.
+// Metronome's own wallets, taken from every chain: the treasuries and LP wallets are Safes or EOAs that
+// Metronome uses under the same address on several chains (0xb3983cdd is an EOA on Ethereum, Base and Optimism).
+// Synths they send to a treasury are internal moves, not interest: e.g. 49,750 msUSD from
+// 0xb3983cdd to the Ethereum treasury on 2026-12-05 (tx 0xc24dbea94270601e359141477ace5a1cab72ce2e4d7be1c87ce5b805f474c482).
+const OWN_WALLETS = new Set([...Object.values(TREASURY), ...Object.values(LP_WALLETS).flat()].map((a) => a.toLowerCase()));
+
+// logFilter excluding blacklisted txs, transfers from Metronome's own wallets, and synths coming
+// back from the treasury's own Aero LP positions (principal or LP fees, the latter counted under
+// the pool label). Handles both the indexer (`transaction_hash`) and the getLogs fallback
+// (`transactionHash`) field names.
 function synthInflowFilter(chain: string): (log: any) => boolean {
   const blacklist = BLACKLISTED_TXS[chain] ?? new Set();
   const lpSenders = new Set((AERO_POOLS[chain] ?? []).flatMap((p) => p.poolFees ? [p.pool, p.poolFees] : [p.pool]).map((a) => a.toLowerCase()));
   return (log: any) =>
     !blacklist.has(String(log.transaction_hash ?? log.transactionHash ?? "").toLowerCase()) &&
-    !lpSenders.has(String(log.from).toLowerCase());
+    !lpSenders.has(String(log.from).toLowerCase()) &&
+    !OWN_WALLETS.has(String(log.from).toLowerCase());
 }
 
 async function addAeroLpFees(options: FetchOptions, dailyFees: ReturnType<FetchOptions["createBalances"]>) {
