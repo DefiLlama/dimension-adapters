@@ -68,8 +68,8 @@ const u128 = (data: Buffer, offset: number) => BigInt("0x" + Buffer.from(data.su
 const maxKey = (a: Buffer, b: Buffer) => (Buffer.compare(a, b) >= 0 ? a : b);
 const minKey = (a: Buffer, b: Buffer) => (Buffer.compare(a, b) >= 0 ? b : a);
 
-type Config = { quoteMint: string; creatorPercentage: number };
-type GraduatedPool = { quoteMint: string; nyraaLiquidity: bigint; sqrtMinPrice: bigint };
+export type Config = { quoteMint: string; creatorPercentage: number };
+export type GraduatedPool = { quoteMint: string; nyraaLiquidity: bigint; sqrtMinPrice: bigint };
 
 // Nyraa's DBC configs, by fee claimer.
 // DBC PoolConfig (MeteoraAg/dynamic-bonding-curve state/config.rs): quote_mint at 8, fee_claimer at 40,
@@ -102,7 +102,7 @@ const getConfigs = async (): Promise<Record<string, Config>> => {
 // locks the partner's share of the liquidity (partner_permanent_locked_liquidity_percentage 50 in Nyraa's config) in
 // a position whose NFT (Token-2022, amount 1) goes to the config's fee claimer. Locked liquidity can never be
 // withdrawn, so reading it now gives the amount Nyraa held at any earlier time the pool existed.
-const getGraduatedPools = async (configs: Record<string, Config>): Promise<Record<string, GraduatedPool>> => {
+export const getGraduatedPools = async (configs: Record<string, Config>): Promise<Record<string, GraduatedPool>> => {
   // SPL token account: mint at 0, amount at 64
   const nfts = await solanaRpc("getTokenAccountsByOwner", [FEE_CLAIMER, { programId: TOKEN_2022_PROGRAM }, { encoding: "base64" }]);
   const positions: string[] = nfts.value
