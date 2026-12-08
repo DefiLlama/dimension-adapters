@@ -1011,6 +1011,16 @@ const configs: Record<string, CuratorConfig> = {
         ],
         start: '2026-06-03', // first vault deployment (0xbeef0007)
       },
+      [CHAIN.XLAYER]: {
+        // Morpho V2 vaults, listed directly: no Morpho vault factory is configured for xlayer.
+        // Both have curator() 0x827e86072B06674a077f592A531dcE4590aDeCdB, one of the addresses
+        // api.morpho.org lists for Steakhouse Financial; performanceFee and managementFee read 0.
+        morphoV2: [
+          '0xBeeFf2E26d8181CA5711741d7AFc780304825BD0', // Steakhouse USDC
+          '0xbEEFf8a9057E146E38a1853bdf2c5528184F2Ad4', // Steakhouse USDC
+        ],
+        start: '2026-10-30', // first vault deployment (0xBeeFf2E2)
+      },
       [CHAIN.SOLANA]: {
         // Kamino kvaults whose vaultAdminAuthority is 9ceRgz579BcfWogs3RE11FKNQaWW7Lmtnev3MXspxUjF, the admin the
         // TVL adapter attributes to Steakhouse (kaminoLendVaultAdmins). These are every kvault under that admin
