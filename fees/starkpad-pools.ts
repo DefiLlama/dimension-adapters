@@ -6,6 +6,8 @@ import { getStarknetBlockRange, getStarknetEvents } from "../helpers/starknet";
 
 // Swap fees of the Ekubo pools STARKPad launches open. Ekubo already counts these swaps, so this listing is
 // doublecounted and kept apart from the bonding-curve fees in fees/starkpad.ts.
+// Ekubo Core on Starknet mainnet (https://docs.ekubo.org/integration-guides/reference/contract-addresses):
+// https://voyager.online/contract/0x00000005dd3d2f4429af886cd1a3b08289dbcea99a294197e9eb43b0e0325b4b
 const EKUBO_CORE = "0x5dd3d2f4429af886cd1a3b08289dbcea99a294197e9eb43b0e0325b4b";
 // StarkPadFeeLocker: the extension and only LP of every direct STARKPad launch pool, so its position earns the
 // whole pool fee. The pool fee is fixed in the pool key; platform fee and creator tax are carved out of it on chain
@@ -79,7 +81,13 @@ const fetch = async (options: FetchOptions) => {
   const dailySupplySideRevenue = options.createBalances();
   if (toBlock < fromBlock) return { dailyFees, dailyUserFees: dailyFees.clone(), dailyRevenue, dailyProtocolRevenue: dailyRevenue.clone(), dailySupplySideRevenue };
 
-  // Ekubo does not key Swapped by pool: read Core's swaps and keep those whose pool extension is ours
+  // Ekubo does not key Swapped by pool: read Core's swaps and keep those whose pool extension is ours.
+  // Swapped data (21 felts; i129 = mag, sign and u256 = low, high):
+  //   0 locker | pool_key: 1 token0, 2 token1, 3 fee, 4 tick_spacing, 5 extension
+  //   params: 6-7 amount, 8 is_token1, 9-10 sqrt_ratio_limit, 11 skip_ahead
+  //   delta: 12 amount0.mag, 13 amount0.sign, 14 amount1.mag, 15 amount1.sign
+  //   16-17 sqrt_ratio_after, 18-19 tick_after, 20 liquidity_after
+  // Only the fields up to the delta are read, hence the d.length >= 16 guard.
   const swaps = (await getStarknetEvents({ fromBlock, toBlock, keys: [[SWAPPED]], address: EKUBO_CORE }))
     .filter(({ data: d }) => d.length >= 16 && [FEE_LOCKER, PAD].includes(hex(d[5])));
   if (!swaps.length) return { dailyFees, dailyUserFees: dailyFees.clone(), dailyRevenue, dailyProtocolRevenue: dailyRevenue.clone(), dailySupplySideRevenue };
