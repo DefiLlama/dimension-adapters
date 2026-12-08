@@ -50,11 +50,9 @@ async function getNestedShares(api: ChainApi, owners: string[], shareTokens: str
 }
 
 // The oracle keeps only its latest report: while one waits for acceptance, the vault's price is the one in
-// its last ReportHandled. Accepted reports since 2025-09 waited at most 20 days; with none in the lookback,
-// the move is not counted.
-const ACCEPTANCE_LOOKBACK = 90 * 24 * 3600
+// its last ReportHandled, searched back to the chain's start. With none there, this is the vault's first report.
 async function getLastAppliedPrice(options: FetchOptions, vault: string, asset: string): Promise<bigint> {
-  const fromBlock = await options.getBlock(options.fromTimestamp - ACCEPTANCE_LOOKBACK, options.chain, {})
+  const fromBlock = await options.getBlock(Date.parse(chainConfig[options.chain].start) / 1000, options.chain, {})
   const toBlock = (await options.getFromBlock()) - 1
   const logs = await options.getLogs({ target: vault, eventAbi: abis.reportHandled, fromBlock, toBlock, onlyArgs: false })
   const last = logs.filter((log: any) => log.args.asset.toLowerCase() === asset.toLowerCase())
