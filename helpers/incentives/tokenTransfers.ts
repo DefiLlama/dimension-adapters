@@ -63,7 +63,7 @@ const toAddressList = (value?: string | string[]): string[] =>
   !value ? [] : (Array.isArray(value) ? value : [value]).map((a) => a.toLowerCase());
 
 async function fetchTokenTransfers(options: FetchOptions, { transfers }: TokenTransferChainConfig) {
-  const tokenIncentives = options.createBalances();
+  const dailyTokenIncentives = options.createBalances();
 
   for (const rule of transfers) {
     const fromList = toAddressList(rule.from);
@@ -118,17 +118,17 @@ async function fetchTokenTransfers(options: FetchOptions, { transfers }: TokenTr
 
         if (cgId) {
           const scaled = Number(value) / cgScale;
-          tokenIncentives.addCGToken(cgId, rule.subtract ? -scaled : scaled, rule.label);
+          dailyTokenIncentives.addCGToken(cgId, rule.subtract ? -scaled : scaled, rule.label);
         } else if (rule.subtract) {
-          tokenIncentives.subtractToken(priceTarget, value, rule.label, priceOpts);
+          dailyTokenIncentives.subtractToken(priceTarget, value, rule.label, priceOpts);
         } else {
-          tokenIncentives.add(priceTarget, value, rule.label, priceOpts);
+          dailyTokenIncentives.add(priceTarget, value, rule.label, priceOpts);
         }
       }
     }
   }
 
-  return { tokenIncentives };
+  return { dailyTokenIncentives };
 }
 
 export function tokenTransferIncentivesExport(config: TokenTransferProtocolConfig): SimpleAdapter {

@@ -49,7 +49,7 @@ const getArg = (args: any, path: string): any =>
   path.split(".").reduce((value, key) => value?.[key], args);
 
 async function fetchEvmEvents(options: FetchOptions, { events }: EvmEventChainConfig) {
-  const tokenIncentives = options.createBalances();
+  const dailyTokenIncentives = options.createBalances();
 
   for (const rule of events) {
     const logs = await options.getLogs({
@@ -74,7 +74,7 @@ async function fetchEvmEvents(options: FetchOptions, { events }: EvmEventChainCo
       if (amount === 0n) continue;
 
       if (cgId) {
-        tokenIncentives.addCGToken(cgId, Number(amount) / cgScale, rule.label);
+        dailyTokenIncentives.addCGToken(cgId, Number(amount) / cgScale, rule.label);
         continue;
       }
 
@@ -83,11 +83,11 @@ async function fetchEvmEvents(options: FetchOptions, { events }: EvmEventChainCo
         throw new Error(`evmEvents helper: token missing on rule "${rule.label}"`);
       }
 
-      tokenIncentives.add(token, amount, rule.label, priceOpts);
+      dailyTokenIncentives.add(token, amount, rule.label, priceOpts);
     }
   }
 
-  return { tokenIncentives };
+  return { dailyTokenIncentives };
 }
 
 export function evmEventIncentivesExport(config: EvmEventProtocolConfig): SimpleAdapter {
