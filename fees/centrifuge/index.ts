@@ -98,6 +98,24 @@ const chainConfig = {
                 name: "JAAA",
             },
         ]
+    },
+    [CHAIN.BSC]: {
+        start: "2026-01-05",
+        // BSC USDC vaults; BSC USDC has 18 decimals, so pricePerShare is scaled to 18
+        vaults: [
+            {
+                token: "0x58f93d6b1ef2f44ec379cb975657c132cbed3b6b",
+                vault: "0x9effaa5614c689fa12892379e097b3acad239961",
+                name: "JAAA",
+                assetDecimals: 18,
+            },
+            {
+                token: "0xa5d465251fbcc907f5dd6bb2145488dfc6a2627b",
+                vault: "0x5aa84705a2cb2054ed303565336f188e6bffbaf5",
+                name: "JTRSY",
+                assetDecimals: 18,
+            },
+        ]
     }
 }
 
@@ -120,6 +138,7 @@ async function fetch(options: FetchOptions) {
     const tokenAddresses = chainConfig[options.chain].vaults.map((v: any) => v.token);
     const vaultAddresses = chainConfig[options.chain].vaults.map((v: any) => v.vault);
     const tokenNames = chainConfig[options.chain].vaults.map((v: any) => v.name);
+    const assetDecimals: number[] = (chainConfig as Record<string, { vaults: { assetDecimals?: number }[] }>)[options.chain].vaults.map((v) => v.assetDecimals ?? USDC_DECIMALS);
 
     const totalSupplies = await options.api.multiCall({
         abi: "uint256:totalSupply",
@@ -155,8 +174,8 @@ async function fetch(options: FetchOptions) {
         if (currentExpenseRatio === undefined)
             throw new Error(`Expense ratio not found for token ${tokenNames[i]}`);
 
-        const priceBefore = pricePerShareBefore[i] / (10 ** USDC_DECIMALS);
-        const priceAfter = pricePerShareAfter[i] / (10 ** USDC_DECIMALS);
+        const priceBefore = pricePerShareBefore[i] / (10 ** assetDecimals[i]);
+        const priceAfter = pricePerShareAfter[i] / (10 ** assetDecimals[i]);
         const tokenDecimals = decimals[i];
         const tokenSupply = totalSupplies[i] / (10 ** tokenDecimals);
 
