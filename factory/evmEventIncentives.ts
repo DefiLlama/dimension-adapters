@@ -346,6 +346,69 @@ const configs: Record<string, EvmEventProtocolConfig> = {
     },
   },
 
+  "shadow": {
+    methodology: "Tracks weekly SHADOW gauge emissions minted by the Minter contract on Sonic.",
+    breakdownMethodology: {
+      "Gauge Emissions": "Mint events from the Shadow Minter contract on Sonic.",
+    },
+    chains: {
+      [CHAIN.SONIC]: {
+        start: "2025-01-15",
+        events: [
+          {
+            targets: ["0xc7022f359cd1bda8ab8a19d1f19d769cbf7f3765"], // Minter
+            eventAbi: "event Mint(address indexed sender, uint256 weekly)",
+            amountArg: "weekly",
+            token: "0x3333b97138d4b086720b5ae8a7844b1345a33333", // SHADOW
+            label: "Gauge Emissions",
+          },
+        ],
+      },
+    },
+  },
+
+  "etherex": {
+    methodology: "Tracks weekly REX gauge emissions minted by the Minter contract on Linea.",
+    breakdownMethodology: {
+      "Gauge Emissions": "Mint events from the Etherex Minter contract on Linea.",
+    },
+    chains: {
+      [CHAIN.LINEA]: {
+        start: "2025-08-14",
+        events: [
+          {
+            targets: ["0x0b6d3b42861ee8abfcaac818033694e758ecc3eb"], // Minter
+            eventAbi: "event Mint(address indexed sender, uint256 weekly)",
+            amountArg: "weekly",
+            token: "0xefd81eec32b9a8222d1842ec3d99c7532c31e348", // REX
+            label: "Gauge Emissions",
+          },
+        ],
+      },
+    },
+  },
+
+  "thena": {
+    methodology: "Tracks weekly THE emissions minted by the Thena Minter contract on BSC.",
+    breakdownMethodology: {
+      "Emissions": "weekly amounts from Mint events on the Thena Minter contract on BSC.",
+    },
+    chains: {
+      [CHAIN.BSC]: {
+        start: "2023-01-12",
+        events: [
+          {
+            targets: ["0x86069feb223ee303085a1a505892c9d4bdbee996"], // Minter
+            eventAbi: "event Mint(address indexed sender, uint256 weekly, uint256 circulating_supply, uint256 circulating_emission)",
+            amountArg: "weekly",
+            token: "0xf4c8e32eadec4bfe97e0f595add0f4450a863a11", // THE
+            label: "Emissions",
+          },
+        ],
+      },
+    },
+  },
+
   "pendle": {
     methodology: "Tracks PENDLE incentive distributions via GaugeController MarketClaimReward events across 9 chains, plus legacy Ethereum LP mining and Merkle distributor claims.",
     breakdownMethodology: {

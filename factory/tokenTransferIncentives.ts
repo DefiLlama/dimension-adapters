@@ -300,6 +300,43 @@ const configs: Record<string, TokenTransferProtocolConfig> = {
     },
   },
 
+  "ramses": {
+    methodology: "Tracks weekly RAM emissions minted to the Minter contract on HyperEVM.",
+    breakdownMethodology: {
+      "Emissions": "RAM minted from the zero address to the Minter contract on HyperEVM.",
+    },
+    chains: {
+      [CHAIN.HYPERLIQUID]: {
+        start: "2025-11-20",
+        transfers: [
+          tokenMint({
+            token: "0x555570a286f15ebdfe42b66ede2f724aa1ab5555", // RAM
+            to: "0x252acc15430a26748ced7376b317e74e250fcf00", // Minter
+            label: "Emissions",
+          }),
+        ],
+      },
+    },
+  },
+
+  "curve": {
+    methodology: "Tracks CRV minted by the Minter contract when liquidity providers claim gauge rewards on Ethereum.",
+    breakdownMethodology: {
+      "Gauge Emissions": "CRV minted from the zero address on Ethereum since the first mining epoch (2020-08-13).",
+    },
+    chains: {
+      [CHAIN.ETHEREUM]: {
+        start: "2020-08-13",
+        transfers: [
+          tokenMint({
+            token: "0xd533a949740bb3306d119cc777fa900ba034cd52", // CRV
+            label: "Gauge Emissions",
+          }),
+        ],
+      },
+    },
+  },
+
   // --- Transfers (Group B) & Mixed ---
 
   "velodrome": {
@@ -366,6 +403,26 @@ const configs: Record<string, TokenTransferProtocolConfig> = {
             from: "0xa8265e40e4cdf6db345861f4fcb75f9cc63e149b", // Minter
             to: "0x742caa5ba7c92ca6cfebfd0e73c21739b3b65d5e", // GaugeManager
             label: "LP Gauge Rewards",
+          },
+        ],
+      },
+    },
+  },
+
+  "pharaoh-v3": {
+    methodology: "Tracks weekly PHAR emissions transferred from the Minter to the Voter contract for LP gauge rewards on Avalanche.",
+    breakdownMethodology: {
+      "V3 Emissions": "PHAR transferred from Minter to Voter on Avalanche.",
+    },
+    chains: {
+      [CHAIN.AVAX]: {
+        start: "2025-10-16",
+        transfers: [
+          {
+            token: "0x13a466998ce03db73abc2d4df3bbd845ed1f28e7", // PHAR
+            from: "0xd23f124bbbc958bcddc0ce624042b48154222fde", // Minter
+            to: "0x922b9ca8e2207bfb850b6ff647c054d4b58a2aa7", // Voter
+            label: "V3 Emissions",
           },
         ],
       },
