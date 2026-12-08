@@ -27,6 +27,9 @@ interface IBoringVault {
   // newer accountants emit ExchangeRateUpdated(uint256 newRate) with no old rate, so their
   // yield is read from the exchange rate at the start and end of the window instead
   newRateOnly?: boolean;
+  // listed vaults that hold this vault's shares; their own rate already carries the yield on
+  // those shares, so the shares are left out of this vault's yield supply
+  heldBy?: string[];
 }
 
 const BoringVaults: { [key: string]: Array<IBoringVault> } = {
@@ -34,7 +37,7 @@ const BoringVaults: { [key: string]: Array<IBoringVault> } = {
     { vault: "0x08c6F91e2B681FaF5e17227F2a44C307b3C1364C", accountant: "0xc315D6e14DDCDC7407784e2Caf815d131Bc1D3E7" }, // Liquid USD
     { vault: "0x917ceE801a67f933F2e6b33fC0cD1ED2d5909D88", accountant: "0xbe16605B22a7faCEf247363312121670DFe5afBE" }, // Super Symbiotic
     { vault: "0x5401b8620E5FB570064CA9114fd1e135fd77D57c", accountant: "0x28634D0c5edC67CF2450E74deA49B90a4FF93dCE" }, // LBTCv
-    { vault: "0xf0bb20865277aBd641a307eCe5Ee04E79073416C", accountant: "0x0d05D94a5F1E76C18fbeB7A13d17C8a314088198" }, // Liquid ETH
+    { vault: "0xf0bb20865277aBd641a307eCe5Ee04E79073416C", accountant: "0x0d05D94a5F1E76C18fbeB7A13d17C8a314088198", heldBy: ["0x83599937c2C9bEA0E0E8ac096c6f32e86486b410"] }, // Liquid ETH
     { vault: "0x7223442cad8e9cA474fC40109ab981608F8c4273", accountant: "0x126af21dc55C300B7D0bBfC4F3898F558aE8156b" }, // Karak
     { vault: "0x86B5780b606940Eb59A062aA85a07959518c0161", accountant: "0x05A1552c5e18F5A0BB9571b5F2D6a4765ebdA32b" }, // Staked ETHFI
     { vault: ADDRESSES.ethereum.EBTC, accountant: "0x1b293DC39F94157fA0D1D36d7e0090C8B8B8c13F" }, // eBTC
@@ -58,6 +61,9 @@ const BoringVaults: { [key: string]: Array<IBoringVault> } = {
     { vault: "0x6Bf340dB729d82af1F6443A0Ea0d79647b1c3DDf", accountant: "0xe4858a89d5602Ad30de2018C408d33d101F53d53" }, // tacBTC
     { vault: "0xef417FCE1883c6653E7dC6AF7c6F85CCDE84Aa09", accountant: "0xc873F2b7b3BA0a7faA2B56e210E3B965f2b618f5" }, // Golden Goose
     { vault: "0xf15351A0d66743E09457C45EaE88dF34FcEe8CB7", accountant: "0xE803d9283450189f168c825AC462dfe035345114" }, // Sentora Advanced Yields ETH
+    { vault: "0x83599937c2C9bEA0E0E8ac096c6f32e86486b410", accountant: "0x04B8136820598A4e50bEe21b8b6a23fE25Df9Bd8", heldBy: ["0xf0bb20865277aBd641a307eCe5Ee04E79073416C"] }, // Liquid Bera ETH
+    { vault: "0xC673ef7791724f0dcca38adB47Fbb3AEF3DB6C80", accountant: "0xF44BD12956a0a87c2C20113DdFe1537A442526B5" }, // Liquid Bera BTC
+    { vault: "0x69d210d3b60E939BFA6E87cCcC4fAb7e8F44C16B", accountant: "0xFCb9a6bF02C43f9E38Bb102fd960Cc1e738e787d", heldBy: ["0xf0bb20865277aBd641a307eCe5Ee04E79073416C"] }, // Liquid Katana ETH
   ],
   [CHAIN.BASE]: [
     { vault: "0x42A03534DBe07077d705311854E3B6933dD6Af85", accountant: "0x1c217f17d57d3CCD1CB3d8CB16B21e8f0b544156" }, // Coinbase BTC
@@ -265,7 +271,19 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
             // rate is always greater than or equal 1
             const totalDeposited = Number(totalSupplyAtUpdated) * Number(exchangeRate) / vaultRateBase
 
-            const supplySideYield = Number(totalSupplyAtUpdated) * growthRate / vaultRateBase
+            // shares held by another listed vault earn yield that the holder's rate already books
+            let yieldSupply = Number(totalSupplyAtUpdated)
+            if (vault.heldBy) {
+              const heldShares: Array<string> = await sdk.api2.abi.multiCall({
+                chain: options.chain,
+                abi: 'erc20:balanceOf',
+                calls: vault.heldBy.map(holder => ({ target: vault.vault, params: [holder] })),
+                block: event.blockNumber,
+              })
+              heldShares.forEach(shares => { yieldSupply -= Number(shares) })
+            }
+
+            const supplySideYield = yieldSupply * growthRate / vaultRateBase
             // performance fee is charged on profits only, so a rate decline is not grossed up
             const totalYield = growthRate > 0 ? supplySideYield / (1 - performanceFeeRate) : supplySideYield
             const protocolFee = totalYield - supplySideYield
