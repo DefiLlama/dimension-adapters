@@ -7,6 +7,7 @@ import { queryClickhouse } from "../helpers/indexer";
 import { getDefaultDexTokensWhitelisted, getDexTokensBlacklisted } from "../helpers/lists";
 import { Row } from "../helpers/indexer";
 import ADDRESSES from "../helpers/coreAssets.json";
+import { isCoreAsset } from "../helpers/prices";
 
 const METRIC = {
   SWAP_FEES: 'Token Swap Fees',
@@ -286,6 +287,96 @@ async function getBscV2Data(options: FetchOptions): Promise<FetchResultV2> {
   return emptyResult();
 }
 
+// --- BSC: protocol fee collected from pairs outside the volume whitelist ---
+// Every pair of the factory mints 8/25 of its fee growth as LP to factory.feeTo() on each Mint/Burn (_mintFee), so
+// pairs with a token off the lists pay the protocol too, though their volume is left out above. Their swap volume is
+// not a usable basis, so book the LP each such pair mints to feeTo during the day, valued at its share of the core
+// asset's reserves (coreAssets.json) at the day's end block; the other token is not priced. Pairs with both tokens
+// listed stay on volume; pairs with a blacklisted token, or without exactly one core asset to price them, are skipped.
+
+const TRANSFER_EVENT = 'event Transfer(address indexed from, address indexed to, uint256 value)';
+const TRANSFER_TOPIC0 = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+const ZERO_TOPIC = padTokenTo32Bytes(ADDRESSES.null);
+
+async function addBscUnlistedPairsFeeShare(options: FetchOptions, v2Stats: any) {
+  const feeTo = (await options.toApi.call({ target: PANCAKE_V2_BSC_FACTORY, abi: 'address:feeTo' })).toLowerCase();
+  if (feeTo === ADDRESSES.null) return; // protocol fee switched off
+  const mints: any[] = await options.getLogs({
+    eventAbi: TRANSFER_EVENT,
+    topics: [TRANSFER_TOPIC0, ZERO_TOPIC, padTokenTo32Bytes(feeTo)],
+    noTarget: true,
+    entireLog: true,
+  });
+  const lpMinted: Record<string, bigint> = {};
+  for (const log of mints) {
+    // an ERC-721 mint to feeTo shares topic0 but indexes the tokenId (4 topics): not LP
+    if (log.topics.length !== 3) continue;
+    const pair = log.address.toLowerCase();
+    lpMinted[pair] = (lpMinted[pair] ?? 0n) + BigInt(log.args.value);
+  }
+  const candidates = Object.keys(lpMinted);
+  // every BSC day has thousands of these mints: none means the logs are missing
+  if (!candidates.length) throw new Error(`PancakeSwap v2 BSC: no LP minted to feeTo ${feeTo} in the window`);
+
+  // anything can emit a Transfer to feeTo: keep only addresses the factory returns for their own token pair
+  const token0s = await options.toApi.multiCall({ abi: 'address:token0', calls: candidates, permitFailure: true });
+  const token1s = await options.toApi.multiCall({ abi: 'address:token1', calls: candidates, permitFailure: true });
+  if (token0s.every((t: any) => !t)) throw new Error(`PancakeSwap v2 BSC: token0() failed on all ${candidates.length} addresses minting LP to feeTo`);
+  // read failures once more: a failed RPC chunk comes back, a contract that is not a pair (a token minting to feeTo)
+  // fails again and is dropped
+  const failedIdx = candidates.map((_, i) => i).filter(i => !token0s[i] || !token1s[i]);
+  if (failedIdx.length) {
+    const retry0 = await options.toApi.multiCall({ abi: 'address:token0', calls: failedIdx.map(i => candidates[i]), permitFailure: true });
+    const retry1 = await options.toApi.multiCall({ abi: 'address:token1', calls: failedIdx.map(i => candidates[i]), permitFailure: true });
+    failedIdx.forEach((i, j) => { token0s[i] = retry0[j]; token1s[i] = retry1[j]; });
+  }
+  const withTokens = candidates.map((pair, i) => ({ pair, token0: token0s[i], token1: token1s[i] })).filter(p => p.token0 && p.token1);
+  const factoryPairs = await options.toApi.multiCall({
+    target: PANCAKE_V2_BSC_FACTORY,
+    abi: 'function getPair(address, address) view returns (address)',
+    calls: withTokens.map(p => ({ params: [p.token0, p.token1] })),
+  });
+
+  const whitelist = new Set((await getDefaultDexTokensWhitelisted({ chain: options.chain })).map(t => t.toLowerCase()));
+  if (!whitelist.size) throw new Error('PancakeSwap v2 BSC: empty token whitelist');
+  const blacklist = new Set((await getDexTokensBlacklisted(options)).map(t => t.toLowerCase()));
+  const pairs: { pair: string; coreToken: string; coreIndex: number }[] = [];
+  withTokens.forEach((p, i) => {
+    if (String(factoryPairs[i]).toLowerCase() !== p.pair) return;
+    const token0 = p.token0.toLowerCase();
+    const token1 = p.token1.toLowerCase();
+    if (blacklist.has(token0) || blacklist.has(token1)) return;
+    if (whitelist.has(token0) && whitelist.has(token1)) return; // booked from volume
+    const core0 = isCoreAsset(options.chain, token0);
+    if (core0 === isCoreAsset(options.chain, token1)) return; // priced only against one core asset
+    pairs.push({ pair: p.pair, coreToken: core0 ? token0 : token1, coreIndex: core0 ? 0 : 1 });
+  });
+  if (!pairs.length) return;
+
+  const reserves = await options.toApi.multiCall({ abi: 'function getReserves() view returns (uint112, uint112, uint32)', calls: pairs.map(p => p.pair) });
+  const totalSupplies = await options.toApi.multiCall({ abi: 'uint256:totalSupply', calls: pairs.map(p => p.pair) });
+  const protocolShare = options.createBalances();
+  pairs.forEach((p, i) => {
+    const supply = BigInt(totalSupplies[i]);
+    // End-of-day reserves leave out what a pair's core side lost between each mint and the day's end: on 2026-11-18 the
+    // LP these pairs minted to feeTo was worth $25,521 at its core share when minted, and this books $7,157 of it.
+    // A pair whose LP minted to feeTo during the day is half or more of its supply at the day's end is left out: either
+    // that LP was burned during the day (mostly by feeTo, which then received the core tokens) or the pair's other LPs
+    // left and its reserves now hold what came in after the mint, so its end-of-day reserves cannot value the fee.
+    if (lpMinted[p.pair] * 2n >= supply) return;
+    protocolShare.add(p.coreToken, (lpMinted[p.pair] * BigInt(reserves[i][p.coreIndex])) / supply);
+  });
+
+  // the minted LP is the protocol's 0.08% of 0.25%: gross it up for fees and split it at the adapter's rates
+  const feeConfig = options.startTimestamp < CAKE_BURN_RATE_CHANGE_TIMESTAMP ? FEE_CONFIG_BEFORE_BURN_RATE_CHANGE : FEE_CONFIG;
+  const share = (rate: number) => protocolShare.clone(rate / feeConfig.Revenue);
+  v2Stats.dailyFees.add(share(feeConfig.Fees));
+  v2Stats.dailyUserFees.add(share(feeConfig.UserFees));
+  v2Stats.dailySupplySideRevenue.add(share(feeConfig.SupplySideRevenue));
+  v2Stats.dailyProtocolRevenue.add(share(feeConfig.ProtocolRevenue));
+  v2Stats.dailyHoldersRevenue.add(share(feeConfig.HoldersRevenue));
+}
+
 // --- Aptos V2 volume ---
 // https://github.com/pancakeswap/pancake-contracts-move — swap module on this account.
 // SwapEvent<X, Y> carries amount_*_out; one of the two outs is zero on a normal swap, so summing both is the output leg once.
@@ -384,6 +475,7 @@ const fetchV2 = async (options: FetchOptions) => {
     v2Stats = await fetchAptosVolume(options);
   } else if (chainConfig.dataSource === DataSource.CUSTOM && options.chain === CHAIN.BSC) {
     v2Stats = await getBscV2Data(options);
+    await addBscUnlistedPairsFeeShare(options, v2Stats);
   } else throw new Error('Invalid data source');
 
   dailyVolume.add(v2Stats.dailyVolume);
@@ -408,31 +500,33 @@ const fetchV2 = async (options: FetchOptions) => {
 
 // --- Build adapter ---
 
+const BSC_UNLISTED_NOTE = " On BSC, pairs with a token off the volume token lists are counted from the LP they mint to the protocol's feeTo (taken as its 0.08% share), valued at their share of the pair's core-asset reserves (WBNB, USDT, USDC, CAKE and the other core tokens) at the day's end; the other token is not priced, and a pair whose LP minted to feeTo that day is half or more of its supply at the day's end is left out. This includes LP minted when a pair's balance grows without a swap (rebasing tokens, tokens that send a transfer tax into the pair).";
+
 const methodology = {
-  UserFees: "User pays 0.25% fees on each swap.",
-  ProtocolRevenue: "Treasury receives 0.0225% of each swap since 16 June 2022, 0.03% before.",
-  SupplySideRevenue: "LPs receive 0.17% of the fees.",
-  HoldersRevenue: "0.0575% of each swap is used to buy back and burn CAKE since 16 June 2022, 0.05% before.",
-  Revenue: "All revenue generated comes from user fees.",
-  Fees: "All fees comes from the user."
+  UserFees: "User pays 0.25% fees on each swap." + BSC_UNLISTED_NOTE,
+  ProtocolRevenue: "Treasury receives 0.0225% of each swap since 16 June 2022, 0.03% before." + BSC_UNLISTED_NOTE,
+  SupplySideRevenue: "LPs receive 0.17% of the fees." + BSC_UNLISTED_NOTE,
+  HoldersRevenue: "0.0575% of each swap is used to buy back and burn CAKE since 16 June 2022, 0.05% before." + BSC_UNLISTED_NOTE,
+  Revenue: "All revenue generated comes from user fees." + BSC_UNLISTED_NOTE,
+  Fees: "All fees comes from the user." + BSC_UNLISTED_NOTE,
 }
 
 const breakdownMethodology = {
   Fees: {
-    [METRIC.SWAP_FEES]: 'User pays 0.25% fees on each swap',
+    [METRIC.SWAP_FEES]: 'User pays 0.25% fees on each swap.' + BSC_UNLISTED_NOTE,
   },
   Revenue: {
-    [METRIC.PROTOCOL_REVENUE]: 'Treasury receives 0.0225% of each swap since 16 June 2022, 0.03% before.',
-    [METRIC.HOLDERS_REVENUE]: '0.0575% of each swap is used to buy back and burn CAKE since 16 June 2022, 0.05% before.',
+    [METRIC.PROTOCOL_REVENUE]: 'Treasury receives 0.0225% of each swap since 16 June 2022, 0.03% before.' + BSC_UNLISTED_NOTE,
+    [METRIC.HOLDERS_REVENUE]: '0.0575% of each swap is used to buy back and burn CAKE since 16 June 2022, 0.05% before.' + BSC_UNLISTED_NOTE,
   },
   ProtocolRevenue: {
-    [METRIC.PROTOCOL_REVENUE]: 'Treasury receives 0.0225% of each swap since 16 June 2022, 0.03% before.',
+    [METRIC.PROTOCOL_REVENUE]: 'Treasury receives 0.0225% of each swap since 16 June 2022, 0.03% before.' + BSC_UNLISTED_NOTE,
   },
   SupplySideRevenue: {
-    [METRIC.LP_REVENUE]: 'LPs receive 0.17% of the fees.',
+    [METRIC.LP_REVENUE]: 'LPs receive 0.17% of the fees.' + BSC_UNLISTED_NOTE,
   },
   HoldersRevenue: {
-    [METRIC.BUY_BACK_AND_BURN]: '0.0575% of each swap is used to buy back and burn CAKE since 16 June 2022, 0.05% before.',
+    [METRIC.BUY_BACK_AND_BURN]: '0.0575% of each swap is used to buy back and burn CAKE since 16 June 2022, 0.05% before.' + BSC_UNLISTED_NOTE,
   },
 }
 
