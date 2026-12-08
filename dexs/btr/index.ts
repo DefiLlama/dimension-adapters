@@ -2,11 +2,16 @@ import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 
 // BTR: oracle-priced multi-asset AMM. Each pool generation has its own listing: this file is V1, dexs/btr-v2 reuses its fetch.
-// Every fill emits one canonical `Swapped` event on the pool:
-// `amounts` is packed `amountIn | amountOut << 128` and `fees` is `protoFee | lpFee << 128`. The
-// whole fee is charged on the output leg, in `tokenOut` units; there is no input-leg fee and no
-// separate fee-transfer transaction (source: dex-evm/src/interfaces/IPool.sol `Swapped`,
-// dex-evm/src/libraries/PricingLib.sol `_settleAndPay`).
+// Every fill emits one swap event on the pool. Pool generation v13 emits `Swapped` with the tokens;
+// pool generation v14 (upgraded at block 128886293, 2026-12-08 02:09:50Z) emits `Swap14` instead,
+// which names the legs by id (w0 = sender | inId << 160 | outId << 168 | spread << 176) and carries
+// no token addresses. Both pack `amounts` as `amountIn | amountOut << 128` and `fees` as
+// `protoFee | lpFee << 128` (v14: w2 and w3). The whole fee is charged on the output leg, in
+// `tokenOut` units; there is no input-leg fee and no separate fee-transfer transaction (source:
+// dex-evm/src/hot/SwapKernel.sol `SWAP14` and `_emit`; dex-evm/src/libraries/PricingLib.sol `_settleAndPay`).
+// A v14 leg id is resolved to its token at the swap's own block: the pool's `getLegs()` and `legIdOf`
+// at the window's end block, rolled back through the window's `LegsRetiered` events (a retier swaps
+// two ids). An id with no token throws; it is never guessed.
 //
 // Volume counts EVERY fill, including BTR's own coop-arbitrage fills. `Pool.swapCoop_cd` is
 // callable only by addresses holding the COOP_ENABLED permission bit, which is granted only to
@@ -14,9 +19,11 @@ import { CHAIN } from "../../helpers/chains";
 // they move inventory against external venues and pay a non-zero LP fee, so excluding them left the
 // whole series at zero while coop arb was the only flow. They are included here by the protocol's
 // listing decision.
-// Coop fills pay the protocol fee: the coop discount cuts the LP fee share only. The first
-// generation contract booked a protocol fee of 0 on every coop fill (612 of 612 on chain), so those
-// days show LP fees with zero revenue; the current contract pays it in full.
+// Coop fills (v14 `_coopSplit`, SwapKernel.sol:796-807): the coop discount cuts the LP fee, the
+// protocol fee and the coverage toll pro rata, so the public protocol share holds on the discounted
+// fee, and the emitted `fees` are already post-discount. The first generation contract booked a
+// protocol fee of 0 on every coop fill (612 of 612 on chain), so those days show LP fees with zero
+// revenue.
 //
 // Fees vs revenue follows the DefiLlama convention (and Uniswap's own listing): `fees` is the whole
 // swap fee the taker paid (LP share + protocol share), `revenue` is the protocol's share of it, and
@@ -36,9 +43,9 @@ import { CHAIN } from "../../helpers/chains";
 //   (amountOut + haircut) of `lpAmountOut` `tokenOut` shares at the window's end block.
 // `LiabilitySwapped` carries the route fee (`fees`, route-only, tokenOut units), booked like a swap
 // fee, protocol and LP shares apart; its `tolls`, like a swap's coverage toll, are not fees.
-// Event shapes match dex-evm abi/events.json (Swapped, LiabilitySwapped, Withdrawn).
+// Event shapes match dex-evm abi/events.json (Swapped, Swap14, LegsRetiered, LiabilitySwapped, Withdrawn).
 // Pools come from the generation's PoolFactory (official pools), resolved at the window's end block.
-// Both generations emit `Swapped` and `Withdrawn` alike; `LiabilitySwapped` has two shapes (below).
+// `Withdrawn` and `LiabilitySwapped` are the same in both generations; `LiabilitySwapped` has two shapes (below).
 const factoryAbi = {
   count: "uint256:getOfficialPoolsCount",
   pool: "function officialPools(uint256) view returns (address)",
@@ -64,6 +71,14 @@ const getPools = async (options: FetchOptions, config: BtrConfig): Promise<strin
 
 const SWAPPED =
   "event Swapped(address indexed sender, address indexed recipient, address indexed tokenIn, address tokenOut, uint256 amounts, uint256 fees, uint256 prices, uint256 outBook, uint256 outState)";
+// v14 swap event (dex-evm SwapKernel.sol SWAP14, topic0 0x96c3a6c0...): six data words, no indexed fields.
+// w0 = sender | inId << 160 | outId << 168 | spreadPbps << 176, w2 = amountIn | amountOut << 128,
+// w3 = protoFee | lpFee << 128, w5 = covToll (not a fee, not counted).
+const SWAP14 =
+  "event Swap14(uint256 w0, uint256 w1, uint256 w2, uint256 w3, uint256 w4, uint256 w5)";
+// `idA`/`idB` are the retiered leg ids; `tokenA`/`tokenB` are the tokens they held BEFORE the swap (PoolMigratorV14.sol:75).
+const LEGS_RETIERED =
+  "event LegsRetiered(uint8 indexed idA, uint8 indexed idB, address tokenA, address tokenB)";
 
 // First generation shape: no fee or toll fields, so its conversions add volume only. The second
 // generation appends `fees` (route-only, protoFee | lpFee << 128) and `tolls` (coverage toll |
@@ -77,9 +92,56 @@ const WITHDRAWN =
 
 const abi = {
   previewWithdraw: "function previewWithdraw(address tk, uint256 lp) view returns (uint256 amountOut, uint256 haircut)",
+  getLegs: "function getLegs() view returns (address[])",
+  legIdOf: "function legIdOf(address t) view returns (uint256 id, bool ok)",
 };
 
 const U128 = (1n << 128n) - 1n;
+
+// Token behind each v14 leg id of each pool, for the swaps in one window. Starts from the pool's
+// legs at the window's end block (every listed token's `legIdOf`), then walks the window's events
+// backwards: a `LegsRetiered` is undone by putting back the two tokens it logged (its pre-swap
+// values), so each swap reads the ids as they stood at its own block. Throws on an unknown id.
+const swap14Tokens = async (
+  options: FetchOptions,
+  pools: string[],
+  swaps: any[],
+  retiers: any[],
+): Promise<Map<any, { tokenIn: string; tokenOut: string }>> => {
+  const legLists = await options.toApi.multiCall({ abi: abi.getLegs, calls: pools });
+  const lookups = pools.flatMap((target, i) => (legLists[i] as string[]).map((token) => ({ target, params: [token] })));
+  const found = await options.toApi.multiCall({ abi: abi.legIdOf, calls: lookups });
+
+  const lower = (a: string) => a.toLowerCase();
+  const legs = new Map<string, Map<string, string>>(pools.map((p) => [lower(p), new Map()]));
+  lookups.forEach((c, i) => {
+    if (!found[i].ok) return;
+    legs.get(lower(c.target))!.set(String(found[i].id), lower(c.params[0]));
+  });
+
+  const events = [
+    ...swaps.map((log) => ({ log, swap: true })),
+    ...retiers.map((log) => ({ log, swap: false })),
+  ].sort((a, b) => Number(a.log.blockNumber) - Number(b.log.blockNumber) || Number(a.log.logIndex) - Number(b.log.logIndex));
+
+  const out = new Map<any, { tokenIn: string; tokenOut: string }>();
+  for (const { log, swap } of [...events].reverse()) {
+    const map = legs.get(lower(log.address));
+    if (!map) throw new Error(`btr: no legs for pool ${log.address}`);
+    if (!swap) {
+      map.set(String(BigInt(log.args.idA)), lower(log.args.tokenA));
+      map.set(String(BigInt(log.args.idB)), lower(log.args.tokenB));
+      continue;
+    }
+    const w0 = BigInt(log.args.w0);
+    const tokenIn = map.get(String((w0 >> 160n) & 0xffn));
+    const tokenOut = map.get(String((w0 >> 168n) & 0xffn));
+    if (!tokenIn || !tokenOut)
+      throw new Error(`btr: leg id ${(w0 >> 160n) & 0xffn}/${(w0 >> 168n) & 0xffn} has no token at block ${log.blockNumber}`);
+    out.set(log, { tokenIn, tokenOut });
+  }
+  return out;
+};
 
 // Only chains with a live deployment are listed (Monad, chain 143).
 const chainConfig: BtrConfig = {
@@ -103,6 +165,10 @@ const btrFetch = (config: BtrConfig) => async (options: FetchOptions) => {
   const lower = (a: string) => a.toLowerCase();
   const positioned = (eventAbi: string): Promise<any[]> =>
     options.getLogs({ targets: pools, eventAbi, entireLog: true, parseLog: true });
+  const swap14 = await positioned(SWAP14);
+  const swap14Fills = swap14.length
+    ? await swap14Tokens(options, pools, swap14, await positioned(LEGS_RETIERED))
+    : new Map<any, { tokenIn: string; tokenOut: string }>();
   const liabilityLogs = [...(await positioned(LIABILITY_SWAPPED_V1)), ...(await positioned(LIABILITY_SWAPPED))];
   const withdrawLogs = await positioned(WITHDRAWN);
   const txPool = (l: any) => `${lower(l.transactionHash)}|${lower(l.address)}`;
@@ -145,17 +211,19 @@ const btrFetch = (config: BtrConfig) => async (options: FetchOptions) => {
     );
   }
 
-  for (const log of logs) {
-    const amounts = BigInt(log.amounts);
-    const fees = BigInt(log.fees);
+  // Input-leg amount only, counted once per fill: the input leg is the notional the taker
+  // actually moved, and the fee is charged on the output leg so it is not double-counted here.
+  const addFill = (tokenIn: string, tokenOut: string, amounts: bigint, fees: bigint) => {
     const protoFee = fees & U128;
     const lpFee = fees >> 128n;
-    // Input-leg amount only, counted once per fill: the input leg is the notional the taker
-    // actually moved, and the fee is charged on the output leg so it is not double-counted here.
-    dailyVolume.add(log.tokenIn, amounts & U128);
-    dailyFees.add(log.tokenOut, protoFee + lpFee, "Swap Fees");
-    dailyRevenue.add(log.tokenOut, protoFee, "Swap Fees To Protocol");
-    dailySupplySideRevenue.add(log.tokenOut, lpFee, "Swap Fees To LPs");
+    dailyVolume.add(tokenIn, amounts & U128);
+    dailyFees.add(tokenOut, protoFee + lpFee, "Swap Fees");
+    dailyRevenue.add(tokenOut, protoFee, "Swap Fees To Protocol");
+    dailySupplySideRevenue.add(tokenOut, lpFee, "Swap Fees To LPs");
+  };
+  for (const log of logs) addFill(log.tokenIn, log.tokenOut, BigInt(log.amounts), BigInt(log.fees));
+  for (const [log, { tokenIn, tokenOut }] of swap14Fills) {
+    addFill(tokenIn, tokenOut, BigInt(log.args.w2), BigInt(log.args.w3));
   }
 
   return {
@@ -170,9 +238,9 @@ const btrFetch = (config: BtrConfig) => async (options: FetchOptions) => {
 
 const methodology = {
   Volume:
-    "Input-token amount (amountIn) of every swap on BTR pools, read from the pool Swapped event and counted once per swap, including the protocol's own coop-arbitrage fills (CoopArb). Plus every liability conversion (LiabilitySwapped), counted once on its output leg: a cross-asset withdrawal (withdrawTo into another token) counts the token it paid out, read from its paired Withdrawn; a swapLiability counts the value of the claim it minted.",
+    "Input-token amount (amountIn) of every swap on BTR pools, read from the pool swap event (Swapped before the v14 upgrade, Swap14 from block 128886293 on) and counted once per swap, including the protocol's own coop-arbitrage fills (CoopArb). Plus every liability conversion (LiabilitySwapped), counted once on its output leg: a cross-asset withdrawal (withdrawTo into another token) counts the token it paid out, read from its paired Withdrawn; a swapLiability counts the value of the claim it minted.",
   Fees:
-    "Swap fee charged on the output token of each swap (protocol share plus LP share), read from the Swapped event, plus the route-only fee a liability conversion logs on LiabilitySwapped. The coverage toll a swap may pay when it drains a leg below its coverage floor, and the coverage and debit tolls a conversion logs, stay in the leg's reserves as a buffer and are not counted.",
+    "Swap fee charged on the output token of each swap (protocol share plus LP share), read from the pool swap event (Swapped, or Swap14 from the v14 upgrade on), plus the route-only fee a liability conversion logs on LiabilitySwapped. The coverage toll a swap may pay when it drains a leg below its coverage floor, and the coverage and debit tolls a conversion logs, stay in the leg's reserves as a buffer and are not counted.",
   UserFees: "All swap fees are paid by the swapper.",
   Revenue: "Protocol share (protoFee) of the swap fee.",
   ProtocolRevenue: "The protocol share (protoFee) of the swap fee goes to the BTR treasury.",

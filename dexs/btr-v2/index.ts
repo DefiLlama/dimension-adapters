@@ -1,7 +1,7 @@
 import { CHAIN } from "../../helpers/chains";
 import { btrAdapter } from "../btr";
 
-// BTR V2: same pool contracts and events as V1, only the PoolFactory differs.
+// BTR V2: same fetch as V1 (Swapped, then Swap14 from the v14 upgrade on), only the PoolFactory differs.
 export default btrAdapter({
   [CHAIN.MONAD]: {
     start: "2026-11-12",
