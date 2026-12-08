@@ -1,4 +1,5 @@
 import * as sdk from "@defillama/sdk";
+import { isCoreAsset } from "../helpers/prices";
 import type { Balances } from "@defillama/sdk";
 import { encodeBytes32String } from "ethers";
 import ADDRESSES from "../helpers/coreAssets.json";
@@ -50,6 +51,12 @@ const gt3CustomLogic = async ({ dailyVolume, filteredPairs, fetchOptions }: any)
 }
 
 const configs: Record<string, Record<string, any>> = {
+  'gerbami-v2': {
+    // Factory creation: https://hyperevmscan.io/tx/0xfeee635e300a41b1789d0de03055def921e9cd202e7b551a9dedae9f0fd2caa0
+    // Verified pair invariant charges 3/1000 of actual input; constructor feeToSetter is zero,
+    // so feeTo stays zero permanently and 100% of swap fees belong to LPs.
+    [CHAIN.HYPERLIQUID]: { factory: '0xdf26F34f6908d534fBFD5933167adf538Db5087B', start: '2026-11-25', noStablePairs: true, allowReadPairs: true },
+  },
   "punkswap": {
     // Factory from the PunkSwap TVL adapter (DefiLlama-Adapters registries/uniswapV2.js); pair source unverified, PancakeSwap V2 bytecode
     // 0.25% swap fee measured from swap reserves; _mintFee mints 8/25 of fee growth to feeTo (team EOA), measured from feeTo LP mints (checked 2026-12-06)
@@ -2810,6 +2817,59 @@ protocols['bitblocks-finance-v2'].adapter[CHAIN.BSC].fetch = async (options: Fet
   const revenueRatio = feeTo && feeTo.toLowerCase() !== ADDRESSES.null ? config.revenueRatio : 0
   return getUniV2LogAdapter({ ...config, revenueRatio, protocolRevenueRatio: revenueRatio })(options)
 }
+
+// Keep all Gerbami factory pools: the default V2 helper filters pools below $200.
+// Count one quote-token leg per confirmed Swap event, without requiring a GEBA price.
+// This does not change the shared V2 helper or any other protocol.
+const gerbamiFetch = async (options: FetchOptions) => {
+  const factory = configs['gerbami-v2'][CHAIN.HYPERLIQUID].factory
+  const { api, createBalances } = options
+  const feeTo = await api.call({ target: factory, abi: 'address:feeTo' })
+  const setter = await api.call({ target: factory, abi: 'address:feeToSetter' })
+  if (feeTo.toLowerCase() !== ADDRESSES.null || setter.toLowerCase() !== ADDRESSES.null)
+    throw new Error('Gerbami V2 fee configuration changed; review attribution before recording data')
+
+  const length = Number(await api.call({ target: factory, abi: 'uint256:allPairsLength' }))
+  const pairs: string[] = await api.multiCall({ target: factory, abi: 'function allPairs(uint256) view returns (address)', calls: Array.from({ length }, (_, i) => i) })
+  const token0s: string[] = await api.multiCall({ abi: 'address:token0', calls: pairs })
+  const token1s: string[] = await api.multiCall({ abi: 'address:token1', calls: pairs })
+  const pairTokens = new Map(pairs.map((pair, i) => [pair.toLowerCase(), [token0s[i], token1s[i]]]))
+  const dailyVolume = createBalances()
+  const logs = pairs.length ? await options.getLogs({
+    targets: pairs,
+    eventAbi: 'event Swap(address indexed sender,uint256 amount0In,uint256 amount1In,uint256 amount0Out,uint256 amount1Out,address indexed to)',
+    onlyArgs: false,
+  }) : []
+  const seen = new Set<string>()
+  for (const log of logs) {
+    const id = `${log.transactionHash}:${log.index ?? log.logIndex}`
+    if (!log.transactionHash || (log.index ?? log.logIndex) == null) throw new Error('Missing swap log position')
+    if (seen.has(id)) continue
+    seen.add(id)
+    const tokens = pairTokens.get(log.address.toLowerCase())
+    if (!tokens) throw new Error('Swap emitter is not a discovered Gerbami pair')
+    const [token0, token1] = tokens
+    const a = log.args
+    // Count the known quote side once, not the input plus output legs of a swap.
+    // For pools without a core asset, retain actual input-token units for pricing.
+    if (isCoreAsset(options.chain, token0))
+      dailyVolume.add(token0, BigInt(a.amount0In) > 0n ? a.amount0In.toString() : a.amount0Out.toString())
+    else if (isCoreAsset(options.chain, token1))
+      dailyVolume.add(token1, BigInt(a.amount1In) > 0n ? a.amount1In.toString() : a.amount1Out.toString())
+    else {
+      dailyVolume.add(token0, a.amount0In.toString())
+      dailyVolume.add(token1, a.amount1In.toString())
+    }
+
+  }
+  return { dailyVolume }
+}
+protocols['gerbami-v2'].adapter[CHAIN.HYPERLIQUID].fetch = gerbamiFetch
+protocols['gerbami-v2'].skipBreakdownValidation = false
+protocols['gerbami-v2'].methodology = {
+  Volume: 'One quote-token leg per Swap event in Gerbami factory pools; pools without a core asset retain actual input amounts. Counts pool executions, not a second LI.FI or bridge volume.',
+}
+protocols['gerbami-v2'].note = 'Volume-only submission. GEBA price coverage is pending; fees are proposed separately and must not be published as incomplete USD totals.'
 
 export const { protocolList, getAdapter } = createFactoryExports(protocols)
 export const fees = createFactoryExports(feesProtocols)
