@@ -1,6 +1,7 @@
 import { Adapter, FetchOptions, FetchResultV2 } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
+import { getTransactionsWithRetry } from "../../helpers/getTxReceipts";
 
 // Infinite Trading wallets. The DAO Safe and the DAO gas Safe have the same address on every chain.
 const DAO_SAFE = "0xb5dB6e5a301E595B76F40319896a8dbDc277CEfB"; // DAO treasury Safe; also the cbEGGS fee address and the Aero v2 factory treasury
@@ -82,6 +83,14 @@ const UNIV3_COMPOUNDERS = [
 // Native ETH received by the DAO gas Safe (Safe SafeReceived event). Senders are the API users' gas wallets;
 // transfers from Infinite's own wallets are funding moves, not fees.
 const safeReceivedAbi = "event SafeReceived(address indexed sender, uint256 value)";
+// Wrapped native tokens: ETH they send to the Safe is the Safe's own unwrap (withdraw), not a fee
+const WRAPPED_NATIVE: Record<string, string> = {
+  [CHAIN.OPTIMISM]: "0x4200000000000000000000000000000000000006",
+  [CHAIN.BASE]: "0x4200000000000000000000000000000000000006",
+  [CHAIN.ARBITRUM]: "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+  [CHAIN.POLYGON]: "0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270",
+  [CHAIN.ETHEREUM]: "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+};
 
 type Metrics = {
   dailyFees: any;
@@ -193,7 +202,8 @@ async function addApiFees(options: FetchOptions, m: Metrics) {
   // Per-call API fees: one native transfer from the caller's gas wallet to the DAO gas Safe per charged call.
   const received = await options.getLogs({ target: DAO_GAS_SAFE, eventAbi: safeReceivedAbi, onlyArgs: true });
   for (const log of received) {
-    if (PROTOCOL_WALLETS.includes(String(log.sender).toLowerCase())) continue;
+    const sender = String(log.sender).toLowerCase();
+    if (PROTOCOL_WALLETS.includes(sender) || sender === WRAPPED_NATIVE[options.chain]?.toLowerCase()) continue;
     m.dailyFees.addGasToken(log.value, LABELS.API_FEES);
     m.dailyRevenue.addGasToken(log.value, LABELS.API_FEES);
     m.dailyProtocolRevenue.addGasToken(log.value, LABELS.API_FEES);
@@ -243,7 +253,17 @@ const fetchBase = async (options: FetchOptions): Promise<FetchResultV2> => {
       options.getLogs({ target: CBEGGS, eventAbi: transferAbi, topics: [TRANSFER_TOPIC, null, pad32(feeAddress)] as any, entireLog: true }),
     ])
     : [[], []];
-  const ownTradeTxs = new Set([...feeAddressSells, ...feeAddressBuys].map((l: any) => String(l.transactionHash).toLowerCase()));
+  // Sells from the fee address are always its own trades. A buy minted to the fee address is its own trade only when the
+  // fee address sent the transaction (as an EOA, or as a Safe through execTransaction); a third party may buy(FEE_ADDRESS) and pays a real fee.
+  const ownTradeTxs = new Set(feeAddressSells.map((l: any) => String(l.transactionHash).toLowerCase()));
+  const buyHashes = [...new Set(feeAddressBuys.map((l: any) => String(l.transactionHash).toLowerCase()))].filter((h) => !ownTradeTxs.has(h));
+  if (buyHashes.length) {
+    const txs = await getTransactionsWithRetry(options.chain, buyHashes);
+    txs.forEach((tx: any, i: number) => {
+      if (!tx) throw new Error(`cbEGGS: transaction ${buyHashes[i]} not found`);
+      if (String(tx.from).toLowerCase() === feeAddress || String(tx.to).toLowerCase() === feeAddress) ownTradeTxs.add(buyHashes[i]);
+    });
+  }
   for (const raw of sendEthLogs) {
     const log = raw.args ?? raw;
     if (String(log.to).toLowerCase() !== feeAddress) continue;
