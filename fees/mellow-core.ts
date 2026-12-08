@@ -30,6 +30,8 @@ const chainConfig: Record<string, { chainId: number, start: string }> = {
 }
 
 const E18 = 10n ** 18n
+// the vault FeeManager's performance fee plus its time-based protocol fee, charged on all shares like a management fee
+const VAULT_FEES = 'Performance And Management Fees'
 
 // Shares of a vault held by the subvaults of another Mellow vault. The outer vault's share price
 // already carries their yield, so counting them again would double count (as in the TVL adapter).
@@ -53,6 +55,8 @@ async function getNestedShares(api: ChainApi, owners: string[], shareTokens: str
 // its last ReportHandled, searched back to the chain's start. With none there, this is the vault's first report.
 async function getLastAppliedPrice(options: FetchOptions, vault: string, asset: string): Promise<bigint> {
   const fromBlock = await options.getBlock(Date.parse(chainConfig[options.chain].start) / 1000, options.chain, {})
+  // a failed lookup returns null, and getLogs would then search an empty range and miss the earlier price
+  if (!fromBlock) throw new Error(`mellow-core: no block found for the ${options.chain} start date`)
   const toBlock = (await options.getFromBlock()) - 1
   const logs = await options.getLogs({ target: vault, eventAbi: abis.reportHandled, fromBlock, toBlock, onlyArgs: false })
   const last = logs.filter((log: any) => log.args.asset.toLowerCase() === asset.toLowerCase())
@@ -106,8 +110,9 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
     const ownShares = BigInt(totalShares[i]) - nested[i]
     for (const log of applied) {
       const price = BigInt(log.args.priceD18)
-      // no earlier price (first report), or no gain (losses are not counted as negative fees)
-      if (lastPrice > 0n && price < lastPrice && ownShares > 0n) {
+      // no earlier price on the vault's first report. A higher price (more shares per unit of asset) is a loss and
+      // is booked as negative yield, so a later recovery is not counted as new yield.
+      if (lastPrice > 0n && price > 0n && ownShares > 0n) {
         const yieldInBaseAsset = ownShares * E18 * (lastPrice - price) / (lastPrice * price)
         dailyFees.add(baseAssets[i], yieldInBaseAsset, METRIC.ASSETS_YIELDS)
         dailySupplySideRevenue.add(baseAssets[i], yieldInBaseAsset, METRIC.ASSETS_YIELDS)
@@ -116,12 +121,13 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
     }
   }
 
-  // performance + protocol fees, minted to the fee recipient as vault shares at each report on the base asset
+  // performance fee + time-based protocol (management) fee, minted to the fee recipient as vault shares at each
+  // report on the base asset
   reportLogs.forEach(({ args: { asset, priceD18, fees } }: any) => {
     if (BigInt(fees) === 0n) return
     const feesInAsset = BigInt(fees) * E18 / BigInt(priceD18)
-    dailyFees.add(asset, feesInAsset, METRIC.PROTOCOL_FEES)
-    dailyRevenue.add(asset, feesInAsset, METRIC.PROTOCOL_FEES)
+    dailyFees.add(asset, feesInAsset, VAULT_FEES)
+    dailyRevenue.add(asset, feesInAsset, VAULT_FEES)
   })
 
   // DVV vaults (ERC-4626)
@@ -133,11 +139,12 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
       if (!before || !after) return
       // a failed share-price read comes back as 0: never treat it as a price move
       if (!before.assetsPerShare !== !after.assetsPerShare) throw new Error(`mellow-core: share price missing for ${vault}`)
-      const increase = after.assetsPerShare - before.assetsPerShare
+      // a lower share price is a loss and is booked as negative yield
+      const change = after.assetsPerShare - before.assetsPerShare
       const ownShares = before.totalSupply - nested[coreVaults.length + k]
-      if (!before.assetsPerShare || increase <= 0n || ownShares <= 0n) return
-      dailyFees.add(before.asset, ownShares * increase / E18, METRIC.ASSETS_YIELDS)
-      dailySupplySideRevenue.add(before.asset, ownShares * increase / E18, METRIC.ASSETS_YIELDS)
+      if (!before.assetsPerShare || change === 0n || ownShares <= 0n) return
+      dailyFees.add(before.asset, ownShares * change / E18, METRIC.ASSETS_YIELDS)
+      dailySupplySideRevenue.add(before.asset, ownShares * change / E18, METRIC.ASSETS_YIELDS)
     })
   }
 
@@ -145,10 +152,10 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
 }
 
 const methodology = {
-  Fees: "Yield earned by Mellow Core vault depositors (share price growth reported by each vault's oracle) plus the performance and protocol fees charged by the vaults. Shares a vault holds in another Mellow vault are counted once, in the outer vault.",
-  Revenue: "Performance and protocol fees charged by Mellow Core vaults.",
-  ProtocolRevenue: "Performance and protocol fees charged by Mellow Core vaults.",
-  SupplySideRevenue: "Yield distributed to Mellow Core vault depositors.",
+  Fees: "Yield earned by Mellow Core vault depositors (share price change reported by each vault's oracle, losses included) plus the performance and management fees charged by the vaults. Shares a vault holds in another Mellow vault are counted once, in the outer vault.",
+  Revenue: "Performance and management fees charged by Mellow Core vaults.",
+  ProtocolRevenue: "Performance and management fees charged by Mellow Core vaults.",
+  SupplySideRevenue: "Yield distributed to Mellow Core vault depositors, losses included.",
 }
 
 const adapter: SimpleAdapter = {
@@ -159,19 +166,21 @@ const adapter: SimpleAdapter = {
   methodology,
   breakdownMethodology: {
     Fees: {
-      [METRIC.ASSETS_YIELDS]: "Share price growth of Mellow Core vaults, on shares not held by another Mellow vault",
-      [METRIC.PROTOCOL_FEES]: "Performance fee on new share price highs plus the time-based protocol fee, minted as vault shares at each oracle report",
+      [METRIC.ASSETS_YIELDS]: "Share price change of Mellow Core vaults, on shares not held by another Mellow vault; negative when a vault reports a loss",
+      [VAULT_FEES]: "Performance fee on new share price highs plus the time-based protocol fee on all shares, minted as vault shares at each oracle report",
     },
     Revenue: {
-      [METRIC.PROTOCOL_FEES]: "Performance and protocol fees minted to the fee recipient",
+      [VAULT_FEES]: "Performance and management fees minted to the fee recipient",
     },
     ProtocolRevenue: {
-      [METRIC.PROTOCOL_FEES]: "Performance and protocol fees minted to the fee recipient",
+      [VAULT_FEES]: "Performance and management fees minted to the fee recipient",
     },
     SupplySideRevenue: {
-      [METRIC.ASSETS_YIELDS]: "Yield distributed to depositors",
+      [METRIC.ASSETS_YIELDS]: "Yield distributed to depositors, negative when a vault reports a loss",
     },
   },
+  // vault oracles can report a lower share value (a realized loss), booked as negative yield
+  allowNegativeValue: true,
 }
 
 export default adapter
