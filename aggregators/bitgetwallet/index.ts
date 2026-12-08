@@ -88,7 +88,8 @@ const CHAINS: Array<CHAIN> = [
   CHAIN.PLASMA,
   CHAIN.SEI,
   CHAIN.ROBINHOOD,
-  CHAIN.INK
+  CHAIN.INK,
+  CHAIN.ARC
 ];
 
 const adapter: SimpleAdapter = {
