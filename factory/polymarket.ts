@@ -51,6 +51,9 @@ const dexsConfigs: Record<string, { builder: string; start: string; builderCode:
   // Polyfollow (https://www.polyfollow.com): builder name "Polyfollow" and code as listed in
   // https://data-api.polymarket.com/v2/builders/volume (verified); first attributed v2 trade 2026-04-28.
   "polyfollow": { builder: "Polyfollow", start: "2026-04-28", builderCode: "0x06e115b53c3710296e968de43972341441c33e0f127fe8c3dbecb2043f159c1a" },
+  // Rambo (https://rambo.markets): builder name "rambo" and code as listed in https://data-api.polymarket.com/v2/builders/leaderboard
+  // (verified); first attributed trade in https://clob.polymarket.com/builder/trades for this code: 2026-07-29
+  "rambo": { builder: "rambo", start: "2026-07-29", builderCode: "0x35a59e49c8c64b279c7dfd19beff5642ba26b2cabaa9e1f9f3d301cfbcc90543" },
 };
 
 const feesConfigs: Record<string, { builderName: string; builderCode: string; start: string; revenueToHolders?: boolean; holdersRevenueRatio?: number; supplySideRevenueRatio?: number }> = {
@@ -79,6 +82,8 @@ const feesConfigs: Record<string, { builderName: string; builderCode: string; st
   "sparkling-predict": { builderName: "Sparkling", builderCode: "0xc31925c98db2b5eef3e1516f67115e3220a65b13c21eabd5e6244f997d08827a", start: "2026-09-13" },
   // first trade with a builder fee in https://clob.polymarket.com/builder/trades for this code: 2026-09-25
   "syndicate-predictions": { builderName: "Syndicate", builderCode: "0x629f43fadac903c36ff0310552bbc73749c96c939f0c85142f666c03282603d1", start: "2026-09-25" },
+  // first trade with a builder fee in https://clob.polymarket.com/builder/trades for this code: 2026-08-14
+  "rambo": { builderName: "Rambo", builderCode: "0x35a59e49c8c64b279c7dfd19beff5642ba26b2cabaa9e1f9f3d301cfbcc90543", start: "2026-08-14" },
 }
 
 // Polymarket-style CTF exchanges on other chains: OrderFilled logs of the listed exchange contracts, the collateral
