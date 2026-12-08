@@ -2823,7 +2823,7 @@ protocols['bitblocks-finance-v2'].adapter[CHAIN.BSC].fetch = async (options: Fet
 // factory pools and exact input-denominated fees, including unpriced GEBA balances.
 // This does not change the shared V2 helper or any other protocol.
 const gerbamiFetch = async (options: FetchOptions, includeFees = true) => {
-  const factory = configs['gerbami-v2'][CHAIN.HYPERLIQUID].factory
+  const factory = configs['gerbami-v2'][options.chain].factory
   const { api, createBalances } = options
   const feeTo = await api.call({ target: factory, abi: 'address:feeTo' })
   const setter = await api.call({ target: factory, abi: 'address:feeToSetter' })
@@ -2890,31 +2890,32 @@ const gerbamiFetch = async (options: FetchOptions, includeFees = true) => {
     dailyProtocolRevenue: createBalances(),
   }
 }
-protocols['gerbami-v2'].adapter[CHAIN.HYPERLIQUID].fetch = (options: FetchOptions) => gerbamiFetch(options, false)
-protocols['gerbami-v2'].skipBreakdownValidation = false
-protocols['gerbami-v2'].methodology = {
-  Volume: 'One quote-token leg per Swap event in Gerbami factory pools; pools without a core asset retain actual input amounts. Counts pool executions, not a second LI.FI or bridge volume.',
-  Fees: 'The immutable 0.30% fee on each actual token input emitted by Gerbami V2 pairs. GEBA fees remain in GEBA units and require DefiLlama price coverage for USD valuation.',
-  UserFees: 'The 0.30% trading fee paid by users of Gerbami V2 pools, excluding network gas and third-party bridge fees.',
-  SupplySideRevenue: 'All 0.30% trading fees accrue to liquidity providers because the deployed factory has feeTo and feeToSetter permanently set to zero.',
-  Revenue: 'No trading fees accrue to the protocol: the factory fee switch was disabled irreversibly at deployment.',
-  ProtocolRevenue: 'The Gerbami V2 factory allocates no swap fees to a protocol treasury.',
+// The factory registry keeps the V2 config; this single-chain export uses one start.
+protocols['gerbami-v2'] = {
+  version: 2,
+  pullHourly: true,
+  chains: [CHAIN.HYPERLIQUID],
+  start: configs['gerbami-v2'][CHAIN.HYPERLIQUID].start,
+  fetch: (options: FetchOptions) => gerbamiFetch(options, false),
+  methodology: {
+    Volume: 'One quote-token leg per Swap event in Gerbami factory pools; pools without a core asset retain actual input amounts. Counts pool executions, not a second LI.FI or bridge volume.',
+    Fees: 'The immutable 0.30% fee on each actual token input emitted by Gerbami V2 pairs. GEBA fees remain in GEBA units and require DefiLlama price coverage for USD valuation.',
+    UserFees: 'The 0.30% trading fee paid by users of Gerbami V2 pools, excluding network gas and third-party bridge fees.',
+    SupplySideRevenue: 'All 0.30% trading fees accrue to liquidity providers because the deployed factory has feeTo and feeToSetter permanently set to zero.',
+    Revenue: 'No trading fees accrue to the protocol: the factory fee switch was disabled irreversibly at deployment.',
+    ProtocolRevenue: 'The Gerbami V2 factory allocates no swap fees to a protocol treasury.',
+  },
+  note: 'GEBA currently has no DefiLlama price. Quote-side volumes are available; the fees listing throws if an input-fee token cannot be reliably priced, rather than storing partial USD fees. No synthetic price or doubled quote reserve is used.',
 }
 protocols['gerbami-v2'].breakdownMethodology = {
   Fees: { 'Token Swap Fees': protocols['gerbami-v2'].methodology.Fees },
   UserFees: { 'Trading fees': protocols['gerbami-v2'].methodology.UserFees },
   SupplySideRevenue: { 'LP fees': protocols['gerbami-v2'].methodology.SupplySideRevenue },
 }
-protocols['gerbami-v2'].note = 'GEBA currently has no DefiLlama price. Quote-side volumes are available; the fees listing throws if an input-fee token cannot be reliably priced, rather than storing partial USD fees. No synthetic price or doubled quote reserve is used.'
-
-// The CLI does not always populate metadata.adapterType. Give the fee factory
-// its own fetch explicitly so price validation cannot be bypassed by that metadata.
+// Give the fee factory an explicit fetch so CLI metadata cannot bypass pricing.
 feesProtocols['gerbami-v2'] = {
   ...protocols['gerbami-v2'],
-  adapter: { [CHAIN.HYPERLIQUID]: {
-    ...protocols['gerbami-v2'].adapter[CHAIN.HYPERLIQUID],
-    fetch: (options: FetchOptions) => gerbamiFetch(options),
-  } },
+  fetch: (options: FetchOptions) => gerbamiFetch(options),
 }
 
 export const { protocolList, getAdapter } = createFactoryExports(protocols)
