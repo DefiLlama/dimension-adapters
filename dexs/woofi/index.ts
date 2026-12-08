@@ -28,6 +28,8 @@ const adapter: SimpleAdapter = {
     [CHAIN.BASE]: { start: '2023-08-15' },
     [CHAIN.HYPERLIQUID]: { start: '2025-07-01' },
     [CHAIN.MONAD]: { start: '2025-11-27' },
+    [CHAIN.ROBINHOOD]: { start: '2026-08-17' },
+    [CHAIN.XLAYER]: { start: '2026-11-19' },
     // Discontinued chains commented out in place to preserve history:
     // [CHAIN.SOLANA]: { start: '2025-02-26' }, // no volume on api.woofi.com/stat since 2026-04-20, and that daily api can't run in this hourly adapter
     // [CHAIN.FANTOM]: { start: '2022-03-24' }, // Discontinued support
