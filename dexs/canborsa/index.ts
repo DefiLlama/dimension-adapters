@@ -25,12 +25,17 @@ type VolumeResponse = {
   liquidationTrades: number;
 };
 
-const iso = (timestamp: number) => new Date(timestamp * 1000).toISOString();
+const HOUR = 3600;
+
+// The API sums whole hours, [start, end) on the hour. Either bound may arrive as the last second of the
+// previous hour (HH:59:59), so both are rounded up to the hour.
+const toHour = (timestamp: number) => new Date(Math.ceil(timestamp / HOUR) * HOUR * 1000).toISOString();
 
 const fetch = async (options: FetchOptions) => {
-  // The API sums whole hours: [start, end) on the hour. endTimestamp is the last second of the window.
-  const start = iso(options.startTimestamp);
-  const end = iso(Math.ceil(options.endTimestamp / 3600) * 3600);
+  const start = toHour(options.startTimestamp);
+  const end = toHour(options.endTimestamp);
+
+  if (start >= end) throw new Error(`canborsa: empty window ${start}..${end}`);
   const res: VolumeResponse = await fetchURL(`${API}/volume?start=${start}&end=${end}`);
 
   // The API echoes the period it summed: a mismatch is an error, never a zero.
