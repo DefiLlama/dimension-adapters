@@ -15252,6 +15252,46 @@
       }
     }
   },
+  "incentives": {
+    "fwa": {
+      "modulePath": "-",
+      "codePath": "incentives/fwa.ts",
+      "module": {
+        "deadFrom": "2026-10-20",
+        "adapter": {
+          "ethereum": {
+            "fetch": "_f",
+            "start": "2026-07-20"
+          }
+        },
+        "version": 2,
+        "pullHourly": true,
+        "runAtCurrTime": false,
+        "methodology": {
+          "TokenIncentives": "FWA depositor and purchaser emissions on Ethereum (fully minted as of October 20, 2026)."
+        }
+      }
+    },
+    "pharaoh": {
+      "modulePath": "-",
+      "codePath": "incentives/pharaoh.ts",
+      "module": {
+        "deadFrom": "2025-10-31",
+        "adapter": {
+          "avax": {
+            "fetch": "_f",
+            "start": "2023-12-08"
+          }
+        },
+        "version": 2,
+        "pullHourly": true,
+        "runAtCurrTime": false,
+        "methodology": {
+          "TokenIncentives": "Legacy PHAR gauge emissions on Avalanche, migrated to Pharaoh V3 in October 2025."
+        }
+      }
+    }
+  },
   "open-interest": {
     "01-xyz": {
       "commit": "79df3bd74a7bab0e7f6358ec4b7d9c6991da159b",

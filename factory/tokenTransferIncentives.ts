@@ -746,6 +746,25 @@ const configs: Record<string, TokenTransferProtocolConfig> = {
       },
     },
   },
+
+  "geodnet": {
+    methodology: "Tracks GEOD mining incentives transferred out of the mining rewards distribution wallet on Polygon.",
+    breakdownMethodology: {
+      "Mining Rewards": "GEOD transferred out of the mining rewards wallet on Polygon.",
+    },
+    chains: {
+      [CHAIN.POLYGON]: {
+        start: "2023-02-01",
+        transfers: [
+          {
+            token: "0xac0f66379a6d7801d7726d5a943356a172549adb", // GEOD
+            from: "0x8FB9dd00B9a3D893dA96d444817d0b77330d5478", // Mining rewards wallet
+            label: "Mining Rewards",
+          },
+        ],
+      },
+    },
+  },
 };
 
 const protocols: Record<string, any> = {};
