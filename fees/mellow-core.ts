@@ -49,6 +49,19 @@ async function getNestedShares(api: ChainApi, owners: string[], shareTokens: str
   return nested
 }
 
+// The oracle keeps only its latest report: while one waits for acceptance, the vault's price is the one in
+// its last ReportHandled. Accepted reports since 2025-09 waited at most 20 days; with none in the lookback,
+// the move is not counted.
+const ACCEPTANCE_LOOKBACK = 90 * 24 * 3600
+async function getLastAppliedPrice(options: FetchOptions, vault: string, asset: string): Promise<bigint> {
+  const fromBlock = await options.getBlock(options.fromTimestamp - ACCEPTANCE_LOOKBACK, options.chain, {})
+  const toBlock = (await options.getFromBlock()) - 1
+  const logs = await options.getLogs({ target: vault, eventAbi: abis.reportHandled, fromBlock, toBlock, onlyArgs: false })
+  const last = logs.filter((log: any) => log.args.asset.toLowerCase() === asset.toLowerCase())
+    .sort((a: any, b: any) => a.blockNumber - b.blockNumber || a.logIndex - b.logIndex).pop()
+  return last ? BigInt(last.args.priceD18) : 0n
+}
+
 const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   const { fromApi, toApi } = options
   const dailyFees = options.createBalances()
@@ -82,25 +95,31 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   const feeBaseAssets: string[] = await fromApi.multiCall({ calls: coreVaults.map((vault, i) => ({ target: feeManagers[i], params: [vault] })), abi: abis.baseAsset })
   const baseAssets = feeBaseAssets.map((asset, i) => asset !== ADDRESSES.null ? asset : apiBaseTokens[i])
   if (baseAssets.some((asset) => !asset)) throw new Error('mellow-core: vault without a base asset')
-  const reportCalls = coreVaults.map((_, i) => ({ target: oracles[i], params: [baseAssets[i]] }))
-  const [reportsBefore, reportsAfter] = await Promise.all([
-    fromApi.multiCall({ calls: reportCalls, abi: abis.getReport }),
-    toApi.multiCall({ calls: reportCalls, abi: abis.getReport }),
-  ])
-  coreVaults.forEach((_, i) => {
-    const priceBefore = BigInt(reportsBefore[i].priceD18)
-    const priceAfter = BigInt(reportsAfter[i].priceD18)
+  // Price moves come only from reports the vault applied (ReportHandled). A report outside the oracle's
+  // suspicious bounds is stored but not applied until accepted, and later reports stay suspicious until then.
+  const reportLogs = (await options.getLogs({ targets: allCoreVaults, eventAbi: abis.reportHandled, onlyArgs: false }))
+    .sort((a: any, b: any) => a.blockNumber - b.blockNumber || a.logIndex - b.logIndex)
+  const reportsAtStart = await fromApi.multiCall({ calls: coreVaults.map((_, i) => ({ target: oracles[i], params: [baseAssets[i]] })), abi: abis.getReport })
+  for (const [i, vault] of coreVaults.entries()) {
+    const applied = reportLogs.filter((log: any) => log.address.toLowerCase() === vault && log.args.asset.toLowerCase() === baseAssets[i].toLowerCase())
+    if (applied.length === 0) continue
+    // a report waiting for acceptance at the start is not the vault's price: use the last one it applied
+    let lastPrice = reportsAtStart[i].isSuspicious ? await getLastAppliedPrice(options, vault, baseAssets[i]) : BigInt(reportsAtStart[i].priceD18)
     const ownShares = BigInt(totalShares[i]) - nested[i]
-    // no report yet, or no gain (losses are not counted as negative fees)
-    if (priceBefore === 0n || priceAfter === 0n || priceAfter >= priceBefore || ownShares <= 0n) return
-    const yieldInBaseAsset = ownShares * E18 * (priceBefore - priceAfter) / (priceBefore * priceAfter)
-    dailyFees.add(baseAssets[i], yieldInBaseAsset, METRIC.ASSETS_YIELDS)
-    dailySupplySideRevenue.add(baseAssets[i], yieldInBaseAsset, METRIC.ASSETS_YIELDS)
-  })
+    for (const log of applied) {
+      const price = BigInt(log.args.priceD18)
+      // no earlier price (first report), or no gain (losses are not counted as negative fees)
+      if (lastPrice > 0n && price < lastPrice && ownShares > 0n) {
+        const yieldInBaseAsset = ownShares * E18 * (lastPrice - price) / (lastPrice * price)
+        dailyFees.add(baseAssets[i], yieldInBaseAsset, METRIC.ASSETS_YIELDS)
+        dailySupplySideRevenue.add(baseAssets[i], yieldInBaseAsset, METRIC.ASSETS_YIELDS)
+      }
+      lastPrice = price
+    }
+  }
 
   // performance + protocol fees, minted to the fee recipient as vault shares at each report on the base asset
-  const reportLogs = await options.getLogs({ targets: allCoreVaults, eventAbi: abis.reportHandled })
-  reportLogs.forEach(({ asset, priceD18, fees }) => {
+  reportLogs.forEach(({ args: { asset, priceD18, fees } }: any) => {
     if (BigInt(fees) === 0n) return
     const feesInAsset = BigInt(fees) * E18 / BigInt(priceD18)
     dailyFees.add(asset, feesInAsset, METRIC.PROTOCOL_FEES)
