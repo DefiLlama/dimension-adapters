@@ -6,7 +6,7 @@ import { FetchOptions } from "../../adapters/types";
 import { getDefaultDexTokensBlacklisted, getDefaultDexTokensWhitelisted } from "../../helpers/lists";
 import { formatAddress } from "../../utils/utils";
 import { evmToTronAddress } from "@defillama/sdk/build/generalUtil";
-import { queryEventNodesInWindow } from "../../helpers/sui";
+import { graphqlCall, queryEventNodesInWindow } from "../../helpers/sui";
 
 interface IData {
 	chain: string;
@@ -144,16 +144,24 @@ const fetchSolana = async (options: FetchOptions) => {
 
 // Sui router (https://docs.liquidmesh.io/docs/smart-contracts) emits one SwapLog per swap; coin types come without 0x.
 const SUI_SWAP_LOG = '0x8a40414be96f8b3f3fdcbfc3c7cc6174116cbaea171d96a781105692d777df6e::liquid_mesh_events::SwapLog';
-// Wash trading on the US pair, 2025-12-11 to 2026-01-01 (UTC): swaps into or out of US are left out on those days.
+// emit_swap_log is public, so only SwapLogs sent from packages published by LiquidMesh's router deployer count.
+const SUI_ROUTER_DEPLOYER = '0xd28439b798f982bcbe462af18c3f595d4177db224b09acf3f4ec0a0fda5c32d3';
+// Incentive-farmed volume on the US pair, 2025-12-11 to 2026-01-01 (UTC): swaps into or out of US are left out on those days.
 const SUI_WASH_TOKEN = 'ee962a61432231c2ede6946515beb02290cb516ad087bb06a731e922b2a5f57a::us::US';
 const SUI_WASH_FROM = Date.UTC(2025, 11, 11) / 1e3;
 const SUI_WASH_TO = Date.UTC(2026, 0, 2) / 1e3;
+
+const suiPackagePublishers: Record<string, Promise<string | undefined>> = {};
+const getSuiPackagePublisher = (packageId: string) => suiPackagePublishers[packageId] ??= graphqlCall(
+	`{ package(address: "${packageId}") { previousTransaction { sender { address } } } }`
+).then((res) => res.package?.previousTransaction?.sender?.address);
 
 const fetchSui = async (options: FetchOptions) => {
 	const dailyVolume = options.createBalances()
 
 	const nodes = await queryEventNodesInWindow(SUI_SWAP_LOG, options)
-	for (const { json: event, timestamp } of nodes) {
+	for (const { json: event, timestamp, sendingPackage } of nodes) {
+		if (!sendingPackage || await getSuiPackagePublisher(sendingPackage) !== SUI_ROUTER_DEPLOYER) continue
 		const washDay = timestamp >= SUI_WASH_FROM && timestamp < SUI_WASH_TO
 		if (washDay && (event.token_in === SUI_WASH_TOKEN || event.token_out === SUI_WASH_TOKEN)) continue
 		dailyVolume.add('0x' + event.token_in, event.amount_in)
