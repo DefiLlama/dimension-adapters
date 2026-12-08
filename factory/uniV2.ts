@@ -55,7 +55,7 @@ const configs: Record<string, Record<string, any>> = {
     // Factory creation: https://hyperevmscan.io/tx/0xfeee635e300a41b1789d0de03055def921e9cd202e7b551a9dedae9f0fd2caa0
     // Verified pair invariant charges 3/1000 of actual input; constructor feeToSetter is zero,
     // so feeTo stays zero permanently and 100% of swap fees belong to LPs.
-    [CHAIN.HYPERLIQUID]: { factory: '0xdf26F34f6908d534fBFD5933167adf538Db5087B', start: '2026-11-25', noStablePairs: true, allowReadPairs: true },
+    [CHAIN.HYPERLIQUID]: { factory: '0xdf26F34f6908d534fBFD5933167adf538Db5087B', start: '2026-11-25', fees: 0.003, userFeesRatio: 1, revenueRatio: 0, protocolRevenueRatio: 0, noStablePairs: true, allowReadPairs: true },
   },
   "punkswap": {
     // Factory from the PunkSwap TVL adapter (DefiLlama-Adapters registries/uniswapV2.js); pair source unverified, PancakeSwap V2 bytecode
@@ -2818,10 +2818,11 @@ protocols['bitblocks-finance-v2'].adapter[CHAIN.BSC].fetch = async (options: Fet
   return getUniV2LogAdapter({ ...config, revenueRatio, protocolRevenueRatio: revenueRatio })(options)
 }
 
-// Keep all Gerbami factory pools: the default V2 helper filters pools below $200.
-// Count one quote-token leg per confirmed Swap event, without requiring a GEBA price.
+// Gerbami needs a scoped fetch rather than the default V2 fetch: the latter drops
+// pools below $200 and values input fees using the quote output on sales. Keep all
+// factory pools and exact input-denominated fees, including unpriced GEBA balances.
 // This does not change the shared V2 helper or any other protocol.
-const gerbamiFetch = async (options: FetchOptions) => {
+const gerbamiFetch = async (options: FetchOptions, includeFees = true) => {
   const factory = configs['gerbami-v2'][CHAIN.HYPERLIQUID].factory
   const { api, createBalances } = options
   const feeTo = await api.call({ target: factory, abi: 'address:feeTo' })
@@ -2835,6 +2836,7 @@ const gerbamiFetch = async (options: FetchOptions) => {
   const token1s: string[] = await api.multiCall({ abi: 'address:token1', calls: pairs })
   const pairTokens = new Map(pairs.map((pair, i) => [pair.toLowerCase(), [token0s[i], token1s[i]]]))
   const dailyVolume = createBalances()
+  const dailyFees = createBalances()
   const logs = pairs.length ? await options.getLogs({
     targets: pairs,
     eventAbi: 'event Swap(address indexed sender,uint256 amount0In,uint256 amount1In,uint256 amount0Out,uint256 amount1Out,address indexed to)',
@@ -2860,16 +2862,60 @@ const gerbamiFetch = async (options: FetchOptions) => {
       dailyVolume.add(token0, a.amount0In.toString())
       dailyVolume.add(token1, a.amount1In.toString())
     }
-
+    // SDK balances use integer atomic units; round down by less than one unit per input.
+    dailyFees.add(token0, (BigInt(a.amount0In) * 3n / 1000n).toString(), 'Token Swap Fees')
+    dailyFees.add(token1, (BigInt(a.amount1In) * 3n / 1000n).toString(), 'Token Swap Fees')
   }
-  return { dailyVolume }
+  // The volume listing can run before GEBA pricing exists. Do not publish a
+  // partial USD fee series: sales pay fees in GEBA, not in the quote output.
+  if (!includeFees) return { dailyVolume }
+  {
+    const feeTokens = Object.entries(dailyFees.getBalances()).filter(([, amount]) => BigInt(amount) > 0n).map(([token]) => token)
+    if (feeTokens.length) {
+      const prices = await sdk.coins.getPrices(feeTokens, options.endTimestamp - 1)
+      for (const token of feeTokens) {
+        const price = prices[token]
+        if (!price || !(price.price > 0) || !(price.confidence >= 0.9)
+            || !Number.isFinite(price.timestamp) || Math.abs(price.timestamp - (options.endTimestamp - 1)) > 3600)
+          throw new Error(`Gerbami V2: missing reliable price for ${token}; refusing incomplete USD fees`)
+      }
+    }
+  }
+  return {
+    dailyVolume,
+    dailyFees,
+    dailyUserFees: dailyFees.clone(1, 'Trading fees'),
+    dailySupplySideRevenue: dailyFees.clone(1, 'LP fees'),
+    dailyRevenue: createBalances(),
+    dailyProtocolRevenue: createBalances(),
+  }
 }
-protocols['gerbami-v2'].adapter[CHAIN.HYPERLIQUID].fetch = gerbamiFetch
+protocols['gerbami-v2'].adapter[CHAIN.HYPERLIQUID].fetch = (options: FetchOptions) => gerbamiFetch(options, false)
 protocols['gerbami-v2'].skipBreakdownValidation = false
 protocols['gerbami-v2'].methodology = {
   Volume: 'One quote-token leg per Swap event in Gerbami factory pools; pools without a core asset retain actual input amounts. Counts pool executions, not a second LI.FI or bridge volume.',
+  Fees: 'The immutable 0.30% fee on each actual token input emitted by Gerbami V2 pairs. GEBA fees remain in GEBA units and require DefiLlama price coverage for USD valuation.',
+  UserFees: 'The 0.30% trading fee paid by users of Gerbami V2 pools, excluding network gas and third-party bridge fees.',
+  SupplySideRevenue: 'All 0.30% trading fees accrue to liquidity providers because the deployed factory has feeTo and feeToSetter permanently set to zero.',
+  Revenue: 'No trading fees accrue to the protocol: the factory fee switch was disabled irreversibly at deployment.',
+  ProtocolRevenue: 'The Gerbami V2 factory allocates no swap fees to a protocol treasury.',
 }
-protocols['gerbami-v2'].note = 'Volume-only submission. GEBA price coverage is pending; fees are proposed separately and must not be published as incomplete USD totals.'
+protocols['gerbami-v2'].breakdownMethodology = {
+  Fees: { 'Token Swap Fees': protocols['gerbami-v2'].methodology.Fees },
+  UserFees: { 'Trading fees': protocols['gerbami-v2'].methodology.UserFees },
+  SupplySideRevenue: { 'LP fees': protocols['gerbami-v2'].methodology.SupplySideRevenue },
+}
+protocols['gerbami-v2'].note = 'GEBA currently has no DefiLlama price. Quote-side volumes are available; the fees listing throws if an input-fee token cannot be reliably priced, rather than storing partial USD fees. No synthetic price or doubled quote reserve is used.'
+
+// The CLI does not always populate metadata.adapterType. Give the fee factory
+// its own fetch explicitly so price validation cannot be bypassed by that metadata.
+feesProtocols['gerbami-v2'] = {
+  ...protocols['gerbami-v2'],
+  adapter: { [CHAIN.HYPERLIQUID]: {
+    ...protocols['gerbami-v2'].adapter[CHAIN.HYPERLIQUID],
+    fetch: (options: FetchOptions) => gerbamiFetch(options),
+  } },
+}
 
 export const { protocolList, getAdapter } = createFactoryExports(protocols)
 export const fees = createFactoryExports(feesProtocols)
