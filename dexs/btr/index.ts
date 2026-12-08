@@ -3,7 +3,7 @@ import { CHAIN } from "../../helpers/chains";
 
 // BTR: oracle-priced multi-asset AMM. Each pool generation has its own listing: this file is V1, dexs/btr-v2 reuses its fetch.
 // Every fill emits one swap event on the pool. Pool generation v13 emits `Swapped` with the tokens;
-// pool generation v14 (upgraded at block 128886293, 2026-12-08 02:09:50Z) emits `Swap14` instead,
+// the V2 pool (upgraded to v14 at block 128886293, 2026-12-08 02:09:50Z) emits `Swap14` instead,
 // which names the legs by id (w0 = sender | inId << 160 | outId << 168 | spread << 176) and carries
 // no token addresses. Both pack `amounts` as `amountIn | amountOut << 128` and `fees` as
 // `protoFee | lpFee << 128` (v14: w2 and w3). The whole fee is charged on the output leg, in
@@ -121,7 +121,7 @@ const swap14Tokens = async (
 
   const events = [
     ...swaps.map((log) => ({ log, swap: true })),
-    ...retiers.map((log) => ({ log, swap: false })),
+    ...retiers.filter((log) => legs.has(lower(log.address))).map((log) => ({ log, swap: false })),
   ].sort((a, b) => Number(a.log.blockNumber) - Number(b.log.blockNumber) || Number(a.log.logIndex) - Number(b.log.logIndex));
 
   const out = new Map<any, { tokenIn: string; tokenOut: string }>();
@@ -166,8 +166,10 @@ const btrFetch = (config: BtrConfig) => async (options: FetchOptions) => {
   const positioned = (eventAbi: string): Promise<any[]> =>
     options.getLogs({ targets: pools, eventAbi, entireLog: true, parseLog: true });
   const swap14 = await positioned(SWAP14);
+  // Only pools that emitted Swap14 need id resolution; a pool still on Swapped has no legIdOf to read.
+  const v14Pools = [...new Set(swap14.map((l) => l.address as string))];
   const swap14Fills = swap14.length
-    ? await swap14Tokens(options, pools, swap14, await positioned(LEGS_RETIERED))
+    ? await swap14Tokens(options, v14Pools, swap14, await positioned(LEGS_RETIERED))
     : new Map<any, { tokenIn: string; tokenOut: string }>();
   const liabilityLogs = [...(await positioned(LIABILITY_SWAPPED_V1)), ...(await positioned(LIABILITY_SWAPPED))];
   const withdrawLogs = await positioned(WITHDRAWN);
