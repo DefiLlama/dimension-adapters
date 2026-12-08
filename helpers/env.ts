@@ -176,6 +176,7 @@ export const ENV_KEYS = new Set([
   'INTERNAL_API_KEY',
   'MARKETS_API',
   'DE1_API_KEY',
+  'MERKL_API_KEY',
 ])
 
 // This is done to support both ZEROx_API_KEY and ZEROX_API_KEY
