@@ -17,6 +17,8 @@ const FEE_LOCKER = "0x7e64319cf296e0a4946d63e9060de28412cd174612d0a2e4c44aa4da27
 // Bonding-curve pad: the extension of the pools graduated curves migrate into (full-range Positions NFT kept by the pad).
 const PAD = "0x47736b80d5bc29516bb11bca8a473127510b960606597b2e04d15083ebacc89";
 const SWAPPED = "0x157717768aca88da4ac4279765f09f4d0151823d573537fbbeb950cdbd9a870"; // selector of Ekubo Core Swapped
+// selector of the fee locker's PlatformFeeLowered { #[key] id: u64, from_bps: u16, to_bps: u16 } (keys: selector, id; data: from_bps, to_bps)
+const PLATFORM_FEE_LOWERED = "0x1689ac6db74c5418db885be79dcfa36b1a2c12c1a451968c207566ef8fd2dc";
 
 const Q128 = 1n << 128n;
 const BPS = 10_000n;
@@ -43,24 +45,44 @@ const hex = (value: string | bigint) => `0x${BigInt(value).toString(16)}`;
 const ceilDiv = (a: bigint, b: bigint) => (a + b - 1n) / b;
 const q128Of = (bps: bigint) => bps * Q128 / BPS;
 
-type FeeLockerPool = { token: string; quote: string; poolFee: bigint; platformBps: bigint; taxBps: bigint };
+// platformBps is the rate at the window's last block; `lowered` lists the rate changes inside the window, oldest first
+type FeeLockerPool = { token: string; quote: string; poolFee: bigint; platformBps: bigint; taxBps: bigint; lowered: { block: number; fromBps: bigint }[] };
 
-/** Every fee-locker launch, keyed by its launched token. */
-async function getFeeLockerPools() {
+/**
+ * Every fee-locker launch as of `toBlock`, keyed by its launched token.
+ * The pool fee and the creator tax never change after launch (the contract has no setter). The platform fee can
+ * only be lowered by the owner (`lower_platform_fee`, which first collects what accrued at the old rate and then
+ * emits PlatformFeeLowered), so terms are read at the window's last block and the in-window changes are kept:
+ * each swap is then split at the rate that was in force in its own block, also when an old window is refilled.
+ */
+async function getFeeLockerPools(fromBlock: number, toBlock: number) {
   const { call, multiCall } = sdk.chains.starknet;
   const pools = new Map<string, FeeLockerPool>();
-  const count = Number(await call({ target: FEE_LOCKER, abi: ABIS.launchCount }));
+  const count = Number(await call({ target: FEE_LOCKER, abi: ABIS.launchCount, block: toBlock }));
   if (!count) return pools;
   const calls = Array.from({ length: count }, (_, i) => ({ params: [i + 1] })); // launch ids start at 1
-  const positions: any[] = await multiCall({ target: FEE_LOCKER, abi: ABIS.position, calls });
-  // platform fee read now: the owner can only ever lower it, and lowering emits PlatformFeeLowered
-  const terms: any[] = await multiCall({ target: FEE_LOCKER, abi: ABIS.terms, calls });
-  positions.forEach((p, i) => pools.set(hex(p.token), {
-    token: hex(p.token), quote: hex(p.quote), poolFee: BigInt(terms[i].poolFee),
-    platformBps: BigInt(terms[i].platformFeeBps), taxBps: BigInt(terms[i].taxBps),
-  }));
+  const positions: any[] = await multiCall({ target: FEE_LOCKER, abi: ABIS.position, calls, block: toBlock });
+  const terms: any[] = await multiCall({ target: FEE_LOCKER, abi: ABIS.terms, calls, block: toBlock });
+  const byId = new Map<number, FeeLockerPool>();
+  positions.forEach((p, i) => {
+    const pool: FeeLockerPool = {
+      token: hex(p.token), quote: hex(p.quote), poolFee: BigInt(terms[i].poolFee),
+      platformBps: BigInt(terms[i].platformFeeBps), taxBps: BigInt(terms[i].taxBps), lowered: [],
+    };
+    pools.set(pool.token, pool);
+    byId.set(i + 1, pool);
+  });
+  const changes = await getStarknetEvents({ fromBlock, toBlock, keys: [[PLATFORM_FEE_LOWERED]], address: FEE_LOCKER });
+  for (const { keys, data, block_number } of changes) {
+    if (keys.length < 2 || data.length < 2) continue;
+    byId.get(Number(BigInt(keys[1])))?.lowered.push({ block: block_number, fromBps: BigInt(data[0]) });
+  }
   return pools;
 }
+
+/** Platform rate in force at `block`: the rate before the first later change in the window, else the window-end rate.
+ *  A change in the swap's own block is taken as later than the swap (events of two contracts carry no shared index). */
+const platformBpsAt = (pool: FeeLockerPool, block: number) => pool.lowered.find((c) => c.block >= block)?.fromBps ?? pool.platformBps;
 
 /** Quote token and LP creator share of curve launches seen in the window's pad pools. */
 async function getCurveLaunches(tokens: string[]) {
@@ -92,11 +114,11 @@ const fetch = async (options: FetchOptions) => {
     .filter(({ data: d }) => d.length >= 16 && [FEE_LOCKER, PAD].includes(hex(d[5])));
   if (!swaps.length) return { dailyFees, dailyUserFees: dailyFees.clone(), dailyRevenue, dailyProtocolRevenue: dailyRevenue.clone(), dailySupplySideRevenue };
 
-  const feeLockerPools = await getFeeLockerPools();
+  const feeLockerPools = await getFeeLockerPools(fromBlock, toBlock);
   const padTokens = [...new Set(swaps.filter(({ data: d }) => hex(d[5]) === PAD).flatMap(({ data: d }) => [hex(d[1]), hex(d[2])]))];
   const curveLaunches = await getCurveLaunches(padTokens);
 
-  for (const { data: d } of swaps) {
+  for (const { data: d, block_number } of swaps) {
     const token0 = hex(d[1]);
     const token1 = hex(d[2]);
     const poolFee = BigInt(d[3]);
@@ -115,7 +137,7 @@ const fetch = async (options: FetchOptions) => {
       if (!pool || pool.poolFee !== poolFee) throw new Error(`Unknown STARKPad fee-locker pool ${token0}/${token1}`);
       // sells pay the fee in the launched token: value it in the quote token at the swap's own price
       const fee = tokenIn === pool.quote ? feeIn : feeIn * amountOut / (amountIn - feeIn);
-      const platform = fee * q128Of(pool.platformBps) / poolFee;
+      const platform = fee * q128Of(platformBpsAt(pool, block_number)) / poolFee;
       const tax = fee * q128Of(pool.taxBps) / poolFee;
       const base = fee - platform - tax;
       dailyFees.add(pool.quote, fee, METRIC.SWAP_FEES);
