@@ -1,7 +1,8 @@
-import { request } from "graphql-request";
+import ADDRESSES from "../../helpers/coreAssets.json";
 import { FetchOptions, FetchV2, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
+import { httpGet } from "../../utils/fetchURL";
 import { cache } from "@defillama/sdk";
 import { getExcludedMarketIds, getExcludedAssets } from "../../helpers/morphoExclusions";
 
@@ -251,24 +252,9 @@ type MorphoBlueLiquidateEvent = {
   seizedAmount: bigint;
 };
 
-const BLUE_API_ENDPOINT = "https://blue-api.morpho.org/graphql";
-
-const query = `
-  query GetMarketsData($chainId: Int!, $first: Int!, $skip: Int!) {
-    markets(where: { chainId_in: [$chainId], listed: true }, first: $first, skip: $skip) {
-      items {
-        marketId
-        lltv
-        loanAsset {
-          address
-        }
-        collateralAsset {
-          address
-        }
-      }
-    }
-  }
-`;
+// Morpho's GraphQL API (blue-api.morpho.org) shuts down on 2027-01-31. This REST route returns the same listed
+// markets; for an idle market (no collateral) it gives the zero address where GraphQL gave null.
+const MORPHO_MARKETS_API = "https://api.morpho.org/v0/blue/markets";
 
 const MorphoBlueAbis = {
   AccrueInterest: "event AccrueInterest(bytes32 indexed id, uint256 prevBorrowRate, uint256 interest, uint256 feeShares)",
@@ -285,25 +271,26 @@ function _getLIFFromLLTV(lltv: bigint): bigint {
 }
 
 const _fetchMarkets = async (chainId: number, url: string): Promise<Array<MorphoMarket>> => {
-  let allMarkets: Array<MorphoMarket> = [];
-  let skip = 0;
-  const first = 300;
-  let marketsBatch: Array<MorphoMarket> = [];
+  const allMarkets: Array<MorphoMarket> = [];
+  const seenCursors = new Set<string>();
+  let cursor: string | undefined;
   do {
-    const res = await request(url, query, { chainId, first, skip });
-    marketsBatch = res.markets.items
-      .map((item: any) => {
-        return {
-          marketId: item.marketId,
-          loanAsset: item.loanAsset.address,
-          collateralAsset: item.collateralAsset ? item.collateralAsset.address : undefined,
-          lltv: BigInt(item.lltv),
-          lif: _getLIFFromLLTV(BigInt(item.lltv)),
-        };
+    const query = new URLSearchParams({ chain_id: String(chainId), listed: "true", limit: "1000" });
+    if (cursor) query.set("cursor", cursor);
+    const body = await httpGet(`${url}?${query}`, { headers: { accept: "application/json" } });
+    for (const item of body.data) {
+      allMarkets.push({
+        marketId: item.market_id,
+        loanAsset: item.loan_token,
+        collateralAsset: item.collateral_token && item.collateral_token !== ADDRESSES.null ? item.collateral_token : undefined,
+        lltv: BigInt(item.lltv_wad),
+        lif: _getLIFFromLLTV(BigInt(item.lltv_wad)),
       });
-    allMarkets = allMarkets.concat(marketsBatch);
-    skip += first;
-  } while (marketsBatch.length === first);
+    }
+    cursor = body.cursor ?? undefined;
+    if (cursor && seenCursors.has(cursor)) throw new Error("Morpho API returned a repeated cursor");
+    if (cursor) seenCursors.add(cursor);
+  } while (cursor);
 
   return allMarkets;
 };
@@ -348,7 +335,7 @@ const fetchEvents = async (
   if (MorphoBlues[options.chain].chainId) {
     markets = await fetchMarketsFromSubgraph(
       Number(MorphoBlues[options.chain].chainId),
-      BLUE_API_ENDPOINT
+      MORPHO_MARKETS_API
     );
   } else if (MorphoBlues[options.chain].fromBlock) {
     markets = await fetchMarketsFromLogs(options);
