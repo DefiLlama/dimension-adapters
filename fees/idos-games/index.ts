@@ -1,4 +1,5 @@
 import axios from "axios";
+import { ChainApi } from "@defillama/sdk";
 import ADDRESSES from "../../helpers/coreAssets.json";
 import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
@@ -34,14 +35,16 @@ import { queryDuneSql } from "../../helpers/dune";
 
 const REGISTRY = "https://api.idosgames.com/api/StaticData";
 const FIRST_VERSION = 4;
-const MAX_VERSIONS = 100;
+const MAX_VERSIONS = 100; // loop guard for the registry walk
 
-const DBC_PROGRAM = "dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN";
-const DAMM_V2_PROGRAM = "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG";
+// Meteora program ids, as in helpers/queries/dbc-config.sql and fees/bags: https://docs.meteora.ag/developer-guide/home
+const DBC_PROGRAM = "dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN"; // Dynamic Bonding Curve
+const DAMM_V2_PROGRAM = "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG"; // DAMM v2 (cp-amm)
 
 const FEE_TAKEN = "event FeeTaken(bytes32 indexed poolId, address indexed token, address currency, uint256 amount)";
 const SWAP =
   "event Swap(bytes32 indexed id, address indexed sender, int128 amount0, int128 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick, uint24 fee)";
+// keccak-256 of the SWAP signature above (topic0), used with the poolId as topic1
 const SWAP_TOPIC = "0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f";
 const CURVE_BOUGHT =
   "event Bought(address indexed token, address indexed trader, uint256 quoteIn, uint256 tokensOut, uint256 fee, uint256 reserveQuote, uint256 reserveTokens)";
@@ -66,13 +69,6 @@ const LABEL = {
   TO_METEORA: "Trading Fees To Meteora",
 };
 
-// registry chain id of every EVM network the platform runs on
-const CHAIN_ID: Record<string, string> = {
-  [CHAIN.BASE]: "8453",
-  [CHAIN.ROBINHOOD]: "4663",
-  [CHAIN.ELYSIUM]: "99901", // Elysium by Kinetiq
-};
-
 const registryCache: Record<string, Promise<any[]>> = {};
 function registryVersions(kind: "EvmChainConfigs" | "SolanaConfig"): Promise<any[]> {
   if (!registryCache[kind])
@@ -87,7 +83,11 @@ function registryVersions(kind: "EvmChainConfigs" | "SolanaConfig"): Promise<any
       }
       if (!versions.length) throw new Error(`idos-games: registry ${kind} has no version ${FIRST_VERSION}`);
       return versions;
-    })();
+    })().catch((e) => {
+      // a failed walk is not cached: the next call asks the registry again
+      delete registryCache[kind];
+      throw e;
+    });
   return registryCache[kind];
 }
 
@@ -95,11 +95,22 @@ const low = (a: any) => String(a).toLowerCase();
 const isAddress = (a: any) => typeof a === "string" && /^0x[0-9a-fA-F]{40}$/.test(a) && !/^0x0{40}$/.test(a);
 const abs = (v: bigint) => (v < 0n ? -v : v);
 
+// chainId: the network's key in the EVM registry. start: first Registered on the FeeSplitter: Base 2026-12-06 10:38 UTC
+// (block 66815758), Robinhood Chain 2026-12-07 18:18 UTC (block 132456680); Elysium's stack of release v4core-2026.12
+// went live the same day as Robinhood's. Solana: the first launch under the registry's DBC configs is not pinned down
+// yet, so no start is given.
+const chainConfig: Record<string, any> = {
+  [CHAIN.SOLANA]: { fetch: (o: FetchOptions) => fetchSolana(o) },
+  [CHAIN.BASE]: { fetch: (o: FetchOptions) => fetchEvm(o), start: "2026-12-06", chainId: "8453" },
+  [CHAIN.ROBINHOOD]: { fetch: (o: FetchOptions) => fetchEvm(o), start: "2026-12-07", chainId: "4663" },
+  [CHAIN.ELYSIUM]: { fetch: (o: FetchOptions) => fetchEvm(o), start: "2026-12-07", chainId: "99901" }, // Elysium by Kinetiq
+};
+
 type Launch = { quote: string; creatorNum: bigint; creatorDen: bigint; holdersBps: bigint; rewardBps: bigint };
 
 async function fetchEvm(options: FetchOptions) {
-  const { createBalances, getLogs, api } = options;
-  const chainId = CHAIN_ID[options.chain];
+  const { createBalances, getLogs } = options;
+  const chainId = chainConfig[options.chain].chainId;
   const stacks = (await registryVersions("EvmChainConfigs")).map((v) => v[chainId]).filter(Boolean);
 
   const hookToSplitter = new Map<string, string>();
@@ -130,7 +141,9 @@ async function fetchEvm(options: FetchOptions) {
   for (const l of feeLogs) splitterOf.set(low(l.args.token), hookToSplitter.get(low(l.address))!);
   for (const l of [...boughtLogs, ...soldLogs]) splitterOf.set(low(l.args.token), curveToSplitter.get(low(l.address))!);
   const tokens = [...splitterOf.keys()];
-  const launchRows = await api.multiCall({ abi: LAUNCH_OF, calls: tokens.map((t) => ({ target: splitterOf.get(t)!, params: [t] })) });
+  // the shares are fixed at launch and never change, so they are read at the latest block: the public RPCs of some
+  // networks (Robinhood Chain) keep no historical state
+  const launchRows = await new ChainApi({ chain: options.chain }).multiCall({ abi: LAUNCH_OF, calls: tokens.map((t) => ({ target: splitterOf.get(t)!, params: [t] })) });
   const launches = new Map<string, Launch>();
   tokens.forEach((t, i) => {
     const r = launchRows[i];
@@ -289,7 +302,7 @@ async function fetchSolana(options: FetchOptions) {
         break;
       case "creator_fee":
         // the creator's share is paid out of the trading fee booked to the platform above
-        dailyRevenue.subtract(mint, v.toString(), LABEL.TO_PLATFORM);
+        dailyRevenue.subtractToken(mint, v.toString(), LABEL.TO_PLATFORM);
         dailySupplySideRevenue.add(mint, v.toString(), LABEL.TO_CREATORS);
         break;
       case "meteora_fee":
@@ -347,15 +360,7 @@ const adapter: SimpleAdapter = {
   version: 1, // the Solana leg is a Dune query, which must run daily
   dependencies: [Dependencies.DUNE],
   isExpensiveAdapter: true,
-  adapter: {
-    // the first launch under the registry's DBC configs is not pinned down yet, so no start is given
-    [CHAIN.SOLANA]: { fetch: fetchSolana },
-    // first Registered on the FeeSplitter: Base 2026-12-06 10:38 UTC (block 66815758), Robinhood Chain 2026-12-07
-    // 18:18 UTC (block 132456680); Elysium's stack of release v4core-2026.12 went live the same day as Robinhood's
-    [CHAIN.BASE]: { fetch: fetchEvm, start: "2026-12-06" },
-    [CHAIN.ROBINHOOD]: { fetch: fetchEvm, start: "2026-12-07" },
-    [CHAIN.ELYSIUM]: { fetch: fetchEvm, start: "2026-12-07" },
-  },
+  adapter: chainConfig,
   methodology,
   breakdownMethodology,
   doublecounted: true, // the pools are Uniswap v4 and Meteora pools, whose listings count the same volume and LP fees
