@@ -3,16 +3,18 @@ import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { getTransactionsWithRetry, getTxReceiptsWithRetry } from "../../helpers/getTxReceipts";
 
-// TRNCH (https://www.trnch.fun) is a memecoin card game on Robinhood Chain whose swap screen routes trades
-// through LI.FI, KyberSwap, 0x and Uniswap. Every swap is executed by the router's own contract, so this
-// listing is double counted with those routers' listings.
+// TRNCH (https://www.trnch.fun) is a memecoin card game on Robinhood Chain and Elysium whose swap screen routes trades
+// through LI.FI, KyberSwap, 0x, Uniswap, SushiSwap, 1inch and Nordstern. Every swap is executed by the router's own
+// contract, so this listing is double counted with those routers' listings.
 
 // Robinhood Chain contracts
 // LI.FI diamond: helpers/aggregators/lifi.ts (LifiDiamonds), lifinance/contracts deployments
 export const LIFI_DIAMOND = '0xB477751B76CF82d00a686A1232f5fCD772414Af3';
 // KyberSwap MetaAggregationRouterV2, `to` of TRNCH swaps, e.g. 0x59d5c8341924f1a2f988b6b86f29dae534ffbaec8407e6aa44ae32209c9f4134
+// (same address on Elysium, e.g. 0x479cd39cddf00f48da9115b7f627fa67028abf201478b94325afef04eda59275)
 export const KYBER_ROUTER = '0x6131B5fae19EA4f9D964eAc0408E4408b66337b5';
 // 0x AllowanceHolder (Cancun), returned as allowance target by the 0x Swap API on Robinhood Chain
+// (same address on Elysium, e.g. 0x6c3b781511854a1537b002e4371d6f8e02ce6f0a6c6d363ba8673ec3a57b9ca8)
 export const ZEROX_ALLOWANCE_HOLDER = '0x0000000000001fF3684f28c67538d4D072C22734';
 // Uniswap Universal Router, returned by the Uniswap Trading API on Robinhood Chain
 export const UNISWAP_UNIVERSAL_ROUTER = '0x8876789976dEcBfCbBbe364623C63652db8C0904';
@@ -25,7 +27,15 @@ export const ONEINCH_ROUTER = '0x5A705DE8982235a7fa45bB83dCaCf03a211389C7';
 // TRNCH treasury Safe (SafeL2 v1.5.0): the fee recipient TRNCH passes to every router
 export const TRNCH_TREASURY_SAFE = '0xe1F2aBa69cfD0C6973d037426D4391FE64b2Fc2e';
 
-// integrator id TRNCH sends to LI.FI, and `source` it sends to KyberSwap (written to ClientData)
+// Elysium contracts
+// LI.FI diamond: lifinance/contracts deployments/elysium.json
+const ELYSIUM_LIFI_DIAMOND = '0x24E6dA91AA4A8FEe2447F542c92E006243bd6Dc5';
+// Nordstern Guard (docs.nordstern.finance/contracts), `to` of 0x83625495b74fbd8ed5de677b4e10d39f4aeec68c649c8cb5107449fb3e4c0ff9
+const NORDSTERN_GUARD = '0x6af335771d1ddf7dd1501ecc89e978455fe5c6dd';
+// TRNCH fee wallet (no code), paid in every TRNCH swap on Elysium, e.g. 0x479cd39cddf00f48da9115b7f627fa67028abf201478b94325afef04eda59275
+const ELYSIUM_FEE_WALLET = '0x02429E2B658522585b325cf8c006db089075ACCC';
+
+// integrator id TRNCH sends to LI.FI on Robinhood Chain, and `source` it sends to KyberSwap on both chains (written to ClientData)
 export const TRNCH_INTEGRATOR = 'trnch';
 // first TRNCH-tagged swap on-chain: 2026-09-22 (UTC), none on 2026-09-21
 export const TRNCH_START = '2026-09-22';
@@ -41,8 +51,8 @@ const TransferEvent = 'event Transfer(address indexed from, address indexed to, 
 const SafeReceivedEvent = 'event SafeReceived(address indexed sender, uint256 value)';
 
 // Routers whose swaps carry no TRNCH id on-chain: a swap is attributed to TRNCH when the transaction sent to
-// the router pays a fee to the TRNCH treasury Safe in the same transaction.
-export type FeeRouter = 'kyberswap' | '0x' | 'uniswap' | 'sushiswap' | '1inch';
+// the router pays a fee to the TRNCH fee recipient in the same transaction.
+export type FeeRouter = 'kyberswap' | '0x' | 'uniswap' | 'sushiswap' | '1inch' | 'nordstern';
 export const FEE_ROUTERS: Record<string, FeeRouter> = {
   [KYBER_ROUTER.toLowerCase()]: 'kyberswap',
   [ZEROX_ALLOWANCE_HOLDER.toLowerCase()]: '0x',
@@ -52,6 +62,18 @@ export const FEE_ROUTERS: Record<string, FeeRouter> = {
   [ONEINCH_ROUTER.toLowerCase()]: '1inch',
 };
 
+// recipientIsSafe: the Safe emits SafeReceived for native fees; the Elysium fee wallet receives them without a log,
+// so KyberSwap fees there are read from the router's Fee event (fees/trnch) and KyberSwap is left out of feeRouters
+type ChainConfig = { start: string; lifiDiamond: string; lifiIntegrator: string; feeRecipient: string; recipientIsSafe: boolean; feeRouters: Record<string, FeeRouter> };
+export const chainConfig: Record<string, ChainConfig> = {
+  [CHAIN.ROBINHOOD]: { start: TRNCH_START, lifiDiamond: LIFI_DIAMOND, lifiIntegrator: TRNCH_INTEGRATOR, feeRecipient: TRNCH_TREASURY_SAFE, recipientIsSafe: true, feeRouters: FEE_ROUTERS },
+  // first TRNCH swap on Elysium: 0x479cd39c... on 2026-11-11 12:43 UTC
+  [CHAIN.ELYSIUM]: {
+    start: '2026-11-11', lifiDiamond: ELYSIUM_LIFI_DIAMOND, lifiIntegrator: 'trnch-elysium', feeRecipient: ELYSIUM_FEE_WALLET, recipientIsSafe: false,
+    feeRouters: { [ZEROX_ALLOWANCE_HOLDER.toLowerCase()]: '0x', [NORDSTERN_GUARD.toLowerCase()]: 'nordstern' },
+  },
+};
+
 export const padAddress = (address: string) => '0x' + address.slice(2).toLowerCase().padStart(64, '0');
 export const normalizeToken = (token: string) => {
   const t = String(token).toLowerCase();
@@ -59,21 +81,22 @@ export const normalizeToken = (token: string) => {
 };
 const sameAddress = (a: any, b: string) => typeof a === 'string' && a.toLowerCase() === b.toLowerCase();
 const logIndexOf = (log: any) => Number(log.logIndex ?? log.index ?? -1);
-const isTrnchTag = (value: any) => typeof value === 'string' && value.trim().toLowerCase() === TRNCH_INTEGRATOR;
+const isTrnchTag = (value: any, tag = TRNCH_INTEGRATOR) => typeof value === 'string' && value.trim().toLowerCase() === tag;
 
 export type RouterFeePayment = { hash: string; router: FeeRouter; from: string; value: bigint; fees: { token: string; amount: bigint }[] };
 
-// Fees paid to the treasury Safe inside transactions sent to KyberSwap, 0x or Uniswap.
-// ERC-20: Transfer to the Safe (any token, so no target list; the public RPC caps address-less queries at
-// 30k blocks). ETH: SafeReceived, emitted by the Safe on every native transfer it receives.
-// Payments to the Safe from any other transaction (LI.FI fee claims, own-wallet transfers) are ignored here.
+// Fees paid to the chain's TRNCH fee recipient inside transactions sent to one of its feeRouters.
+// ERC-20: Transfer to the recipient (any token, so no target list; the public RPC caps address-less queries at
+// 30k blocks). ETH: SafeReceived, emitted by the Safe on every native transfer it receives (Robinhood Chain only).
+// Payments to the recipient from any other transaction (LI.FI fee claims, own-wallet transfers) are ignored here.
 // 0x, Uniswap, SushiSwap and 1inch take the integrator fee out of the swap and a router contract (0x Settler,
 // Universal Router, Sushi's fee wrapper, 1inch router) pays it, so on those routers a payment made by the transaction sender's own wallet is not a fee and is ignored
 // (KyberSwap pulls an input-side fee straight from the trader, and its swaps are identified by ClientData).
 export async function getRouterFeePayments(options: FetchOptions): Promise<RouterFeePayment[]> {
+  const { feeRecipient, recipientIsSafe, feeRouters } = chainConfig[options.chain];
   const [tokenIn, ethIn] = await Promise.all([
-    options.getLogs({ noTarget: true, eventAbi: TransferEvent, topics: [TRANSFER_TOPIC, null, padAddress(TRNCH_TREASURY_SAFE)], entireLog: true, maxBlockRange: 30000, allowParseFailure: true }),
-    options.getLogs({ target: TRNCH_TREASURY_SAFE, eventAbi: SafeReceivedEvent, entireLog: true }),
+    options.getLogs({ noTarget: true, eventAbi: TransferEvent, topics: [TRANSFER_TOPIC, null, padAddress(feeRecipient)], entireLog: true, maxBlockRange: 30000, allowParseFailure: true }),
+    recipientIsSafe ? options.getLogs({ target: feeRecipient, eventAbi: SafeReceivedEvent, entireLog: true }) : [],
   ]);
   const byTx = new Map<string, { token: string; amount: bigint; payer: string }[]>();
   const push = (hash: string, token: string, amount: any, payer: string) => {
@@ -97,7 +120,7 @@ export async function getRouterFeePayments(options: FetchOptions): Promise<Route
   hashes.forEach((hash, i) => {
     const tx: any = txs[i];
     if (!tx) throw new Error(`trnch: transaction ${hash} not found`);
-    const router = tx.to ? FEE_ROUTERS[tx.to.toLowerCase()] : undefined;
+    const router = tx.to ? feeRouters[tx.to.toLowerCase()] : undefined;
     if (!router) return;
     const from = tx.from.toLowerCase();
     const fees = byTx.get(hash)!.filter((fee) => router === 'kyberswap' || fee.payer !== from).map(({ token, amount }) => ({ token, amount }));
@@ -106,15 +129,16 @@ export async function getRouterFeePayments(options: FetchOptions): Promise<Route
   return payments;
 }
 
-const ROUTER_LABELS: Record<FeeRouter, string> = { kyberswap: 'KyberSwap', '0x': '0x', uniswap: 'Uniswap', sushiswap: 'SushiSwap', '1inch': '1inch' };
+const ROUTER_LABELS: Record<FeeRouter, string> = { kyberswap: 'KyberSwap', '0x': '0x', uniswap: 'Uniswap', sushiswap: 'SushiSwap', '1inch': '1inch', nordstern: 'Nordstern' };
 
 const fetch = async (options: FetchOptions) => {
+  const { lifiDiamond, lifiIntegrator, feeRecipient } = chainConfig[options.chain];
   const dailyVolume = options.createBalances();
 
   // LI.FI: same-chain swaps tagged with the TRNCH integrator id, counted on the input leg
-  const lifiSwaps = await options.getLogs({ target: LIFI_DIAMOND, eventAbi: LifiSwapEvent, maxBlockRange: 100000 });
+  const lifiSwaps = await options.getLogs({ target: lifiDiamond, eventAbi: LifiSwapEvent, maxBlockRange: 100000 });
   for (const log of lifiSwaps) {
-    if (isTrnchTag(log.integrator)) dailyVolume.add(normalizeToken(log.fromAssetId), log.fromAmount, 'LI.FI');
+    if (isTrnchTag(log.integrator, lifiIntegrator)) dailyVolume.add(normalizeToken(log.fromAssetId), log.fromAmount, 'LI.FI');
   }
 
   // KyberSwap: the router emits Swapped, then ClientData with the JSON the integrator sent ({"Source":"trnch",...})
@@ -149,9 +173,9 @@ const fetch = async (options: FetchOptions) => {
     }
   }
 
-  // 0x, Uniswap, SushiSwap and 1inch: swaps that pay the TRNCH fee, counted on the swap input only: the ETH value of the
-  // transaction, or else the first ERC-20 transfer out of the trader's wallet (AllowanceHolder / Permit2 pull),
-  // never a transfer to the treasury Safe
+  // 0x, Uniswap, SushiSwap, 1inch and Nordstern: swaps that pay the TRNCH fee, counted on the swap input only: the native
+  // value of the transaction, or else the first ERC-20 transfer out of the trader's wallet (AllowanceHolder / Permit2 /
+  // Guard pull), never a transfer to the fee recipient
   // (KyberSwap fee payments are skipped here: those swaps are already counted from ClientData)
   const feeSwaps = (await getRouterFeePayments(options)).filter((p) => p.router !== 'kyberswap');
   if (feeSwaps.length) {
@@ -168,7 +192,7 @@ const fetch = async (options: FetchOptions) => {
       const input = [...receipt.logs].sort((a, b) => logIndexOf(a) - logIndexOf(b)).find((log: any) =>
         log.topics[0] === TRANSFER_TOPIC && log.topics.length === 3 && String(log.data).length === 66 && BigInt(log.data) > 0n
         && sameAddress('0x' + log.topics[1].slice(26), payment.from)
-        && !sameAddress('0x' + log.topics[2].slice(26), TRNCH_TREASURY_SAFE));
+        && !sameAddress('0x' + log.topics[2].slice(26), feeRecipient));
       if (input) dailyVolume.add(normalizeToken(input.address), BigInt(input.data), label);
     });
   }
@@ -180,11 +204,10 @@ const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
   fetch,
-  doublecounted: true, // every TRNCH swap is executed by LI.FI, KyberSwap, 0x, Uniswap, SushiSwap or 1inch contracts, already listed
-  chains: [CHAIN.ROBINHOOD],
-  start: TRNCH_START,
+  doublecounted: true, // every TRNCH swap is executed by LI.FI, KyberSwap, 0x, Uniswap, SushiSwap, 1inch or Nordstern contracts, already listed
+  adapter: chainConfig,
   methodology: {
-    Volume: 'Volume of swaps made on TRNCH (website, Bot API and MCP server for AI agents) and routed through LI.FI, KyberSwap, 0x, Uniswap, SushiSwap or 1inch on Robinhood Chain, counted on the token the trader sells. LI.FI swaps are identified by the TRNCH integrator id in LiFiGenericSwapCompleted, KyberSwap swaps by the TRNCH source in the router ClientData event, 0x, Uniswap, SushiSwap and 1inch swaps by the TRNCH integrator fee paid to the TRNCH treasury Safe in the same transaction. Bridges are excluded.',
+    Volume: 'Volume of swaps made on TRNCH (website, Bot API and MCP server for AI agents) and routed through LI.FI, KyberSwap, 0x, Uniswap, SushiSwap or 1inch on Robinhood Chain and through LI.FI, KyberSwap, 0x or Nordstern on Elysium, counted on the token the trader sells. LI.FI swaps are identified by the TRNCH integrator id in LiFiGenericSwapCompleted (trnch on Robinhood Chain, trnch-elysium on Elysium), KyberSwap swaps by the TRNCH source in the router ClientData event, 0x, Uniswap, SushiSwap, 1inch and Nordstern swaps by the TRNCH integrator fee paid to the TRNCH treasury Safe (Robinhood Chain) or TRNCH fee wallet (Elysium) in the same transaction. Bridges and Relay routes are excluded.',
   },
   breakdownMethodology: {
     Volume: {
@@ -194,6 +217,7 @@ const adapter: SimpleAdapter = {
       'Uniswap': 'Swaps routed through the Uniswap Universal Routers that pay the TRNCH integrator fee.',
       'SushiSwap': 'Swaps routed through the SushiSwap RedSnwapper that pay the TRNCH integrator fee.',
       '1inch': 'Swaps routed through the 1inch router that pay the TRNCH integrator fee.',
+      'Nordstern': 'Swaps routed through the Nordstern Guard on Elysium that pay the TRNCH integrator fee.',
     },
   },
 };

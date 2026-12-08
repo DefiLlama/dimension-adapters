@@ -48,6 +48,9 @@ const dexsConfigs: Record<string, { builder: string; start: string; builderCode:
   // eRival (https://erival.gg): builder name "eRival.gg" and code as listed in https://data-api.polymarket.com/v2/builders/volume
   // (verified); the code is also set in the public client code of https://erival.gg/dashboard; first attributed trade 2026-09-26
   "erival": { builder: "eRival.gg", start: "2026-09-26", builderCode: "0x887fb9c12a401879896f42a828178d0c29094df17a6e22a3475cfaeb2362ae84" },
+  // Polyfollow (https://www.polyfollow.com): builder name "Polyfollow" and code as listed in
+  // https://data-api.polymarket.com/v2/builders/volume (verified); first attributed v2 trade 2026-04-28.
+  "polyfollow": { builder: "Polyfollow", start: "2026-04-28", builderCode: "0x06e115b53c3710296e968de43972341441c33e0f127fe8c3dbecb2043f159c1a" },
 };
 
 const feesConfigs: Record<string, { builderName: string; builderCode: string; start: string; revenueToHolders?: boolean; holdersRevenueRatio?: number; supplySideRevenueRatio?: number }> = {

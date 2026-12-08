@@ -85,14 +85,14 @@ const builderConfigs: Record<string, BuilderConfig> = {
   },
   "perpslap": {
     // PerpSlap (https://perpslap.eth.limo), a Hyperliquid perpetuals trading interface.
-    // Its orders use this builder address with a 0.05% fee on top of Hyperliquid's own fees.
+    // The updated client requests a 0.01% builder fee; earlier versions requested 0.05%.
     // Verifiable: the public app configuration and the builder field on Hyperliquid fills.
     addresses: ["0xe7cc5aeb5d88913305fccb9ada23b355e5dc882d"],
     // Earliest confirmed daily builder_fills archive: 2026-11-20.
     start: "2026-11-20",
     methodology: {
       Volume: "Notional volume of Hyperliquid perpetual trades placed through PerpSlap with its builder code.",
-      Fees: "0.05% builder code fees paid by users on Hyperliquid perpetual trades placed through PerpSlap; excludes Hyperliquid's own trading fees.",
+      Fees: "Actual builder fees paid on perpetual trades attributed to PerpSlap. The updated client requests 0.01% per fill, previously 0.05%. Hyperliquid's own trading fees are excluded.",
       Revenue: "Builder code fees on Hyperliquid perpetual trades placed through PerpSlap, all kept by PerpSlap.",
       ProtocolRevenue: "Builder code fees on Hyperliquid perpetual trades placed through PerpSlap, all kept by PerpSlap.",
     },
@@ -890,6 +890,15 @@ const builderConfigs: Record<string, BuilderConfig> = {
     // https://stats-data.hyperliquid.xyz/Mainnet/builder_fills/0x90536b9d94d65c9fabd372002bdfc2ef012231b2/20260527.csv.lz4
     addresses: ["0x90536b9d94d65c9fabd372002bdfc2ef012231b2"],
     start: "2026-05-27",
+    market: "outcome",
+  },
+  "hypredict": {
+    // Protocol: https://www.hypredict.app/
+    // Builder code attached to every Hypredict order (builder fee up to 1 bp, f = 10).
+    // First day with fills in the builder_fills archive for this address:
+    // https://stats-data.hyperliquid.xyz/Mainnet/builder_fills/0xaaa08f65e574adcaa3a93a6d206b5efe37a5929c/20261104.csv.lz4
+    addresses: ["0xaaa08f65e574adcaa3a93a6d206b5efe37a5929c"],
+    start: "2026-11-04",
     market: "outcome",
   },
   "rabby-perps": {

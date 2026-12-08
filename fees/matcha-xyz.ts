@@ -88,6 +88,7 @@ const chainConfig = {
   // [CHAIN.BERACHAIN]: { start: '2025-02-06' },
   [CHAIN.MANTLE]: { start: '2023-11-01' },
   [CHAIN.SCROLL]: { start: '2024-10-02' },
+  [CHAIN.ROBINHOOD]: { start: '2026-07-07' },
   [CHAIN.SOLANA]: { start: '2026-08-21' },
   // [CHAIN.ABSTRACT]: { start: '2023-06-01' },
   // [CHAIN.MODE]: { start: '2023-06-01' },

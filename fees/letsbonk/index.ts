@@ -67,7 +67,9 @@ const fetchFromApi = async (options: FetchOptions) => {
         throw new Error('No data found for the previous date');
     }
     const { holdersRevenuePercentage, protocolRevenuePercentage, totalPercentage } = getLetsbonkPercentages(timestamp);
-    const dailyRevenueSol = currentEntry.solRevenue - (prevEntry?.solRevenue || 0);
+    // the api has one cumulative value per UTC day, spread evenly over the day's windows
+    const windowShareOfDay = (options.endTimestamp - options.startTimestamp) / 86400;
+    const dailyRevenueSol = (currentEntry.solRevenue - (prevEntry?.solRevenue || 0)) * windowShareOfDay;
 
     const dailyFees = options.createBalances();
     const dailyRevenue = options.createBalances();

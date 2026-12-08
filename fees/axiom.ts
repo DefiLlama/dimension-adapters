@@ -21,6 +21,7 @@ const chainConfig = {
     cashbackWallets: [
       'AxiomRXZAq1Jgjj9pHmNqVP7Lhu67wLXZJZbaK87TTSk',
       'AxiomRYAid8ZDhS1bJUAzEaNSr69aTWB9ATfdDLfUbnc',
+      'AxiomRM2kX8uUAw3R5ZqKvvgnkN8uwvTTZw5BvYNs5uY',
     ],
     feeWallets: [
       '7LCZckF6XXGQ1hDY6HFXBKWAtiUgL9QY5vj1C4Bn1Qjj',

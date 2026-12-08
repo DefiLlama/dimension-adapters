@@ -76,6 +76,9 @@ const curatorConfig: CuratorConfig = {
     [CHAIN.ARC]: {
       morphoV2: [
         '0xdECcd53BE5453215821184824B519E04C7e00bC7', // Gauntlet USDC Prime
+        '0x10AF7238C6355Aa8dDB5eD60E2e9b55a72827B51', // Gauntlet USDC Balanced
+        '0x05863F54B05e96092069eF30c9Ca6060336e50B9', // Gauntlet EURC Prime
+        '0x169AD04C6F1bf90A8e8fffE014B88D7b53B31e48', // Arc Earn Vault
       ],
       start: '2026-06-11',
     },
@@ -95,6 +98,15 @@ const curatorConfig: CuratorConfig = {
         '0x9131eb40bd0bdce73c72755f1bb2cf39a9453341', // Gauntlet USDC
       ],
       start: '2026-06-30',
+    },
+    // Morpho V2; listed explicitly (no Morpho vault factory is configured for xlayer).
+    // Same vaults as the TVL adapter; both created on 2026-11-04, performanceFee and managementFee read 0.
+    [CHAIN.XLAYER]: {
+      morphoV2: [
+        '0x4802f950Ec247bcc9126ADF8e10ea025dEC3BB92', // Gauntlet USDC Earn
+        '0xA957913c1F87EbD180eE917c24A3579734c59A2a', // Gauntlet USDC Frontier
+      ],
+      start: '2026-11-04',
     },
     // Moolah (Morpho V1 fork), 10% performance fee
     [CHAIN.BSC]: {
