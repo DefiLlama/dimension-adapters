@@ -4,9 +4,14 @@ import { METRIC } from "../../helpers/metrics";
 
 const SECONDS_PER_YEAR = 31_536_000n;
 const MAX_FEE_BPS = 10000n;
+// Markets of the v1.1.0 factory (deployed 2026-08-05) accrue 100% of upfront fees to the protocol
+// (trove_manager.unclaimed_protocol_fees, claimed by the lender's performanceFeeRecipient and excluded
+// from lender assets). Markets of the first factory leave upfront fees in lender assets, so the
+// protocol only takes the performance fee on them.
+// https://github.com/flexmeow/flex-contracts/commit/74b04162e5f7523b478f8a51009481529305b8ee
 const FACTORIES = [
-  { address: '0xe2c4a5C2AB1ed5745D206B33cc0abf0A5D34753d', fromBlock: 25094842 },
-  { address: '0xffc787ad990Da8F73dDA2b971dcE31c0D9D2501f', fromBlock: 25690643 },
+  { address: '0xe2c4a5C2AB1ed5745D206B33cc0abf0A5D34753d', fromBlock: 25094842, upfrontFeesToProtocol: false },
+  { address: '0xffc787ad990Da8F73dDA2b971dcE31c0D9D2501f', fromBlock: 25690643, upfrontFeesToProtocol: true },
 ]
 
 const METRICS = {
@@ -33,17 +38,17 @@ const fetch: FetchV2 = async (options: FetchOptions) => {
     dailyFees.add(token, amount, label);
     const protocolShare = amount * perfFeeBps / MAX_FEE_BPS;
     dailyRevenue.add(token, protocolShare, label);
-    dailySupplySideRevenue.add(token, amount - protocolShare, label);
+    if (amount > protocolShare) dailySupplySideRevenue.add(token, amount - protocolShare, label);
   };
 
-  const deployLogs = (await Promise.all(FACTORIES.map((factory) => getLogs({
+  const markets = (await Promise.all(FACTORIES.map(async (factory) => (await getLogs({
     target: factory.address,
     eventAbi: ABIS.DeployNewMarket,
     fromBlock: factory.fromBlock,
     cacheInCloud: true,
-  })))).flat();
-  const troveManagers = deployLogs.map((l: any) => l.trove_manager);
-  const lenders = deployLogs.map((l: any) => l.lender);
+  })).map((l: any) => ({ troveManager: l.trove_manager, lender: l.lender, upfrontFeesToProtocol: factory.upfrontFeesToProtocol }))))).flat();
+  const troveManagers = markets.map((m) => m.troveManager);
+  const lenders = markets.map((m) => m.lender);
 
   if (troveManagers.length === 0) {
     return { dailyFees, dailyRevenue, dailySupplySideRevenue };
@@ -58,6 +63,7 @@ const fetch: FetchV2 = async (options: FetchOptions) => {
   const period = BigInt(endTimestamp - startTimestamp);
 
   const perfFeeBpsByMarket = troveManagers.map((_: string, i: number) => BigInt(performanceFees[i] ?? 0));
+  const upfrontFeeBpsByMarket = markets.map((m, i) => m.upfrontFeesToProtocol ? MAX_FEE_BPS : perfFeeBpsByMarket[i]);
 
   troveManagers.forEach((_: string, i: number) => {
     const start = BigInt(weightedDebtStart[i] ?? 0);
@@ -74,13 +80,13 @@ const fetch: FetchV2 = async (options: FetchOptions) => {
   ]);
 
   openLogs.forEach((logs: any[], i: number) => {
-    logs.forEach((log: any) => splitAndAdd(borrowTokens[i], BigInt(log.upfront_fee), METRICS.BorrowOpeningFee, perfFeeBpsByMarket[i]));
+    logs.forEach((log: any) => splitAndAdd(borrowTokens[i], BigInt(log.upfront_fee), METRICS.BorrowOpeningFee, upfrontFeeBpsByMarket[i]));
   });
   borrowLogs.forEach((logs: any[], i: number) => {
-    logs.forEach((log: any) => splitAndAdd(borrowTokens[i], BigInt(log.upfront_fee), METRICS.BorrowOpeningFee, perfFeeBpsByMarket[i]));
+    logs.forEach((log: any) => splitAndAdd(borrowTokens[i], BigInt(log.upfront_fee), METRICS.BorrowOpeningFee, upfrontFeeBpsByMarket[i]));
   });
   adjustLogs.forEach((logs: any[], i: number) => {
-    logs.forEach((log: any) => splitAndAdd(borrowTokens[i], BigInt(log.upfront_fee), METRICS.RateAdjustmentFee, perfFeeBpsByMarket[i]));
+    logs.forEach((log: any) => splitAndAdd(borrowTokens[i], BigInt(log.upfront_fee), METRICS.RateAdjustmentFee, upfrontFeeBpsByMarket[i]));
   });
 
   return { dailyFees, dailyRevenue, dailySupplySideRevenue };
@@ -88,8 +94,8 @@ const fetch: FetchV2 = async (options: FetchOptions) => {
 
 const methodology = {
   Fees: 'Borrow interest paid by borrowers on outstanding debt, plus upfront fees charged on opening or increasing a Trove and on premature interest-rate adjustments.',
-  Revenue: 'Performance fee retained by the protocol, read live from each market\'s lender vault.',
-  SupplySideRevenue: 'Remaining fees distributed to lenders.',
+  Revenue: 'Performance fee on borrow interest retained by the protocol, read live from each market\'s lender vault, plus all upfront fees on markets deployed since August 2026 (only the performance fee share of upfront fees on earlier markets).',
+  SupplySideRevenue: 'Borrow interest distributed to lenders after the performance fee, plus the lender share of upfront fees on markets deployed before August 2026.',
 };
 
 const breakdownMethodology = {
@@ -100,13 +106,13 @@ const breakdownMethodology = {
   },
   Revenue: {
     [METRIC.BORROW_INTEREST]: 'Protocol share of borrow interest, taken as the lender vault performance fee.',
-    [METRICS.BorrowOpeningFee]: 'Protocol share of opening upfront fees, taken as the lender vault performance fee.',
-    [METRICS.RateAdjustmentFee]: 'Protocol share of rate-adjustment fees, taken as the lender vault performance fee.',
+    [METRICS.BorrowOpeningFee]: 'All opening upfront fees on markets deployed since August 2026; the lender vault performance fee share on earlier markets.',
+    [METRICS.RateAdjustmentFee]: 'All rate-adjustment fees on markets deployed since August 2026; the lender vault performance fee share on earlier markets.',
   },
   SupplySideRevenue: {
     [METRIC.BORROW_INTEREST]: 'Lender share of borrow interest after the performance fee.',
-    [METRICS.BorrowOpeningFee]: 'Lender share of opening upfront fees after the performance fee.',
-    [METRICS.RateAdjustmentFee]: 'Lender share of rate-adjustment fees after the performance fee.',
+    [METRICS.BorrowOpeningFee]: 'Lender share of opening upfront fees after the performance fee, on markets deployed before August 2026 only.',
+    [METRICS.RateAdjustmentFee]: 'Lender share of rate-adjustment fees after the performance fee, on markets deployed before August 2026 only.',
   },
 };
 
