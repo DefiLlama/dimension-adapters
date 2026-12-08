@@ -254,6 +254,7 @@ const fetchBase = async (options: FetchOptions): Promise<FetchResultV2> => {
     m.dailyRevenue.addGasToken(toFeeAddress, LABELS.CBEGGS);
     m.dailyRevenue.addGasToken(total - toFeeAddress, LABELS.CBEGGS_BURNED);
     m.dailyProtocolRevenue.addGasToken(toFeeAddress, LABELS.CBEGGS);
+    m.dailyProtocolRevenue.addGasToken(total - toFeeAddress, LABELS.CBEGGS_BURNED);
   }
 
   // Uniswap V3 auto-compounders. Logs first: the vaults' pool tokens are only read for vaults that compounded in the window.
@@ -304,7 +305,7 @@ const methodology = {
   Fees: "Management, performance, entry and exit fees of the dHEDGE vaults Infinite Trading manages (dHEDGE's share included), the fees Infinite's Aero and Velodrome auto-compounder vaults charge on harvested rewards, trading fees earned by Infinite's Uniswap V3 auto-compounder positions, auto-compounder zap fees, cbEGGS buy and sell fees, and per-call API execution fees.",
   Revenue: "Fees kept by Infinite Trading: the manager share of vault fees, the DAO share of auto-compounder fees, zap fees, API fees, cbEGGS fees (90% to the DAO, 10% burned), and the Velodrome auto-compounder fees used to buy back and burn ITP.",
   SupplySideRevenue: "dHEDGE's share of vault fees, Uniswap V3 trading fees compounded for depositors, and auto-compounder fees paid to harvest callers, keepers, executors and outside strategists.",
-  ProtocolRevenue: "Fees paid to the Infinite Trading DAO wallets.",
+  ProtocolRevenue: "Fees paid to the Infinite Trading DAO wallets, plus the 10% of cbEGGS fees the protocol burns.",
   HoldersRevenue: "Velodrome auto-compounder harvest fees used to buy ITP and burn it.",
 };
 
@@ -344,6 +345,7 @@ const breakdownMethodology = {
     [LABELS.VAULT_CHARGES]: "DAO share (and Infinite strategist share) of Aero v2 auto-compounder fees.",
     [LABELS.LP_FEES]: "DAO share (1.5%) of the trading fees compounded by the Uniswap V3 auto-compounders.",
     [LABELS.CBEGGS]: "90% of cbEGGS fees, sent to the fee address.",
+    [LABELS.CBEGGS_BURNED]: "10% of cbEGGS fees, sent to 0x...dEaD and burned by the protocol.",
     [LABELS.API_FEES]: "API execution fees received by the DAO gas Safe.",
     [LABELS.ZAP_FEES]: "Zap fees sent to the DAO.",
   },
