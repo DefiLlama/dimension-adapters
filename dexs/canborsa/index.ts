@@ -27,9 +27,13 @@ type VolumeResponse = {
 
 const HOUR = 3600;
 
-// The API sums whole hours, [start, end) on the hour. Either bound may arrive as the last second of the
-// previous hour (HH:59:59), so both are rounded up to the hour.
-const toHour = (timestamp: number) => new Date(Math.ceil(timestamp / HOUR) * HOUR * 1000).toISOString();
+// The API sums whole hours, [start, end) on the hour. A bound is accepted on the hour or as the last second
+// before it (HH:59:59, the inclusive form); any other bound would shift the window, so it is refused.
+const toHour = (timestamp: number) => {
+  if (timestamp % HOUR === 0) return new Date(timestamp * 1000).toISOString();
+  if ((timestamp + 1) % HOUR === 0) return new Date((timestamp + 1) * 1000).toISOString();
+  throw new Error(`canborsa: the API sums whole hours, ${new Date(timestamp * 1000).toISOString()} is not on the hour`);
+};
 
 const fetch = async (options: FetchOptions) => {
   const start = toHour(options.startTimestamp);
