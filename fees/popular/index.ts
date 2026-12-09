@@ -387,10 +387,10 @@ async function fetchStarknet(options: FetchOptions) {
   // from their events), POPULAR's own accounts' trades and anything outside a trading transaction.
   const feeTo = BigInt(STARKNET_FEE_TO);
   const inflows: { coin: string; tx: string; from: bigint; amount: bigint }[] = [];
-  for (const coin of STARKNET_SITE_COINS) {
+  await inPool(STARKNET_SITE_COINS, async (coin) => {
     for (const { keys, data, transaction_hash } of await getStarknetEvents({ fromBlock, toBlock, address: coin, keys: [[SN.transfer], [], [STARKNET_FEE_TO]] }))
       inflows.push({ coin, tx: transaction_hash, from: BigInt(keys[1]), amount: u256(data, 0) });
-  }
+  });
   for (const { data, transaction_hash } of await getStarknetEvents({ fromBlock, toBlock, address: STARKNET_WBTC, keys: [[SN.transfer]] }))
     if (BigInt(data[1]) === feeTo) inflows.push({ coin: STARKNET_WBTC, tx: transaction_hash, from: BigInt(data[0]), amount: u256(data, 2) });
   const notFees = new Set([BigInt(STARKNET_LAUNCHPAD), BigInt(STARKNET_ORDERS), ...STARKNET_OWN]);
