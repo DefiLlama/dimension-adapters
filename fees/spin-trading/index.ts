@@ -14,6 +14,7 @@ import { fetchBuilderCodeRevenue } from "../../helpers/hyperliquid";
 const SPINNERS = "0xcdbCe79E9a7C6815E7E2926F410A92ab666FDFB5";
 const GUARDS = [
   "0xC82694a63cCf7b65d911d2Ad132159f8506d439b", // SpinBotGuard
+  "0x70c16Ad7CEB4c16826e6679793Dec747100ae5f8", // SpinBotGuardV2
 ];
 // The FeeSplitter's burn share, and the collection's mint and activation token and treasury: each set
 // once and never changed (BurnShareSet, PriceSet, ActivationSet; no TreasurySet). Constants, because
