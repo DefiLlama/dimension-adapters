@@ -238,14 +238,42 @@ const fetch = async (options: FetchOptions) => {
   return { dailyVolume }
 };
 
+// bebop.trades holds every RFQ fill, whatever sent the transaction. Fills settled
+// in a CoW Protocol batch (taker or tx.to = GPv2Settlement, or any transaction that
+// carries a CoW trade) are counted by aggregators/cowswap, and fills in a transaction
+// sent to one of these aggregators' routers are counted by that aggregator's listing,
+// so both are left out here.
+const COW_SETTLEMENT = '0x9008d19f58aabd9ed0d60971565aa8510560ab41'
+const OTHER_AGGREGATOR_ROUTERS = [
+  '0x111111125421ca6dc452d289314280a0f8842a65', // 1inch v6
+  '0x1111111254eeb25477b68fb85ed929f73a960582', // 1inch v5
+  '0x5994814f2c4040b863a0125a45de152a8c2a4dec', // OKX (aggregators/okx reads OKX's own total routed volume)
+  '0x8feab81d36e7576107d5de0758c1b839be31b4f6', // OKX
+  '0x6a000f20005980200259b80c5102003040001068', // Velora (aggregators/paraswap reads Velora's own total volume)
+  '0x6131b5fae19ea4f9d964eac0408e4408b66337b5', // KyberSwap (aggregators/kyberswap reads KyberSwap's own total volume)
+  '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae', // LI.FI (aggregators/lifi counts only swaps that emit LiFiGenericSwapCompleted)
+  '0x881d40237659c251811cec9c364ef91dc08d300c', // MetaMask
+  '0x1a1ec25dc08e98e5e93f1104b5e5cdd298707d31', // MetaMask
+  '0x9dda6ef3d919c9bc8885d5560999a3640431e8e6', // MetaMask
+]
+
 const prefetch = async (options: FetchOptions) => {
   return queryDuneSql(options, `
     SELECT
       blockchain,
       SUM(amount_usd) AS vol
-    FROM bebop.trades
+    FROM bebop.trades t
     WHERE block_time >= from_unixtime(${options.startTimestamp})
     AND block_time < from_unixtime(${options.endTimestamp})
+    AND taker IS DISTINCT FROM ${COW_SETTLEMENT}
+    AND (tx_to IS NULL OR tx_to NOT IN (${[COW_SETTLEMENT, ...OTHER_AGGREGATOR_ROUTERS].join(', ')}))
+    AND NOT EXISTS (
+      SELECT 1 FROM cow_protocol.trades c
+      WHERE c.blockchain = t.blockchain
+      AND c.tx_hash = t.tx_hash
+      AND c.block_time >= from_unixtime(${options.startTimestamp})
+      AND c.block_time < from_unixtime(${options.endTimestamp})
+    )
     GROUP BY blockchain
   `);
 };
