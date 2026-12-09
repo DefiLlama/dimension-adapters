@@ -87,6 +87,8 @@ const STARKNET_SITE_COINS = [
   "0x0787150e306e6eae6e3f79dea881770e8bbff2c1b8eb490f969669ee945b3135", // strkBTC
 ];
 const STARKNET_WBTC = "0x03fe2b97c1fd336e750087d68b9b867997fd64a2661ff3ca5a7c771641e8e7ac"; // legacy Transfer: from and to in data
+const STARKNET_AVNU = "0x04270219d365d6b017231b52e92b3fb5d7c8378b05e9abc97724537a80e93b0f"; // AVNU exchange
+const STARKNET_SITE_FEE_BPS = 30; // the site's swap fee, 0.3%
 // A fee transfer counts only in a transaction that trades: one with an event of AVNU's exchange, Ekubo's core or ETP's launchpad.
 const STARKNET_VENUES = new Set([
   "0x04270219d365d6b017231b52e92b3fb5d7c8378b05e9abc97724537a80e93b0f", // AVNU exchange
@@ -390,9 +392,9 @@ async function fetchStarknet(options: FetchOptions) {
   // Each transaction's sender, whether it trades (an event of AVNU's exchange, Ekubo's core or ETP's launchpad) and its
   // transfers of the counted coins.
   const coins = new Set([...STARKNET_SITE_COINS, STARKNET_WBTC].map((a) => BigInt(a)));
-  const txs: Record<string, { ok: boolean; transfers: { coin: bigint; from: bigint; to: bigint; amount: bigint }[] }> = {};
+  const txs: Record<string, { ok: boolean; calldata: Set<bigint>; transfers: { coin: bigint; from: bigint; to: bigint; amount: bigint }[] }> = {};
   await inPool([...new Set(candidates.map((t) => t.tx))], async (tx) => {
-    const [{ sender_address }, { events }] = await Promise.all([
+    const [{ sender_address, calldata }, { events }] = await Promise.all([
       starknetCall("starknet_getTransactionByHash", [tx]), starknetCall("starknet_getTransactionReceipt", [tx]),
     ]);
     const transfers = events.filter((e: any) => coins.has(BigInt(e.from_address)) && BigInt(e.keys[0]) === BigInt(SN.transfer)).map((e: any) => {
@@ -401,17 +403,35 @@ async function fetchStarknet(options: FetchOptions) {
     });
     txs[tx] = {
       ok: !!sender_address && !STARKNET_OWN.has(BigInt(sender_address)) && events.some((e: any) => STARKNET_VENUES.has(BigInt(e.from_address))),
+      calldata: new Set((calldata ?? []).map((x: string) => BigInt(x))),
       transfers,
     };
   });
-  // A fee is 0.3% of the trade it pays for, in the same coin and the same transaction: the trader's own payment for a
-  // buy (fee = 0.3% of what the trader pays in all), or what AVNU's exchange receives in a sale when the fee is AVNU's
-  // integrator fee (paid from AVNU). The counterpart is a transfer from or to the fee's payer of which the fee is
-  // 0.2% to 0.31% (0.3% of a sale's minimum output is a little under 0.3% of what it got). Anything else sent to the
-  // recipient in a trading transaction (a donation alongside a swap) is not a fee.
-  const isFee = (t: (typeof candidates)[number]) => !!txs[t.tx]?.ok && txs[t.tx].transfers.some((o) =>
-    o.coin === BigInt(t.coin) && o.to !== feeTo && (o.from === t.from || o.to === t.from)
-    && t.amount * 10_000n >= o.amount * 20n && t.amount * 10_000n <= o.amount * 31n);
+  // A fee must be exactly what the site's call computes, to the last unit, from the trade in the same transaction and
+  // the same coin, and the call that pays it must be in the transaction's calldata:
+  // - paid by the trader (a buy of another launchpad's token, or a swap paying another coin): the site sends
+  //   fee = floor(G * 30 / 10000) to the recipient and G - fee to the venue, so some other transfer t from the trader
+  //   satisfies fee == floor((t + fee) * 30 / 10000), and the calldata holds the recipient and the fee amount
+  //   (the multicall's transfer call);
+  // - paid by the trader after a venue sale: fee = floor(minOut * 30 / 10000), where minOut is the sale's minimum
+  //   output in the calldata and the trader received at least minOut of that coin;
+  // - paid by AVNU's exchange as its integrator fee: the calldata names the recipient with 30 bps, and the fee is
+  //   floor(G * 30 / 10000) of G, everything AVNU's exchange sends out of that coin in the transaction (trader, the
+  //   integrator fee and AVNU's own fee).
+  // Anything else sent to the recipient in a trading transaction (a donation alongside a swap) is not a fee.
+  const bps = (g: bigint) => (g * BigInt(STARKNET_SITE_FEE_BPS)) / 10_000n;
+  const avnu = BigInt(STARKNET_AVNU);
+  const isFee = (t: (typeof candidates)[number]) => {
+    const tx = txs[t.tx];
+    if (!tx?.ok || !tx.calldata.has(feeTo)) return false;
+    const same = tx.transfers.filter((o) => o.coin === BigInt(t.coin));
+    if (t.from === avnu)
+      return tx.calldata.has(BigInt(STARKNET_SITE_FEE_BPS)) && bps(same.filter((o) => o.from === avnu).reduce((a, o) => a + o.amount, 0n)) === t.amount;
+    if (!tx.calldata.has(t.amount)) return false;
+    if (same.some((o) => o.from === t.from && o.to !== feeTo && bps(o.amount + t.amount) === t.amount)) return true;
+    const got = same.filter((o) => o.to === t.from).reduce((a, o) => a + o.amount, 0n);
+    return [...tx.calldata].some((x) => x > 0n && x <= got && bps(x) === t.amount);
+  };
   for (const t of candidates) {
     if (!isFee(t)) continue;
     dailyFees.add(t.coin, t.amount, LABELS.site);
