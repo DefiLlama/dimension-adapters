@@ -3,6 +3,9 @@ import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
 
 const ONE_YEAR = 365 * 24 * 60 * 60;
+// Retire Base extUSD v1 from the Arc listing date while keeping earlier data refillable.
+const EXT_USD_CUTOVER_DATE = "2026-12-09";
+const EXT_USD_CUTOVER_TIMESTAMP = Date.parse(EXT_USD_CUTOVER_DATE) / 1000;
 
 const abis = {
   baseToken: "address:baseToken",
@@ -22,6 +25,7 @@ interface VaultConfig {
   address: string;
   managementFee: number;
   performanceFee: number;
+  endTimestamp?: number;
   spikes?: string[];
 }
 
@@ -29,7 +33,11 @@ interface VaultConfig {
 const vaultConfigs: Record<string, VaultConfig[]> = {
   [CHAIN.BASE]: [
     { address: "0xaf69Bf9ea9E0166498c0502aF5B5945980Ed1E0E", managementFee: 0, performanceFee: 5 },     // ltPARA
-    { address: "0x4cE3ec1b7B4FFb33A0B70c64a0560A3F341AA2E1", managementFee: 0, performanceFee: 0 },     // extUSD 
+    { address: "0x4cE3ec1b7B4FFb33A0B70c64a0560A3F341AA2E1", managementFee: 0, performanceFee: 0, endTimestamp: EXT_USD_CUTOVER_TIMESTAMP }, // extUSD v1
+  ],
+  [CHAIN.ARC]: [
+    // extUSD v2. Fallback rates mirror the vault's on-chain fee getters.
+    { address: "0x8e05816FfA5a3Db090464cE5d95De608E48c3F7C", managementFee: 0, performanceFee: 10 },
   ],
   [CHAIN.ARBITRUM]: [
     { address: "0x956bdd9C18B786b082fd50C52722d254f0CB6964", managementFee: 0, performanceFee: 10 },    // ltLLP
@@ -47,8 +55,10 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  const chainVaults = vaultConfigs[options.chain];
-  if (!chainVaults) return { dailyFees, dailyRevenue, dailySupplySideRevenue };
+  const chainVaults = vaultConfigs[options.chain]?.filter(
+    (vault) => vault.endTimestamp == null || options.fromTimestamp < vault.endTimestamp,
+  );
+  if (!chainVaults?.length) return { dailyFees, dailyRevenue, dailySupplySideRevenue };
 
   const vaultAddresses = chainVaults.map((v) => v.address);
 
@@ -145,6 +155,7 @@ const adapter: Adapter = {
   version: 2,
   adapter: {
     [CHAIN.BASE]: { fetch, start: "2025-09-18" },
+    [CHAIN.ARC]: { fetch, start: EXT_USD_CUTOVER_DATE },
     [CHAIN.ARBITRUM]: { fetch, start: "2026-02-20" },
     [CHAIN.ETHEREUM]: { fetch, start: "2026-07-20" },
   },
