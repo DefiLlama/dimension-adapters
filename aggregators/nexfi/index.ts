@@ -56,6 +56,7 @@ const later = (a: string, b: string) => (a > b ? a : b);
 const adapter: SimpleAdapter = {
   version: 2,
   doublecounted: true, // NexFi volume is also included in the LI.FI swap adapter
+  pullHourly: true,
   adapter: Object.keys(LifiDiamonds).reduce((acc, chain) => {
     return {
       ...acc,
