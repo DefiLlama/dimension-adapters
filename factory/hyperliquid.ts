@@ -1713,6 +1713,18 @@ const builderConfigs: Record<string, BuilderConfig> = {
     },
     breakdownFees: true,
   },
+  "together-fun": {
+    // Together.fun (https://together.fun), a social trading app on Hyperliquid; the builder holds referral code TOGETHERFUN
+    addresses: ["0xcbc3432b83f7e5b27f01315d5fbc335b93ec7fcc"],
+    start: "2026-09-14",
+    methodology: {
+      Volume: "Notional volume of Hyperliquid perpetual trades (including HIP-3 markets) placed through Together.fun with its builder code.",
+      Fees: "Builder code fees paid by users on Hyperliquid perpetual trades placed through Together.fun; excludes Hyperliquid's own trading fees and HIP-3 deployer fees.",
+      Revenue: "Builder code fees on Hyperliquid perpetual trades placed through Together.fun, all kept by Together.fun.",
+      ProtocolRevenue: "Builder code fees on Hyperliquid perpetual trades placed through Together.fun, all kept by Together.fun.",
+    },
+    breakdownFees: true,
+  },
 };
 
 
