@@ -287,12 +287,9 @@ async function getBscV2Data(options: FetchOptions): Promise<FetchResultV2> {
   return emptyResult();
 }
 
-// --- BSC: protocol fee collected from pairs outside the volume whitelist ---
-// Every pair of the factory mints 8/25 of its fee growth as LP to factory.feeTo() on each Mint/Burn (_mintFee), so
-// pairs with a token off the lists pay the protocol too, though their volume is left out above. Their swap volume is
-// not a usable basis, so book the LP each such pair mints to feeTo during the day, valued at its share of the core
-// asset's reserves (coreAssets.json) at the day's end block; the other token is not priced. Pairs with both tokens
-// listed stay on volume; pairs with a blacklisted token, or without exactly one core asset to price them, are skipped.
+// --- BSC: protocol fee from pairs outside the volume whitelist ---
+// Every pair mints the protocol's 8/25 of its fee growth as LP to factory.feeTo() (_mintFee), so pairs left out of
+// volume above are counted from that LP, valued at the day's end from their core-asset side.
 
 const TRANSFER_EVENT = 'event Transfer(address indexed from, address indexed to, uint256 value)';
 const TRANSFER_TOPIC0 = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
@@ -309,29 +306,17 @@ async function addBscUnlistedPairsFeeShare(options: FetchOptions, v2Stats: any) 
   });
   const lpMinted: Record<string, bigint> = {};
   for (const log of mints) {
-    // an ERC-721 mint to feeTo shares topic0 but indexes the tokenId (4 topics): not LP
-    if (log.topics.length !== 3) continue;
-    // a contract emitting these topics with data that does not decode comes back without args: not LP
-    if (log.args?.value === undefined) continue;
+    if (log.topics.length !== 3 || log.args?.value === undefined) continue; // ERC-721 mints and undecodable logs
     const pair = log.address.toLowerCase();
     lpMinted[pair] = (lpMinted[pair] ?? 0n) + BigInt(log.args.value);
   }
   const candidates = Object.keys(lpMinted);
-  // every BSC day has thousands of these mints: none means the logs are missing
   if (!candidates.length) throw new Error(`PancakeSwap v2 BSC: no LP minted to feeTo ${feeTo} in the window`);
 
   // anything can emit a Transfer to feeTo: keep only addresses the factory returns for their own token pair
   const token0s = await options.toApi.multiCall({ abi: 'address:token0', calls: candidates, permitFailure: true });
   const token1s = await options.toApi.multiCall({ abi: 'address:token1', calls: candidates, permitFailure: true });
   if (token0s.every((t: any) => !t)) throw new Error(`PancakeSwap v2 BSC: token0() failed on all ${candidates.length} addresses minting LP to feeTo`);
-  // read failures once more: a failed RPC chunk comes back, a contract that is not a pair (a token minting to feeTo)
-  // fails again and is dropped
-  const failedIdx = candidates.map((_, i) => i).filter(i => !token0s[i] || !token1s[i]);
-  if (failedIdx.length) {
-    const retry0 = await options.toApi.multiCall({ abi: 'address:token0', calls: failedIdx.map(i => candidates[i]), permitFailure: true });
-    const retry1 = await options.toApi.multiCall({ abi: 'address:token1', calls: failedIdx.map(i => candidates[i]), permitFailure: true });
-    failedIdx.forEach((i, j) => { token0s[i] = retry0[j]; token1s[i] = retry1[j]; });
-  }
   const withTokens = candidates.map((pair, i) => ({ pair, token0: token0s[i], token1: token1s[i] })).filter(p => p.token0 && p.token1);
   const factoryPairs = await options.toApi.multiCall({
     target: PANCAKE_V2_BSC_FACTORY,
@@ -360,13 +345,10 @@ async function addBscUnlistedPairsFeeShare(options: FetchOptions, v2Stats: any) 
   const protocolShare = options.createBalances();
   pairs.forEach((p, i) => {
     const supply = BigInt(totalSupplies[i]);
-    // End-of-day reserves leave out what a pair's core side lost between each mint and the day's end: on 2026-11-18 the
-    // LP these pairs minted to feeTo was worth $25,521 at its core share when minted, and this books $7,157 of it.
-    // A pair whose LP minted to feeTo during the day is half or more of its supply at the day's end is left out: either
-    // that LP was burned during the day (mostly by feeTo, which then received the core tokens) or the pair's other LPs
-    // left and its reserves now hold what came in after the mint, so its end-of-day reserves cannot value the fee.
+    // fee LP at half or more of the day-end supply: burned during the day or the other LPs left, so reserves can't value it
     if (lpMinted[p.pair] * 2n >= supply) return;
-    protocolShare.add(p.coreToken, (lpMinted[p.pair] * BigInt(reserves[i][p.coreIndex])) / supply);
+    // LP holds equal value of both tokens at the pool price, so it is worth twice its core-asset side
+    protocolShare.add(p.coreToken, (2n * lpMinted[p.pair] * BigInt(reserves[i][p.coreIndex])) / supply);
   });
 
   // the minted LP is the protocol's 0.08% of 0.25%: gross it up for fees and split it at the adapter's rates
@@ -502,7 +484,7 @@ const fetchV2 = async (options: FetchOptions) => {
 
 // --- Build adapter ---
 
-const BSC_UNLISTED_NOTE = " On BSC, pairs with a token off the volume token lists are counted from the LP they mint to the protocol's feeTo (taken as its 0.08% share), valued at their share of the pair's core-asset reserves (WBNB, USDT, USDC, CAKE and the other core tokens) at the day's end; the other token is not priced, and a pair whose LP minted to feeTo that day is half or more of its supply at the day's end is left out. This includes LP minted when a pair's balance grows without a swap (rebasing tokens, tokens that send a transfer tax into the pair).";
+const BSC_UNLISTED_NOTE = " On BSC, pairs with a token outside the volume token lists are counted from the protocol's 0.08% share they pay, valued at the day's end; pairs whose liquidity mostly left that day are excluded.";
 
 const methodology = {
   UserFees: "User pays 0.25% fees on each swap." + BSC_UNLISTED_NOTE,
