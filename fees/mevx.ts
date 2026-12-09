@@ -16,10 +16,17 @@ const fetch: any = async (options: FetchOptions) => {
   ];
   if (options.startTimestamp < FEE_WALLET_2026_END) targets.push(FEE_WALLET_2026);
 
+  const excludedWallets = [
+    '3kxSQybWEeQZsMuNWMRJH4TxrhwoDwfv41TNMLRzFP5A',
+    'BS3CyJ9rRC4Tp8G7f86r6hGvuu3XdrVGNVpbNM9U5WRZ',
+    FEE_WALLET_2026,
+  ];
+
   const dailyFees = await getSolanaReceived({
-    // FEE_WALLET_2026 excluded as sender and signer: its own SOL to USDC swaps and moves between MevX wallets are not fees
-    blacklists: ['3kxSQybWEeQZsMuNWMRJH4TxrhwoDwfv41TNMLRzFP5A', 'BS3CyJ9rRC4Tp8G7f86r6hGvuu3XdrVGNVpbNM9U5WRZ', FEE_WALLET_2026],
-    blacklist_signers: ['3kxSQybWEeQZsMuNWMRJH4TxrhwoDwfv41TNMLRzFP5A', 'BS3CyJ9rRC4Tp8G7f86r6hGvuu3XdrVGNVpbNM9U5WRZ', FEE_WALLET_2026],
+    // Exclude MevX fee wallets as senders, signers, and tx senders so self-swaps (including counterparty/relayer-paid txs) are not counted as fees
+    blacklists: excludedWallets,
+    blacklist_signers: excludedWallets,
+    blacklist_tx_senders: excludedWallets,
     options,
     targets,
   });
