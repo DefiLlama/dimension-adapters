@@ -10,9 +10,7 @@ const PARTNER_STATS = "https://api.rh.lighter.xyz/api/v1/partnerStats";
 // Onagi's Lighter integrator account (fee recipient approved by every Onagi trader, see https://onagi.si/docs)
 const ONAGI_ACCOUNT_INDEX = 22388;
 
-// Onagi pools these fees with its other income (fees/onagi.ts, onagi-predict in factory/polymarket.ts) and splits
-// all of it the same way, with the split recorded on every cycle in https://onagi.si/data/cycles.json
-// (getOnagiSplit in helpers/onagi.ts).
+// Onagi pools these fees with its other income (fees/onagi.ts, onagi-predict) and splits it per cycle (helpers/onagi.ts).
 
 const LABELS = {
   PERPS_TRADING_FEES: "Perps Trading Fees",
@@ -31,7 +29,7 @@ const fetch = async (options: FetchOptions) => {
   dailyVolume.addUSDValue(Number(stats.total_volume));
   dailyFees.addUSDValue(Number(stats.total_fees_earned), LABELS.PERPS_TRADING_FEES);
 
-  const split = await getOnagiSplit(options.startTimestamp, options.endTimestamp);
+  const split = await getOnagiSplit(options);
   const dailyProtocolRevenue = options.createBalances();
   if (split.payout) dailyHoldersRevenue.addBalances(dailyFees.clone(split.payout), LABELS.HOLDER_PAYOUTS);
   if (split.buybackBurn) dailyHoldersRevenue.addBalances(dailyFees.clone(split.buybackBurn), LABELS.BUYBACK_BURN);

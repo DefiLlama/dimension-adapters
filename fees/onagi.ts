@@ -26,8 +26,6 @@ const ONAGI_POOL_ID = "0x7854e6e94a0d3ad53a35c793e2633ed2bc0d7674e8baeadb6bbe090
 const CURVE_FEES_SWEPT = "event FeesSwept(uint256 protocolAmount, uint256 buybackAmount, uint256 creatorAmount)";
 const POOL_FEES_SWEPT = "event PoolFeesSwept(bytes32 indexed poolId, uint256 protocolAmount, uint256 buybackAmount, uint256 creatorAmount, uint256 tokensLocked)";
 
-// The split of what Onagi keeps is read for each period from the cycle ledger (getOnagiSplit in helpers/onagi.ts).
-
 const LABELS = {
   PLATFORM_FEES: "Platform Trading Fees",
   ONAGI_TOKEN_FEES: "ONAGI Token Swap Fees",
@@ -75,7 +73,7 @@ const fetch = async (options: FetchOptions) => {
     kept.addGasToken(creator);
   }
 
-  const split = await getOnagiSplit(options.startTimestamp, options.endTimestamp);
+  const split = await getOnagiSplit(options);
   if (split.payout) dailyHoldersRevenue.addBalances(kept.clone(split.payout), LABELS.HOLDER_PAYOUTS);
   if (split.buybackBurn) dailyHoldersRevenue.addBalances(kept.clone(split.buybackBurn), LABELS.BUYBACK_BURN);
   if (split.kept) dailyProtocolRevenue.addBalances(kept.clone(split.kept), LABELS.TREASURY);
