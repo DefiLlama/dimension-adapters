@@ -765,6 +765,26 @@ const configs: Record<string, TokenTransferProtocolConfig> = {
       },
     },
   },
+
+  "venus": {
+    methodology: "Tracks XVS incentives distributed from the Venus Comptroller on BNB Chain.",
+    breakdownMethodology: {
+      "Incentives": "XVS transferred out of the Venus Comptroller on BNB Chain (excluding transfers to VTreasury).",
+    },
+    chains: {
+      [CHAIN.BSC]: {
+        start: "2020-11-23",
+        transfers: [
+          {
+            token: "0xcf6bb5389c92bdda8a3747ddb454cb7a64626c63", // XVS
+            from: "0xfd36e2c2a6789db23113685031d7f16329158384", // Comptroller
+            excludeTo: ["0xf322942f644a996a617bd29c16bd7d231d9f35e9"], // VTreasury
+            label: "Incentives",
+          },
+        ],
+      },
+    },
+  },
 };
 
 const protocols: Record<string, any> = {};
