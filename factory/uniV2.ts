@@ -50,6 +50,9 @@ const gt3CustomLogic = async ({ dailyVolume, filteredPairs, fetchOptions }: any)
 }
 
 const configs: Record<string, Record<string, any>> = {
+  'gerbami-v2': {
+    [CHAIN.HYPERLIQUID]: { factory: '0xdf26F34f6908d534fBFD5933167adf538Db5087B', start: '2026-11-25', allowReadPairs: true, noStablePairs: true, minUSDValue: 0, customLogic: volumeOnly },
+  },
   "punkswap": {
     // Factory from the PunkSwap TVL adapter (DefiLlama-Adapters registries/uniswapV2.js); pair source unverified, PancakeSwap V2 bytecode
     // 0.25% swap fee measured from swap reserves; _mintFee mints 8/25 of fee growth to feeTo (team EOA), measured from feeTo LP mints (checked 2026-12-06)
@@ -1410,6 +1413,9 @@ const optionsMap: Record<string, any> = {
 }
 
 const methodologyMap: Record<string, any> = {
+  "gerbami-v2": {
+    Volume: "Swap volume on Gerbami V2 pairs on HyperEVM.",
+  },
   "punkswap": {
     Volume: "Swap volume on PunkSwap pairs on Scroll, opBNB and Shibarium.",
     Fees: "Traders pay a 0.25% fee on every swap.",
