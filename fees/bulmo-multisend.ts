@@ -27,18 +27,6 @@ const LABELS = {
   PURCHASES_TO_TREASURY: "Personal Multisend Purchases To Treasury",
 };
 
-// Contracts deployed on all chains on 2026-11-22
-const chainConfig: Record<string, { start: string }> = {
-  [CHAIN.ETHEREUM]: { start: "2026-11-22" },
-  [CHAIN.BSC]: { start: "2026-11-22" },
-  [CHAIN.BASE]: { start: "2026-11-22" },
-  [CHAIN.ARBITRUM]: { start: "2026-11-22" },
-  [CHAIN.HYPERLIQUID]: { start: "2026-11-22" },
-  [CHAIN.ROBINHOOD]: { start: "2026-11-22" },
-  // Elysium has no Chainlink feed yet, so only the free tier (up to 5 recipients) works there and fees are 0
-  [CHAIN.ELYSIUM]: { start: "2026-11-22" },
-};
-
 // Some RPCs (Elysium, see dexs/montra) can return the same log twice when they split a busy block range.
 const dedupe = (logs: any[]) => {
   const seen = new Set<string>();
@@ -77,17 +65,12 @@ const fetch = async (options: FetchOptions) => {
 
 const methodology = {
   Fees: "Flat fees users pay per multisend batch (by number of recipients, sends to up to 5 wallets are free) plus one-time Personal Multisend purchases, paid in the chain's native coin.",
-  UserFees: "Users pay a flat native-coin fee per multisend batch and a one-time price for a Personal Multisend.",
   Revenue: "All multisend fees and Personal Multisend purchases are kept by Bulmo; there is no supply-side share.",
   ProtocolRevenue: "All multisend fees and Personal Multisend purchases are sent to the Bulmo treasury in the same transaction.",
 };
 
 const breakdownMethodology = {
   Fees: {
-    [LABELS.SEND_FEES]: "Flat fee per batch sent through Bulmo Multisend, set in USD by recipient tier and paid in native coin.",
-    [LABELS.PURCHASES]: "One-time price paid in native coin to create a Personal Multisend, which then sends without fees.",
-  },
-  UserFees: {
     [LABELS.SEND_FEES]: "Flat fee per batch sent through Bulmo Multisend, set in USD by recipient tier and paid in native coin.",
     [LABELS.PURCHASES]: "One-time price paid in native coin to create a Personal Multisend, which then sends without fees.",
   },
@@ -105,7 +88,9 @@ const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
   fetch,
-  adapter: chainConfig,
+  // Elysium has no Chainlink feed yet, so only the free tier (up to 5 recipients) works there and fees are 0
+  chains: [CHAIN.ETHEREUM, CHAIN.BSC, CHAIN.BASE, CHAIN.ARBITRUM, CHAIN.HYPERLIQUID, CHAIN.ROBINHOOD, CHAIN.ELYSIUM],
+  start: "2026-11-22",
   methodology,
   breakdownMethodology,
 };
