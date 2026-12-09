@@ -8,8 +8,7 @@ import { fetchBuilderCodeRevenue } from "../../helpers/hyperliquid";
 // FeeSplitter: its burn share to a wallet that buys $SPIN and burns it, the rest to the treasury.
 // A holder pays an activation fee in $SPIN to start a Spinner's agent: part of it is burned, the rest
 // goes to the treasury. Spinners are minted for $SPIN, paid to the treasury. Agents' perps trades on
-// Hyperliquid carry Spin's builder code. $SPIN launched on Torch, whose fee router turns each buy's tax
-// into ETH and pays the token creator's share (Spin's) on claim.
+// Hyperliquid carry Spin's builder code.
 
 const SPINNERS = "0xcdbCe79E9a7C6815E7E2926F410A92ab666FDFB5";
 const GUARDS = [
@@ -25,14 +24,11 @@ const HYPERLIQUID_BUILDER = "0x01cdf3f5e76e72eac2b634535c281ae680696b26";
 // $SPIN is priced by its CoinGecko id, not by its Robinhood Chain address.
 const SPIN = "0x4497957bacc03d67012dec81b27faece952b1111";
 const SPIN_COINGECKO_ID = "spin-2";
-const TORCH_FEE_ROUTER = "0x340278A0eF7c7e83418771504871619453bd0fA6";
 
 const TRADED = "event Traded(address indexed account, address indexed venue, int256 ethDelta, uint256 fee, uint256 gasRefund)";
 const ACTIVATED = "event Activated(uint256 indexed tokenId, address indexed holder, uint256 fee, uint256 burned)";
 const NFT_TRANSFER = "event Transfer(address indexed from, address indexed to, uint256 indexed tokenId)";
 const TOKEN_TRANSFER = "event Transfer(address indexed from, address indexed to, uint256 value)";
-const SETTLED = "event Settled(address indexed token, uint256 tokensIn, uint256 ethOut, uint256 torchEth, uint256 creatorEth, uint256 holdersEth, uint256 liqEth)";
-const SETTLED_TOPIC = "0x2fc4244f080390d49097358640c955944eb61b72a62b04d67d1ded60d274d95e";
 const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 const ZERO = "0x0000000000000000000000000000000000000000";
 
@@ -40,14 +36,12 @@ const TRADING_FEES = METRIC.TRADING_FEES;
 const ACTIVATION_FEES = "Agent Activation Fees";
 const MINT_FEES = "Spinner Mint Fees";
 const BUILDER_FEES = "Hyperliquid Builder Code Fees";
-const CREATOR_FEES = "SPIN Token Creator Fees";
 const TRADING_TO_BURN = "Trading Fees To SPIN Buy Back And Burn";
 const TRADING_TO_TREASURY = "Trading Fees To Treasury";
 const ACTIVATION_BURNED = "Activation Fees Burned";
 const ACTIVATION_TO_TREASURY = "Activation Fees To Treasury";
 const MINT_TO_TREASURY = "Mint Fees To Treasury";
 const BUILDER_TO_TREASURY = "Builder Code Fees To Treasury";
-const CREATOR_TO_TREASURY = "SPIN Creator Fees To Treasury";
 
 const pad = (address: string) => "0x" + address.toLowerCase().slice(2).padStart(64, "0");
 
@@ -105,16 +99,6 @@ const fetchRobinhood = async (options: FetchOptions) => {
     }
   }
 
-  // $SPIN's buy tax on Torch, once the fee router has turned it into ETH: the creator's share is Spin's.
-  const settled = await getLogs({ target: TORCH_FEE_ROUTER, eventAbi: SETTLED, topics: [SETTLED_TOPIC, pad(SPIN)] });
-  for (const log of settled) {
-    if (log.token.toLowerCase() !== SPIN) continue;
-    const creatorEth = BigInt(log.creatorEth);
-    dailyFees.addGasToken(creatorEth, CREATOR_FEES);
-    dailyRevenue.addGasToken(creatorEth, CREATOR_FEES);
-    dailyProtocolRevenue.addGasToken(creatorEth, CREATOR_TO_TREASURY);
-  }
-
   return {
     dailyFees,
     dailyUserFees: dailyFees,
@@ -141,10 +125,10 @@ const fetchHyperliquid = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "The 0.5% fee the Spin guard takes on each trade of an agent, the $SPIN activation fee of a Spinner's agent, the $SPIN price of a Spinner mint, Spin's builder code fee on agents' Hyperliquid perps trades, and Spin's creator share of the $SPIN buy tax on Torch.",
-  UserFees: "Every fee is paid by a Spinner's holder, from a Spinner's agent wallet, or by a buyer of $SPIN.",
+  Fees: "The 0.5% fee the Spin guard takes on each trade of an agent, the $SPIN activation fee of a Spinner's agent, the $SPIN price of a Spinner mint, and Spin's builder code fee on agents' Hyperliquid perps trades.",
+  UserFees: "Every fee is paid by a Spinner's holder or from a Spinner's agent wallet.",
   Revenue: "All fees go to Spin: none is paid out to liquidity providers or other suppliers.",
-  ProtocolRevenue: "The treasury's share: 30% of trading fees and of activation fees, and all mint fees, builder code fees and $SPIN creator fees.",
+  ProtocolRevenue: "The treasury's share: 30% of trading fees and of activation fees, and all mint fees and builder code fees.",
   HoldersRevenue: "$SPIN burned: 70% of trading fees go to a wallet that buys $SPIN and burns it, and 70% of each activation fee is burned.",
 };
 
@@ -154,28 +138,24 @@ const breakdownMethodology = {
     [ACTIVATION_FEES]: "The $SPIN fee a holder pays to activate a Spinner's agent.",
     [MINT_FEES]: "The $SPIN price of a Spinner mint, paid to the treasury.",
     [BUILDER_FEES]: "Spin's builder code fee on agents' perps trades on Hyperliquid.",
-    [CREATOR_FEES]: "Spin's creator share of the $SPIN buy tax on Torch (the token creator's share after Torch's own cut), in ETH.",
   },
   UserFees: {
     [TRADING_FEES]: "The 0.5% fee the Spin guard takes on the ETH of each trade of an agent.",
     [ACTIVATION_FEES]: "The $SPIN fee a holder pays to activate a Spinner's agent.",
     [MINT_FEES]: "The $SPIN price of a Spinner mint, paid to the treasury.",
     [BUILDER_FEES]: "Spin's builder code fee on agents' perps trades on Hyperliquid.",
-    [CREATOR_FEES]: "Paid by buyers of $SPIN on Torch.",
   },
   Revenue: {
     [TRADING_FEES]: "All trading fees go to the FeeSplitter.",
     [ACTIVATION_FEES]: "All activation fees go to the burn and the treasury.",
     [MINT_FEES]: "All mint fees go to the treasury.",
     [BUILDER_FEES]: "All builder code fees go to the treasury.",
-    [CREATOR_FEES]: "All of Spin's creator fees go to the treasury.",
   },
   ProtocolRevenue: {
     [TRADING_TO_TREASURY]: "The FeeSplitter's treasury share of trading fees (30%).",
     [ACTIVATION_TO_TREASURY]: "The part of each activation fee that is not burned (30%).",
     [MINT_TO_TREASURY]: "All mint fees.",
     [BUILDER_TO_TREASURY]: "All builder code fees.",
-    [CREATOR_TO_TREASURY]: "All of Spin's $SPIN creator fees.",
   },
   HoldersRevenue: {
     [TRADING_TO_BURN]: "The FeeSplitter's burn share of trading fees (70%), which buys $SPIN and burns it.",
@@ -183,6 +163,8 @@ const breakdownMethodology = {
   },
 };
 
+// Version 1: the Hyperliquid builder fees come from Hyperliquid's daily builder-fill files (the helper reads
+// a whole UTC day), so this adapter is run once a day.
 const adapter: SimpleAdapter = {
   version: 1,
   adapter: {
