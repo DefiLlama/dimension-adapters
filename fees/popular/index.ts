@@ -67,6 +67,14 @@ const ELYSIUM_OWN_WALLETS = new Set([
 // Starknet: POPULAR's own launchpad; its curves graduate into Ekubo pools whose extension is POPULAR's graduator.
 const STARKNET_START = "2026-12-06";
 const STARKNET_LAUNCHPAD = "0x0529a12c1eb987ebf39332b00e438fe702bef668eab2e534cfbbc6fa8ffce151"; // deploy tx 0x048553f07e763258f398579f5c2f61f04cf6945ad7653201427628f7cc6e8fef
+// Limit orders and DCA, filled by POPULAR's keeper through AVNU; 0.3% of each fill in the order's quote coin goes to
+// POPULAR (deploy tx 0x025fb5a1c4b2cf58101a215f6a9a6211b1c45a6bcc94e39803ca35d78d7f2445).
+const STARKNET_ORDERS = "0x0693684ff5b143c8d65e9d77019fadf0cf2e57eab1d5196b3826228b40c259f2";
+// POPULAR's own Starknet accounts (owner and fee recipient, keeper): their orders are self-paid and skipped.
+const STARKNET_OWN = new Set([
+  "0x053438b5f2e2b2cb5db58b0fd373eb14c73231e1b0176f59e5e3f7534ebea026",
+  "0x02848c911a7b1f1b55e2b807f52a378f59fb8d236bf80c0c90f5a2a15802ba03",
+].map((a) => BigInt(a)));
 // Event and view selectors (sn_keccak of the name).
 const SN = {
   launched: "0x17b82d412a5152195545bf11821b5e90723e2341eb3c7af3d98c34dbb171cc5",
@@ -76,6 +84,7 @@ const SN = {
   curve: "0x2f0ee7dec5167f618066986345e64763b2d91718dfb37f9969a1b0670a83e71",
   curveFees: "0x3ecd87ea73303ea88a2bf92b66604e8ce895b6426f7fdc16598286c7686fc53",
   referrerOf: "0x2af4c262b9d3d335e1c997f0fe2043ff1de720db15dd34b6e458b63ae4265d6",
+  orderFilled: "0x351e5a57ea6ca22e3e3cd212680ef7f3b57404609bda942a5e75ba4724b55e0",
 };
 
 // A called package's family: its own id plus the original ids its types were defined in.
@@ -336,6 +345,16 @@ async function fetchStarknet(options: FetchOptions) {
       dailySupplySideRevenue.add(quote, reward, SUPPLY.callers);
     }
   }
+
+  // OrderFilled keys: selector, id, owner. data: filler, amount_in, out, fee, fee_token, sold, bought (u256s are two felts).
+  const fills = await getStarknetEvents({ fromBlock, toBlock, address: STARKNET_ORDERS, keys: [[SN.orderFilled]] });
+  for (const { keys, data } of fills) {
+    if (STARKNET_OWN.has(BigInt(keys[2]))) continue;
+    const fee = u256(data, 5);
+    const feeToken = snAddr(data[7]);
+    dailyFees.add(feeToken, fee, LABELS.keeper);
+    dailyRevenue.add(feeToken, fee, REVENUE.keeper);
+  }
   return { dailyFees, dailyUserFees: dailyFees.clone(), dailyRevenue, dailyProtocolRevenue: dailyRevenue.clone(), dailySupplySideRevenue };
 }
 
@@ -459,9 +478,9 @@ async function fetch(options: FetchOptions) {
 }
 
 const methodology = {
-  Fees: "Trading fees on POPULAR bonding curves (1% plus any creator tax and the anti-snipe fee of a launch's first seconds), the 1% graduation fee, interest and default fees on POPULAR lending, and fees paid to POPULAR's fee wallet for trades routed through the site (Cetus aggregator, Blast, SuiPump, Perpsplexity), OTC, index tokens, orders, loan openings, launches and open vaults; excludes gas-sponsored trades and loans taken by POPULAR's own wallets. On Elysium: the 0.5% fee on trades routed through KyberSwap from the site, excluding POPULAR's own wallets. On Starknet: trading fees on POPULAR bonding curves (1% plus any creator tax and the anti-snipe fee of a launch's first seconds), the launch fee (about $1 in the curve's quote), the 2% graduation fee plus the 0.1% reward to the graduation caller, and the quote side of the 1% fees of graduated Ekubo pools collected by POPULAR's graduator.",
+  Fees: "Trading fees on POPULAR bonding curves (1% plus any creator tax and the anti-snipe fee of a launch's first seconds), the 1% graduation fee, interest and default fees on POPULAR lending, and fees paid to POPULAR's fee wallet for trades routed through the site (Cetus aggregator, Blast, SuiPump, Perpsplexity), OTC, index tokens, orders, loan openings, launches and open vaults; excludes gas-sponsored trades and loans taken by POPULAR's own wallets. On Elysium: the 0.5% fee on trades routed through KyberSwap from the site, excluding POPULAR's own wallets. On Starknet: trading fees on POPULAR bonding curves (1% plus any creator tax and the anti-snipe fee of a launch's first seconds), the launch fee (about $1 in the curve's quote), the 2% graduation fee plus the 0.1% reward to the graduation caller, the quote side of the 1% fees of graduated Ekubo pools collected by POPULAR's graduator, and the 0.3% fee on limit and DCA orders POPULAR's keeper fills, excluding orders of POPULAR's own accounts.",
   UserFees: "Fees paid by traders, token launchers, borrowers and open vault depositors.",
-  Revenue: "POPULAR's share: 0.3% of curve trades (0.25% with a referrer) plus half of the anti-snipe fee, 0.4% of a graduating raise, 10% of lending interest, lending default fees, and everything paid to its fee wallets (Sui and Elysium). On Starknet: 0.4% of curve trades (0.3% with a referrer) plus the anti-snipe fee, launch fees, the 2% graduation fee and 45% of graduated pool fees.",
+  Revenue: "POPULAR's share: 0.3% of curve trades (0.25% with a referrer) plus half of the anti-snipe fee, 0.4% of a graduating raise, 10% of lending interest, lending default fees, and everything paid to its fee wallets (Sui and Elysium). On Starknet: 0.4% of curve trades (0.3% with a referrer) plus the anti-snipe fee, launch fees, the 2% graduation fee, 45% of graduated pool fees and all order fees.",
   ProtocolRevenue: "POPULAR's share of curve, launch, graduation, graduated pool and lending fees plus everything paid to its fee wallets, kept by POPULAR.",
   SupplySideRevenue: "Curve fees to creators (0.5% plus the creator tax), referrers (0.1%), the trading season rewards pool (0.1% plus half of the anti-snipe fee) and the graduated pool's liquidity (0.1%), 0.6% of a graduating raise to the creator, and 90% of lending interest to lenders. On Starknet: curve fees to creators (0.5% plus the creator tax), referrers (0.1%) and the graduated pool's liquidity (0.1%), half of graduated pool fees to creators, and the graduation (0.1% of the raise) and harvest (5% of pool fees) rewards to their callers.",
 };
@@ -482,7 +501,7 @@ const adapter: SimpleAdapter = {
       [LABELS.interest]: "Interest paid on repaid P2P and vault loans.",
       [LABELS.defaults]: "POPULAR's cut of a defaulted P2P loan's collateral.",
       [LABELS.site]: "Fees paid to POPULAR's fee wallet in users' transactions: trades routed through the site, OTC, index tokens, orders, loan openings and launches.",
-      [LABELS.keeper]: "POPULAR's share of open vault pool fees, lending fees on sold collateral and the fee of orders its keeper fills.",
+      [LABELS.keeper]: "POPULAR's share of open vault pool fees, lending fees on sold collateral and the fee of orders its keeper fills (on Starknet 0.3% of each limit or DCA fill, in the order's quote coin).",
       [LABELS.elysium]: "0.5% of the HYPE side of Elysium token trades routed through KyberSwap from the site, paid by the router to POPULAR's Elysium fee wallet.",
       [LABELS.launch]: "Launch fee of about $1, paid in the curve's quote when a token launches on Starknet.",
       [LABELS.pool]: "Quote side of the 1% fees of graduated Starknet tokens' Ekubo pools, collected by POPULAR's graduator when harvested; the token side is burned.",
