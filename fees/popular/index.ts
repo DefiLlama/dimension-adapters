@@ -387,15 +387,33 @@ async function fetchStarknet(options: FetchOptions) {
     if (BigInt(data[1]) === feeTo) inflows.push({ coin: STARKNET_WBTC, tx: transaction_hash, from: BigInt(data[0]), amount: u256(data, 2) });
   const notFees = new Set([BigInt(STARKNET_LAUNCHPAD), BigInt(STARKNET_ORDERS), ...STARKNET_OWN]);
   const candidates = inflows.filter((t) => !notFees.has(t.from) && t.amount > 0n);
-  const trades: Record<string, boolean> = {};
+  // Each transaction's sender, whether it trades (an event of AVNU's exchange, Ekubo's core or ETP's launchpad) and its
+  // transfers of the counted coins.
+  const coins = new Set([...STARKNET_SITE_COINS, STARKNET_WBTC].map((a) => BigInt(a)));
+  const txs: Record<string, { ok: boolean; transfers: { coin: bigint; from: bigint; to: bigint; amount: bigint }[] }> = {};
   await inPool([...new Set(candidates.map((t) => t.tx))], async (tx) => {
     const [{ sender_address }, { events }] = await Promise.all([
       starknetCall("starknet_getTransactionByHash", [tx]), starknetCall("starknet_getTransactionReceipt", [tx]),
     ]);
-    trades[tx] = !!sender_address && !STARKNET_OWN.has(BigInt(sender_address)) && events.some((e: any) => STARKNET_VENUES.has(BigInt(e.from_address)));
+    const transfers = events.filter((e: any) => coins.has(BigInt(e.from_address)) && BigInt(e.keys[0]) === BigInt(SN.transfer)).map((e: any) => {
+      const v = [...e.keys.slice(1), ...e.data]; // keyed: from, to in keys; legacy WBTC: all in data
+      return { coin: BigInt(e.from_address), from: BigInt(v[0]), to: BigInt(v[1]), amount: u256(v, 2) };
+    });
+    txs[tx] = {
+      ok: !!sender_address && !STARKNET_OWN.has(BigInt(sender_address)) && events.some((e: any) => STARKNET_VENUES.has(BigInt(e.from_address))),
+      transfers,
+    };
   });
+  // A fee is 0.3% of the trade it pays for, in the same coin and the same transaction: the trader's own payment for a
+  // buy (fee = 0.3% of what the trader pays in all), or what AVNU's exchange receives in a sale when the fee is AVNU's
+  // integrator fee (paid from AVNU). The counterpart is a transfer from or to the fee's payer of which the fee is
+  // 0.2% to 0.31% (0.3% of a sale's minimum output is a little under 0.3% of what it got). Anything else sent to the
+  // recipient in a trading transaction (a donation alongside a swap) is not a fee.
+  const isFee = (t: (typeof candidates)[number]) => !!txs[t.tx]?.ok && txs[t.tx].transfers.some((o) =>
+    o.coin === BigInt(t.coin) && o.to !== feeTo && (o.from === t.from || o.to === t.from)
+    && t.amount * 10_000n >= o.amount * 20n && t.amount * 10_000n <= o.amount * 31n);
   for (const t of candidates) {
-    if (!trades[t.tx]) continue;
+    if (!isFee(t)) continue;
     dailyFees.add(t.coin, t.amount, LABELS.site);
     dailyRevenue.add(t.coin, t.amount, REVENUE.site);
   }
