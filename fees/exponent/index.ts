@@ -115,16 +115,26 @@ const fetch = async (options: FetchOptions): Promise<FetchResultFees> => {
 
     const marketTreasuryOwners = await getTokenAccountOwners(marketTreasuryAccounts);
     const vaultTreasuryOwners = await getTokenAccountOwners(vaultTreasuryAccounts);
+    const treasuryOwners = [...new Set([...marketTreasuryOwners, ...vaultTreasuryOwners])];
 
+    // Skip inflows from treasury swaps and transfers between Exponent treasuries.
     // Market trading fees (35% protocol, 65% LP)
-    const dailyMarketFees = await getSolanaReceived({ options, targets: marketTreasuryOwners });
+    const dailyMarketFees = await getSolanaReceived({
+        options,
+        targets: marketTreasuryOwners,
+        blacklist_tx_senders: treasuryOwners,
+    });
     unwrapSyTokensInBalances(dailyMarketFees, syMappings);
     dailyFees.addBalances(dailyMarketFees, METRIC.MarketsSwapFees);
     dailyRevenue.addBalances(dailyMarketFees.clone(0.35), METRIC.MarketsSwapFeesToProtocol);
     dailySupplySideRevenue.addBalances(dailyMarketFees.clone(0.65), METRIC.MarketsSwapFeesToLPs);
 
     // Vault yield fees (5.5% of yield)
-    const dailyVaultFees = await getSolanaReceived({ options, targets: vaultTreasuryOwners });
+    const dailyVaultFees = await getSolanaReceived({
+        options,
+        targets: vaultTreasuryOwners,
+        blacklist_tx_senders: treasuryOwners,
+    });
     unwrapSyTokensInBalances(dailyVaultFees, syMappings);
     dailyFees.addBalances(dailyVaultFees, METRIC.VaultManagementFees);
     dailyRevenue.addBalances(dailyVaultFees, METRIC.VaultManagementFees);
@@ -139,7 +149,7 @@ const adapter: SimpleAdapter = {
     start: "2025-02-03",
     chains: [CHAIN.SOLANA],
     methodology: {
-        Fees: "Trading fees from AMM swaps and 5.5% performance fee on vault yields.",
+        Fees: "Trading fees from AMM swaps and 5.5% performance fee on vault yields. Inflows in transactions where a protocol treasury also sends funds are excluded.",
         Revenue: "5.5% performance fee on vault yields and 35% of AMM trading fees.",
         ProtocolRevenue: "5.5% performance fee on vault yields and 35% of AMM trading fees.",
         SupplySideRevenue: "65% of AMM trading fees distributed to liquidity providers.",
