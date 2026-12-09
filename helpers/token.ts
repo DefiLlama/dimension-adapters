@@ -688,9 +688,10 @@ export async function getSolanaReceivedDune({ options, balances, target, targets
  * @param targets - Optional. Array of addresses to track
  * @param notFromSenders - Optional. Exclude transfers from these addresses (in addition to self-transfers)
  * @param notInTxs - Optional. Exclude transfers made in these transaction hashes
+ * @param fromSenders - Optional. Only count transfers sent by these addresses
  * @returns Balances object with native token amounts received
  */
-export async function getETHReceived({ options, balances, target, targets = [], notFromSenders = [], notInTxs = [] }: { options: FetchOptions, balances?: sdk.Balances, target?: string, targets?: string[], notFromSenders?: string[], notInTxs?: string[] }) {
+export async function getETHReceived({ options, balances, target, targets = [], notFromSenders = [], notInTxs = [], fromSenders = [] }: { options: FetchOptions, balances?: sdk.Balances, target?: string, targets?: string[], notFromSenders?: string[], notInTxs?: string[], fromSenders?: string[] }) {
   if (!balances) balances = options.createBalances()
 
   if (!target && !targets?.length) return balances
@@ -750,6 +751,8 @@ export async function getETHReceived({ options, balances, target, targets = [], 
   const targetList = '( ' + targets.map(i => `'${i}'`).join(', ') + ' )'
   const excludeSenderList = '( ' + excludeSenders.map(i => `'${i}'`).join(', ') + ' )'
   const notInTxsFilter = notInTxs.length ? `AND transaction_hash NOT IN ( ${notInTxs.map(i => `'${i.toLowerCase()}'`).join(', ')} )` : ''
+  // only count transfers sent by these addresses (when given)
+  const fromSendersFilter = fromSenders.length ? `AND from_address IN ( ${fromSenders.map(i => `'${i.toLowerCase()}'`).join(', ')} )` : ''
   const chainKey = chainMap[options.chain]
   if (chainKey) {
     query = `
@@ -759,6 +762,7 @@ export async function getETHReceived({ options, balances, target, targets = [], 
       ${excludeSenders.length > 0 ? `AND from_address not in ${excludeSenderList} ` : ' '}
       AND transfer_type = 'value_transfer'
       ${notInTxsFilter}
+      ${fromSendersFilter}
       AND block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp}) AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
       `
   } else {
@@ -772,6 +776,7 @@ export async function getETHReceived({ options, balances, target, targets = [], 
       AND status = 1
       ${excludeSenders.length > 0 ? `AND from_address not in ${excludeSenderList} ` : ' '}
       ${notInTxsFilter}
+      ${fromSendersFilter}
       AND block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp}) AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
       `
   }
