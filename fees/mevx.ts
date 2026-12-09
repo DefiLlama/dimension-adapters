@@ -7,6 +7,7 @@ import { addTokensReceived, getETHReceived, getSolanaReceived } from "../helpers
 // instead of 3kxSQy...; after that it only gets occasional plain transfers, which are not swap fees
 const FEE_WALLET_2026 = '4DGMLhJqTBAB9xs1FodvXrfbdo5YqPSfDRaK1KZFXd1V';
 const FEE_WALLET_2026_END = 1784073600; // 2026-07-15 00:00 UTC
+const MEVX_FEE_WALLETS = ['3kxSQybWEeQZsMuNWMRJH4TxrhwoDwfv41TNMLRzFP5A', 'BS3CyJ9rRC4Tp8G7f86r6hGvuu3XdrVGNVpbNM9U5WRZ', FEE_WALLET_2026];
 
 const fetch: any = async (options: FetchOptions) => {
   const targets = [
@@ -16,17 +17,10 @@ const fetch: any = async (options: FetchOptions) => {
   ];
   if (options.startTimestamp < FEE_WALLET_2026_END) targets.push(FEE_WALLET_2026);
 
-  const excludedWallets = [
-    '3kxSQybWEeQZsMuNWMRJH4TxrhwoDwfv41TNMLRzFP5A',
-    'BS3CyJ9rRC4Tp8G7f86r6hGvuu3XdrVGNVpbNM9U5WRZ',
-    FEE_WALLET_2026,
-  ];
-
   const dailyFees = await getSolanaReceived({
-    // Exclude MevX fee wallets as senders, signers, and tx senders so self-swaps (including counterparty/relayer-paid txs) are not counted as fees
-    blacklists: excludedWallets,
-    blacklist_signers: excludedWallets,
-    blacklist_tx_senders: excludedWallets,
+    // the fee wallets' own swaps (also when a counterparty pays the tx fee) and moves between MevX wallets are not fees
+    blacklist_signers: MEVX_FEE_WALLETS,
+    blacklist_tx_senders: MEVX_FEE_WALLETS,
     options,
     targets,
   });
