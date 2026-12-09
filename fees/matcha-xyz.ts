@@ -53,6 +53,9 @@ const fetch: any = async (options: FetchOptions) => {
   const balances = await getEVMTokenTransfers({
     options,
     blacklistTxFromAddresses: ['0x38F5E5b4DA37531a6e85161e337e0238bB27aa90'],
+    // the wallet also swaps fees it already collected (USDT, DAI, ...) into USDC through relayed 0x Settler
+    // transactions it does not send itself; what comes back in a transaction where the wallet sends a token is not a fee
+    blacklistTxsWithTransferFrom: ['0x38F5E5b4DA37531a6e85161e337e0238bB27aa90'],
     toAddresses: ['0x38F5E5b4DA37531a6e85161e337e0238bB27aa90'],
   })
   const dailyFees = options.createBalances();
