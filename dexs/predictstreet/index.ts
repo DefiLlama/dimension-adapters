@@ -24,14 +24,15 @@ const isBuy = (a: any) => a.makerAssetId === 0n;
 
 const EXCHANGE_SET = new Set(EXCHANGES.map((a) => a.toLowerCase()));
 
-// Round-trip farming: accounts that buy and sell about the same USDC.e in a day end it flat. Two kinds:
-// - isMintMergeFarmer: nearly all its fills are mints/merges; only its mint/merge matches are dropped.
-// - isBalancedHeavyTrader: many fills, no condition on match type; a match of any type (buyer against
-//   seller too) is dropped when every order owner in it is one, and a mint/merge when each is either kind.
-// Their fees are not booked either.
-const isBalanced = (o: { buy: number; sell: number }) => o.buy > 0 && o.sell > 0 && Math.max(o.buy, o.sell) <= 2 * Math.min(o.buy, o.sell);
-const isMintMergeFarmer = (o: any) => isBalanced(o) && o.buy + o.sell >= 200 && o.mintMergeFills >= 0.9 * o.fills;
-const isBalancedHeavyTrader = (o: any) => isBalanced(o) && o.buy + o.sell >= 1000 && o.fills >= 20;
+type OwnerStats = { buy: number; sell: number; fills: number; mintMergeFills: number; counterparties: Map<string, number> };
+
+// Round-trip farming: accounts whose buys and sells roughly cancel over the day.
+const isBalanced = (o: OwnerStats) => o.buy > 0 && o.sell > 0 && Math.max(o.buy, o.sell) <= 2 * Math.min(o.buy, o.sell);
+const isMintMergeFarmer = (o: OwnerStats) => isBalanced(o) && o.buy + o.sell >= 200 && o.mintMergeFills >= 0.9 * o.fills;
+const isBalancedHeavyTrader = (o: OwnerStats) => isBalanced(o) && o.buy + o.sell >= 1000 && o.fills >= 20;
+
+const isMintMerge = (group: any[]) => group.every((l) => isBuy(l.args) === isBuy(group[0].args));
+const ownersOf = (group: any[]): string[] => [...new Set(group.map((l) => l.args.maker.toLowerCase()))];
 
 // USDC.e is $1 but unpriced on ADI, so amounts book as CoinGecko usd-coin.
 // Split the bigint before converting to keep precision past Number.MAX_SAFE_INTEGER.
@@ -48,8 +49,8 @@ const fetch = async (options: FetchOptions) => {
     flatten: true,
     entireLog: true,
     parseLog: true,
-    // the RPC caps a query at 10,000 logs and the busiest hours on 2026-07-19 pass that in under 1,000 blocks
-    maxBlockRange: 200,
+    // the RPC caps a query at 10,000 logs; the busiest 500 blocks (2026-07-19) hold ~6,200
+    maxBlockRange: 500,
   });
 
   // Every leg of a match shares a batchPosition. The two exchanges number their
@@ -61,31 +62,49 @@ const fetch = async (options: FetchOptions) => {
     matches.get(key).push(log);
   }
 
-  // Each order owner's fills over the window (the order owner is `maker` on every leg, the taker's included).
-  const owners = new Map<string, { buy: number; sell: number; fills: number; mintMergeFills: number }>();
-  const isMintMerge = (group: any[]) => group.every((l) => isBuy(l.args) === isBuy(group[0].args));
+  // The order owner is `maker` on every leg, the taker's included.
+  const owners = new Map<string, OwnerStats>();
   for (const group of matches.values()) {
     const mintMerge = isMintMerge(group);
+    const groupOwners = ownersOf(group);
     for (const log of group) {
       const lg = legs(log.args);
       if (!lg) continue;
       const owner = log.args.maker.toLowerCase();
+      const usdc = toUnits(lg.usdc);
       let o = owners.get(owner);
-      if (!o) owners.set(owner, (o = { buy: 0, sell: 0, fills: 0, mintMergeFills: 0 }));
-      if (isBuy(log.args)) o.buy += toUnits(lg.usdc);
-      else o.sell += toUnits(lg.usdc);
+      if (!o) owners.set(owner, (o = { buy: 0, sell: 0, fills: 0, mintMergeFills: 0, counterparties: new Map() }));
+      if (isBuy(log.args)) o.buy += usdc;
+      else o.sell += usdc;
       o.fills++;
       if (mintMerge) o.mintMergeFills++;
+      for (const other of groupOwners) if (other !== owner) o.counterparties.set(other, (o.counterparties.get(other) ?? 0) + usdc);
     }
   }
 
+  const flagged = new Set([...owners].filter(([, o]) => isMintMergeFarmer(o) || isBalancedHeavyTrader(o)).map(([owner]) => owner));
+  // Market makers also end the day balanced, but trade mostly with unflagged accounts.
+  const isFarmer = (owner: string) => {
+    if (!flagged.has(owner)) return false;
+    let total = 0, withFlagged = 0;
+    for (const [cp, usd] of owners.get(owner)!.counterparties) {
+      total += usd;
+      if (flagged.has(cp)) withFlagged += usd;
+    }
+    return withFlagged >= 0.3 * total;
+  };
+  const isFarmed = (group: any[]) => {
+    const groupOwners = ownersOf(group);
+    if (!groupOwners.every(isFarmer)) return false;
+    const stats = groupOwners.map((owner) => owners.get(owner)!);
+    return stats.every(isBalancedHeavyTrader) || (isMintMerge(group) && stats.every((o) => isMintMergeFarmer(o) || isBalancedHeavyTrader(o)));
+  };
+
   for (const group of matches.values()) {
+    if (isFarmed(group)) continue;
+
     // The exchange emits the taker leg with itself as taker.
     const takerLeg = group.find((l) => EXCHANGE_SET.has(l.args.taker.toLowerCase()));
-
-    const groupOwners = group.map((l) => owners.get(l.args.maker.toLowerCase()));
-    const farmed = groupOwners.every((o) => o && isBalancedHeavyTrader(o))
-      || (isMintMerge(group) && groupOwners.every((o) => o && (isMintMergeFarmer(o) || isBalancedHeavyTrader(o))));
 
     for (const log of group) {
       const a = log.args;
@@ -99,7 +118,7 @@ const fetch = async (options: FetchOptions) => {
       // An opposite-side maker leg mirrors the taker's fill — the same collateral
       // reported twice. A same-side maker leg is a mint (two buyers) or merge (two
       // sellers), where each side funds its own half, so both legs count.
-      if (!farmed && (!takerLeg || log === takerLeg || isBuy(a) === isBuy(takerLeg.args))) {
+      if (!takerLeg || log === takerLeg || isBuy(a) === isBuy(takerLeg.args)) {
         dailyVolume.addCGToken("usd-coin", toUnits(lg.usdc));
         dailyNotionalVolume.addCGToken("usd-coin", toUnits(lg.qty));
       }
@@ -107,8 +126,8 @@ const fetch = async (options: FetchOptions) => {
       // Every order is charged its own fee, so no halving here. SELL pays in
       // USDC.e, BUY in outcome shares valued at the fill price.
       const fee = toUnits(a.fee as bigint);
-      if (!farmed && a.takerAssetId === 0n) dailyFees.addCGToken("usd-coin", fee, METRIC.TRADING_FEES);
-      else if (!farmed && lg.qty > 0n) dailyFees.addCGToken("usd-coin", fee * (toUnits(lg.usdc) / toUnits(lg.qty)), METRIC.TRADING_FEES);
+      if (a.takerAssetId === 0n) dailyFees.addCGToken("usd-coin", fee, METRIC.TRADING_FEES);
+      else if (lg.qty > 0n) dailyFees.addCGToken("usd-coin", fee * (toUnits(lg.usdc) / toUnits(lg.qty)), METRIC.TRADING_FEES);
     }
   }
 
