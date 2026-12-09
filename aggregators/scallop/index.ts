@@ -57,7 +57,8 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const adapter: SimpleAdapter = {
-	version: 1,
+	version: 2,
+	pullHourly: true,
 	dependencies: [Dependencies.ALLIUM],
 	doublecounted: true, // every swap is routed through the Cetus, FlowX or Aftermath aggregator router, whose listings count it
 	methodology: {
