@@ -158,10 +158,20 @@ const symbiosisSynthesis = (targets: string[]): BridgeEvent[] => [
   { eventAbi: "event SynthesizeCompleted(bytes32 indexed id, address indexed to, bytes32 indexed crossChainID, uint256 amount, uint256 bridgingFee, address token)", targets, direction: "incoming", tokenArg: "token", amountArg: "amount" },
 ];
 
-export const symbiosisBridge = (contracts: { portal?: string; synthesis?: string }, start?: string, mapTokens?: Record<string, string>): BridgeChainConfig => ({
+// SynthesisBTC: burn releases BTC on Bitcoin (out), mint is for a BTC deposit (in); amounts in satoshis
+const symbiosisSynthesisBTC = (targets: string[]): BridgeEvent[] => [
+  { eventAbi: "event BurnRequestBTC(uint64 burnSerial, address indexed from, bytes to, uint256 amount, uint256 stableBridgingFee, address indexed rtoken)", targets, direction: "outgoing", fixedToken: ADDRESSES.ethereum.WBTC, amountArg: "amount" },
+  { eventAbi: "event BTCSynthesizeCompleted(bytes32 indexed id, address indexed to, uint256 amount, uint64 serial, uint256 bridgingFee, address indexed token)", targets, direction: "incoming", fixedToken: ADDRESSES.ethereum.WBTC, amountArg: "amount" },
+];
+
+// several portals where it was redeployed; a retired portal stops emitting
+export const symbiosisBridge = (contracts: { portal?: string | string[]; synthesis?: string; synthesisBTC?: string }, start?: string, mapTokens?: Record<string, string>): BridgeChainConfig => ({
   start,
-  events: [...(contracts.portal ? symbiosisPortal([contracts.portal]) : []), ...(contracts.synthesis ? symbiosisSynthesis([contracts.synthesis]) : [])]
-    .map((event) => (mapTokens ? { ...event, mapTokens } : event)),
+  events: [
+    ...(contracts.portal ? symbiosisPortal([contracts.portal].flat()) : []),
+    ...(contracts.synthesis ? symbiosisSynthesis([contracts.synthesis]) : []),
+    ...(contracts.synthesisBTC ? symbiosisSynthesisBTC([contracts.synthesisBTC]) : []),
+  ].map((event) => (mapTokens ? { ...event, mapTokens } : event)),
 });
 
 // ---------------------------------------------------------------------------------------------------
