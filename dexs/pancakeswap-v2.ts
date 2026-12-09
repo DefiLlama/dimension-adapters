@@ -311,6 +311,8 @@ async function addBscUnlistedPairsFeeShare(options: FetchOptions, v2Stats: any) 
   for (const log of mints) {
     // an ERC-721 mint to feeTo shares topic0 but indexes the tokenId (4 topics): not LP
     if (log.topics.length !== 3) continue;
+    // a contract emitting these topics with data that does not decode comes back without args: not LP
+    if (log.args?.value === undefined) continue;
     const pair = log.address.toLowerCase();
     lpMinted[pair] = (lpMinted[pair] ?? 0n) + BigInt(log.args.value);
   }
