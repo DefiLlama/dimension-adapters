@@ -15293,6 +15293,26 @@
         }
       }
     },
+    "fantom": {
+      "modulePath": "-",
+      "codePath": "incentives/fantom.ts",
+      "module": {
+        "deadFrom": "2026-12-09",
+        "protocolType": "chain",
+        "adapter": {
+          "fantom": {
+            "fetch": "_f",
+            "start": "2018-06-15"
+          }
+        },
+        "version": 2,
+        "pullHourly": true,
+        "runAtCurrTime": false,
+        "methodology": {
+          "TokenIncentives": "Historical FTM platform incentive emissions on Fantom."
+        }
+      }
+    },
     "fwa": {
       "modulePath": "-",
       "codePath": "incentives/fwa.ts",
@@ -15404,6 +15424,26 @@
         "runAtCurrTime": false,
         "methodology": {
           "TokenIncentives": "QUICK liquidity mining incentives on Polygon (ended August 9, 2024)."
+        }
+      }
+    },
+    "sophon": {
+      "modulePath": "-",
+      "codePath": "incentives/sophon.ts",
+      "module": {
+        "deadFrom": "2026-12-09",
+        "protocolType": "chain",
+        "adapter": {
+          "sophon": {
+            "fetch": "_f",
+            "start": "2025-08-27"
+          }
+        },
+        "version": 2,
+        "pullHourly": true,
+        "runAtCurrTime": false,
+        "methodology": {
+          "TokenIncentives": "Historical SOPH Guardian and Post-Mainnet Liquidity Mining emissions on Sophon."
         }
       }
     },
