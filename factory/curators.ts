@@ -418,6 +418,12 @@ const configs: Record<string, CuratorConfig> = {
   },
   "gami-labs": {
     ...lagoonCurator('Gami Labs'),
+    methodology: {
+      Fees: "Total yield earned by the vaults curated by Gami Labs, fees included: Lagoon vaults (change in depositors' share value at each NAV settlement plus performance, management, entry and exit fees), Silo vaults (interest), Spectra MetaVaults (profit reported at each epoch settlement) and Upshift vaults on Stellar (NAV growth). NAV losses reduce it.",
+      Revenue: "Fees kept by Gami Labs: Lagoon performance, management, entry and exit fees minted to its fee receiver after Lagoon's share, Silo vault performance fees, and 70% of the Spectra MetaVault performance fees. The Upshift Stellar vaults' performance fee is paid out off-chain with no readable split, so none of it is counted.",
+      ProtocolRevenue: "Fees kept by Gami Labs: Lagoon performance, management, entry and exit fees minted to its fee receiver after Lagoon's share, Silo vault performance fees, and 70% of the Spectra MetaVault performance fees. The Upshift Stellar vaults' performance fee is paid out off-chain with no readable split, so none of it is counted.",
+      SupplySideRevenue: "Yield credited to vault depositors after all fees, plus Lagoon's share of the Lagoon vault fees, Spectra's 30% of the MetaVault performance fees and the Upshift Stellar vaults' performance fee.",
+    },
     vaults: {
       [CHAIN.ETHEREUM]: {
         // Lagoon vaults the TVL adapter lists for these chains, except Coinshift Leveraged USPC
@@ -438,7 +444,27 @@ const configs: Record<string, CuratorConfig> = {
         lagoonVaults: [
           { address: '0xb3a2bcb30c1460d88db18b42a29fae2399952874', initializedAt: 1773404107 }, // USDC Avalanche Core
         ],
-        start: '2026-03-13',
+        siloVaults: [
+          '0x1F0570a081FeE0e4dF6eAC470f9d2D53CDEDa1c5', // Gami Silo USDC
+          '0x0F78Ea587D8E2950319e0b467c665bD2CB73051B', // Gami Silo AVAX
+        ],
+        start: '2025-11-10',
+      },
+      // Spectra MetaVaults: the treasury redistributes 70% of the fee to Gami's wallet and 30% to a Spectra Safe (fee-recipient registry)
+      [CHAIN.BASE]: {
+        spectraVaults: [{ infraVault: '0xc62734aecb095d2cb74b3ccebfdf973ec23fbaa1', curatorShareBps: 7000 }], // Gami Spectra USDC
+        start: '2025-12-10',
+      },
+      [CHAIN.FLARE]: {
+        spectraVaults: [{ infraVault: '0x0c95de2c03a4bd4efaeae697d7ff897a1bb3992f', curatorShareBps: 7000 }], // Gami Spectra XRP
+        start: '2026-02-27',
+      },
+      [CHAIN.STELLAR]: {
+        upshiftApiVaults: [
+          'CCL3WITWFFXIHV2I52ECV5DPIEOFSTU3PBPR53ILPLF2IP5KHECXRUTY', // Gami earnUSDC
+          'CC6TRAPQD3NK7THUKWPV5SL2JHKQGNXZVB6S6MVYFSLRWAKEFUWZKZ7J', // Gami earnXLM
+        ],
+        start: '2026-05-18',
       },
     },
   },
