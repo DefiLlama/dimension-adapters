@@ -3,7 +3,7 @@ import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { getCheckpointBeforeWindow, graphqlCall, queryEventNodesInWindow } from "../../helpers/sui";
 import { PromisePool } from "@supercharge/promise-pool";
-import { getStarknetBlockRange, getStarknetEvents, starknetCall } from "../../helpers/starknet";
+import { getStarknetBlockRange, getStarknetEvents, starknetCall, STARKNET_TRANSFER_SELECTOR } from "../../helpers/starknet";
 
 // Contracts, events and fee rates: https://popularfi.xyz/data/integrators
 const START = "2026-09-15";
@@ -67,35 +67,14 @@ const ELYSIUM_OWN_WALLETS = new Set([
 // Starknet: POPULAR's own launchpad; its curves graduate into Ekubo pools whose extension is POPULAR's graduator.
 const STARKNET_START = "2026-12-06";
 const STARKNET_LAUNCHPAD = "0x0529a12c1eb987ebf39332b00e438fe702bef668eab2e534cfbbc6fa8ffce151"; // deploy tx 0x048553f07e763258f398579f5c2f61f04cf6945ad7653201427628f7cc6e8fef
-// Limit orders and DCA, filled by POPULAR's keeper through AVNU; 0.3% of each fill in the order's quote coin goes to
-// POPULAR (deploy tx 0x025fb5a1c4b2cf58101a215f6a9a6211b1c45a6bcc94e39803ca35d78d7f2445).
+// Limit and DCA orders: 0.3% of each fill, in the order's quote coin, to POPULAR (deploy tx 0x025fb5a1c4b2cf58101a215f6a9a6211b1c45a6bcc94e39803ca35d78d7f2445).
 const STARKNET_ORDERS = "0x0693684ff5b143c8d65e9d77019fadf0cf2e57eab1d5196b3826228b40c259f2";
-// POPULAR's own Starknet accounts (owner and fee recipient, keeper): their orders are self-paid and skipped.
-const STARKNET_OWN = new Set([
-  "0x053438b5f2e2b2cb5db58b0fd373eb14c73231e1b0176f59e5e3f7534ebea026",
-  "0x02848c911a7b1f1b55e2b807f52a378f59fb8d236bf80c0c90f5a2a15802ba03",
-].map((a) => BigInt(a)));
-// The launchpad's fee_recipient (the owner account above): the site's 0.3% swap fee on Starknet (trades of other
-// launchpads' tokens, paying or selling in another coin, /swap, Telegram one-tap) reaches it either as a transfer from
-// the trader in the trade's multicall or as AVNU's integrator fee. Counted in the site's coins only.
+// The launchpad's fee_recipient (owner account); also receives the site's 0.3% swap fee, from the trader or as AVNU's integrator fee.
 const STARKNET_FEE_TO = "0x053438b5f2e2b2cb5db58b0fd373eb14c73231e1b0176f59e5e3f7534ebea026";
-const STARKNET_SITE_COINS = [
-  "0x04718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938d", // STRK
-  "0x049d36570d4e46f48e99674bd3fcc84644ddd6b96f7c741b1562b82f9e004dc7", // ETH
-  "0x033068f6539f8e6e6b131e6b2b814e6c34a5224bc66947c47dab9dfee93b35fb", // USDC
-  "0x068f5c6a61780768455de69077e07e89787839bf8166decfbf92b645209c0fb8", // USDT
-  "0x0787150e306e6eae6e3f79dea881770e8bbff2c1b8eb490f969669ee945b3135", // strkBTC
-];
-const STARKNET_WBTC = "0x03fe2b97c1fd336e750087d68b9b867997fd64a2661ff3ca5a7c771641e8e7ac"; // legacy Transfer: from and to in data
-const STARKNET_AVNU = "0x04270219d365d6b017231b52e92b3fb5d7c8378b05e9abc97724537a80e93b0f"; // AVNU exchange
-const STARKNET_SITE_FEE_BPS = 30; // the site's swap fee, 0.3%
-// Where the site's trades pay and get paid: AVNU's exchange, Ekubo's router (the site's Ekubo legs) and ETP's launchpad.
-const STARKNET_TRADE_WITH = new Set([
-  "0x04270219d365d6b017231b52e92b3fb5d7c8378b05e9abc97724537a80e93b0f", // AVNU exchange
-  "0x0199741822c2dc722f6f605204f35e56dbc23bceed54818168c4c49e4fb8737e", // Ekubo router
-  "0x04bf1296a4bb7a5ba713d71b31a9f91d0dbbdd9985c3fbf0f9b3b063d7843fd2", // ETP launchpad
-].map((a) => BigInt(a)));
-// A fee transfer counts only in a transaction that trades: one with an event of AVNU's exchange, Ekubo's core or ETP's launchpad.
+// POPULAR's own accounts (owner, keeper): their orders and trades are self-paid and skipped.
+const STARKNET_OWN = new Set([STARKNET_FEE_TO, "0x02848c911a7b1f1b55e2b807f52a378f59fb8d236bf80c0c90f5a2a15802ba03"].map((a) => BigInt(a)));
+const STARKNET_SITE_COINS = [ADDRESSES.starknet.STRK, ADDRESSES.starknet.ETH, ADDRESSES.starknet.USDC_CIRCLE, ADDRESSES.starknet.USDT, ADDRESSES.starknet.STRKBTC];
+// Site fees count only in trading txs: ones with an event of AVNU's exchange, Ekubo's core or ETP's launchpad.
 const STARKNET_VENUES = new Set([
   "0x04270219d365d6b017231b52e92b3fb5d7c8378b05e9abc97724537a80e93b0f", // AVNU exchange
   "0x00000005dd3d2f4429af886cd1a3b08289dbcea99a294197e9eb43b0e0325b4b", // Ekubo core
@@ -111,7 +90,6 @@ const SN = {
   curveFees: "0x3ecd87ea73303ea88a2bf92b66604e8ce895b6426f7fdc16598286c7686fc53",
   referrerOf: "0x2af4c262b9d3d335e1c997f0fe2043ff1de720db15dd34b6e458b63ae4265d6",
   orderFilled: "0x351e5a57ea6ca22e3e3cd212680ef7f3b57404609bda942a5e75ba4724b55e0",
-  transfer: "0x99cd8bde557814842a3121e8ddfd433a539b8c9f14bf31ebf108d12e6196e9",
 };
 
 // A called package's family: its own id plus the original ids its types were defined in.
@@ -383,65 +361,28 @@ async function fetchStarknet(options: FetchOptions) {
     dailyRevenue.add(feeToken, fee, REVENUE.keeper);
   }
 
-  // Site swap fees: transfers into the fee recipient, except the launchpad's and the orders contract's (counted above
-  // from their events), POPULAR's own accounts' trades and anything outside a trading transaction.
-  const feeTo = BigInt(STARKNET_FEE_TO);
+  // Site swap fees: inflows to the fee recipient in trading txs not sent by POPULAR's own accounts. The launchpad's and
+  // the orders contract's transfers are counted above from their events.
   const inflows: { coin: string; tx: string; from: bigint; amount: bigint }[] = [];
   await inPool(STARKNET_SITE_COINS, async (coin) => {
-    for (const { keys, data, transaction_hash } of await getStarknetEvents({ fromBlock, toBlock, address: coin, keys: [[SN.transfer], [], [STARKNET_FEE_TO]] }))
+    for (const { keys, data, transaction_hash } of await getStarknetEvents({ fromBlock, toBlock, address: coin, keys: [[STARKNET_TRANSFER_SELECTOR], [], [STARKNET_FEE_TO]] }))
       inflows.push({ coin, tx: transaction_hash, from: BigInt(keys[1]), amount: u256(data, 0) });
   });
-  for (const { data, transaction_hash } of await getStarknetEvents({ fromBlock, toBlock, address: STARKNET_WBTC, keys: [[SN.transfer]] }))
-    if (BigInt(data[1]) === feeTo) inflows.push({ coin: STARKNET_WBTC, tx: transaction_hash, from: BigInt(data[0]), amount: u256(data, 2) });
+  // WBTC still emits the legacy Transfer (from, to, amount all in data), so it can't be filtered by recipient.
+  for (const { data, transaction_hash } of await getStarknetEvents({ fromBlock, toBlock, address: ADDRESSES.starknet.WBTC, keys: [[STARKNET_TRANSFER_SELECTOR]] }))
+    if (BigInt(data[1]) === BigInt(STARKNET_FEE_TO)) inflows.push({ coin: ADDRESSES.starknet.WBTC, tx: transaction_hash, from: BigInt(data[0]), amount: u256(data, 2) });
   const notFees = new Set([BigInt(STARKNET_LAUNCHPAD), BigInt(STARKNET_ORDERS), ...STARKNET_OWN]);
-  const candidates = inflows.filter((t) => !notFees.has(t.from) && t.amount > 0n);
-  // Each transaction's sender, whether it trades (an event of AVNU's exchange, Ekubo's core or ETP's launchpad) and its
-  // transfers of the counted coins.
-  const coins = new Set([...STARKNET_SITE_COINS, STARKNET_WBTC].map((a) => BigInt(a)));
-  const txs: Record<string, { ok: boolean; calldata: Set<bigint>; transfers: { coin: bigint; from: bigint; to: bigint; amount: bigint }[] }> = {};
+  const candidates = inflows.filter((t) => !notFees.has(t.from));
+  const tradingTxs = new Set<string>();
   await inPool([...new Set(candidates.map((t) => t.tx))], async (tx) => {
-    const [{ sender_address, calldata }, { events }] = await Promise.all([
+    const [{ sender_address }, { events }] = await Promise.all([
       starknetCall("starknet_getTransactionByHash", [tx]), starknetCall("starknet_getTransactionReceipt", [tx]),
     ]);
-    const transfers = events.filter((e: any) => coins.has(BigInt(e.from_address)) && BigInt(e.keys[0]) === BigInt(SN.transfer)).map((e: any) => {
-      const v = [...e.keys.slice(1), ...e.data]; // keyed: from, to in keys; legacy WBTC: all in data
-      return { coin: BigInt(e.from_address), from: BigInt(v[0]), to: BigInt(v[1]), amount: u256(v, 2) };
-    });
-    txs[tx] = {
-      ok: !!sender_address && !STARKNET_OWN.has(BigInt(sender_address)) && events.some((e: any) => STARKNET_VENUES.has(BigInt(e.from_address))),
-      calldata: new Set((calldata ?? []).map((x: string) => BigInt(x))),
-      transfers,
-    };
+    if (sender_address && !STARKNET_OWN.has(BigInt(sender_address)) && events.some((e: any) => STARKNET_VENUES.has(BigInt(e.from_address))))
+      tradingTxs.add(tx);
   });
-  // A fee must be exactly what the site's call computes, to the last unit, from the trade in the same transaction and
-  // the same coin, and the call that pays it must be in the transaction's calldata:
-  // - paid by the trader (a buy of another launchpad's token, or a swap paying another coin): the site sends
-  //   fee = floor(G * 30 / 10000) to the recipient and G - fee to the venue, so a transfer t from the trader to the
-  //   venue (AVNU's exchange, Ekubo's router or ETP's launchpad, which the calldata calls) satisfies
-  //   fee == floor((t + fee) * 30 / 10000), and the calldata holds the recipient and the fee amount (the multicall's
-  //   transfer call);
-  // - paid by the trader after a venue sale: fee = floor(minOut * 30 / 10000), where minOut is the sale's minimum
-  //   output in the calldata and the trader received at least minOut of that coin from the venue;
-  // - paid by AVNU's exchange as its integrator fee: the calldata names the recipient with 30 bps, and the fee is
-  //   floor(G * 30 / 10000) of G, everything AVNU's exchange sends out of that coin in the transaction (trader, the
-  //   integrator fee and AVNU's own fee).
-  // Anything else sent to the recipient in a trading transaction (a donation alongside a swap) is not a fee.
-  const bps = (g: bigint) => (g * BigInt(STARKNET_SITE_FEE_BPS)) / 10_000n;
-  const avnu = BigInt(STARKNET_AVNU);
-  const isFee = (t: (typeof candidates)[number]) => {
-    const tx = txs[t.tx];
-    if (!tx?.ok || !tx.calldata.has(feeTo)) return false;
-    const same = tx.transfers.filter((o) => o.coin === BigInt(t.coin));
-    if (t.from === avnu)
-      return tx.calldata.has(BigInt(STARKNET_SITE_FEE_BPS)) && bps(same.filter((o) => o.from === avnu).reduce((a, o) => a + o.amount, 0n)) === t.amount;
-    if (!tx.calldata.has(t.amount)) return false;
-    const venue = (a: bigint) => STARKNET_TRADE_WITH.has(a) && tx.calldata.has(a);
-    if (same.some((o) => o.from === t.from && venue(o.to) && bps(o.amount + t.amount) === t.amount)) return true;
-    const got = same.filter((o) => o.to === t.from && venue(o.from)).reduce((a, o) => a + o.amount, 0n);
-    return [...tx.calldata].some((x) => x > 0n && x <= got && bps(x) === t.amount);
-  };
   for (const t of candidates) {
-    if (!isFee(t)) continue;
+    if (!tradingTxs.has(t.tx)) continue;
     dailyFees.add(t.coin, t.amount, LABELS.site);
     dailyRevenue.add(t.coin, t.amount, REVENUE.site);
   }
