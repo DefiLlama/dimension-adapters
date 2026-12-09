@@ -45,6 +45,9 @@ const chainConfig: Record<string, { start: string }> = {
   },
   [CHAIN.ELYSIUM]: {
     start: '2026-11-09'
+  },
+  [CHAIN.AVAX]: {
+    start: '2026-10-16'
   }
 }
 
@@ -84,6 +87,7 @@ const EVM_CHAINS: Record<string, { dune: string; usdc?: string }> = {
   // arbitrum.USDC in coreAssets is bridged USDC.e; GMGN's collector is on native USDC
   [CHAIN.ARBITRUM]: { dune: 'arbitrum', usdc: ADDRESSES.arbitrum.USDC_CIRCLE },
   [CHAIN.ARC]: { dune: 'arc', usdc: ADDRESSES.arc.USDC },
+  [CHAIN.AVAX]: { dune: 'avalanche_c', usdc: ADDRESSES.avax.USDC },
 };
 
 // Solana referral-distribution wallets: GMGN funds these (mainly from BCNsHAH28…)
