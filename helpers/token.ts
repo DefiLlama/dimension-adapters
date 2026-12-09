@@ -830,6 +830,7 @@ type GetEVMTokenTransfersParams = {
   blacklistToAddresses?: string[];
   blacklistTxFromAddresses?: string[];
   blacklistTxToAddresses?: string[];
+  blacklistTxsWithTransferFrom?: string[];
 }
 
 /**
@@ -857,6 +858,7 @@ type GetEVMTokenTransfersParams = {
  * @param params.blacklistToAddresses - Optional. Exclude transfers to these addresses
  * @param params.blacklistTxFromAddresses - Optional. Exclude transactions from these addresses
  * @param params.blacklistTxToAddresses - Optional. Exclude transactions to these addresses
+ * @param params.blacklistTxsWithTransferFrom - Optional. Exclude transactions in which any of these addresses also sends a token (Transfer event 'from'), whoever sent the transaction
  * @returns Balances object with aggregated token amounts
  * @throws Error if none of toAddresses, fromAddresses, txFromAddresses, or txToAddresses is provided
  */
@@ -873,6 +875,7 @@ export async function getEVMTokenTransfers(params: GetEVMTokenTransfersParams) {
     blacklistToAddresses = [],
     blacklistTxFromAddresses = [],
     blacklistTxToAddresses = [],
+    blacklistTxsWithTransferFrom = [],
   } = params;
 
   const balances = inputBalances || options.createBalances();
@@ -893,6 +896,7 @@ export async function getEVMTokenTransfers(params: GetEVMTokenTransfersParams) {
   const blacklistTo = blacklistToAddresses.length ? normalizeAddresses(blacklistToAddresses) : [];
   const blacklistTxFrom = blacklistTxFromAddresses.length ? normalizeAddresses(blacklistTxFromAddresses) : [];
   const blacklistTxTo = blacklistTxToAddresses.length ? normalizeAddresses(blacklistTxToAddresses) : [];
+  const blacklistTxsWithFrom = blacklistTxsWithTransferFrom.length ? normalizeAddresses(blacklistTxsWithTransferFrom) : [];
 
   const formatList = (addrs: string[]) => 
     '( ' + addrs.map(a => `'${a}'`).join(', ') + ' )';
@@ -944,6 +948,15 @@ export async function getEVMTokenTransfers(params: GetEVMTokenTransfersParams) {
 
   if (blacklistTxTo.length) {
     query += `\n    AND transaction_to_address NOT IN ${formatList(blacklistTxTo)}`;
+  }
+
+  if (blacklistTxsWithFrom.length) {
+    query += `\n    AND transaction_hash NOT IN (
+      SELECT transaction_hash FROM crosschain.assets.transfers
+      WHERE chain = '${chainKey}'
+      AND block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp}) AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
+      AND from_address IN ${formatList(blacklistTxsWithFrom)} AND transaction_hash IS NOT NULL
+    )`;
   }
 
   query += `
