@@ -17,6 +17,11 @@ const chainConfig = {
     start: '2025-01-21',
     // Axiom's own router: 97.9% of fee-paying txs invoke it, 99.4% of its txs pay a fee wallet.
     routerProgram: 'FLASHX8DrLbgeR8FcfNV1F5krxYcYMUdBkrP1EPBtxB9',
+    // The earliest router transactions found are on 2025-11-29 from 23:23 UTC
+    // (2LqjnpZYVV7K6XCE5dY9MSjGPaHQdbd8gQBzfa6Lm2XTvGqAuPvC3Se3gTbfg4hA2ec9ZNix9Fwvtdqnr4x8gkfu): none from
+    // 2025-11-16 to 2025-11-28, and none among the fee-wallet payments of eleven earlier days back to 2025-01-25.
+    // The router carries 95% of the fee-wallet inflow of 2025-11-30 and 98% from 2025-12-01 on.
+    routerStart: '2025-12-01',
     referralVaultProgram: 'VAULTkV5rgY9WqZtvaMHvctrKMwQw8bCfSJF4nga2D4',
     cashbackWallets: [
       'AxiomRXZAq1Jgjj9pHmNqVP7Lhu67wLXZJZbaK87TTSk',
@@ -156,6 +161,20 @@ async function fetchSolana(options: FetchOptions) {
   const formattedCashbackPayoutExcludedAccounts = formatAddresses(CASHBACK_PAYOUT_EXCLUDED_ACCOUNTS);
   const formattedCashbackWallets = formatAddresses(solanaConfig.cashbackWallets);
 
+  // The router filter finds no fee payment on the days before the router, so on those days a fee-wallet
+  // payment is a trading fee when its transaction is a DEX trade, as this adapter matched them before
+  // the router filter.
+  const tradeTxs = options.dateString >= solanaConfig.routerStart
+    ? `SELECT id
+      FROM solana.transactions
+      WHERE TIME_RANGE
+        AND success = true
+        AND CONTAINS(account_keys, '${solanaConfig.routerProgram}')`
+    : `SELECT DISTINCT tx_id AS id
+      FROM dex_solana.trades
+      WHERE TIME_RANGE
+        AND trader_id NOT IN (${formattedFeeWallets})`;
+
   const query = `WITH
     allFeePayments AS (
         SELECT
@@ -172,19 +191,15 @@ async function fetchSolana(options: FetchOptions) {
           AND balance_change > 0
         GROUP BY tx_id
     ),
-    routerTxs AS (
-      SELECT id
-      FROM solana.transactions
-      WHERE TIME_RANGE
-        AND success = true
-        AND CONTAINS(account_keys, '${solanaConfig.routerProgram}')
+    tradeTxs AS (
+      ${tradeTxs}
     ),
     botTrades AS (
       SELECT
         feePayments.fee_token_amount AS fee
       FROM
         allFeePayments AS feePayments
-        JOIN routerTxs ON routerTxs.id = feePayments.tx_id
+        JOIN tradeTxs ON tradeTxs.id = feePayments.tx_id
     ),
     referral_payout_txs AS (
       SELECT
