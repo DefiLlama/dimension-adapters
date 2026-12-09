@@ -178,8 +178,6 @@ const configs: Record<string, { [chain: string]: BridgeChainConfig | boolean | R
     [CHAIN.LINEA]: synapseBridge({ rfq: "0x34F52752975222d5994C206cE08C1d5B329f24dD" }, "2024-08-06"),
   },
   "symbiosis": {
-    // synthesisBTC: SynthesisBTC of the BTC portal (btcConfigs in symbiosis sdk-types), live since 2026-11-04; its events
-    // carry the portal's BTC token id 0xCa6d…F291 with amounts in satoshis, priced as BTC
     [CHAIN.ETHEREUM]: symbiosisBridge({ portal: "0xb8f275fBf7A959F4BCE59999A2EF122A099e81A8", synthesis: "0xD7c3DF25683871d18BC838E4F619126442Dd38B3", synthesisBTC: "0x416EBf83677C0BB2638028d11D9077CAb2F13aFc" }, "2023-06-14"),
     [CHAIN.BSC]: symbiosisBridge({ portal: "0x5Aa5f7f84eD0E5db0a4a85C3947eA16B53352FD4", synthesis: "0x6B1bbd301782FF636601fC594Cd7Bfe74871bfaA" }, "2023-06-14"),
     [CHAIN.AVAX]: symbiosisBridge({ portal: "0xE75C7E85FE6ADd07077467064aD15847E6ba9877" }, "2023-06-14"),
@@ -224,18 +222,16 @@ const configs: Record<string, { [chain: string]: BridgeChainConfig | boolean | R
     [CHAIN.TEMPO]: symbiosisBridge({ portal: "0x5Aa5f7f84eD0E5db0a4a85C3947eA16B53352FD4" }, "2026-08-06"),
     [CHAIN.ROBINHOOD]: symbiosisBridge({ portal: "0x292fC50e4eB66C3f6514b9E402dBc25961824D62" }, "2026-09-13"),
     [CHAIN.STABLE]: symbiosisBridge({ portal: "0x292fC50e4eB66C3f6514b9E402dBc25961824D62" }, "2026-09-16"),
-    // sei is in the symbiosis sdk config but getLogs is disabled for it in adapters/utils/runAdapter.ts (timeouts)
-    // [CHAIN.SEI]: symbiosisBridge({ portal: "0x292fC50e4eB66C3f6514b9E402dBc25961824D62" }, "2024-05-30"),
     [CHAIN.ARC]: symbiosisBridge({ portal: "0xE75C7E85FE6ADd07077467064aD15847E6ba9877" }, "2026-09-16"),
     [CHAIN.XLAYER]: symbiosisBridge({ portal: "0x292fC50e4eB66C3f6514b9E402dBc25961824D62" }, "2026-10-15"),
-    // tron events report hex token addresses, tron prices are keyed by base58. The portal was redeployed on
-    // 2026-09-13 (0x8dCF…6504) and 2026-10-07 (0x21FB…21caF), per the symbiosis sdk config history
+    // tron events report hex token addresses, tron prices are keyed by base58
     [CHAIN.TRON]: symbiosisBridge({ portal: ["0xd83b5752b42856a08087748de6095af0be52d299", "0x8dCFf64DE604f7543465981363E9f73B4af16504", "0x21FB7f70B95d119f7594267A79e2897290a21caF"] }, "2026-03-05", {
       "0xa614f803b6fd780986a42c78ec9c7f77e6ded13c": ADDRESSES.tron.USDT, // USDT
     }),
     // symbiosis chain (synthesis 0x45CFd6FB7999328F189aaD2739Fba4Be6C45E5bf): no CHAIN key / RPC, no recorded volume
-    // telos (portal 0xb8f2…81A8, synthesis 0x1a03…9eC8): in the sdk config, but only $233 bridged in the 90 days to 2026-12-08
-    // citrea (synthesis 0x5Aa5…2FD4): mints synthetics DefiLlama cannot price, no activity since 2026-08-27
+    // sei (portal 0x292f…4D62): getLogs is disabled for sei in adapters/utils/runAdapter.ts
+    // telos (portal 0xb8f2…81A8): $233 bridged in the 90 days to 2026-12-08
+    // citrea (synthesis 0x5Aa5…2FD4): mints unpriced synthetics, inactive since 2026-08-27
     // morph, goat: removed from the sdk config
   },
   "crosscurve": {

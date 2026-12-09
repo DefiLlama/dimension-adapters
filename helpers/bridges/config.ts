@@ -158,17 +158,13 @@ const symbiosisSynthesis = (targets: string[]): BridgeEvent[] => [
   { eventAbi: "event SynthesizeCompleted(bytes32 indexed id, address indexed to, bytes32 indexed crossChainID, uint256 amount, uint256 bridgingFee, address token)", targets, direction: "incoming", tokenArg: "token", amountArg: "amount" },
 ];
 
-// SynthesisBTC of the BTC portal: BurnRequestBTC burns the synthetic to release BTC on Bitcoin (out),
-// BTCSynthesizeCompleted mints it for a BTC deposit (in). Both carry the portal's BTC token id (not an
-// ERC20) and amounts in satoshis, so they are priced as BTC. The Bitcoin leg itself is not observable here.
-const BTC = { id: "bitcoin", decimals: 8 };
+// SynthesisBTC: burn releases BTC on Bitcoin (out), mint is for a BTC deposit (in); amounts in satoshis
 const symbiosisSynthesisBTC = (targets: string[]): BridgeEvent[] => [
-  { eventAbi: "event BurnRequestBTC(uint64 burnSerial, address indexed from, bytes to, uint256 amount, uint256 stableBridgingFee, address indexed rtoken)", targets, direction: "outgoing", tokenArg: "rtoken", amountArg: "amount", cgToken: BTC },
-  { eventAbi: "event BTCSynthesizeCompleted(bytes32 indexed id, address indexed to, uint256 amount, uint64 serial, uint256 bridgingFee, address indexed token)", targets, direction: "incoming", tokenArg: "token", amountArg: "amount", cgToken: BTC },
+  { eventAbi: "event BurnRequestBTC(uint64 burnSerial, address indexed from, bytes to, uint256 amount, uint256 stableBridgingFee, address indexed rtoken)", targets, direction: "outgoing", fixedToken: ADDRESSES.ethereum.WBTC, amountArg: "amount" },
+  { eventAbi: "event BTCSynthesizeCompleted(bytes32 indexed id, address indexed to, uint256 amount, uint64 serial, uint256 bridgingFee, address indexed token)", targets, direction: "incoming", fixedToken: ADDRESSES.ethereum.WBTC, amountArg: "amount" },
 ];
 
-// portal takes several addresses where the portal was redeployed: a retired portal emits nothing after
-// its replacement goes live, so reading all of them needs no date switch.
+// several portals where it was redeployed; a retired portal stops emitting
 export const symbiosisBridge = (contracts: { portal?: string | string[]; synthesis?: string; synthesisBTC?: string }, start?: string, mapTokens?: Record<string, string>): BridgeChainConfig => ({
   start,
   events: [

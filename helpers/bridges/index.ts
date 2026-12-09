@@ -31,8 +31,6 @@ export type BridgeEvent = {
   mapTokens?: Record<string, string>;
   /** Price the token as an address on this chain instead of the chain the event is read on (canonical bridges that report the L1 address on the L2). */
   tokenChain?: string;
-  /** Price every amount of the event as this CoinGecko id, scaled by its decimals (assets with no priced on-chain address, e.g. native BTC). */
-  cgToken?: { id: string; decimals: number };
   /** Return false to skip an event. Runs on decoded args. */
   filter?: (args: any) => boolean;
 };
@@ -109,9 +107,7 @@ async function fetchBridgeChain(options: FetchOptions, { events = [], transfers 
       token = String(token).toLowerCase();
       if (event.mapTokens?.[token]) token = event.mapTokens[token];
 
-      // CoinGecko balances are whole units; Number() is exact for these amounts (21M BTC in sats is below 2^53)
-      if (event.cgToken) balances.addCGToken(event.cgToken.id, Number(amount) / 10 ** event.cgToken.decimals);
-      else if (event.tokenChain) balances.add(`${event.tokenChain}:${token}`, amount, { skipChain: true });
+      if (event.tokenChain) balances.add(`${event.tokenChain}:${token}`, amount, { skipChain: true });
       else balances.add(token, amount);
       count++;
     }
