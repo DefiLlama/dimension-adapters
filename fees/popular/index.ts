@@ -89,6 +89,12 @@ const STARKNET_SITE_COINS = [
 const STARKNET_WBTC = "0x03fe2b97c1fd336e750087d68b9b867997fd64a2661ff3ca5a7c771641e8e7ac"; // legacy Transfer: from and to in data
 const STARKNET_AVNU = "0x04270219d365d6b017231b52e92b3fb5d7c8378b05e9abc97724537a80e93b0f"; // AVNU exchange
 const STARKNET_SITE_FEE_BPS = 30; // the site's swap fee, 0.3%
+// Where the site's trades pay and get paid: AVNU's exchange, Ekubo's router (the site's Ekubo legs) and ETP's launchpad.
+const STARKNET_TRADE_WITH = new Set([
+  "0x04270219d365d6b017231b52e92b3fb5d7c8378b05e9abc97724537a80e93b0f", // AVNU exchange
+  "0x0199741822c2dc722f6f605204f35e56dbc23bceed54818168c4c49e4fb8737e", // Ekubo router
+  "0x04bf1296a4bb7a5ba713d71b31a9f91d0dbbdd9985c3fbf0f9b3b063d7843fd2", // ETP launchpad
+].map((a) => BigInt(a)));
 // A fee transfer counts only in a transaction that trades: one with an event of AVNU's exchange, Ekubo's core or ETP's launchpad.
 const STARKNET_VENUES = new Set([
   "0x04270219d365d6b017231b52e92b3fb5d7c8378b05e9abc97724537a80e93b0f", // AVNU exchange
@@ -410,11 +416,12 @@ async function fetchStarknet(options: FetchOptions) {
   // A fee must be exactly what the site's call computes, to the last unit, from the trade in the same transaction and
   // the same coin, and the call that pays it must be in the transaction's calldata:
   // - paid by the trader (a buy of another launchpad's token, or a swap paying another coin): the site sends
-  //   fee = floor(G * 30 / 10000) to the recipient and G - fee to the venue, so some other transfer t from the trader
-  //   satisfies fee == floor((t + fee) * 30 / 10000), and the calldata holds the recipient and the fee amount
-  //   (the multicall's transfer call);
+  //   fee = floor(G * 30 / 10000) to the recipient and G - fee to the venue, so a transfer t from the trader to the
+  //   venue (AVNU's exchange, Ekubo's router or ETP's launchpad, which the calldata calls) satisfies
+  //   fee == floor((t + fee) * 30 / 10000), and the calldata holds the recipient and the fee amount (the multicall's
+  //   transfer call);
   // - paid by the trader after a venue sale: fee = floor(minOut * 30 / 10000), where minOut is the sale's minimum
-  //   output in the calldata and the trader received at least minOut of that coin;
+  //   output in the calldata and the trader received at least minOut of that coin from the venue;
   // - paid by AVNU's exchange as its integrator fee: the calldata names the recipient with 30 bps, and the fee is
   //   floor(G * 30 / 10000) of G, everything AVNU's exchange sends out of that coin in the transaction (trader, the
   //   integrator fee and AVNU's own fee).
@@ -428,8 +435,9 @@ async function fetchStarknet(options: FetchOptions) {
     if (t.from === avnu)
       return tx.calldata.has(BigInt(STARKNET_SITE_FEE_BPS)) && bps(same.filter((o) => o.from === avnu).reduce((a, o) => a + o.amount, 0n)) === t.amount;
     if (!tx.calldata.has(t.amount)) return false;
-    if (same.some((o) => o.from === t.from && o.to !== feeTo && bps(o.amount + t.amount) === t.amount)) return true;
-    const got = same.filter((o) => o.to === t.from).reduce((a, o) => a + o.amount, 0n);
+    const venue = (a: bigint) => STARKNET_TRADE_WITH.has(a) && tx.calldata.has(a);
+    if (same.some((o) => o.from === t.from && venue(o.to) && bps(o.amount + t.amount) === t.amount)) return true;
+    const got = same.filter((o) => o.to === t.from && venue(o.from)).reduce((a, o) => a + o.amount, 0n);
     return [...tx.calldata].some((x) => x > 0n && x <= got && bps(x) === t.amount);
   };
   for (const t of candidates) {
