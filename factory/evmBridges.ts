@@ -5,7 +5,7 @@ import {
   agglayerBridge, alcorBridge, allbridgeClassicBridge, anubisBridge, aoriBridge, assetChainBridge, cctpBridge, circleGatewayBridge, interportBridge, InterportContracts, celerBridge, coinbaseWrappedBridge, connextBridge, coreBitcoinBridge,
   crossCurveBridge, crowdSwapBridge, eclipseBridge, fuseBridge, gnosisBridgeEthereum, gnosisBridgeGnosis,
   helixboxBridge, hopL1Bridge, hopL2Bridge, oftEvents, polygonPosBridge, rainbowBridge,
-  rhinoBridge, rootstockTokenBridge, shimmerBridge, stargateBridge, starkgateBridge, symbiosisBridge, synapseBridge, thresholdTbtcBridge,
+  rhinoBridge, rootstockTokenBridge, shimmerBridge, skyLinkArbitrumL2Bridge, skyLinkEthereumEvents, skyLinkOpStackL2Bridge, stargateBridge, starkgateBridge, symbiosisBridge, synapseBridge, thresholdTbtcBridge,
   universalXBridge, wanBridge, wbtcBridge, xswapBridge, xyBridge, zkBridge,
 } from "../helpers/bridges/config";
 import { createFactoryExports } from "./registry";
@@ -764,6 +764,41 @@ const configs: Record<string, { [chain: string]: BridgeChainConfig | boolean | R
     [CHAIN.POLYGON]: alcorBridge("0x15bbd21148f98c4daeb30450eb05666f7859993d", "2026-10-07"),
   },
   // one-sided (destinationChain: aurora)
+  // Sky's native USDS/sUSDS bridge, addresses from https://chainlog.skyeco.com/api/mainnet/active.json
+  // doublecounted: the Arbitrum and OP Mainnet legs lock tokens in the old DAI escrows that arbitrum-bridge and optimism-bridge
+  // read as transfers, and the OFT legs (Solana, Avalanche) are also counted by bridges/layerzero.ts. Base and Unichain are not read elsewhere.
+  // Not read here: the Wormhole NTT route that carried USDS to Solana until the November 2025 move to LayerZero
+  // (NttManager 0x7d4958454a3f520bDA8be764d06591B054B0bf33). bridges/wormhole.ts counts those transfers.
+  "skylink": {
+    doublecounted: true,
+    [CHAIN.ETHEREUM]: {
+      start: "2024-10-10", // BASE_TOKEN_BRIDGE deployed
+      events: [
+        ...skyLinkEthereumEvents({
+          opStackBridges: [
+            "0xA5874756416Fa632257eEA380CAbd2E87cED352A", // BASE_TOKEN_BRIDGE
+            "0x3d25B7d486caE1810374d37A48BCf0963c9B8057", // OPTIMISM_TOKEN_BRIDGE
+            "0xDF0535a4C96c9Cd8921d8FeC92A7680b281681d2", // UNICHAIN_TOKEN_BRIDGE
+          ],
+          arbitrumGateway: "0x84b9700E28B23F873b82c1BEb23d86C091b6079E", // ARBITRUM_TOKEN_BRIDGE
+        }),
+        ...oftEvents("0x1e1D42781FC170EF9da004Fb735f56F0276d01B8", ADDRESSES.ethereum.USDS), // USDS_OFT, Solana and Avalanche
+        ...oftEvents("0x85A3FE4DA2a6cB98A5bdF62458B0dB8471B9f0f1", ADDRESSES.ethereum.sUSDS), // SUSDS_OFT
+      ],
+    },
+    [CHAIN.BASE]: skyLinkOpStackL2Bridge("0xee44cdb68D618d58F75d9fe0818B640BD7B8A7B7", "2024-10-10"),
+    [CHAIN.ARBITRUM]: skyLinkArbitrumL2Bridge("0x13F7F24CA959359a4D710D32c715D4bce273C793", "2025-01-22"),
+    [CHAIN.OPTIMISM]: skyLinkOpStackL2Bridge("0x8F41DBF6b8498561Ce1d73AF16CD9C0d8eE20ba6", "2025-04-29"),
+    [CHAIN.UNICHAIN]: skyLinkOpStackL2Bridge("0xa13152006D0216Fe4627a0D3B006087A6a55D752", "2025-04-29"),
+    [CHAIN.AVAX]: {
+      start: "2026-03-30",
+      // sUSDS has no price on Avalanche, so both OFTs are priced as the Ethereum token
+      events: [
+        ...oftEvents("0x4fec40719fD9a8AE3F8E20531669DEC5962D2619", ADDRESSES.ethereum.USDS, CHAIN.ETHEREUM),
+        ...oftEvents("0x7297D4811f088FC26bC5475681405B99b41E1FF9", ADDRESSES.ethereum.sUSDS, CHAIN.ETHEREUM),
+      ],
+    },
+  },
   "rainbow-bridge": {
     [CHAIN.ETHEREUM]: rainbowBridge("2022-11-04"),
   },
@@ -776,6 +811,22 @@ const configs: Record<string, { [chain: string]: BridgeChainConfig | boolean | R
       ADDRESSES.ethereum.LINK, // LINK
       "0x8D3E855f3f55109D473735aB76F753218400fe96", // BUND
     ]),
+  },
+  // one-sided (octra), EthereumBridge is the only wOCT minter and burner
+  "octra-bridge": {
+    methodology: {
+      OutgoingVolume: "wOCT burned on Ethereum through the Octra EthereumBridge to release native OCT on Octra.",
+      IncomingVolume: "wOCT minted on Ethereum by the Octra EthereumBridge against OCT locked in the Octra BridgeVault.",
+      OutgoingTxCount: "Number of wOCT burns to Octra.",
+      IncomingTxCount: "Number of wOCT mints from Octra.",
+    },
+    [CHAIN.ETHEREUM]: {
+      start: "2026-04-13",
+      events: [
+        { eventAbi: "event BurnInitiated(bytes32 indexed burnId, address indexed burner, string octraRecipient, uint256 amount, uint64 nonce)", targets: ["0xE7eD69b852fd2a1406080B26A37e8E04e7dA4caE"], direction: "outgoing", fixedToken: "0x4647e1fE715c9e23959022C2416C71867F5a6E80", amountArg: "amount" },
+        { eventAbi: "event MintFinalized(bytes32 indexed messageId, uint64 indexed epochId, address indexed recipient, uint256 amount)", targets: ["0xE7eD69b852fd2a1406080B26A37e8E04e7dA4caE"], direction: "incoming", fixedToken: "0x4647e1fE715c9e23959022C2416C71867F5a6E80", amountArg: "amount" },
+      ],
+    },
   },
   // one-sided (destinationChain: starknet)
   "starkgate": {
@@ -792,6 +843,25 @@ const configs: Record<string, { [chain: string]: BridgeChainConfig | boolean | R
       "0x66ba83ba3d3ad296424a2258145d9910e9e40b7c": ADDRESSES.ethereum.FXS, // FXS
       "0xf3f62f23df9c1d2c7c63d9ea6b90e8d24c7e3df5": ADDRESSES.ethereum.LUSD, // LUSD
     }, "2025-12-01"),
+  },
+  // one-sided (morph_tachyon), unverified contracts, event ABIs match the logs' topic0
+  "popdex-bridge": {
+    methodology: {
+      OutgoingVolume: "USDT deposited into the PopDEX TokenBridge on Arbitrum and Morph, credited on Morph Tachyon.",
+      IncomingVolume: "USDT paid out by the PopDEX TokenBridge on Arbitrum and Morph when a withdrawal from Morph Tachyon is finalized.",
+      OutgoingTxCount: "Number of TokenBridge deposits on Arbitrum and Morph.",
+      IncomingTxCount: "Number of finalized TokenBridge withdrawals on Arbitrum and Morph.",
+    },
+    ...Object.fromEntries(([
+      [CHAIN.ARBITRUM, "0x0B15D6cF5e843C88034f64664D7fE66E5F79C5f2", "2026-07-02"],
+      [CHAIN.MORPH, "0x71FB3a05d02B48d358E4DEB55D0D461Dcb7cF71d", "2026-08-11"],
+    ] as const).map(([chain, bridge, start]) => [chain, {
+      start,
+      events: [
+        { eventAbi: "event Deposit(address indexed sender, uint256 indexed toChainId, address indexed token, uint256 amount, address receiver)", targets: [bridge], direction: "outgoing", tokenArg: "token", amountArg: "amount" },
+        { eventAbi: "event WithdrawFinalized(uint128 indexed id, bytes32 indexed withdrawHash, address indexed token, uint256 amount, address receiver)", targets: [bridge], direction: "incoming", tokenArg: "token", amountArg: "amount" },
+      ],
+    }])),
   },
 };
 

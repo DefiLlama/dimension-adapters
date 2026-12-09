@@ -30,6 +30,7 @@ const adapters: SimpleAdapter = {
   fetch,
   chains: [CHAIN.EOS_EVM],
   start: '2023-11-07',
+  deadFrom: '2025-10-11',
 }
 
 export default adapters

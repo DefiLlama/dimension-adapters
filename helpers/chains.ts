@@ -449,6 +449,9 @@ export enum CHAIN {
   FETCHHUB = "fetchhub",
   ANUBI = "anubi",
   DUSK = "dusk",
+  XP = "xp",
   ETHPOW = "ethpow",
   NEWTON = "new",
+  GNOLAND = "gnoland",
+  LAYERZERO_ZERO = "zero", // LayerZero's Zero chain (ATLAS and EVM zones), not ZERO ("zero_network")
 }

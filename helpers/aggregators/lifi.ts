@@ -646,7 +646,39 @@ export const LifiFeeCollectors: IContract = {
   [CHAIN.ARC]: {
     id: '0x0604811F11863AA7904CF07c27875c80134744c7',
     start: '2026-09-16'
-  }
+  },
+  // deployments/<chain>.json FeeCollector; start matches the chain's LifiDiamonds entry, except X Layer.
+  // World Chain and Etherlink have volume in LifiDiamonds but no fee leg here yet.
+  // X Layer: no FeesCollected from this collector between its deployment (2024-09-20) and block 18460000 (2025-06-17),
+  // and the shared FeeForwarders had no code at that block
+  [CHAIN.XLAYER]: {
+    id: '0xC69994fd72824ca98F8a0B1E2ABc954E65a91cf4',
+    start: '2025-06-17'
+  },
+  [CHAIN.FLARE]: {
+    id: '0xa0acea90a4755E3C9647a2d8889bfEEb1D6C7960',
+    start: '2025-06-04'
+  },
+  [CHAIN.RONIN]: {
+    id: '0xFEd2370437dF9c1302Fe4f0840A91fc0091DA1F2',
+    start: '2025-06-20'
+  },
+  [CHAIN.KLAYTN]: {
+    id: '0x5e6525c873D6FD3D6BE0D9845018F6298583981d',
+    start: '2025-08-01'
+  },
+  [CHAIN.PLASMA]: {
+    id: '0x954d55105CDF5371224268691FAf6178be5f62F5',
+    start: '2025-09-09'
+  },
+  [CHAIN.FLOW]: {
+    id: '0x954d55105CDF5371224268691FAf6178be5f62F5',
+    start: '2025-09-12'
+  },
+  [CHAIN.STABLE]: {
+    id: '0xF061930bc5154b72Bf90bA22840a6bEf20F4c83F',
+    start: '2025-11-11'
+  },
 }
 
 // LI.FI's analytics API occasionally reports a wildly wrong amountUSD: e.g. on 2026-06-29 a

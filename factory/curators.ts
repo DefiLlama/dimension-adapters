@@ -8,7 +8,31 @@ const zerolendMultisigs = [
   '0x1f906603A027E686b43Fab7f395C11228EbE8ff4',
 ];
 
+// Lagoon share prices move at each settlement: hourly windows value each one on its own opening supply and price
+const lagoonCurator = (curator: string) => ({
+  breakdownFees: true,
+  pullHourly: true,
+  methodology: {
+    Fees: `Total yield earned by the Lagoon vaults curated by ${curator} at each NAV settlement (the change in depositors' share value plus the performance fee), plus management, entry and exit fees. NAV losses reduce it.`,
+    Revenue: `Performance, management, entry and exit fees minted as vault shares to ${curator}'s fee receiver, after Lagoon's protocol share.`,
+    ProtocolRevenue: `Performance, management, entry and exit fees minted as vault shares to ${curator}'s fee receiver, after Lagoon's protocol share.`,
+    SupplySideRevenue: "Yield credited to vault depositors through the share price after all fees, plus Lagoon's protocol share of the fees.",
+  },
+});
+
 const configs: Record<string, CuratorConfig> = {
+  "1212-capital": {
+    ...lagoonCurator('1212 Capital'),
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        lagoonVaults: [
+          { address: '0xbb30c3b6046debcbe941281218d18dec8ecebeb5', initializedAt: 1764354311 }, // 1212.Stable
+          { address: '0xc35ce0c1acfc448d18ddacbf641b09f2a18e1958', initializedAt: 1780585835 }, // 1212.Alpha
+        ],
+        start: '2025-11-28',
+      },
+    },
+  },
   "9summits": {
     vaults: {
       [CHAIN.ETHEREUM]: {
@@ -17,6 +41,18 @@ const configs: Record<string, CuratorConfig> = {
       },
       [CHAIN.BASE]: {
         morphoVaultOwners: ['0x23E6aecB76675462Ad8f2B31eC7C492060c2fAEF'],
+      },
+    },
+  },
+  "almanak": {
+    ...lagoonCurator('Almanak'),
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        lagoonVaults: [
+          { address: '0xDCD0f5ab30856F28385F641580Bbd85f88349124', initializedAt: 1749523487 }, // alUSD
+          { address: '0x5a97B0B97197299456Af841F8605543b13b12eE3', initializedAt: 1755667979 }, // alpUSD
+        ],
+        start: '2025-07-10',
       },
     },
   },
@@ -90,6 +126,20 @@ const configs: Record<string, CuratorConfig> = {
   },
   "armitage": {
     vaults: {
+      [CHAIN.BASE]: {
+        start: '2026-11-23',
+        // Inclusive Base blocks of Superform's PrimaryManagerChanged events for Armitage.
+        superVaults: [
+          { vault: '0x4855b2756910b7525d5b466292c394669ee74e7e', startBlock: 61347574 }, // AMZN
+          { vault: '0xc63374bf46d7a9654a96b14a3dc363c92b26d5a3', startBlock: 61694010 }, // META
+          { vault: '0x7778192c7e2c22a27c63d63485699888148d5919', startBlock: 61694010 }, // MSFT
+          { vault: '0x301a1ceb684d62833101b373ab6c395349b24033', startBlock: 62127019 }, // AAPL
+          { vault: '0x02b12a394f0a98b80e53d85f6831041932f1b621', startBlock: 62127019 }, // SPCX
+          { vault: '0xaf0edf09ec7f9357292f6bc6445a09aa84a31fa7', startBlock: 62560754 }, // TSLA
+          { vault: '0x363600ac7173e8d91bcfee68d711bb93e992c110', startBlock: 62560754 }, // GOOGL
+          { vault: '0xc441a2cc3a528b6312740448a70cc4d40f4d7bfc', startBlock: 62987538 }, // NVDA
+        ],
+      },
       [CHAIN.ETHEREUM]: {
         // Armitage by Wintermute, verified curator on api.morpho.org.
         // Morpho VaultV2s, so fee() reverts and performanceFee() is the fee source.
@@ -155,6 +205,13 @@ const configs: Record<string, CuratorConfig> = {
       },
     },
   },
+  "birch-hill": {
+    vaults: {
+      [CHAIN.BASE]: {
+        morphoVaultOwners: ['0xbCC5C59E64B0Ff3a3Ee5eAb74BE7c787A0a438F1'],
+      },
+    },
+  },
   "block-analitica": {
     vaults: {
       [CHAIN.ETHEREUM]: {
@@ -164,6 +221,32 @@ const configs: Record<string, CuratorConfig> = {
       // resolved by the moonwell-vaults owner below, so both entries booked the
       // same fees. Morpho's API also reports their curator as Anthias Labs, not
       // Block Analitica.
+    },
+  },
+  "borro": {
+    breakdownFees: true,
+    vaults: {
+      [CHAIN.ROBINHOOD]: {
+        // CreateVaultV2 owners of the "Borro" vaults; all are owned and curated by Borro's Safe 0x8A22d6e75e9427b9D57e42a7984200029e7E173C
+        morphoVaultV2Owners: [
+          '0x82c33e1c6Ef8d4704d0AD064585D1FB4f83681E6',
+          '0x04b67bF99bf4C2803F38a1351A861Fc8A1f72010',
+          '0xEaafD8341A6Ae130Fa7c159Caf4cCe5485bD7D66',
+          '0x2cc762A8AA099d3EFD04A65d99CB7f324Ee7bD7C',
+        ],
+        start: '2026-10-05',
+      },
+    },
+  },
+  "cassa": {
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        euler: [
+          '0xBc79C4DA0452152D2C329ADE328C79705a964CEE',
+          '0x61332fE07Ee0faa8a087ba00f43d581871441139',
+          '0x6876374E4AC054bfCA389109570Ae15b4d25e279',
+        ],
+      },
     },
   },
   "clearstar": {
@@ -217,6 +300,43 @@ const configs: Record<string, CuratorConfig> = {
           '0x53184aDaBF312b490BF1EbcFdC896FEfF6019a14', // Core FXRP on Mystic
         ],
         start: '2026-02-02',
+      },
+    },
+  },
+  "cozy-v3": {
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        eulerVaultOwners: ['0xd7E606CB833fEdB224CA2360477C7519898d187B'],
+      },
+    },
+  },
+  "dacm": {
+    ...lagoonCurator('DACM'),
+    vaults: {
+      [CHAIN.ARBITRUM]: {
+        lagoonVaults: [
+          { address: '0x018282d5b510f00dcacb8f4a81c3901d2fc9da51', initializedAt: 1771550855 }, // DACM LIT Strategy
+        ],
+        start: '2026-02-20',
+      },
+    },
+  },
+  "damm-capital": {
+    ...lagoonCurator('DAMM Capital'),
+    // flagship vaults only, the Algo vaults they invest in charge no fees
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        lagoonVaults: [
+          { address: '0x3c63f3ce75dc83735745cf4e86b63414d95ee355', initializedAt: 1759271171 }, // DAMMeth
+          { address: '0x7ededf832b5c9d8afa8f7365936100581a6db756', initializedAt: 1785446495 }, // DAMMbtc
+        ],
+        start: '2025-09-30',
+      },
+      [CHAIN.ARBITRUM]: {
+        lagoonVaults: [
+          { address: '0xe5d6eb448ac5a762c1ebe8cd1692b9cd08025176', initializedAt: 1755004942 }, // DAMMstable
+        ],
+        start: '2025-08-12',
       },
     },
   },
@@ -296,6 +416,53 @@ const configs: Record<string, CuratorConfig> = {
       },
     },
   },
+  "gami-labs": {
+    ...lagoonCurator('Gami Labs'),
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        // Lagoon vaults the TVL adapter lists for these chains, except Coinshift Leveraged USPC
+        // (0x09252d2c4afca9b1479efdd39faa53de9ff23114): Gami USDC holds ~99% of its shares,
+        // so its yield is already in Gami USDC's share price
+        lagoonVaults: [
+          { address: '0xdae854d0896ad2fee335689a3f7b4a95fd1a3e46', initializedAt: 1760724647 }, // Gami USDC
+          { address: '0x33e1339567c183fbadcb43f72d11c47229d468ab', initializedAt: 1762176815 }, // Gami Stake DAO USDC
+          { address: '0x2a676c2744421b4fae65ce86b47adacb620047d4', initializedAt: 1768498907 }, // Gami hemiBTC
+          { address: '0x2031eceec018549a2c729cacd6c0bfc4be2524ed', initializedAt: 1769240855 }, // Gami ETH
+          { address: '0xfab0f56c28e3f874b15922b213e696f37b670916', initializedAt: 1772442083 }, // Coinshift Conservative USPC
+          { address: '0x57e6824a8b15b709cefb4ccef644ba1349057e77', initializedAt: 1779906995 }, // xBTCY
+          { address: '0x9ff1883ec71d6f6990cb50575cce8ee83f9b8fed', initializedAt: 1794833099 }, // Gami USDC High Yield
+        ],
+        start: '2025-10-17',
+      },
+      [CHAIN.AVAX]: {
+        lagoonVaults: [
+          { address: '0xb3a2bcb30c1460d88db18b42a29fae2399952874', initializedAt: 1773404107 }, // USDC Avalanche Core
+        ],
+        start: '2026-03-13',
+      },
+    },
+  },
+  "gamma-research": {
+    breakdownFees: true,
+    doublecounted: true, // also in fees/upshift
+    methodology: {
+      Fees: 'Yield earned by the earnAUSD Upshift vault curated by Gamma Research on Monad, including the performance fee charged above the high watermark and the instant redemption fees paid to the fee collector.',
+      Revenue: 'None: Gamma Research keeps no share of the earnAUSD vault fees, which are all passed on to Upshift.',
+      ProtocolRevenue: 'None: Gamma Research keeps no share of the earnAUSD vault fees, which are all passed on to Upshift.',
+      SupplySideRevenue: 'Yield kept by earnAUSD depositors after fees, plus the performance and redemption fees passed on to Upshift.',
+    },
+    vaults: {
+      [CHAIN.MONAD]: {
+        upshiftVaults: [{
+          vault: '0x36eDbF0C834591BFdfCaC0Ef9605528c75c406aA', // earnAUSD
+          start: '2025-11-21',
+          // fee wallets forward to Upshift's wallet, none reach Gamma Research
+          curatorRecipients: [],
+        }],
+        start: '2025-11-21',
+      },
+    },
+  },
   "hakutora": {
     vaults: {
       [CHAIN.ETHEREUM]: {
@@ -309,6 +476,18 @@ const configs: Record<string, CuratorConfig> = {
       [CHAIN.ROBINHOOD]: {
         morphoV2: ['0x54Bc097643BB9fd4ab004f11859893655529E954'], // hhUSDG
         start: '2026-10-27', // vault deployment, block 98846901
+      },
+    },
+  },
+  "hub-capital": {
+    ...lagoonCurator('Hub Capital'),
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        // the Lagoon vault the Hub Capital TVL adapter lists
+        lagoonVaults: [
+          { address: '0xca790385506b790554571cbc9da73f0130cdcfd5', initializedAt: 1756996823 }, // Hub Capital USDC
+        ],
+        start: '2025-09-04',
       },
     },
   },
@@ -342,6 +521,27 @@ const configs: Record<string, CuratorConfig> = {
       },
     },
   },
+  "kamui-finance": {
+    ...lagoonCurator('Kamui'),
+    methodology: {
+      Fees: 'Yield earned by the Kamui Lagoon vaults on Ethereum at each NAV settlement, plus any management, performance, entry and exit fees. NAV losses reduce it.',
+      Revenue: "Kamui's share of the vault fees. The vaults currently charge no management, performance, entry or exit fee, so it is 0.",
+      ProtocolRevenue: "Kamui's share of the vault fees. The vaults currently charge no management, performance, entry or exit fee, so it is 0.",
+      SupplySideRevenue: "Yield credited to vault depositors through the share price after fees, plus Lagoon's protocol share of any fees.",
+    },
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        // The Lagoon vaults the Kamui TVL adapter lists; all four run Lagoon v0.6.0 with every fee rate at 0
+        lagoonVaults: [
+          { address: '0xcda323c2df692d989b24ba51d0acca924cf9a344', initializedAt: 1787763527 }, // Kamui Stable Vault (USDst)
+          { address: '0xa5ae405242f42c47996a0c6857ff10a77f9bdee6', initializedAt: 1787780975 }, // Kamui Balanced Vault (USDbl)
+          { address: '0x9e0db8f43bb91e2148b0db920e21370525cf3aab', initializedAt: 1787781047 }, // Kamui Boosted Vault (USDbt)
+          { address: '0xe9fc51df9168361c9cf00383c644ae9dcf2ad6b0', initializedAt: 1792577903 }, // Kamui kGear (leveraged, Gearbox)
+        ],
+        start: '2026-08-26',
+      },
+    },
+  },
   "keyring": {
     vaults: {
       [CHAIN.AVAX]: {
@@ -353,6 +553,15 @@ const configs: Record<string, CuratorConfig> = {
     vaults: {
       [CHAIN.ETHEREUM]: {
         morphoVaultOwners: ['0x0FB44352bcfe4c5A53a64Dd0faD9a41184A1D609'],
+      },
+    },
+  },
+  "longbow": {
+    breakdownFees: true,
+    vaults: {
+      [CHAIN.ROBINHOOD]: {
+        morphoVaultV2Owners: ['0x1bf704707e9F3f407EbC9364fDAeD08C39893770'],
+        start: '2026-08-28',
       },
     },
   },
@@ -410,6 +619,26 @@ const configs: Record<string, CuratorConfig> = {
       },
     },
   },
+  "monarq": {
+    breakdownFees: true,
+    doublecounted: true, // also in fees/upshift
+    methodology: {
+      Fees: 'Yield earned by the Monarq XRP Yield Vault on Upshift (Flare), including the management fee, the performance fee charged above the high watermark and redemption fees paid to the fee collectors.',
+      Revenue: "Monarq's cut of the vault fees: its fee wallet's share of the management and redemption fees (currently 50%) and of the performance fee (currently 70%).",
+      ProtocolRevenue: "Monarq's cut of the vault fees: its fee wallet's share of the management and redemption fees (currently 50%) and of the performance fee (currently 70%).",
+      SupplySideRevenue: 'Yield kept by vault depositors after fees, plus the fee shares paid to the other fee recipients set on the vault.',
+    },
+    vaults: {
+      [CHAIN.FLARE]: {
+        upshiftVaults: [{
+          vault: '0x2439D4bb753A0f3777d4C9011AFacc475ba6B951', // Monarq XRP Yield Vault
+          start: '2026-05-08',
+          curatorRecipients: ['0x3758F6F3f75120D87AaBBF02Acdd9648A6d407Ee'], // Monarq fee wallet
+        }],
+        start: '2026-05-08',
+      },
+    },
+  },
   "moonwell-vaults": {
     vaults: {
       [CHAIN.OPTIMISM]: {
@@ -420,6 +649,19 @@ const configs: Record<string, CuratorConfig> = {
         morphoVaultOwners: ['0x17e7bB9fe7983947FdCf02c1E3d8e6C92C21da54'],
         start: '2024-06-10',
       }
+    },
+  },
+  "mt-pelerin": {
+    ...lagoonCurator('Mt Pelerin'),
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        lagoonVaults: [
+          { address: '0x28663161f9fa2963eb6102b88a741e195e974df6', initializedAt: 1768388555 }, // Mt Pelerin USD strategy pool
+          { address: '0xb118de4917f4bac5c3a453ea8de915a7cd84891c', initializedAt: 1769862251 }, // Mt Pelerin ETH strategy pool
+          { address: '0xbc6a48b30405cc1660627d8dfb3872505f14bca0', initializedAt: 1763746391 }, // Mt Pelerin BTC strategy pool
+        ],
+        start: '2025-11-21',
+      },
     },
   },
   "muscadine": {
@@ -436,6 +678,60 @@ const configs: Record<string, CuratorConfig> = {
       [CHAIN.PLUME]: {
         morpho: ['0xc0Df5784f28046D11813356919B869dDA5815B16', '0x0b14D0bdAf647c541d3887c5b1A4bd64068fCDA7', '0xBB748a1346820560875CB7a9cD6B46c203230E07'],
         start: '2025-05-14',
+      },
+    },
+  },
+  "nemo-trading": {
+    breakdownFees: true,
+    doublecounted: true, // also in fees/upshift
+    methodology: {
+      Fees: 'Yield earned by the NEMO USDC Prime and NEMO ETH Prime Upshift vaults, including the management fee, the performance fee charged above the high watermark and redemption fees paid to the fee collectors. The USDC Prime shares held by ETH Prime earn yield that is counted once, inside ETH Prime.',
+      Revenue: "NEMO's cut of the vault fees: its fee wallet's share of the management and redemption fees (currently 82.5%) and all performance fees.",
+      ProtocolRevenue: "NEMO's cut of the vault fees: its fee wallet's share of the management and redemption fees (currently 82.5%) and all performance fees.",
+      SupplySideRevenue: "Yield kept by vault depositors after fees, plus the other fee collector's share of the management and redemption fees on each vault (currently 17.5%).",
+    },
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        upshiftVaults: [
+          {
+            vault: '0xA422C3018C46ba90a14AcD14f96CB60616F5c91B', // NEMO ETH Prime
+            start: '2026-03-11',
+            curatorRecipients: ['0x3E11d59fCe5c004C714721D72841Ac13437c13d3'], // NEMO fee wallet
+          },
+          {
+            vault: '0x955256B31097dDf47a9E47A95aDfDFB4460D8522', // NEMO USDC Prime
+            start: '2026-06-26',
+            curatorRecipients: ['0x3E11d59fCe5c004C714721D72841Ac13437c13d3'], // NEMO fee wallet
+            // ETH Prime and its subaccount
+            nestedHolders: ['0xA422C3018C46ba90a14AcD14f96CB60616F5c91B', '0x90882e7C28dDf0ac1177033A310aeeD8eFf25E90'],
+          },
+        ],
+        start: '2026-03-11',
+      },
+    },
+  },
+  "nova-nlp": {
+    ...lagoonCurator('Nova NLP'),
+    vaults: {
+      [CHAIN.HYPERLIQUID]: {
+        lagoonVaults: [
+          { address: '0xEeEd7BB939d65938Fe8f40dd898Cd5942E32f09E', initializedAt: 1779202615 }, // Nova NLP (sNLP)
+        ],
+        start: '2026-05-19',
+      },
+    },
+  },
+  "odyssey-digital-am": {
+    ...lagoonCurator('Odyssey Digital AM'),
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        // the vaults the Odyssey Digital AM TVL adapter lists; their on-chain names read "Moon Digital AM"
+        lagoonVaults: [
+          { address: '0xa00f63e85b3d242568a9edecb48f5e2cf879b07b', initializedAt: 1747927403 }, // USDC
+          { address: '0x2f945864126c6ba1dcadcb97ad114c9ef94f1379', initializedAt: 1748454059 }, // BTC
+          { address: '0x08d7eef35f3e317001fe12c19a32f93307b008b4', initializedAt: 1747927751 }, // ETH
+        ],
+        start: '2025-05-22',
       },
     },
   },
@@ -458,6 +754,13 @@ const configs: Record<string, CuratorConfig> = {
       [CHAIN.BSC]: {
         morpho: ['0xEB4F6FFB1038E1cCa701e7d53083B37ec5b6Ba33'], // Lista/Moolah Pangolins USDT Vault
         start: '2025-05-06',
+      },
+    },
+  },
+  "poppie": {
+    vaults: {
+      [CHAIN.BSC]: {
+        eulerVaultOwners: ['0xf4d92bC8006836132364B355DB9CfF204466ABc3'],
       },
     },
   },
@@ -598,6 +901,12 @@ const configs: Record<string, CuratorConfig> = {
         ],
         start: '2026-09-15',
       },
+      [CHAIN.HYPERLIQUID]: {
+        // "RockawayX Liminal USDC" (Morpho V2, performanceFee 10%), owned and curated by the same
+        // RockawayX safe 0xbBac...f918; the TVL side lists the same address.
+        morphoV2: ['0x83107E84F9C5EAAf31F6D2e2B06e0aa14121370e'],
+        start: '2026-10-14',
+      },
       [CHAIN.SOLANA]: {
         // Kamino kvaults curated by RockawayX. Both share vaultAdminAuthority
         // 5WodE5oHa6Uy16zg4eTep9t6DqJKx7jFN6bomAm7bVQv, which owns exactly these
@@ -634,6 +943,19 @@ const configs: Record<string, CuratorConfig> = {
       },
     },
   },
+  "sigma-labs": {
+    ...lagoonCurator('σ-Labs'),
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        lagoonVaults: [
+          { address: '0x2746f31096f23670Caf4043f8b30D8D02405a257', initializedAt: 1780775831 }, // rcETH
+          { address: '0xF02030AB0d7385CE4CC2f7F64b7B44430fB44c89', initializedAt: 1782503831 }, // sigmaUSDC
+          { address: '0x8595f5eE036e1F7C4f3ca66327Ba5f38C21cb7Fb', initializedAt: 1793026523 }, // sigmaLPP
+        ],
+        start: '2026-06-06',
+      },
+    },
+  },
   "singularv": {
     breakdownFees: true,
     vaults: {
@@ -663,6 +985,17 @@ const configs: Record<string, CuratorConfig> = {
       [CHAIN.HEMI]: {
         morphoVaultOwners: ['0x05c2e246156d37b39a825a25dd08D5589e3fd883', '0xA7dB73F80a173c31A1241Bf97F4452A07e443c6c', '0x7e8195b96bbcFAd0e20243Dcc686D188a827F256'],
         start: '2025-09-13',
+      },
+    },
+  },
+  "stake-dao-curator": {
+    breakdownFees: true,
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        // Stake DAO governance Safe and deployer
+        morphoVaultOwners: ['0xB0552b6860CE5C0202976Db056b5e3Cc4f9CC765', '0x52ea58f4FC3CEd48fa18E909226c1f8A0EF887DC'],
+        morphoVaultV2Owners: ['0xB0552b6860CE5C0202976Db056b5e3Cc4f9CC765', '0x52ea58f4FC3CEd48fa18E909226c1f8A0EF887DC'],
+        start: '2025-11-05',
       },
     },
   },
@@ -745,6 +1078,16 @@ const configs: Record<string, CuratorConfig> = {
         ],
         start: '2026-06-03', // first vault deployment (0xbeef0007)
       },
+      [CHAIN.XLAYER]: {
+        // Morpho V2 vaults, listed directly: no Morpho vault factory is configured for xlayer.
+        // Both have curator() 0x827e86072B06674a077f592A531dcE4590aDeCdB, one of the addresses
+        // api.morpho.org lists for Steakhouse Financial; performanceFee and managementFee read 0.
+        morphoV2: [
+          '0xBeeFf2E26d8181CA5711741d7AFc780304825BD0', // Steakhouse USDC
+          '0xbEEFf8a9057E146E38a1853bdf2c5528184F2Ad4', // Steakhouse USDC
+        ],
+        start: '2026-10-30', // first vault deployment (0xBeeFf2E2)
+      },
       [CHAIN.SOLANA]: {
         // Kamino kvaults whose vaultAdminAuthority is 9ceRgz579BcfWogs3RE11FKNQaWW7Lmtnev3MXspxUjF, the admin the
         // TVL adapter attributes to Steakhouse (kaminoLendVaultAdmins). These are every kvault under that admin
@@ -758,6 +1101,25 @@ const configs: Record<string, CuratorConfig> = {
           'CEGA5ps5JvDjYrp6a3RbzJypanxwFzZ3PW5T7MrpdzCC', // Steakhouse USDT, 5%, empty today
         ],
         start: '2025-04-02', // first metrics snapshot of HDsayq..., the oldest of the six
+      },
+    },
+  },
+  "syntropia": {
+    ...lagoonCurator('Syntropia'),
+    methodology: {
+      Fees: "Returns of Syntropia's delta-neutral market-making and perpetual funding arbitrage strategies, earned by its Lagoon vaults on Ethereum at each NAV settlement, plus any management, performance, entry and exit fees. NAV losses reduce it.",
+      Revenue: "Syntropia's share of the vault fees. The vaults currently charge no management, performance, entry or exit fee, so it is 0.",
+      ProtocolRevenue: "Syntropia's share of the vault fees. The vaults currently charge no management, performance, entry or exit fee, so it is 0.",
+      SupplySideRevenue: "Strategy returns credited to vault depositors through the share price after fees, plus Lagoon's protocol share of any fees.",
+    },
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        lagoonVaults: [
+          { address: '0x1b2cb79a4564206f53ba80b4d780f251b4ae6765', initializedAt: 1759931243 }, // synUSD (Syntropia USDC Core)
+          { address: '0xd17049ed25d8f99fe3bfd10cef2263da9995cfd8', initializedAt: 1753707203 }, // synUSD+ (Syntropia USDC)
+          { address: '0x8df3deba711ae4a9af16cbca5e4fbb1402f036d5', initializedAt: 1759932239 }, // synUSDx (Syntropia Boosted)
+        ],
+        start: '2025-10-15',
       },
     },
   },

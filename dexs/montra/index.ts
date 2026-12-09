@@ -10,11 +10,15 @@ import { CHAIN } from "../../helpers/chains";
 const REGISTRY = "0xF1E2FA75422F889e565F3142bdbf60B28dce2aa7";
 const FACTORY_DEPLOY_BLOCK = 588508; // first Montra factory log, 2026-11-04
 const NATIVE = "0x0000000000000000000000000000000000000000";
+// Montra Yield (mYIELD) staking reward token (https://montramarkets.xyz/docs/myield, https://montramarkets.xyz/docs/protocol).
+const MYIELD = "0xaf4c89ec19e12f26cf1a96912265a32aa0e2530e";
 
 const REGISTRY_GET = "function get(bytes32 name) view returns (address)";
 const REGISTRY_HOOKS = "function hooks() view returns (address[])";
 // Protocol fee vault payout lanes: `want` is the asset a lane is paid in (address(0) = paid as received, no conversion).
-// Through 2026-11-09: lane 0 = treasury Safe, 10000 bps. On 2026-11-10: treasury 3000 bps, MONTRA buyback-and-burn 7000 bps.
+// Through 2026-11-09: lane 0 = treasury Safe, 10000 bps.
+// 2026-11-10 to 2026-12-02: treasury 3000 bps, MONTRA buyback-and-burn 7000 bps.
+// Since 2026-12-02 (block 15072217): treasury 2500 bps, MONTRA buyback-and-burn 7000 bps, mYIELD stakers 500 bps.
 const VAULT_LANES = "function lanes() view returns (tuple(address to, address want, bool converts, uint16 shareBps, uint16 floorBps)[])";
 const BPS = 10_000n;
 
@@ -38,8 +42,10 @@ const LABEL = {
   seedLpToCreators: "Seed LP Fees To Creators",
   toTreasury: "Swap Fees To Treasury",
   toBuyback: "Swap Fees To MONTRA Buyback And Burn",
+  toStakers: "Swap Fees To MONTRA Stakers",
   launchToTreasury: "Launch Fees To Treasury",
   launchToBuyback: "Launch Fees To MONTRA Buyback And Burn",
+  launchToStakers: "Launch Fees To MONTRA Stakers",
 };
 
 const lower = (a: string) => String(a).toLowerCase();
@@ -75,24 +81,30 @@ async function fetch(options: FetchOptions) {
   // Swaps the protocol makes itself (fee-market conversions, MONTRA buybacks) are neither volume nor fees.
   const protocolSwappers = new Set([routeFiller, buybackFiller]);
 
-  // ---- protocol fee vault lanes: the protocol share's split between treasury and MONTRA buyback ----
+  // ---- protocol fee vault lanes: the protocol share's split between treasury, MONTRA buyback, and MONTRA stakers ----
   const lanes = await options.api.call({ abi: VAULT_LANES, target: protocolVault });
-  let treasuryBps = 0n, buybackBps = 0n;
+  let treasuryBps = 0n, buybackBps = 0n, stakersBps = 0n;
   // Until the MONTRA lane was added (2026-11-10) the treasury lane had 100% and montra was not registered.
+  // On 2026-12-02 (block 15072217) a 5% mYIELD stakers lane was split out of the treasury lane (30% -> 25%).
   for (const lane of lanes) {
     if (BigInt(lane.shareBps) === 0n) continue; // empty lane slot
     if (montra !== NATIVE && lower(lane.want) === montra) buybackBps += BigInt(lane.shareBps);
+    else if (lower(lane.want) === MYIELD) stakersBps += BigInt(lane.shareBps);
     else if (lower(lane.want) === NATIVE) treasuryBps += BigInt(lane.shareBps);
     else throw new Error(`Montra: unknown fee vault lane to ${lane.to} paid in ${lane.want}; review the revenue split`);
   }
-  if (treasuryBps + buybackBps !== BPS) throw new Error("Montra: fee vault lanes do not sum to 100%");
-  // Splits an amount the vault receives into its treasury and MONTRA buyback lanes.
-  const addToVault = (quote: string, amount: bigint, treasuryLabel: string, buybackLabel: string) => {
+  if (treasuryBps + buybackBps + stakersBps !== BPS) throw new Error("Montra: fee vault lanes do not sum to 100%");
+  // Splits an amount the vault receives into its treasury, MONTRA buyback, and mYIELD stakers lanes.
+  const addToVault = (quote: string, amount: bigint, treasuryLabel: string, buybackLabel: string, stakersLabel: string) => {
     const toBuyback = amount * buybackBps / BPS;
-    addQuote(dailyRevenue, quote, amount - toBuyback, treasuryLabel);
-    addQuote(dailyProtocolRevenue, quote, amount - toBuyback, treasuryLabel);
+    const toStakers = amount * stakersBps / BPS;
+    const toTreasury = amount - toBuyback - toStakers;
+    addQuote(dailyRevenue, quote, toTreasury, treasuryLabel);
+    addQuote(dailyProtocolRevenue, quote, toTreasury, treasuryLabel);
     addQuote(dailyRevenue, quote, toBuyback, buybackLabel);
     addQuote(dailyHoldersRevenue, quote, toBuyback, buybackLabel);
+    addQuote(dailyRevenue, quote, toStakers, stakersLabel);
+    addQuote(dailyHoldersRevenue, quote, toStakers, stakersLabel);
   };
 
   // ---- every launch: poolId -> pair asset and its side (full history, cached) ----
@@ -105,7 +117,7 @@ async function fetch(options: FetchOptions) {
   for (const l of launchFees) {
     if (lower(l.recipient) !== protocolVault) throw new Error(`Montra: launch fees collected to ${l.recipient}, not the protocol fee vault`);
     addQuote(dailyFees, NATIVE, BigInt(l.amount), LABEL.launchFees);
-    addToVault(NATIVE, BigInt(l.amount), LABEL.launchToTreasury, LABEL.launchToBuyback);
+    addToVault(NATIVE, BigInt(l.amount), LABEL.launchToTreasury, LABEL.launchToBuyback, LABEL.launchToStakers);
   }
 
   // ---- seed LP fees of graduated pools: quote side to the creator (the launched tokens harvested are burned, not counted) ----
@@ -124,7 +136,8 @@ async function fetch(options: FetchOptions) {
   const swapLogs: any[] = [];
   for (let i = 0; i < activePools.length; i += 200) {
     const chunk = activePools.slice(i, i + 200);
-    swapLogs.push(...await options.getLogs({ target: poolManager, eventAbi: V4_SWAP, topics: [V4_SWAP_TOPIC0, chunk] as any, onlyArgs: false }));
+    const logs = await options.getLogs({ target: poolManager, eventAbi: V4_SWAP, topics: [V4_SWAP_TOPIC0, chunk] as any, onlyArgs: false });
+    for (const log of logs) swapLogs.push(log);
   }
   const swaps = dedupe(swapLogs);
   // Swaps and their FeeAccrued pair one-to-one by transaction, pool and direction, in log order (Montra events docs). A Swap's
@@ -145,7 +158,7 @@ async function fetch(options: FetchOptions) {
     const toProtocol = BigInt(log.args.protocolPart);
     addQuote(dailyFees, quote, fee, LABEL.swapFees);
     addQuote(dailySupplySideRevenue, quote, fee - toProtocol, LABEL.toCreators);
-    addToVault(quote, toProtocol, LABEL.toTreasury, LABEL.toBuyback);
+    addToVault(quote, toProtocol, LABEL.toTreasury, LABEL.toBuyback, LABEL.toStakers);
   }
 
   // ---- volume: launch-pool swaps, in the pair asset, gross of the hook fee ----
@@ -179,14 +192,15 @@ const methodology = {
   Volume: "Value of all trades in Montra launch pools, measured in the pool's pair asset (HYPE or KNTQ) before the trading fee. Montra's own fee conversions and MONTRA buybacks are excluded.",
   Fees: "Trading fees charged by the Montra launch hook on every launch-pool trade (including the higher anti-snipe fee right after launch), LP fees earned by graduated pools' seed liquidity, and launch fees (none charged so far).",
   UserFees: "Trading fees, seed LP fees and launch fees paid by Montra traders and token launchers.",
-  Revenue: "The protocol's part of every trading fee, plus any launch fees, sent to the Montra protocol fee vault, which pays them to the treasury and to MONTRA buybacks.",
+  Revenue: "The protocol's part of every trading fee, plus any launch fees, sent to the Montra protocol fee vault, which pays them to the treasury, MONTRA buybacks, and MONTRA stakers.",
   SupplySideRevenue: "The part of every trading fee kept for each coin's creator side, plus the seed LP fees paid to creators.",
-  ProtocolRevenue: "The share of the protocol fee vault paid to the Montra treasury: all of it until 2026-11-10, 30% since.",
-  HoldersRevenue: "The share of the protocol fee vault used to buy back and burn MONTRA: 70% since 2026-11-10, none before.",
+  ProtocolRevenue: "The share of the protocol fee vault paid to the Montra treasury: 100% until 2026-11-10, 30% until 2026-12-02, 25% since.",
+  HoldersRevenue: "The share of the protocol fee vault distributed to MONTRA holders: 70% to buy back and burn MONTRA since 2026-11-10, plus 5% minting mYIELD for MONTRA stakers since 2026-12-02.",
 };
 
-const treasuryLane = "Treasury lane of the protocol fee vault (100% of the vault until 2026-11-10, 30% since)";
+const treasuryLane = "Treasury lane of the protocol fee vault (100% of the vault until 2026-11-10, 30% until 2026-12-02, 25% since)";
 const buybackLane = "MONTRA buyback lane of the protocol fee vault (70% of the vault since 2026-11-10); the MONTRA bought is burned";
+const stakersLane = "Stakers lane of the protocol fee vault (5% of the vault since 2026-12-02); mints mYIELD distributed to MONTRA stakers";
 const breakdownMethodology = {
   Fees: {
     [LABEL.swapFees]: "Hook fee charged in the pair asset on every launch-pool trade, anti-snipe premium included, from the hook's FeeAccrued events.",
@@ -201,8 +215,10 @@ const breakdownMethodology = {
   Revenue: {
     [LABEL.toTreasury]: `${treasuryLane}, from the protocol's part of trading fees.`,
     [LABEL.toBuyback]: `${buybackLane}, from the protocol's part of trading fees.`,
+    [LABEL.toStakers]: `${stakersLane}, from the protocol's part of trading fees.`,
     [LABEL.launchToTreasury]: `${treasuryLane}, from launch fees.`,
     [LABEL.launchToBuyback]: `${buybackLane}, from launch fees.`,
+    [LABEL.launchToStakers]: `${stakersLane}, from launch fees.`,
   },
   ProtocolRevenue: {
     [LABEL.toTreasury]: `${treasuryLane}, from the protocol's part of trading fees.`,
@@ -210,7 +226,9 @@ const breakdownMethodology = {
   },
   HoldersRevenue: {
     [LABEL.toBuyback]: `${buybackLane}, from the protocol's part of trading fees.`,
+    [LABEL.toStakers]: `${stakersLane}, from the protocol's part of trading fees.`,
     [LABEL.launchToBuyback]: `${buybackLane}, from launch fees.`,
+    [LABEL.launchToStakers]: `${stakersLane}, from launch fees.`,
   },
   SupplySideRevenue: {
     [LABEL.toCreators]: "Part of every trading fee kept by the hook for the coin's creator side (the creator, its fee splitter recipients, or the token's holder rewards), anti-snipe premium included.",

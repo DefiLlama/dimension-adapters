@@ -63,7 +63,7 @@ const cache = {
 const FAILED_LOOKUP_TTL_MS = 60 * 1000
 const failedAt = {} as Record<string, Record<number, number>>
 
-async function getBlock(timestamp: number, chain: Chain, chainBlocks = {} as ChainBlocks) {
+async function getBlock(timestamp: number, chain: Chain, chainBlocks = {} as ChainBlocks): Promise<any> {
   if (blacklistedChains.includes(chain)) return null
 
   const lastFailure = failedAt[chain]?.[timestamp]

@@ -1,15 +1,17 @@
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 
-// Bonding-curve Portals from the stoxes.fun frontend deployment registry
+// Bonding-curve Portals: https://github.com/stoxesfun/stoxes-fun/blob/a1d224519849fd2961874b76412bf92f0d6d6683/deployments/bsc-mainnet.json (older ones in bsc-mainnet-previous.json)
+// The BNB router 0xfc357aff988e96e3ba857209c89c6525aa59ee78 re-emits Portal fills as BoughtWithNative / SoldToNative, so only Portal events are counted.
 const PORTALS = [
-  "0xbe446b5baaaa003121b1196b01a1476a1ccaacc0", // legacy, from 2026-10-20
-  "0x5515ec89047e91ed6f639f23fddf784293cdfcb5", // current, from 2026-11-12
+  "0xbe446b5baaaa003121b1196b01a1476a1ccaacc0", // from 2026-10-20
+  "0x5515ec89047e91ed6f639f23fddf784293cdfcb5", // from 2026-11-12
+  "0x7e22b0f25712ca3a7993bf137aa9b506ff40410b", // from 2026-11-28
 ];
 
 // 1% curve fee and protocol tax share min(tax, 0.3% of trade) go to the treasury: https://sourcify.dev/server/v2/contract/56/0x5515ec89047e91ed6f639f23fddf784293cdfcb5
 const eventAbis = {
-  bought: "event Bought(address indexed token, address indexed buyer, address indexed caller, uint256 quoteSpent, uint256 fee, uint256 tax, uint256 tokensOut, uint256 refund)",
+  bought: "event Bought(address indexed token, address indexed buyer, address indexed origin, uint256 quoteSpent, uint256 fee, uint256 tax, uint256 tokensOut, uint256 refund)",
   sold: "event Sold(address indexed token, address indexed seller, uint256 tokensIn, uint256 grossQuote, uint256 fee, uint256 tax, uint256 quoteOut)",
   taxRouted: "event TaxRouted(address indexed token, uint256 protocolAmount, uint256 commissionAmount, uint256 vaultAmount, uint256 creatorAmount, uint256 burnAmount, uint256 liquidityAmount)",
 };

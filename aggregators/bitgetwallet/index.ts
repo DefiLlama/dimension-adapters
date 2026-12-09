@@ -35,13 +35,18 @@ const inflatedApiVolumes: Record<string, { date: string, realVolume: number }[]>
   ]
 }
 
+// the api answers an empty list for chain=ripple, XRPL volume is under chain=xrp
+const apiChain: Record<string, string> = {
+  [CHAIN.RIPPLE]: 'xrp',
+}
+
 // to compute volume on chain: https://github.com/DefiLlama/dimension-adapters/pull/2059#issuecomment-2469986758
 const fetch = async (options: FetchOptions) => {
   if (inflatedApiVolumes[options.chain]) {
     const realVolume = inflatedApiVolumes[options.chain].find(item => item.date === options.dateString)?.realVolume;
     if (realVolume) return { dailyVolume: realVolume }
   }
-  const historicalVolume: IVolumeall[] = (await fetchURL(historicalVolumeEndpoint + `?chain=${options.chain}`))?.data?.list;
+  const historicalVolume: IVolumeall[] = (await fetchURL(historicalVolumeEndpoint + `?chain=${apiChain[options.chain] ?? options.chain}`))?.data?.list;
   const dailyVolume = historicalVolume?.find(dayItem => (new Date(dayItem.date).getTime() / 1000) === options.startOfDay)?.volume
 
   return { dailyVolume };
@@ -83,7 +88,8 @@ const CHAINS: Array<CHAIN> = [
   CHAIN.PLASMA,
   CHAIN.SEI,
   CHAIN.ROBINHOOD,
-  CHAIN.INK
+  CHAIN.INK,
+  CHAIN.ARC
 ];
 
 const adapter: SimpleAdapter = {

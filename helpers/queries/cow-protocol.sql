@@ -56,7 +56,7 @@ day_selector as (
     where
         block_time >= (select start_date from day_selector)
         and block_time < date_add('day', 1, (select start_date from day_selector))
-        and blockchain in ('ethereum', 'gnosis', 'base', 'arbitrum', 'avalanche_c', 'polygon', 'bnb', 'lens')
+        and blockchain in ('ethereum', 'gnosis', 'base', 'arbitrum', 'avalanche_c', 'polygon', 'bnb', 'lens', 'linea', 'plasma', 'ink')
     group by 1, 2
 )
 , fees_all_chains as (

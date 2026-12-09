@@ -4,7 +4,8 @@ import { CHAIN } from "../helpers/chains";
 import { queryClickhouse } from "../helpers/indexer";
 import { METRIC } from "../helpers/metrics";
 
-// Fynd AMM pools are Ekubo v3 pools that use Fynd's SignedExclusiveSwap extension.
+// Fynd AMM pools are Ekubo v3 pools that use Fynd's SignedExclusiveSwap extension, and Curve twocrypto-ng pools
+// that use Fynd's swap policy.
 // Docs: https://docs.fynd.xyz/get-started/fynd-amm
 // Extension source: https://github.com/EkuboProtocol/evm-contracts/blob/main/src/extensions/SignedExclusiveSwap.sol
 const CORE = "0x00000000000014aA86C5d3c41765bb24e11bd701";
@@ -30,11 +31,24 @@ const EXCLUDED_POOLS = new Set([
   "0xf893e7a59d7645501877e680332860a61f784332e7e722a5e9bb9a8cbad38656", // robinhood SPY/USDG
 ]);
 
+// Curve twocrypto-ng pools whose POLICY() is a FyndPolicy: https://github.com/curvefi/twocrypto-ng/tree/fynd-policy
+const CURVE_POOLS: Record<string, string[]> = {
+  [CHAIN.ETHEREUM]: [
+    "0x30059CF667721b6738938c7AFdAfe097511eFeBa", // USDC/WETH pilot pool, created in block 26484876
+  ],
+};
+// Curve fee fractions use 10^10 precision.
+const CURVE_FEE_PRECISION = 10n ** 10n;
+
 const abis = {
   poolInitialized: "event PoolInitialized(bytes32 poolId, (address token0, address token1, bytes32 config) poolKey, int32 tick, uint96 sqrtRatio)",
   feesAccumulated: "event FeesAccumulated(bytes32 poolId, uint128 amount0, uint128 amount1)",
   poolStateUpdated: "event PoolStateUpdated(bytes32 indexed poolId, bytes32 poolState)",
   swapProtocolFee: "function SWAP_PROTOCOL_FEE_X64() view returns (uint64)",
+  curveCoins: "function coins(uint256) view returns (address)",
+  curveTokenExchange: "event TokenExchange(address indexed buyer, uint256 sold_id, uint256 tokens_sold, uint256 bought_id, uint256 tokens_bought, uint256 fee, uint256 price_scale)",
+  curveReservedProfitFraction: "uint256:reserved_profit_fraction",
+  curveAdminFee: "uint256:admin_fee",
 };
 
 // Fees are 64-bit fixed point fractions: 2^64 is 100%.
@@ -125,16 +139,43 @@ const fetch = async (options: FetchOptions) => {
     });
   });
 
+  // Curve pools take the swap fee from the output token and book fee × reserved_profit_fraction × admin_fee of it to the Curve DAO.
+  const curvePools = CURVE_POOLS[options.chain] ?? [];
+  if (curvePools.length) {
+    // permitFailure: the calls revert before a pool is deployed, when it has no swaps either.
+    const [swapsByPool, coins0, coins1, reservedProfitFractions, adminFees] = await Promise.all([
+      options.getLogs({ targets: curvePools, eventAbi: abis.curveTokenExchange, flatten: false }),
+      options.toApi.multiCall({ abi: abis.curveCoins, calls: curvePools.map((target) => ({ target, params: [0] })), permitFailure: true }),
+      options.toApi.multiCall({ abi: abis.curveCoins, calls: curvePools.map((target) => ({ target, params: [1] })), permitFailure: true }),
+      options.toApi.multiCall({ abi: abis.curveReservedProfitFraction, calls: curvePools, permitFailure: true }),
+      options.toApi.multiCall({ abi: abis.curveAdminFee, calls: curvePools, permitFailure: true }),
+    ]);
+    swapsByPool.forEach((swaps: any[], i: number) => {
+      if (!swaps.length) return;
+      const coins = [coins0[i], coins1[i]];
+      const curveDaoShare = BigInt(reservedProfitFractions[i]) * BigInt(adminFees[i]);
+      swaps.forEach(({ sold_id, tokens_sold, bought_id, fee }: any) => {
+        const boughtToken = coins[Number(bought_id)];
+        const swapFees = BigInt(fee);
+        const curveDaoFees = (swapFees * curveDaoShare) / (CURVE_FEE_PRECISION * CURVE_FEE_PRECISION);
+        dailyVolume.add(coins[Number(sold_id)], tokens_sold);
+        dailyFees.add(boughtToken, swapFees, METRIC.SWAP_FEES);
+        dailySupplySideRevenue.add(boughtToken, swapFees - curveDaoFees, METRIC.LP_FEES);
+        dailySupplySideRevenue.add(boughtToken, curveDaoFees, "Swap Fees To Curve DAO");
+      });
+    });
+  }
+
   return { dailyVolume, dailyFees, dailyUserFees: dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue, dailySupplySideRevenue };
 };
 
 const methodology = {
-  Volume: "Input amount of every swap on Fynd AMM pools, read from Ekubo Core swap logs. Three unlisted test pools are excluded.",
-  Fees: "Swap fees paid by traders. Fynd sets the fee of each swap, and the SignedExclusiveSwap extension takes it from the output token.",
+  Volume: "Input amount of every swap on Fynd AMM pools: Ekubo pools from Ekubo Core swap logs, Curve pools from their TokenExchange events. Three unlisted test pools are excluded.",
+  Fees: "Swap fees paid by traders. On Ekubo pools, Fynd sets the fee of each swap and the SignedExclusiveSwap extension takes it from the output token. On Curve pools, swaps routed by Fynd pay the fee that Fynd signs, other swaps pay the pool fee, and the pool takes it from the output token.",
   UserFees: "Swap fees paid by traders.",
-  Revenue: "The owner fee that Fynd keeps from each swap fee (20% on current pools).",
-  ProtocolRevenue: "The owner fee that Fynd keeps from each swap fee (20% on current pools).",
-  SupplySideRevenue: "The rest of the swap fee goes to the pool: in-range LPs receive it, minus the Ekubo Positions protocol fee (10%) taken when they collect.",
+  Revenue: "The owner fee that Fynd keeps from each Ekubo pool swap fee (20% on current pools). Fynd keeps no fee on Curve pools.",
+  ProtocolRevenue: "The owner fee that Fynd keeps from each Ekubo pool swap fee (20% on current pools). Fynd keeps no fee on Curve pools.",
+  SupplySideRevenue: "The rest of the swap fee goes to the pool. On Ekubo pools, in-range LPs receive it, minus the Ekubo Positions protocol fee (10%) taken when they collect. On Curve pools, LPs receive it, minus the Curve DAO admin share (reserved_profit_fraction × admin_fee, 25% now).",
 };
 
 const breakdownMethodology = {
@@ -151,8 +192,9 @@ const breakdownMethodology = {
     "Swap Fees To Fynd": "Owner fee kept by the SignedExclusiveSwap extension for Fynd.",
   },
   SupplySideRevenue: {
-    [METRIC.LP_FEES]: "Swap fees earned by in-range liquidity providers after the Ekubo protocol fee.",
+    [METRIC.LP_FEES]: "Swap fees earned by liquidity providers: in-range LPs on Ekubo pools after the Ekubo protocol fee, and LPs on Curve pools after the Curve DAO share.",
     "Swap Fees To Ekubo Protocol": "Ekubo Positions protocol fee on the fees that LPs collect.",
+    "Swap Fees To Curve DAO": "Curve admin share of each Curve pool swap fee, booked to the Curve fee receiver.",
   },
 };
 
@@ -161,7 +203,7 @@ const adapter: SimpleAdapter = {
   pullHourly: true,
   fetch,
   adapter: chainConfig,
-  // Ekubo's adapter also counts these swaps, because Fynd AMM pools are Ekubo pools.
+  // Ekubo's and Curve's adapters also count these swaps, because Fynd AMM pools are Ekubo and Curve pools.
   doublecounted: true,
   methodology,
   breakdownMethodology,

@@ -72,6 +72,10 @@ const ESCROW_INTEREST_LOAN_TERMS_HASHES = new Set([
 const ESCROW_TIMELOCK = '0x1E710CC0b64E1D7572d35E43AD261587789B6438';
 const ESCROW_WITHDRAWN_EVENT_ABI = 'event Withdrawn(address indexed withdrawer, bytes32 indexed context, uint256 depositAmount, uint256 withdrawAmount, uint256 interest)';
 const ESCROW_CANCELED_EVENT_ABI = 'event Canceled(address indexed target, bytes32 indexed context, uint256 amount, uint256 interest)';
+// EscrowTimelock v1.2 added repayInterest(), which pays interest out mid-deposit and clears it from accrued().
+// Withdrawn and Canceled then report only the interest left unpaid, so the three events never overlap.
+// https://github.com/usdai-foundation/usdai-loan-router-contracts/blob/devel/src/EscrowTimelock.sol
+const ESCROW_INTEREST_REPAID_EVENT_ABI = 'event InterestRepaid(address indexed target, bytes32 indexed context, uint256 interest)';
 const ESCROW_ACCRUED_ABI = 'uint256:accrued';
 // The escrow timelock was deployed at block 477566857.
 const ESCROW_ACCRUAL_START_BLOCK = 477566857;
@@ -494,7 +498,7 @@ const fetch: any = async (options: FetchOptions) => {
     dailySupplySideRevenue.add(currencyToken, log.interest, METRICS.GPU_FINANCING_LENDER_LIQUIDATION_REPAID_TO_SUSDAI);
   }
 
-  // Escrow interest accrues continuously. Withdrawals and cancellations clear accrued(), so add
+  // Escrow interest accrues continuously. Withdrawals, cancellations and interest repayments clear accrued(), so add
   // their settled interest back to the snapshot delta.
   const escrowWithdrawnLogs = await options.getLogs({
     target: ESCROW_TIMELOCK,
@@ -504,9 +508,14 @@ const fetch: any = async (options: FetchOptions) => {
     target: ESCROW_TIMELOCK,
     eventAbi: ESCROW_CANCELED_EVENT_ABI
   });
-  const settledEscrowInterest = [...escrowWithdrawnLogs, ...escrowCanceledLogs]
+  const escrowInterestRepaidLogs = await options.getLogs({
+    target: ESCROW_TIMELOCK,
+    eventAbi: ESCROW_INTEREST_REPAID_EVENT_ABI
+  });
+  const escrowSettlementLogs = [...escrowWithdrawnLogs, ...escrowCanceledLogs, ...escrowInterestRepaidLogs];
+  const settledEscrowInterest = escrowSettlementLogs
     .reduce((sum: bigint, log: any) => sum + BigInt(log.interest), 0n);
-  const settledEscrowProtocolFee = [...escrowWithdrawnLogs, ...escrowCanceledLogs]
+  const settledEscrowProtocolFee = escrowSettlementLogs
     .reduce(
       (sum: bigint, log: any) => sum + BigInt(log.interest) * ESCROW_YIELD_ADMIN_FEE_RATE / BASIS_POINTS_SCALE,
       0n,

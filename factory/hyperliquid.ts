@@ -85,14 +85,14 @@ const builderConfigs: Record<string, BuilderConfig> = {
   },
   "perpslap": {
     // PerpSlap (https://perpslap.eth.limo), a Hyperliquid perpetuals trading interface.
-    // Its orders use this builder address with a 0.05% fee on top of Hyperliquid's own fees.
+    // The updated client requests a 0.01% builder fee; earlier versions requested 0.05%.
     // Verifiable: the public app configuration and the builder field on Hyperliquid fills.
     addresses: ["0xe7cc5aeb5d88913305fccb9ada23b355e5dc882d"],
     // Earliest confirmed daily builder_fills archive: 2026-11-20.
     start: "2026-11-20",
     methodology: {
       Volume: "Notional volume of Hyperliquid perpetual trades placed through PerpSlap with its builder code.",
-      Fees: "0.05% builder code fees paid by users on Hyperliquid perpetual trades placed through PerpSlap; excludes Hyperliquid's own trading fees.",
+      Fees: "Actual builder fees paid on perpetual trades attributed to PerpSlap. The updated client requests 0.01% per fill, previously 0.05%. Hyperliquid's own trading fees are excluded.",
       Revenue: "Builder code fees on Hyperliquid perpetual trades placed through PerpSlap, all kept by PerpSlap.",
       ProtocolRevenue: "Builder code fees on Hyperliquid perpetual trades placed through PerpSlap, all kept by PerpSlap.",
     },
@@ -892,6 +892,15 @@ const builderConfigs: Record<string, BuilderConfig> = {
     start: "2026-05-27",
     market: "outcome",
   },
+  "hypredict": {
+    // Protocol: https://www.hypredict.app/
+    // Builder code attached to every Hypredict order (builder fee up to 1 bp, f = 10).
+    // First day with fills in the builder_fills archive for this address:
+    // https://stats-data.hyperliquid.xyz/Mainnet/builder_fills/0xaaa08f65e574adcaa3a93a6d206b5efe37a5929c/20261104.csv.lz4
+    addresses: ["0xaaa08f65e574adcaa3a93a6d206b5efe37a5929c"],
+    start: "2026-11-04",
+    market: "outcome",
+  },
   "rabby-perps": {
     addresses: ["0xad9be64fd7a35d99a138b87cb212baefbcdcf045"],
     start: "2025-08-28",
@@ -1667,6 +1676,40 @@ const builderConfigs: Record<string, BuilderConfig> = {
       Fees: "Builder code fees paid by users on Hyperliquid perpetual trades placed through True Markets; excludes Hyperliquid's own trading fees and HIP-3 deployer fees.",
       Revenue: "Builder code fees on Hyperliquid perpetual trades placed through True Markets, all kept by True Markets.",
       ProtocolRevenue: "Builder code fees on Hyperliquid perpetual trades placed through True Markets, all kept by True Markets.",
+    },
+    breakdownFees: true,
+  },
+  "byte-perps": {
+    // BYTE (https://beta.byte.bingo, https://x.com/bytebingo), a non-custodial venue for tokenized
+    // securities and on-chain trading: token launches, bonding-curve/Uniswap V4 spot, and Hyperliquid
+    // perps routed from the same account. Its Hyperliquid perp orders carry this builder code at 5 bps
+    // (VITE_HL_BUILDER_FEE_BPS=5 in the app). Verifiable: the builder field of BYTE orders; the address's
+    // Hyperliquid `referral` state (builderRewards). BYTE has no TVL; fees and volume only.
+    addresses: ["0xCD967256c90B31baB12dfE6701e06C81B1284Bc5"],
+    // first day with a builder_fills file for this address; Hyperliquid keeps roughly the last 15 days
+    start: "2026-11-15",
+    methodology: {
+      Volume: "Notional volume of Hyperliquid perpetual trades (including HIP-3 markets) placed through BYTE with its builder code.",
+      Fees: "Builder code fees (5 bps) paid by users on Hyperliquid perpetual trades placed through BYTE; excludes Hyperliquid's own trading fees and HIP-3 deployer fees.",
+      Revenue: "Builder code fees on Hyperliquid perpetual trades placed through BYTE, all kept by BYTE.",
+      ProtocolRevenue: "Builder code fees on Hyperliquid perpetual trades placed through BYTE, all kept by BYTE.",
+    },
+    breakdownFees: true,
+  },
+  "whenly-perps": {
+    // Whenly (https://whenly.trade, https://x.com/whenly_trade), a self-custodial Hyperliquid trading terminal with
+    // automated trading rules. Users approve a builder fee of up to 0.05% to this address; terminal orders carry 0.025%
+    // on top of Hyperliquid's own fees (spot: sells only).
+    // Verifiable: the builder field of Whenly orders; the address's Hyperliquid `referral` state (builderRewards); it is
+    // the builder address in the app's production bundle and is printed in its docs (https://whenly.trade/docs/enable-trading).
+    addresses: ["0x1dfcd29ed6652e1ac7f445241aafb45430b7e423"],
+    // first day with a builder_fills file for this address
+    start: "2026-11-01",
+    methodology: {
+      Volume: "Notional volume of Hyperliquid perpetual trades (including HIP-3 markets) placed through Whenly with its builder code.",
+      Fees: "Builder code fees paid by users on Hyperliquid perpetual trades placed through Whenly; excludes Hyperliquid's own trading fees and HIP-3 deployer fees.",
+      Revenue: "Builder code fees on Hyperliquid perpetual trades placed through Whenly, paid to Whenly's builder address.",
+      ProtocolRevenue: "Builder code fees on Hyperliquid perpetual trades placed through Whenly, paid to Whenly's builder address.",
     },
     breakdownFees: true,
   },

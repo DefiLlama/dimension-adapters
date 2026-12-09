@@ -545,7 +545,7 @@ const defaultV2SwapEvent = 'event Swap(address indexed sender, uint amount0In, u
 const notifyRewardEvent = 'event NotifyReward(address indexed from,address indexed reward,uint256 indexed epoch,uint256 amount)';
 
 export const getUniV2LogAdapter: any = (v2Config: UniV2Config): FetchV2 => {
-  let { factory, fees = 0.003, swapEvent = defaultV2SwapEvent, stableFees = 1 / 10000, voter, maxPairSize, customLogic, blacklistedAddresses, userFeesRatio, revenueRatio, protocolRevenueRatio, holdersRevenueRatio, blacklistPools, blacklistTokens, allowReadPairs, enforceBalanceFailureRatio, useSyncReserves, scanLogsByTopic, noStablePairs } = v2Config
+  let { factory, fees = 0.003, swapEvent = defaultV2SwapEvent, stableFees = 1 / 10000, voter, maxPairSize, customLogic, blacklistedAddresses, userFeesRatio, revenueRatio, protocolRevenueRatio, holdersRevenueRatio, blacklistPools, blacklistTokens, allowReadPairs, enforceBalanceFailureRatio, useSyncReserves, scanLogsByTopic, noStablePairs, pairFee } = v2Config
   const fetch: FetchV2 = async (fetchOptions) => {
     const { createBalances, getLogs, chain, api } = fetchOptions
     let blacklistedAddressesSet: any
@@ -595,6 +595,7 @@ export const getUniV2LogAdapter: any = (v2Config: UniV2Config): FetchV2 => {
     const pairIds = Object.keys(filteredPairs)
     api.log(`uniV2RunLog: Filtered to ${pairIds.length}/${pairs.length} pairs Factory: ${factory} Chain: ${chain}`)
     const isStablePair = noStablePairs ? [] : await api.multiCall({ abi: 'bool:stable', calls: pairIds, permitFailure: true })
+    const pairFeeRates: number[] | undefined = pairFee && (await api.multiCall({ abi: pairFee.abi, calls: pairIds })).map((fee: string) => Number(fee) / pairFee.denominator)
 
     if (!pairIds.length) return {
       dailyVolume,
@@ -611,7 +612,7 @@ export const getUniV2LogAdapter: any = (v2Config: UniV2Config): FetchV2 => {
       if (!logs.length) return;
       const pair = pairIds[index]
       if (blacklistPoolsSet && blacklistPoolsSet.has(pair.toLowerCase())) return;
-      let _fees = isStablePair[index] ? stableFees : fees
+      let _fees = pairFeeRates ? pairFeeRates[index] : isStablePair[index] ? stableFees : fees
       const [token0, token1] = pairObject[pair]
       logs.forEach((log: any) => {
         if (blacklistedAddressesSet) {
@@ -978,6 +979,8 @@ type UniV2Config = {
   scanLogsByTopic?: boolean;
   // plain UniV2 fork: skip the stable() probe, for chains whose RPC reports its reverts in a form the sdk treats as an RPC failure
   noStablePairs?: boolean;
+  // read each pair's own fee at the window end, for forks whose pairs can override the factory's stable/volatile fee
+  pairFee?: { abi: string, denominator: number };
 }
 
 export interface UniGetRevenueRatioProps {
