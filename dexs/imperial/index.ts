@@ -22,51 +22,41 @@ const ACCEPT_V2_EVENT_BYTES = 192;
 const eventU64 = (offset: number) =>
   `IF(bytearray_length(payload) IN (${ACCEPT_EVENT_BYTES}, ${ACCEPT_V2_EVENT_BYTES}), CAST(bytearray_to_uint256(bytearray_reverse(bytearray_substring(payload, ${offset + 1}, 8))) AS DECIMAL(38,0)))`;
 
-// Liquidation settlements log a text line ending in the fee Imperial kept from the account, capped at what was left of its margin.
-const LIQUIDATE_LINE = "Program log: SunriseLiquidate ";
-
 const sql = `
-  WITH accept_lines AS (
+  WITH record_lines AS (
     SELECT DISTINCT
+      s.tx_id,
       l.msg,
+      l.msg LIKE 'Program log: SunriseLiquidate %' AS is_liquidation,
       IF(l.msg LIKE 'Program data:%', try(from_base64(split_part(l.msg, ' ', 4)))) AS payload
     FROM solana.instruction_calls s
     CROSS JOIN UNNEST(s.log_messages) AS l(msg)
     WHERE s.executing_account = '${IMPERIAL_PROGRAM}'
       AND s.tx_success
-      AND bytearray_substring(s.data, 1, 1) IN (${ACCEPT}, ${PRIME_EXECUTE})
-      AND (l.msg LIKE 'Program log: SunriseAccept %' OR l.msg LIKE 'Program data: ${ACCEPT_EVENT_TAG} %' OR l.msg LIKE 'Program data: ${ACCEPT_V2_EVENT_TAG} %')
       AND TIME_RANGE
+      AND (
+        (bytearray_substring(s.data, 1, 1) IN (${ACCEPT}, ${PRIME_EXECUTE})
+          AND (l.msg LIKE 'Program log: SunriseAccept %' OR l.msg LIKE 'Program data: ${ACCEPT_EVENT_TAG} %' OR l.msg LIKE 'Program data: ${ACCEPT_V2_EVENT_TAG} %'))
+        OR l.msg LIKE 'Program log: SunriseLiquidate %'
+      )
   ),
-  fills AS (
+  records AS (
     SELECT
+      is_liquidation,
       IF(payload IS NULL, CAST(regexp_extract(msg, ' filled_size_usd=([0-9]+)', 1) AS DECIMAL(38,0)), ${eventU64(16)}) AS notional,
       IF(payload IS NULL, CAST(regexp_extract(msg, ' fee=([0-9]+)', 1) AS DECIMAL(38,0)), ${eventU64(112)}) AS fee,
       IF(payload IS NULL, COALESCE(CAST(regexp_extract(msg, ' builder_fee=([0-9]+)', 1) AS DECIMAL(38,0)), 0), ${eventU64(128)}) AS builder_fee
-    FROM accept_lines
-  ),
-  liquidation_lines AS (
-    SELECT DISTINCT s.tx_id, l.msg
-    FROM solana.instruction_calls s
-    CROSS JOIN UNNEST(s.log_messages) AS l(msg)
-    WHERE s.executing_account = '${IMPERIAL_PROGRAM}'
-      AND s.tx_success
-      AND l.msg LIKE '${LIQUIDATE_LINE}%'
-      AND TIME_RANGE
-  ),
-  liquidations AS (
-    SELECT CAST(regexp_extract(msg, ' fee=([0-9]+)', 1) AS DECIMAL(38,0)) AS fee
-    FROM liquidation_lines
+    FROM record_lines
   )
   SELECT
-    COUNT(*) AS fills,
-    count_if(notional IS NULL OR fee IS NULL) AS unparsed,
-    SUM(notional) AS volume,
-    SUM(fee) AS fees,
-    SUM(builder_fee) AS builder_fees,
-    (SELECT COUNT(*) FROM liquidations WHERE fee IS NULL) AS unparsed_liquidations,
-    (SELECT COALESCE(SUM(fee), 0) FROM liquidations) AS liquidation_fees
-  FROM fills
+    count_if(NOT is_liquidation) AS fills,
+    count_if(NOT is_liquidation AND (notional IS NULL OR fee IS NULL)) AS unparsed,
+    count_if(is_liquidation AND fee IS NULL) AS unparsed_liquidations,
+    SUM(notional) FILTER (WHERE NOT is_liquidation) AS volume,
+    SUM(fee) FILTER (WHERE NOT is_liquidation) AS fees,
+    SUM(builder_fee) FILTER (WHERE NOT is_liquidation) AS builder_fees,
+    SUM(fee) FILTER (WHERE is_liquidation) AS liquidation_fees
+  FROM records
 `;
 
 const fetch = async (options: FetchOptions) => {
