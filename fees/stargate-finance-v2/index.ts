@@ -2,6 +2,13 @@ import ADDRESSES from '../../helpers/coreAssets.json'
 import { Chain } from "../../adapters/types";
 import { Adapter, FetchOptions, FetchResultV2 } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
+import { addTokensReceived } from "../../helpers/token";
+import { METRIC } from "../../helpers/metrics";
+
+// LayerZero Foundation ZRO buyback wallet funded by Stargate net revenue since the Aug 2025 acquisition
+// https://layerzero.foundation/zro-buybacks | https://layerzero.network/blog/reintroducing-zro
+const ZRO_BUYBACK_WALLET = "0x6ac55e733dff03a54251670df0667774e8f7d28f";
+const ZRO_TOKEN = "0x6985884c4392d348587b19cb9eaaf157f13271cd";
 
 type IAddress = {
   [s: string | Chain]: string[];
@@ -130,14 +137,16 @@ const contracts: IAddress = {
 };  
 
 async function getPoolFees(
-  { api, fromApi, toApi, createBalances, getLogs, startTimestamp, endTimestamp }: FetchOptions,
+  options: FetchOptions,
   contracts: string[]
 ): Promise<FetchResultV2> {
+  const { api, fromApi, toApi, createBalances, getLogs, startTimestamp, endTimestamp } = options;
   const dailyFees = createBalances();
-  
+  const dailyHoldersRevenue = createBalances();
+
   // skip sei on 2026-01-26 because there's a withdrawal and getLogs is disabled for sei
   if (api.chain === CHAIN.SEI && startTimestamp >= 1769299199 && endTimestamp <= 1769385600) {
-    return { dailyFees, dailyRevenue: dailyFees }
+    return { dailyFees, dailyRevenue: dailyFees, dailyProtocolRevenue: dailyFees, dailyHoldersRevenue }
   }
 
   const [assets, prevFees, currFees, withdrawals] = await Promise.all([
@@ -159,9 +168,24 @@ async function getPoolFees(
     const withdrawn = (withdrawals[index] || []).reduce((acc: bigint, log: withdrawalLog) => acc + log.amountSD, 0n);
     const amountSD = BigInt(currFee) - BigInt(prevFee) + withdrawn;
     const decimals = asset === ADDRESSES.null ? NATIVE_DECIMALS : decimalsByAsset[asset];
-    dailyFees.add(asset, toLocalDecimals(amountSD, decimals));
+    dailyFees.add(asset, toLocalDecimals(amountSD, decimals), 'Bridge Fees');
   });
-  return { dailyFees, dailyRevenue: dailyFees };
+
+  if (api.chain === CHAIN.ETHEREUM) {
+    const buyback = await addTokensReceived({
+      options,
+      target: ZRO_BUYBACK_WALLET,
+      tokens: [ZRO_TOKEN],
+    });
+    dailyHoldersRevenue.addBalances(buyback, METRIC.TOKEN_BUY_BACK);
+  }
+
+  return {
+    dailyFees,
+    dailyRevenue: dailyFees,
+    dailyProtocolRevenue: dailyFees,
+    dailyHoldersRevenue,
+  };
 }
 
 function adapterByChain(contracts: string[], timestamp: number) {
@@ -183,9 +207,25 @@ const adapter: Adapter = {
   pullHourly: true,
   allowNegativeValue: true, // due to bridge gas fees
   methodology: {
-    Fees: "All fees paid by users while using Stargate bridge.",
-    Revenue: 'Total bridge fees paid by users',
-  }
+    Fees: "All bridge fees paid by users while using Stargate V2 pools.",
+    Revenue: "Total Stargate V2 bridge fees, owned by LayerZero Foundation since the August 2025 Stargate acquisition.",
+    ProtocolRevenue: "Bridge fees collected by Stargate/LayerZero treasury before monthly ZRO buybacks.",
+    HoldersRevenue: "Monthly ZRO buybacks funded by Stargate net revenue into LayerZero Foundation buyback wallet 0x6ac55e73... on Ethereum (50% of net revenue for the first six months post-acquisition, 100% thereafter).",
+  },
+  breakdownMethodology: {
+    Fees: {
+      'Bridge Fees': "Treasury fees collected by Stargate V2 bridge pools across supported chains.",
+    },
+    Revenue: {
+      'Bridge Fees': "Bridge fees collected by Stargate V2 pools.",
+    },
+    ProtocolRevenue: {
+      'Bridge Fees': "Bridge fees collected by Stargate/LayerZero treasury before monthly ZRO buybacks.",
+    },
+    HoldersRevenue: {
+      [METRIC.TOKEN_BUY_BACK]: "Monthly ZRO buybacks funded by Stargate net revenue (https://layerzero.foundation/zro-buybacks).",
+    },
+  },
 };
 
 export default adapter;
