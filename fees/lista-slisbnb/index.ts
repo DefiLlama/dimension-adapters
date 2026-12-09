@@ -1,5 +1,7 @@
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
+import { getPositionedLogArgs } from "../../helpers/logs";
+import { ChainApi } from "@defillama/sdk";
 
 /**
  * Fetches data from Lista DAO
@@ -16,8 +18,6 @@ const ListaStakeManagerAddress = "0x1adB950d8bB3dA4bE104211D5AB038628e477fE6";
 // ListaStakeManager.compoundRewards() runs once a day: it books the BSC staking rewards earned by the
 // pool (totalProfit), takes fee = max(totalProfit * synFee, totalDelegated * annualRate / 365) as the
 // protocol commission (minted as slisBNB to revenuePool) and emits RewardsCompounded(fee) in BNB.
-// Revenue below is that exact fee; gross rewards are derived as fee / synFee, which is exact whenever
-// the profit-based branch binds (every day in Aug-2026).
 //
 // The commission is read from this event rather than inferred from the slisBNB exchange-rate move,
 // because the rate also rises for two reasons that are not staking rewards and carry no fee:
@@ -29,29 +29,32 @@ const ListaStakeManagerAddress = "0x1adB950d8bB3dA4bE104211D5AB038628e477fE6";
 const REWARDS_COMPOUNDED = "event RewardsCompounded(uint256 _amount)";
 
 const fetch = async (options: FetchOptions) => {
-  const logs = await options.getLogs({
+  const logs = await getPositionedLogArgs(options, {
     target: ListaStakeManagerAddress,
     eventAbi: REWARDS_COMPOUNDED,
   });
-
-  // Commission rate is configurable on-chain (ListaStakeManager.synFee, 1e10 precision).
-  const synFee = await options.toApi.call({
-    target: ListaStakeManagerAddress,
-    abi: 'uint256:synFee',
-  });
-  const commissionRate = Number(synFee) / 1e10;
-  if (commissionRate <= 0 || commissionRate >= 1) throw new Error(`Invalid synFee: ${synFee}`);
 
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
   for (const log of logs) {
-    const commission = Number(log._amount) / 1e18; // BNB kept by the protocol in this compound run
-    const rewards = commission / commissionRate; // total staking rewards compounded in this run
-    dailyFees.addCGToken("binancecoin", rewards, 'BNB Staking Rewards');
-    dailyRevenue.addCGToken("binancecoin", commission, 'BNB Staking Rewards Commission');
-    dailySupplySideRevenue.addCGToken("binancecoin", rewards - commission, 'BNB Staking Rewards To Stakers');
+    const block = log.blockNumber;
+    const before = new ChainApi({ chain: options.chain, block: block - 1 });
+    const after = new ChainApi({ chain: options.chain, block });
+    const [delegatedBefore, delegatedAfter, synFee] = await Promise.all([
+      before.call({ target: ListaStakeManagerAddress, abi: 'uint256:totalDelegated' }),
+      after.call({ target: ListaStakeManagerAddress, abi: 'uint256:totalDelegated' }),
+      before.call({ target: ListaStakeManagerAddress, abi: 'uint256:synFee' }),
+    ]);
+    const commission = BigInt(log._amount);
+    const rewards = BigInt(delegatedAfter) - BigInt(delegatedBefore);
+    if (rewards < commission || rewards * BigInt(synFee) / 10n ** 10n > commission)
+      throw new Error(`compoundRewards at block ${block}: totalDelegated rose by ${rewards}, which does not fit the emitted fee ${commission} at synFee ${synFee}`);
+
+    dailyFees.addGasToken(rewards.toString(), 'BNB Staking Rewards');
+    dailyRevenue.addGasToken(commission.toString(), 'BNB Staking Rewards Commission');
+    dailySupplySideRevenue.addGasToken((rewards - commission).toString(), 'BNB Staking Rewards To Stakers');
   }
 
   const dailyHoldersRevenue = dailyRevenue.clone(0.3, 'Token Buy Back'); // 30% of commission buys back LISTA
@@ -66,7 +69,7 @@ const fetch = async (options: FetchOptions) => {
   };
 };
 const methodology = {
-  Fees: 'Total yields from staked BNB.',
+  Fees: 'Total BNB staking rewards booked by each ListaStakeManager.compoundRewards run, read as the rise in totalDelegated across it.',
   Revenue: 'Lista DAO charges a commission (ListaStakeManager.synFee) on the staking yields, read from the daily RewardsCompounded event, i.e. the commission actually minted to revenuePool.',
   ProtocolRevenue: '70% of the commission is retained by the treasury.',
   HoldersRevenue: '30% of the commission is used to buy back LISTA.',
