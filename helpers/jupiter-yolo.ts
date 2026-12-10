@@ -5,7 +5,12 @@ export const YOLO_START = '2026-10-14'
 const EVENT_CPI_TAG = 'e445a52e51cb9a1d'
 const TRADE_EVENT = `${EVENT_CPI_TAG}d01500d0e9956df6`
 const TRADE_EVENT_HEX_LENGTH = 2 * (16 + 130)
-export const YOLO_KIND = { open: '00', close: '01', liquidation: '02', winFee: '04' }
+export const YOLO_KIND = { open: '00', close: '01', liquidation: '02', fee: '04' }
+// Events of other instructions that carry no trade and no fee, so the layout guard lets them through.
+const NON_TRADE_EVENTS = [
+  'ad515b2fb4179337', // RebalanceEarn, since 2026-11-30: House bankroll moved between JupUSD and Jupiter Lend, e.g. tx 2KQDZXKZALKxcyyS8rtpx6FAUR5Br2hoxGSY89WGZZKtQ5B1vchETYV8cADyeEfUgU4PpSv1vCyDqUo53Wjxk3zg
+  '6047908a932c9ca2', // CreateGift / ClaimGift / RefundGift, since 2026-12-08: JupUSD gifts between users held in escrow, e.g. tx 3PuWBkibHaQfUq7r25yywEYT4EW7CwFjhMrGt5fe2wqVcHAcK2fmHWLoXyBL3wdX8ddzk4qENPRaZBZDxZPXTmfE
+]
 
 const LAYOUT_SINCE = 1791996000
 export const uint = (offset: number, bytes: number) => {
@@ -42,6 +47,7 @@ export const yoloGuardsCte = (from: number, end: number) => `yolo_guards AS (
         SELECT COUNT(*)
         ${programEvents(Math.max(from, LAYOUT_SINCE), end)}
           AND NOT (LEFT(data_hex, 32) = '${TRADE_EVENT}' AND LENGTH(data_hex) = ${TRADE_EVENT_HEX_LENGTH})
+          AND SUBSTR(data_hex, 17, 16) NOT IN (${NON_TRADE_EVENTS.map(e => `'${e}'`).join(', ')})
       ) AS unknown_events,
       (
         SELECT MAX(block_timestamp) >= TO_TIMESTAMP_NTZ(${end})
