@@ -574,7 +574,7 @@ const configs: Record<string, EvmEventProtocolConfig> = {
               "0x380b2e96799405be6e3d965f4044099891881acb",
               "0x357b440cfcd9677a99f2f85d5297c141b8837a9b",
             ],
-            eventAbi: "event Cashback(address indexed safe, uint256 spendingInUsd, address indexed recipient, address cashbackToken, uint256 cashbackAmountInToken, uint256 cashbackInUsd, uint256 cashbackType, bool paid)",
+            eventAbi: "event Cashback(address indexed safe, uint256 spendingInUsd, address indexed recipient, address cashbackToken, uint256 cashbackAmountInToken, uint256 cashbackInUsd, uint256 cashbackType, bool indexed paid)",
             amountArg: "cashbackAmountInToken",
             priceToken: ETHFI_ETH,
             filter: (args: any) => String(args.cashbackToken).toLowerCase() === ETHFI_SCROLL_TOKEN,
