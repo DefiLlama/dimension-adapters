@@ -48,26 +48,33 @@ type ChainConfig = {
 
 const config: Record<string, ChainConfig> = {
   [CHAIN.ROBINHOOD]: {
+    // GotonV4Hook, verified: https://robinhoodchain.blockscout.com/address/0x02c618481f48159AA40C7D081B387056D0df20CC
     hook: "0x02c618481f48159AA40C7D081B387056D0df20CC",
     quote: "native",
     protocolBps: 3_000n,
     start: "2026-12-08",
+    // LaunchpadV2Factory: https://robinhoodchain.blockscout.com/address/0xc705CD4A255c6e59446Ae649F8786d8E94b4bA64
     curveFactory: "0xc705CD4A255c6e59446Ae649F8786d8E94b4bA64",
     curveFactoryFromBlock: 132479626, // first LaunchpadV2Factory event (2026-12-07); first launch is at 132889384
+    // GotonV4Graduator: https://robinhoodchain.blockscout.com/address/0xA7d15A5Cd49a4a9764Ef23193c54f2e9479eE377
     graduator: "0xA7d15A5Cd49a4a9764Ef23193c54f2e9479eE377",
   },
   [CHAIN.ARC]: {
+    // GotonV4Hook, verified: https://explorer.arc.io/address/0x02c618481f48159AA40C7D081B387056D0df20CC
     hook: "0x02c618481f48159AA40C7D081B387056D0df20CC",
     quote: ADDRESSES.arc.USDC,
     protocolBps: 2_000n,
     start: "2026-12-08",
+    // LaunchpadV2FactoryArc: https://explorer.arc.io/address/0x73487Dc20dbD4086e3a679f98634BaA6B273C4b0
     inPoolFactory: "0x73487Dc20dbD4086e3a679f98634BaA6B273C4b0",
   },
   [CHAIN.ELYSIUM]: {
+    // GotonV4Hook, verified: https://elysium.kinetiq.xyz/explorer/address/0x0bEEbD2FF17C13943cB33a0249F7ae357786e0Cc
     hook: "0x0bEEbD2FF17C13943cB33a0249F7ae357786e0Cc",
     quote: "native",
     protocolBps: 2_000n,
     start: "2026-12-08",
+    // LaunchpadV2FactoryElysium: https://elysium.kinetiq.xyz/explorer/address/0xf08b4B11568d4ca962e8C71A1B28d6051b405E51
     inPoolFactory: "0xf08b4B11568d4ca962e8C71A1B28d6051b405E51",
   },
 };
@@ -162,11 +169,11 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "Robinhood Chain: the 0.0005 ETH launch fee, the 1% bonding curve trading fee, and after graduation the 1% Uniswap v4 LP fee. Arc and Elysium: the 1% Uniswap v4 LP fee. On every chain, the optional pool tax a creator sets at launch (0 to 10%).",
-  UserFees: "Paid by traders and token creators: the 0.0005 ETH launch fee and the 1% bonding curve trading fee on Robinhood Chain, the 1% Uniswap v4 LP fee on goton pools on all three chains, and the optional pool tax (0 to 10%).",
-  Revenue: "The launch fee and the bonding curve fee in full, plus the protocol share of LP fees and pool tax: 30% on Robinhood Chain, 20% on Arc and Elysium.",
-  ProtocolRevenue: "Sent to the goton treasury: the full 0.0005 ETH launch fee and 1% bonding curve fee on Robinhood Chain, plus 30% (Robinhood Chain) or 20% (Arc, Elysium) of the Uniswap v4 LP fees and pool tax.",
-  SupplySideRevenue: "The rest of the LP fees and pool tax: 70% on Robinhood Chain, 80% on Arc and Elysium, paid to each token's creator, holders, buyback or liquidity as the token's split sets.",
+  Fees: "Robinhood Chain: the 0.0005 ETH launch fee, the 1% bonding curve trading fee, and after graduation the quote-side (ETH) part of the 1% Uniswap v4 LP fee. Arc and Elysium: the quote-side (USDC or HYPE) part of the 1% Uniswap v4 LP fee. Token-side LP fees are burned and not counted. On every chain, the optional pool tax a creator sets at launch (0 to 10%).",
+  UserFees: "Paid by traders and token creators: the 0.0005 ETH launch fee and the 1% bonding curve trading fee on Robinhood Chain, the quote-side (ETH, USDC or HYPE) part of the 1% Uniswap v4 LP fee on goton pools on all three chains (token-side LP fees are burned and not counted), and the optional pool tax (0 to 10%).",
+  Revenue: "The launch fee and the bonding curve fee in full, plus the protocol share of the quote-side LP fees and of the pool tax: 30% on Robinhood Chain, 20% on Arc and Elysium.",
+  ProtocolRevenue: "Sent to the goton treasury: the full 0.0005 ETH launch fee and 1% bonding curve fee on Robinhood Chain, plus 30% (Robinhood Chain) or 20% (Arc, Elysium) of the quote-side Uniswap v4 LP fees and of the pool tax.",
+  SupplySideRevenue: "The rest of the quote-side LP fees and of the pool tax: 70% on Robinhood Chain, 80% on Arc and Elysium, paid to each token's creator, holders, buyback or liquidity as the token's split sets.",
 };
 
 const breakdownMethodology = {
@@ -179,7 +186,7 @@ const breakdownMethodology = {
   UserFees: {
     [LABEL.launch]: "0.0005 ETH paid by the creator per token launch on Robinhood Chain.",
     [LABEL.curve]: "1% of each bonding curve trade on Robinhood Chain, paid by the trader in ETH.",
-    [LABEL.lp]: "1% Uniswap v4 LP fee paid by traders on goton pools, quote side.",
+    [LABEL.lp]: "Quote-side part of the 1% Uniswap v4 LP fee paid by traders on goton pools; token-side LP fees are burned and not counted.",
     [LABEL.tax]: "Optional per-token buy and sell tax (0 to 10%) paid by traders in the pool's quote currency.",
   },
   Revenue: {
