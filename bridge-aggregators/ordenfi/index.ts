@@ -2,6 +2,7 @@ import { FetchOptions, FetchResultVolume, SimpleAdapter } from "../../adapters/t
 import { CHAIN } from "../../helpers/chains";
 import ADDRESSES from "../../helpers/coreAssets.json";
 
+// Verified OrdenFiRouter on Arc Mainnet: https://explorer.arc.io/address/0x11A77a75f468E57Fa8C009F54764E389B4f3fE32?tab=contract
 const ORDENFI_ROUTER_ARC = "0x11A77a75f468E57Fa8C009F54764E389B4f3fE32";
 const NATIVE_ZERO = "0x0000000000000000000000000000000000000000";
 // keccak256("BRIDGE_CCTP")
@@ -23,7 +24,8 @@ const fetch = async (options: FetchOptions): Promise<FetchResultVolume> => {
     const tokenIn = String(log.tokenIn).toLowerCase();
     const amountIn = BigInt(log.amountIn);
     if (tokenIn === NATIVE_ZERO) {
-      dailyBridgeVolume.add(ADDRESSES.null, amountIn);
+      // Arc native gas token is 18-decimal USDC; convert to 6-decimal ERC-20 USDC units.
+      dailyBridgeVolume.add(ADDRESSES.arc.USDC, amountIn / 10n ** 12n);
     } else {
       dailyBridgeVolume.add(tokenIn, amountIn);
     }
