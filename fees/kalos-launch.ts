@@ -1,13 +1,13 @@
-import { FetchOptions, SimpleAdapter } from "../../adapters/types";
-import { CHAIN } from "../../helpers/chains";
-import { eventTopic, padAddress } from "../../helpers/kalos";
+import { FetchOptions, SimpleAdapter } from "../adapters/types";
+import { CHAIN } from "../helpers/chains";
+import { eventTopic, padAddress } from "../helpers/kalos";
 
 // Kalos Launch (https://m.kalos.fun): Kalos's multi-chain token launchpad. Every coin launched on it trades in its
 // own Uniswap v4 pool (coin vs the chain's native coin or USDC) behind the KalosLaunchHook, at the same address on every
 // chain. Only a launch factory the hook's owner allows can create a pool with it: the hook initializes the pool, adds the
 // coin's chain share as one locked position it owns (never removed), and emits PoolCreated, so every pool it created is a
 // Kalos Launch pool and no pool is hardcoded. The pools sit in Uniswap v4's PoolManager, which dexs/uniswap-v4 also tracks:
-// hence doublecounted. Contracts: https://www.kalos.fun/learn/contracts ; hook source: https://github.com/fugakux/kalos-launch-hook
+// hence doublecounted, and fees only (a launchpad trading on another protocol's pools: its trades are that DEX's volume). Contracts: https://www.kalos.fun/learn/contracts ; hook source: https://github.com/fugakux/kalos-launch-hook
 //
 // Fees (KalosLaunchHook, Montra's schema): every trade pays the coin's fee (1% to 10%, fixed at launch, only ever lowered by
 // a lone recipient), always in the pair asset, charged by the hook (FeeTaken: the whole hook fee and Kalos's part). A coin may
@@ -25,7 +25,7 @@ import { eventTopic, padAddress } from "../../helpers/kalos";
 // (5,000) of it and keeps the rest for $KALOS stakers (stKALOS on Elysium; Base and Robinhood bridge it home). Both shares
 // are owner-set: they are replayed from the contracts' own events (RoutesSet, BurnBpsSet; each constructor emits one) up to
 // each fee, so a refill reproduces the split in force then. KalosBuyBurn's own buys, and the $KALOS trades of Kalos's own
-// wallets (the one that launched $KALOS and the arbitrage bot), are Kalos trading with itself: not volume or fees.
+// wallets (the one that launched $KALOS and the arbitrage bot), are Kalos trading with itself: not fees.
 const HOOK = "0x9Ab821DF794d93F985bbA88691684EC4234B65CF"; // KalosLaunchHook (CreateX CREATE3, same address on every chain)
 const FEE_ROUTER = "0x4CB15E69956eaad76E17bBD99859912859f518b4"; // KalosFeeRouter ($KALOS pools' recipient, same address everywhere)
 const BUY_BURN = "0xc8289C397152f6cC1e9bEA91A5e58A5b2d898230"; // KalosBuyBurn (same address everywhere)
@@ -87,7 +87,6 @@ const DEST = {
 };
 
 const lower = (a: any) => String(a).toLowerCase();
-const abs = (v: bigint) => (v < 0n ? -v : v);
 // a log's place in the chain, for replaying state changes in order
 const pos = (log: any) => BigInt(log.blockNumber) * 1_000_000n + BigInt(log.logIndex);
 // getLogs can return the same log twice when it splits a busy block range (seen on Elysium by dexs/montra)
@@ -114,7 +113,6 @@ type Pool = {
 
 const fetch = async (options: FetchOptions) => {
   const { poolManager, hookFromBlock } = chainConfig[options.chain];
-  const dailyVolume = options.createBalances();
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
   const dailyProtocolRevenue = options.createBalances();
@@ -221,73 +219,73 @@ const fetch = async (options: FetchOptions) => {
     }
   };
 
-  // ---- the window's fees, and the swaps they belong to ----
+  // ---- the window's fees ----
   const feeLogs = dedupe(await options.getLogs({ target: HOOK, eventAbi: FEE_TAKEN, onlyArgs: false }));
-  const ids = [...new Set(feeLogs.map((log: any) => lower(log.args.id)))];
-  ids.forEach(poolOf);
-  const swapLogs: any[] = [];
-  for (let i = 0; i < ids.length; i += POOLS_PER_CALL)
-    swapLogs.push(...(await options.getLogs({ target: poolManager, eventAbi: SWAP, topics: [SWAP_TOPIC, ids.slice(i, i + POOLS_PER_CALL)] as any, onlyArgs: false })));
-  const swaps = dedupe(swapLogs);
+  const isKalosPool = (id: any) => poolOf(id).coin === lower(KALOS);
 
-  // transactions in which one of Kalos's own trading wallets paid in or took out $KALOS: their $KALOS swaps are left out
-  // (read only when a $KALOS swap is in the window)
+  // Kalos trading with itself happens only in the $KALOS pools and is left out: KalosBuyBurn's own buys (found by the Swap's
+  // sender) and the $KALOS trades of Kalos's own wallets (found by the $KALOS they pay in or take out in the same transaction).
+  // So the PoolManager's Swap logs and the wallets' $KALOS transfers are read only for the $KALOS pools with a fee in the window.
+  const kalosIds = [...new Set(feeLogs.filter((log: any) => isKalosPool(log.args.id)).map((log: any) => lower(log.args.id)))];
+  const swapLogs: any[] = [];
+  for (let i = 0; i < kalosIds.length; i += POOLS_PER_CALL)
+    swapLogs.push(...(await options.getLogs({ target: poolManager, eventAbi: SWAP, topics: [SWAP_TOPIC, kalosIds.slice(i, i + POOLS_PER_CALL)] as any, onlyArgs: false })));
+  const swaps = dedupe(swapLogs);
   const kalosTraderTxs = new Set<string>();
-  if (swaps.some((log: any) => poolOf(log.args.id).coin === lower(KALOS)))
+  if (kalosIds.length)
     for (const trader of KALOS_TRADERS)
       for (const topics of [[TRANSFER_TOPIC, padAddress(trader)], [TRANSFER_TOPIC, null, padAddress(trader)]])
         for (const log of await options.getLogs({ target: KALOS, eventAbi: TRANSFER, topics: topics as any, onlyArgs: false }))
           kalosTraderTxs.add(lower(log.transactionHash));
 
-  // Each swap emits the PoolManager's Swap, then the hook's FeeTaken (afterSwap) in the same transaction: pair them in log
-  // order per transaction and pool. A Swap's amounts are the swapper's: negative is paid in, so a buy pays the pair in.
+  // one FeeTaken, with the Swap it belongs to in a $KALOS pool
+  const settle = async (feeLog: any, swap: any) => {
+    const pool = poolOf(feeLog.args.id);
+    if (swap) {
+      // KalosBuyBurn's own $KALOS buys (it swaps through its own PoolManager unlock) are not fees
+      if (lower(swap.args.sender) === lower(BUY_BURN)) return;
+      // a Swap's amounts are the swapper's: negative is paid in, so a buy pays the pair in
+      const buy = BigInt(pool.pairIs0 ? swap.args.amount0 : swap.args.amount1) < 0n;
+      if (Boolean(feeLog.args.buy) !== buy) throw new Error(`kalos-launch: Swap and FeeTaken disagree on direction in ${feeLog.transactionHash}`);
+    }
+    // nor are the $KALOS trades of Kalos's own wallets
+    if (pool.coin === lower(KALOS) && kalosTraderTxs.has(lower(feeLog.transactionHash))) return;
+    const fee = BigInt(feeLog.args.amount);
+    const at = pos(feeLog);
+    const h = BigInt(feeLog.args.feePips);
+    const toKalos = BigInt(feeLog.args.protocolAmount);
+    // the anti-snipe surcharge: the part of the fee above the coin's own fee (0 outside a coin's anti-snipe window)
+    const h0 = baseHookFee(pool, at);
+    const surcharge = h > h0 ? (fee * (h - h0)) / h : 0n;
+    const base = fee - surcharge;
+    addPair(dailyFees, pool.pair, base, LABELS.SWAP);
+    addPair(dailyFees, pool.pair, surcharge, LABELS.ANTI_SNIPE);
+    // Kalos's 0.4% of the trade, to Kalos's fee vault on this chain; the rest is the coin's recipients'
+    addPair(dailyRevenue, pool.pair, toKalos, LABELS.SWAP_TO_KALOS_VAULT);
+    addPair(dailyProtocolRevenue, pool.pair, toKalos, LABELS.SWAP_TO_KALOS_VAULT);
+    await bookRecipients(pool, at, base - toKalos, "SWAP");
+    await bookRecipients(pool, at, surcharge, "ANTI_SNIPE");
+  };
+
+  for (const log of feeLogs) if (!isKalosPool(log.args.id)) await settle(log, null);
+
+  // $KALOS pools: each swap emits the PoolManager's Swap, then the hook's FeeTaken (afterSwap) in the same transaction. Pair
+  // them in log order per transaction and pool; a swap whose fee rounded to nothing emits no FeeTaken.
   const byTxPool: Record<string, any[]> = {};
-  const txPool = (log: any, id: any) => `${lower(log.transactionHash)}-${lower(id)}`;
-  swaps.forEach((log: any) => (byTxPool[txPool(log, log.args.id)] ??= []).push({ kind: "swap", log }));
-  feeLogs.forEach((log: any) => (byTxPool[txPool(log, log.args.id)] ??= []).push({ kind: "fee", log }));
+  const txPool = (log: any) => `${lower(log.transactionHash)}-${lower(log.args.id)}`;
+  swaps.forEach((log: any) => (byTxPool[txPool(log)] ??= []).push({ kind: "swap", log }));
+  feeLogs.filter((log: any) => isKalosPool(log.args.id)).forEach((log: any) => (byTxPool[txPool(log)] ??= []).push({ kind: "fee", log }));
   for (const [key, items] of Object.entries(byTxPool)) {
     items.sort((a, b) => Number(a.log.logIndex) - Number(b.log.logIndex));
     let open: any = null; // the swap waiting for its FeeTaken
-    const settle = async (swap: any, feeLog: any) => {
-      const pool = poolOf(swap.args.id);
-      // KalosBuyBurn's own $KALOS buys (it swaps through its own PoolManager unlock) are not volume or fees
-      if (lower(swap.args.sender) === lower(BUY_BURN)) return;
-      // nor are the $KALOS trades of Kalos's own wallets
-      if (pool.coin === lower(KALOS) && kalosTraderTxs.has(lower(swap.transactionHash))) return;
-      const pairAmount = BigInt(pool.pairIs0 ? swap.args.amount0 : swap.args.amount1);
-      const buy = pairAmount < 0n;
-      const fee = feeLog ? BigInt(feeLog.args.amount) : 0n;
-      if (feeLog && Boolean(feeLog.args.buy) !== buy) throw new Error(`kalos-launch: Swap and FeeTaken disagree on direction in ${key}`);
-      // volume in the pair, gross of the hook fee: on a buy the pool gets the input less the fee (or the trader pays the fee on
-      // top), so the fee is added back; on a sell the pool pays out the whole and the hook takes its fee from that
-      addPair(dailyVolume, pool.pair, abs(pairAmount) + (buy ? fee : 0n));
-      if (!feeLog) return;
-      const at = pos(feeLog);
-      const h = BigInt(feeLog.args.feePips);
-      const toKalos = BigInt(feeLog.args.protocolAmount);
-      // the anti-snipe surcharge: the part of the fee above the coin's own fee (0 outside a coin's anti-snipe window)
-      const h0 = baseHookFee(pool, at);
-      const surcharge = h > h0 ? (fee * (h - h0)) / h : 0n;
-      const base = fee - surcharge;
-      addPair(dailyFees, pool.pair, base, LABELS.SWAP);
-      addPair(dailyFees, pool.pair, surcharge, LABELS.ANTI_SNIPE);
-      // Kalos's 0.4% of the trade, to Kalos's fee vault on this chain; the rest is the coin's recipients'
-      addPair(dailyRevenue, pool.pair, toKalos, LABELS.SWAP_TO_KALOS_VAULT);
-      addPair(dailyProtocolRevenue, pool.pair, toKalos, LABELS.SWAP_TO_KALOS_VAULT);
-      await bookRecipients(pool, at, base - toKalos, "SWAP");
-      await bookRecipients(pool, at, surcharge, "ANTI_SNIPE");
-    };
     for (const item of items) {
-      if (item.kind === "swap") {
-        if (open) await settle(open, null); // a swap whose fee rounded to nothing emits no FeeTaken
-        open = item.log;
-      } else {
+      if (item.kind === "swap") open = item.log;
+      else {
         if (!open) throw new Error(`kalos-launch: FeeTaken with no Swap before it in ${key}`);
-        await settle(open, item.log);
+        await settle(item.log, open);
         open = null;
       }
     }
-    if (open) await settle(open, null);
   }
 
   // ---- the locked position's LP fees: the pair side, booked to the coin's recipients when the hook harvests them ----
@@ -301,7 +299,6 @@ const fetch = async (options: FetchOptions) => {
   }
 
   return {
-    dailyVolume,
     dailyFees,
     dailyUserFees: dailyFees.clone(),
     dailyRevenue,
@@ -314,7 +311,6 @@ const fetch = async (options: FetchOptions) => {
 const ROUTE = "the KalosFeeRouter, the only fee recipient of the $KALOS pools, splits its fees 37.5% to the Kalos team vault and 62.5% to KalosBuyBurn, which buys back $KALOS, burns half of it and pays the other half to $KALOS stakers";
 
 const methodology = {
-  Volume: "Value of trades in Kalos Launch pools (the Uniswap v4 pools of coins launched on Kalos Launch), measured in each pool's pair asset (the chain's native coin or USDC) before the trading fee. Excludes $KALOS buybacks made by Kalos's buyback contract and $KALOS trades made by Kalos's own wallets (the one that launched $KALOS and its arbitrage bot). The pools sit in Uniswap v4's PoolManager, so Uniswap v4 counts this volume too.",
   Fees: "Trading fees charged by the Kalos Launch hook on every launch-pool trade, in the pair asset: the coin's fee (1% to 10%, 2% on $KALOS), the higher anti-snipe fee a coin may charge on buys in its first minutes (up to 30), and the pair-asset LP fees earned by a coin's locked launch liquidity once its price passes the LP line. Excludes LP fees earned by outside liquidity providers and the coin-side LP fees of the locked liquidity, which are burned.",
   UserFees: "Trading fees, anti-snipe fees and locked-liquidity LP fees paid by traders in Kalos Launch pools.",
   Revenue: `Kalos's 0.4% of every launch-pool trade, sent to Kalos's fee vault on each chain, plus every other fee of the $KALOS pools: ${ROUTE}.`,
