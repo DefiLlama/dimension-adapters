@@ -31,10 +31,13 @@ const fetch = async (options: FetchOptions): Promise<FetchResult> => {
     `${URL}?chainId=${chainConfig[options.chain].id}&startTimestamp=${startTimestamp}&endTimestamp=${endTimestamp}`
   );
   // The API echoes the window it summed: anything else is not this window's volume.
-  if (data?.startTimestamp !== startTimestamp || data?.endTimestamp !== endTimestamp || !Number.isFinite(Number(data?.dailyVolume)))
+  // null or blank is a missing value, not 0 (Number(null) and Number("") are both 0).
+  const raw = data?.dailyVolume;
+  const volume = typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN;
+  if (data?.startTimestamp !== startTimestamp || data?.endTimestamp !== endTimestamp || !Number.isFinite(volume))
     throw new Error(`fibrous-finance: no volume for ${options.chain} ${startTimestamp}-${endTimestamp}`);
 
-  return { dailyVolume: Number(data.dailyVolume) };
+  return { dailyVolume: volume };
 };
 
 const methodology = {
