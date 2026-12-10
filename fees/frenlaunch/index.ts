@@ -29,6 +29,12 @@ const deployments: Record<string, { factory: string; hook: string; fromBlock: nu
     "hook": "0x752F2CA887D1d12D4944CB025D6ca4a268bAa088",
     "fromBlock": 21687000,
     "start": "2026-09-19"
+  },
+  "base": {
+    "factory": "0x13c9740d71cAafFFE5E91c7aCe6ae7E2f722CAE0",
+    "hook": "0xaB89F6540da74aEb4223F9ce584214B0C5A2E088",
+    "fromBlock": 52261700,
+    "start": "2026-10-06"
   }
 };
 
