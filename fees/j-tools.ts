@@ -27,7 +27,6 @@ const SERVICE_PAYMENTS = "0x87633bac04fB1534B9D4310438482f5F963E2ca5";
 const SOLANA_FEE_WALLET = "2gBAaYynpMQhY9W1ByESHfh4yy7EaycCcwZkdpVYijtC";
 
 const SERVICE_FEES = METRIC.SERVICE_FEES;
-const SERVICE_FEES_TO_TREASURY = "Service Fees To Treasury";
 
 // start: the day the fee contracts were deployed (BNB Chain: TokenFactory at block 133532793; the other chains on
 // 2026-11-26). Solana: first fee received by the fee wallet, 2026-03-31.
@@ -60,20 +59,12 @@ const fetchSolana = async (options: FetchOptions) => {
 
 const fetch = async (options: FetchOptions) => {
   const dailyFees = options.chain === CHAIN.SOLANA ? await fetchSolana(options) : await fetchEvm(options);
-  const dailyRevenue = dailyFees.clone(1, SERVICE_FEES_TO_TREASURY);
-  return {
-    dailyFees,
-    dailyUserFees: dailyFees.clone(),
-    dailyRevenue,
-    dailyProtocolRevenue: dailyRevenue.clone(),
-  };
+  return { dailyFees, dailyUserFees: dailyFees.clone() };
 };
 
 const methodology = {
-  Fees: "Fees users pay to use J Tools: token creation, multisender, liquidity and lock tools, launchpad helpers, trading bots and other paid services. On EVM chains each fee is read from the FeePaid event of the J Tools fee contracts; on Solana it is the SOL received by the J Tools fee wallet.",
+  Fees: "Fees users pay to use J Tools: token creation, multisender, liquidity and lock tools, launchpad helpers, trading bots and other paid services. On EVM chains each fee is read from the FeePaid event of the J Tools fee contracts; on Solana it is the SOL received by the J Tools fee wallet. Not included: the BNB Chain Volume Bot fee and four.meme curve-sell fees charged through J Tools, which emit no FeePaid event. Revenue is not reported because partner commissions are a tier share of the fee tracked off-chain, so the split cannot be read on-chain.",
   UserFees: "All fees are paid by J Tools users.",
-  Revenue: "All fees go to the J Tools treasury.",
-  ProtocolRevenue: "All fees go to the J Tools treasury.",
 };
 
 const breakdownMethodology = {
@@ -83,12 +74,6 @@ const breakdownMethodology = {
   UserFees: {
     [SERVICE_FEES]: "Same as the Fees component.",
   },
-  Revenue: {
-    [SERVICE_FEES_TO_TREASURY]: "Every fee is sent to the J Tools treasury in the same transaction.",
-  },
-  ProtocolRevenue: {
-    [SERVICE_FEES_TO_TREASURY]: "Every fee is sent to the J Tools treasury in the same transaction.",
-  },
 };
 
 const adapter: SimpleAdapter = {
@@ -97,6 +82,9 @@ const adapter: SimpleAdapter = {
   fetch,
   adapter: chainConfig,
   dependencies: [Dependencies.ALLIUM],
+  // Partner commissions are a tier share of the fee, tracked off-chain, so no revenue split is derived from
+  // FeePaid logs or fee-wallet transfers. Only gross fees are reported.
+  skipBreakdownValidation: true,
   methodology,
   breakdownMethodology,
 };
