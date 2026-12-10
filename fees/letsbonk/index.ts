@@ -34,14 +34,66 @@ Protocol Revenue (42% of total, split between Letsbonk and Graphite):
 
 import { CHAIN } from '../../helpers/chains'
 import { Dependencies, FetchOptions, SimpleAdapter } from '../../adapters/types'
-import { getSolanaReceived } from '../../helpers/token'
+import { queryAllium } from '../../helpers/allium'
+import { base58Decode, findProgramAddress } from '../../helpers/solana'
 import fetchURL from '../../utils/fetchURL';
 import { getTimestampAtStartOfDayUTC } from '../../utils/date'
 
 const PERCENTAGE_CHANGE_TIMESTAMP = 1749513600;
 
+// Raydium LaunchLab. These two program-wide authorities own the fee vaults of every launchpad built on it, not only LetsBonk's.
+const LAUNCHLAB_PROGRAM = 'LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj';
 const PLATFORM_FEE_WALLET = '56XVRVAsgWv6ADaxzoNnbL38LMoWKM5WiSAhrAWUbd2p';
 const CREATOR_FEE_WALLET = '9sHpTfmVpCfP2zexRNK6j38NBchMv1RWpdXPK5NEcZan';
+
+// Every LaunchLab platform config whose platform fee wallet is LetsBonk's YvWXoyyRpD5fPVZHZV6SY8NS1nuTFmyewxudD3mwuE3
+const LETSBONK_PLATFORM_CONFIGS = [
+    'FfYek5vEz23cMkWsdJwG2oa6EphsvXSHrGpdALN4g6W1',
+    'BuM6KDpWiTcxvrpXywWFiw45R2RNH8WURdvqoTDV1BW4',
+    '82NMHVCKwehXgbXMyzL41mvv3sdkypaMCtTxvJ4CtTzm',
+    '4xR4cDGRtxLgha8AYiQ4vWEYuUkVGFghmpjVXWfR8nPT',
+    '2bRkaGe364TLuNrTDvnvAnFH3aVDiGGwoyAWnwNHNT2W',
+    '98u2SJXQi3X8Yq1zSXiuRVqwvN7mLDbCvjDALbfEVzvq',
+];
+
+// LaunchLab keeps one platform fee vault per platform config and quote mint. The 2026-12-07 upgrade added a prefix to the
+// vault seeds, and trades can pay either address until 2026-12-21: https://docs.raydium.io/products/launchlab/instructions#fee-vault-addresses
+const isLetsbonkVault = (vault: string, mint: string) => LETSBONK_PLATFORM_CONFIGS.some(config => {
+    const seeds = [base58Decode(config), base58Decode(mint)];
+    return [seeds, [Buffer.from('platform_fee_vault_seed'), ...seeds]].some(s => findProgramAddress(s, LAUNCHLAB_PROGRAM)[0] === vault);
+});
+
+export const getLetsbonkFees = async (options: FetchOptions) => {
+    const platformFees = options.createBalances()
+    const creatorFees = options.createBalances()
+
+    // a trade pays the platform fee and then the creator fee out of the same pool account, so a creator fee
+    // belongs to the platform whose vault was paid just before it. Transfers from an authority to itself are
+    // LaunchLab moving balances from the old vault addresses to the new ones, not fees
+    const rows = await queryAllium(`
+        SELECT mint, to_address, vault, SUM(raw_amount) AS amount
+        FROM (
+            SELECT mint, to_address, raw_amount,
+                CASE WHEN to_address = '${PLATFORM_FEE_WALLET}' THEN token_acc_to
+                    ELSE LAG(token_acc_to) OVER (PARTITION BY txn_id, instruction_index, token_acc_from ORDER BY inner_instruction_index)
+                END AS vault
+            FROM solana.assets.transfers
+            WHERE to_address IN ('${PLATFORM_FEE_WALLET}', '${CREATOR_FEE_WALLET}')
+                AND from_address <> to_address
+                AND block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp})
+                AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
+        )
+        WHERE vault IS NOT NULL
+        GROUP BY 1, 2, 3
+    `)
+    rows.forEach(({ mint, to_address, vault, amount }: any) => {
+        if (!isLetsbonkVault(vault, mint)) return;
+        const balances = to_address === PLATFORM_FEE_WALLET ? platformFees : creatorFees
+        balances.add(mint, amount)
+    })
+
+    return { platformFees, creatorFees }
+}
 
 const getLetsbonkPercentages = (timestamp: number) => {
     if (timestamp >= PERCENTAGE_CHANGE_TIMESTAMP) {
@@ -95,11 +147,7 @@ const fetchFromApi = async (options: FetchOptions) => {
 
 const fetchAllium = async (options: FetchOptions) => {
     const timestamp = options.startOfDay;
-    const platformFees = options.createBalances()
-    const creatorFees = options.createBalances()
-
-    await getSolanaReceived({ options, balances: platformFees, target: PLATFORM_FEE_WALLET })
-    await getSolanaReceived({ options, balances: creatorFees, target: CREATOR_FEE_WALLET })
+    const { platformFees, creatorFees } = await getLetsbonkFees(options)
 
     const { holdersRevenuePercentage, protocolRevenuePercentage, totalPercentage } = getLetsbonkPercentages(timestamp);
 
