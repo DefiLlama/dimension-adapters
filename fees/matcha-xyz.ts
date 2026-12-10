@@ -14,16 +14,31 @@ const SOLANA_FEE_WALLET = '9N2J4Wz2WN9LXnpu8gyC9q3AC4VAdjJFeJewgEAdgU5H'
 // Transfers into the wallet from any other program (airdrops, spam tokens) are not fees.
 const SOLANA_SWAP_PROGRAMS = ['Sett1erwx2eqT5A8uvu8GBxDFT2W5TNnhirL7hLmb8m', 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4']
 
-// Limit orders: Matcha's orders (salt tag 0xe8320080, keccak256('0x-matcha')) settle on the 1inch Limit Order Protocol and
-// name 1inch's FeeTaker as receiver, which pays Matcha's integrator fee to this wallet at fill time
-// (e.g. ethereum 0xba4a320277fce34d1e6c9c67566fc07461e7db8896244a15f2f00eb193d3fef1). First payment 2025-07-10 (base block 32,682,051).
-// Only transfers from the FeeTaker count: the wallet also receives its own swap outputs and airdrops.
-// Only core assets count: the fee is paid in the order's buy token, and long-tail tokens are mispriced
-// (e.g. ethereum 0xcbf4a7ba8d4036c126f7b3338c1337d9b1b5b100d2f62e091805c5fadf5a033b: a ~$12 fill paid in JGGL priced at $2.30).
-const LIMIT_ORDER_FEE_TAKER = '0xc0dfdb9e7a392c3dbbe7c6fbe8fbc1789c9fe05e'
+// Matcha's limit order fee, up to 0.25% (orders salted keccak256('0x-matcha')), e.g. ethereum 0xba4a320277fce34d1e6c9c67566fc07461e7db8896244a15f2f00eb193d3fef1
 const LIMIT_ORDER_FEE_WALLET = '0x9b858be6e3047d88820f439b240deac2418a2551'
-const LIMIT_ORDER_FEES_START = '2025-07-10'
-const LIMIT_ORDER_CHAINS: string[] = [CHAIN.ETHEREUM, CHAIN.BASE, CHAIN.ARBITRUM, CHAIN.POLYGON, CHAIN.BSC, CHAIN.OPTIMISM, CHAIN.AVAX]
+// limit orders settled as 0x v4 native orders until 2025-06, on the 1inch Limit Order Protocol (FeeTaker pays the fee) from 2025-07-10
+const ONEINCH_LOP_START = '2025-07-10'
+const ZEROX_EXCHANGE_PROXY = '0xdef1c0ded9bec7f1a1670819833240f027b25eff'
+const ZEROX_V4_CHAINS: string[] = [CHAIN.ETHEREUM, CHAIN.POLYGON, CHAIN.BSC]
+const ONEINCH_FEE_TAKER = '0xc0dfdb9e7a392c3dbbe7c6fbe8fbc1789c9fe05e'
+const ONEINCH_LOP_CHAINS: string[] = [CHAIN.ETHEREUM, CHAIN.BASE, CHAIN.ARBITRUM, CHAIN.POLYGON, CHAIN.BSC, CHAIN.OPTIMISM, CHAIN.AVAX]
+const LIMIT_ORDER_FILLED_EVENT = 'event LimitOrderFilled(bytes32 orderHash, address maker, address taker, address feeRecipient, address makerToken, address takerToken, uint128 takerTokenFilledAmount, uint128 makerTokenFilledAmount, uint128 takerTokenFeeFilledAmount, uint256 protocolFeePaid, bytes32 pool)'
+
+// the fee is paid in the order's buy token; long-tail ones are often mispriced, so only core assets count
+const fetchLimitOrderFees = async (options: FetchOptions) => {
+  const fees = options.createBalances()
+  if (options.startOfDay >= Date.parse(ONEINCH_LOP_START) / 1e3) {
+    if (ONEINCH_LOP_CHAINS.includes(options.chain))
+      await addTokensReceived({ options, balances: fees, target: LIMIT_ORDER_FEE_WALLET, fromAdddesses: [ONEINCH_FEE_TAKER], logFilter: (log: any) => isCoreAsset(options.chain, log.token) })
+  } else if (ZEROX_V4_CHAINS.includes(options.chain)) {
+    const fills = await options.getLogs({ target: ZEROX_EXCHANGE_PROXY, eventAbi: LIMIT_ORDER_FILLED_EVENT })
+    fills.forEach((fill: any) => {
+      if (fill.feeRecipient.toLowerCase() === LIMIT_ORDER_FEE_WALLET && isCoreAsset(options.chain, fill.takerToken))
+        fees.add(fill.takerToken, fill.takerTokenFeeFilledAmount)
+    })
+  }
+  return fees
+}
 
 const fetchSolanaFees = async (options: FetchOptions) => {
   const rows = await queryAllium(`
@@ -73,10 +88,7 @@ const fetch: any = async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
   dailyFees.addBalances(balances, METRIC.TRADING_FEES);
 
-  if (LIMIT_ORDER_CHAINS.includes(options.chain) && options.startOfDay >= Date.parse(LIMIT_ORDER_FEES_START) / 1e3) {
-    const limitOrderFees = await addTokensReceived({ options, target: LIMIT_ORDER_FEE_WALLET, fromAdddesses: [LIMIT_ORDER_FEE_TAKER], logFilter: (log: any) => isCoreAsset(options.chain, log.token) })
-    dailyFees.addBalances(limitOrderFees, 'Limit Order Fees');
-  }
+  dailyFees.addBalances(await fetchLimitOrderFees(options), 'Limit Order Fees');
 
   return {
     dailyFees, dailyRevenue: dailyFees, dailyProtocolRevenue: dailyFees
@@ -84,14 +96,14 @@ const fetch: any = async (options: FetchOptions) => {
 }
 
 const methodology = {
-  Fees: 'Matcha takes a 0.05% - 0.25% fee on certain pairs for matcha auto trades. On Solana, the fees paid into Matcha\'s Solana fee wallet inside 0x Settler and Jupiter v6 swaps. On limit orders, the integrator fee that 1inch\'s FeeTaker pays to Matcha\'s limit order fee wallet when an order fills, counted when it is paid in a core asset (stablecoins, wrapped native coins, BTC and other majors).',
+  Fees: 'Matcha takes a 0.05% - 0.25% fee on certain pairs for matcha auto trades. On Solana, the fees paid into Matcha\'s Solana fee wallet inside 0x Settler and Jupiter v6 swaps. On limit orders, a fee of up to 0.25% charged when an order fills, paid in the token the order buys; only fees paid in core assets (stablecoins, wrapped native coins, BTC, ETH and other majors) are counted.',
   Revenue: 'all fees are collected by matcha',
 }
 
 const breakdownMethodology = {
   Fees: {
     [METRIC.TRADING_FEES]: 'Matcha takes a 0.05% - 0.25% fee on certain pairs for matcha auto trades. On Solana, the fees paid into Matcha\'s Solana fee wallet inside 0x Settler and Jupiter v6 swaps.',
-    'Limit Order Fees': 'Matcha\'s fee on limit orders, which settle on the 1inch Limit Order Protocol: the integrator fee that 1inch\'s FeeTaker pays to Matcha\'s limit order fee wallet when an order fills, counted when it is paid in a core asset (stablecoins, wrapped native coins, BTC and other majors).',
+    'Limit Order Fees': 'Matcha\'s fee of up to 0.25% on filled limit orders, paid in the token the order buys, on 0x v4 native orders until June 2025 and on the 1inch Limit Order Protocol from July 2025. Only fees paid in core assets (stablecoins, wrapped native coins, BTC, ETH and other majors) are counted.',
   },
 }
 
