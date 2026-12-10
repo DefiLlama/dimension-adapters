@@ -530,7 +530,7 @@ const adapter: SimpleAdapter = {
   breakdownMethodology: {
     Fees: {
       [LABELS.curve]: "Fees charged on buys and sells against POPULAR bonding curves, including creator tax and the anti-snipe fee.",
-      [LABELS.graduation]: "1% of the raise taken when a curve graduates to its Cetus pool on Sui; on Starknet 2% of the raise plus the 0.1% graduation caller reward when it graduates to its Ekubo pool.",
+      [LABELS.graduation]: "1% of the raise taken when a curve graduates to its Cetus pool on Sui (a curve quoted in a memecoin: its Bluefin pool); on Starknet 2% of the raise plus the 0.1% graduation caller reward when it graduates to its Ekubo pool.",
       [LABELS.interest]: "Interest paid on repaid P2P and vault loans.",
       [LABELS.defaults]: "POPULAR's cut of a defaulted P2P loan's collateral.",
       [LABELS.site]: "Fees paid to POPULAR's fee wallet in users' transactions: trades routed through the site, OTC, index tokens, orders, loan openings and launches; on Starknet the 0.3% fee on trades routed from the site through AVNU, Ekubo or ETP.",
