@@ -1,7 +1,8 @@
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { METRIC } from "../helpers/metrics";
-import { getStarknetBlockRange, getStarknetEvents, starknetCall, STARKNET_TRANSFER_SELECTOR } from "../helpers/starknet";
+import PromisePool from "@supercharge/promise-pool";
+import { blockAtOrAfter, getStarknetEvents, starknetCall, STARKNET_TRANSFER_SELECTOR } from "../helpers/starknet";
 
 // QPad launches every token straight into an Ekubo pool and locks the whole supply there as
 // liquidity owned by the launchpad contract. Public mainnet deployments; the contracts and the
@@ -49,6 +50,8 @@ const LABELS = {
 };
 
 const Q128 = 1n << 128n;
+// Every launch pool uses this tick spacing, set in the launchpad contract.
+const TICK_SPACING = 19802n;
 const same = (a: string, b: string) => BigInt(a) === BigInt(b);
 const ceilDiv = (a: bigint, b: bigint) => (a + b - 1n) / b;
 const view = (address: string, selector: string, calldata: string[] = []) =>
@@ -56,23 +59,33 @@ const view = (address: string, selector: string, calldata: string[] = []) =>
 
 type Launch = { launchpad: string; feePercent: bigint; pickedFee: boolean };
 
+/** The blocks of the fetch window. `toTimestamp` is the last second of the window and is included. */
+async function blockRange(options: FetchOptions) {
+  const fromBlock = await blockAtOrAfter(options.fromTimestamp);
+  const toBlock = await blockAtOrAfter(options.toTimestamp + 1, fromBlock) - 1;
+  return { fromBlock, toBlock };
+}
+
 /** Every token the launchpads created, with its pool fee, read from the launchpads' own views. */
 async function launchedTokens() {
   const tokens = new Map<bigint, Launch>();
+  const slots: { pad: (typeof LAUNCHPADS)[number]; index: number }[] = [];
   for (const pad of LAUNCHPADS) {
     const count = Number(BigInt((await view(pad.address, SELECTORS.tokenCount))[0]));
-    for (let i = 0; i < count; i++) {
-      const token = (await view(pad.address, SELECTORS.tokenAt, [`0x${i.toString(16)}`]))[0];
-      const feePercent = pad.pickedFee ? BigInt((await view(pad.address, SELECTORS.feePercent, [token]))[0]) : 1n;
-      tokens.set(BigInt(token), { launchpad: pad.address, feePercent, pickedFee: pad.pickedFee });
-    }
+    for (let index = 0; index < count; index++) slots.push({ pad, index });
   }
+  const { errors } = await PromisePool.withConcurrency(5).for(slots).process(async ({ pad, index }) => {
+    const token = (await view(pad.address, SELECTORS.tokenAt, [`0x${index.toString(16)}`]))[0];
+    const feePercent = pad.pickedFee ? BigInt((await view(pad.address, SELECTORS.feePercent, [token]))[0]) : 1n;
+    tokens.set(BigInt(token), { launchpad: pad.address, feePercent, pickedFee: pad.pickedFee });
+  });
+  if (errors.length) throw errors[0];
   return tokens;
 }
 
 /** Swap fees of the Ekubo pools QPad opened. Reported apart because Ekubo already counts these swaps. */
 export const fetchPoolFees = async (options: FetchOptions) => {
-  const { fromBlock, toBlock } = await getStarknetBlockRange(options);
+  const { fromBlock, toBlock } = await blockRange(options);
   const dailyFees = options.createBalances();
   const dailyUserFees = options.createBalances();
   const dailyRevenue = options.createBalances();
@@ -92,8 +105,9 @@ export const fetchPoolFees = async (options: FetchOptions) => {
     if (!tokenIs0 && !same(token0, STRK)) continue;
     const token = tokenIs0 ? token0 : token1;
     const launch = tokens.get(BigInt(token));
-    // A launch pool is the pool with the fee chosen at launch and no extension.
-    if (!launch || BigInt(d[5]) !== 0n || BigInt(d[3]) !== Q128 * launch.feePercent / 100n) continue;
+    // The launch pool: the fee chosen at launch, the launchpad's tick spacing and no extension.
+    // Any other pool of the same pair is not QPad's and is left out.
+    if (!launch || BigInt(d[5]) !== 0n || BigInt(d[4]) !== TICK_SPACING || BigInt(d[3]) !== Q128 * launch.feePercent / 100n) continue;
 
     const amount0 = BigInt(d[12]), amount1 = BigInt(d[14]);
     const sign0 = BigInt(d[13]), sign1 = BigInt(d[15]);
@@ -146,7 +160,7 @@ export const fetchPoolFees = async (options: FetchOptions) => {
 
 /** The launch fee: STRK paid to the treasury in the transaction that creates a token. */
 const fetch = async (options: FetchOptions) => {
-  const { fromBlock, toBlock } = await getStarknetBlockRange(options);
+  const { fromBlock, toBlock } = await blockRange(options);
   const dailyFees = options.createBalances();
   const dailyUserFees = options.createBalances();
   const dailyRevenue = options.createBalances();
