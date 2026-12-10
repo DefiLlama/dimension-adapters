@@ -64,7 +64,7 @@ const fetch = async (options: FetchOptions) => {
     Promise.all(vaults.map((v) => options.fromApi.multiCall({ abi: v.performanceFeeSlot ? ABI.stateWithPerformanceFee : ABI.state, calls: [v.accountant] }))),
   ]);
 
-  const window = BigInt(options.toTimestamp - options.fromTimestamp);
+  const window = BigInt(options.endTimestamp - options.startTimestamp);
   vaults.forEach((_, i) => {
     const unit = 10n ** BigInt(decimals[i]);
     const supply = BigInt(supplies[i]);
