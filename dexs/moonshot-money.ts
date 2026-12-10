@@ -3,25 +3,31 @@ import { CHAIN } from "../helpers/chains";
 import ADDRESSES from "../helpers/coreAssets.json";
 import { queryAllium } from "../helpers/allium";
 
-const chainConfig: Record<string, { start: string; feeAddress: string }> = {
+const chainConfig: Record<string, { start: string; feeAddresses: string[] }> = {
   [CHAIN.SOLANA]: {
     start: "2024-05-14",
-    feeAddress: "5wkyL2FLEcyUUgc3UeGntHTAfWfzDrVuxMnaMm7792Gk",
+    feeAddresses: [
+      "5wkyL2FLEcyUUgc3UeGntHTAfWfzDrVuxMnaMm7792Gk", // service fee wallet until 2026-11-02, still paid by a few trades
+      "8uYm95omnyMFMazDVMvD7sikUnRYUTgMijciJ4macnD6", // service fee wallet since 2026-11-02
+    ],
   },
 };
 
 const fetch = async (options: FetchOptions): Promise<FetchResult> => {
-  const { feeAddress } = chainConfig[options.chain];
+  const { feeAddresses } = chainConfig[options.chain];
+  const feeAddressList = feeAddresses.map((address) => `'${address}'`).join(", ");
   const start = options.startTimestamp;
   const end = options.endTimestamp;
 
+  // a transfer between the two fee wallets is not a fee: the old one moved its balance to the new one on 2026-11-24
   const rows = await queryAllium(`
     WITH fee_transfers AS (
       SELECT tr.txn_id, tr.usd_amount, tr.mint
       FROM solana.assets.transfers tr
       WHERE tr.block_timestamp >= TO_TIMESTAMP_NTZ(${start})
         AND tr.block_timestamp <  TO_TIMESTAMP_NTZ(${end})
-        AND tr.to_address = '${feeAddress}'
+        AND tr.to_address IN (${feeAddressList})
+        AND COALESCE(tr.from_address, '') NOT IN (${feeAddressList})
     ),
     matched_txns AS (
       SELECT txn_id FROM fee_transfers WHERE mint = '${ADDRESSES.solana.USDC}'
@@ -31,7 +37,7 @@ const fetch = async (options: FetchOptions): Promise<FetchResult> => {
       WHERE tx.block_timestamp >= TO_TIMESTAMP_NTZ(${start})
         AND tx.block_timestamp <  TO_TIMESTAMP_NTZ(${end})
         AND tx.success = true
-        AND ARRAY_CONTAINS('${feeAddress}'::VARIANT, tx.account_keys)
+        AND (${feeAddresses.map((address) => `ARRAY_CONTAINS('${address}'::VARIANT, tx.account_keys)`).join(" OR ")})
     ),
     volume AS (
       SELECT t.usd_amount
@@ -39,7 +45,7 @@ const fetch = async (options: FetchOptions): Promise<FetchResult> => {
       JOIN matched_txns m ON m.txn_id = t.txn_id
       WHERE t.block_timestamp >= TO_TIMESTAMP_NTZ(${start})
         AND t.block_timestamp <  TO_TIMESTAMP_NTZ(${end})
-        AND t.signer != '${feeAddress}'
+        AND t.signer NOT IN (${feeAddressList})
       QUALIFY ROW_NUMBER() OVER (PARTITION BY t.txn_id ORDER BY t.instruction_index DESC, t.inner_instruction_index DESC) = 1
     )
     SELECT
