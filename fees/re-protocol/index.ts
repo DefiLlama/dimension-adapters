@@ -48,10 +48,10 @@ const SOLANA_REUSD_MINT = "2uxaYT1fVrp6Fg2BrxQcyKSW91hefM6dG9krpbeDiirT"
 // Monad and Solana have no getSharePrice calculator; the token is the same share, so the Ethereum calculator's change applies
 async function getEthereumSharePriceChange(options: FetchOptions) {
     const calculator = contracts[CHAIN.ETHEREUM].reUsdPriceCalculator!
-    const [rateFrom, rateTo] = await Promise.all([
-        new sdk.ChainApi({ chain: CHAIN.ETHEREUM, timestamp: options.fromTimestamp }).call({ abi: 'uint256:getSharePrice', target: calculator }),
-        new sdk.ChainApi({ chain: CHAIN.ETHEREUM, timestamp: options.toTimestamp }).call({ abi: 'uint256:getSharePrice', target: calculator }),
-    ])
+    const [blockFrom, blockTo] = await Promise.all([options.fromTimestamp - 1, options.toTimestamp].map(t => options.getBlock(t, CHAIN.ETHEREUM, {})))
+    if (!blockFrom || !blockTo) throw new Error(`re-protocol: no Ethereum block for ${options.dateString}`)
+    const [rateFrom, rateTo] = await Promise.all([blockFrom, blockTo].map(block =>
+        new sdk.ChainApi({ chain: CHAIN.ETHEREUM, block }).call({ abi: 'uint256:getSharePrice', target: calculator })))
     return (Number(rateTo) - Number(rateFrom)) / 1e18
 }
 
