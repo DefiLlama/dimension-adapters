@@ -1,101 +1,88 @@
-import { FetchOptions, ProtocolType, SimpleAdapter } from "../../adapters/types";
+import { Dependencies, FetchOptions, ProtocolType, SimpleAdapter } from "../../adapters/types";
+import { queryAllium } from "../../helpers/allium";
 import { CHAIN } from "../../helpers/chains";
 
-// Mirrors DefiLlama/emissions-adapters protocols/doge.ts
-// Block 145,000 occurred at 2014-03-17T22:17:59Z
-const BLOCK_145000_TIMESTAMP = Date.UTC(2014, 2, 17, 22, 17, 59) / 1000;
-const BLOCK_TIME = 60;
-
-const getTimestampForBlock = (blockNumber: number): number =>
-  BLOCK_145000_TIMESTAMP + (blockNumber - 145_000) * BLOCK_TIME;
-
-// Reference point from the chain: height, time, and total supply at that block.
-// Supply at a later block is this plus 10,000 DOGE per block.
-const ANCHOR = {
-  block: 6_472_357,
-  timestamp: 1795616006, // 2026-11-25 14:13:26 UTC
-  supply: 156_896_076_384,
-};
-
-const FIXED_REWARD_START_BLOCK = 600_000;
-const FIXED_REWARD = 10_000;
-const PROJECTION_END_BLOCK = 12_500_000;
-
 const LABEL_MINING = "Mining rewards";
-
-type BlockScheduleEntry = {
-  startBlock: number;
-  endBlock: number;
-  maxReward?: number;
-  reward?: number;
-};
-
-type LinearSegment = { start: number; end: number; amount: number };
-
-const EARLY_SCHEDULE: BlockScheduleEntry[] = [
-  { startBlock: 1, endBlock: 99_999, maxReward: 1_000_000 },
-  { startBlock: 100_000, endBlock: 144_999, maxReward: 500_000 },
-  { startBlock: 145_000, endBlock: 199_999, reward: 250_000 },
-  { startBlock: 200_000, endBlock: 299_999, reward: 125_000 },
-  { startBlock: 300_000, endBlock: 399_999, reward: 62_500 },
-  { startBlock: 400_000, endBlock: 499_999, reward: 31_250 },
-  { startBlock: 500_000, endBlock: 599_999, reward: 15_625 },
-];
-
-const blockCount = (s: BlockScheduleEntry) => s.endBlock - s.startBlock + 1;
-
-const buildSegments = (): LinearSegment[] => {
-  // Random-reward blocks are assumed to average half the maximum, then scaled so that the
-  // supply before block 600,000 matches what the anchor implies.
-  const fixedEarly = EARLY_SCHEDULE.reduce((sum, s) => sum + (s.reward ?? 0) * blockCount(s), 0);
-  const randomExpected = EARLY_SCHEDULE.reduce((sum, s) => sum + ((s.maxReward ?? 0) / 2) * blockCount(s), 0);
-  const minedSinceFixed = (ANCHOR.block - FIXED_REWARD_START_BLOCK + 1) * FIXED_REWARD;
-  const randomFactor = (ANCHOR.supply - minedSinceFixed - fixedEarly) / randomExpected;
-
-  const segments: LinearSegment[] = EARLY_SCHEDULE.map((s) => ({
-    start: getTimestampForBlock(s.startBlock),
-    end: getTimestampForBlock(s.endBlock),
-    amount: blockCount(s) * (s.reward ?? (s.maxReward! / 2) * randomFactor),
-  }));
-
-  // Blocks since 600,000 have taken longer than the 60s target on average, so the
-  // projection uses the observed average block time.
-  const fixedStart = getTimestampForBlock(FIXED_REWARD_START_BLOCK);
-  const avgBlockTime = (ANCHOR.timestamp - fixedStart) / (ANCHOR.block - FIXED_REWARD_START_BLOCK);
-  const projectionEnd = ANCHOR.timestamp + (PROJECTION_END_BLOCK - ANCHOR.block) * avgBlockTime;
-
-  segments.push(
-    {
-      start: fixedStart,
-      end: ANCHOR.timestamp,
-      amount: minedSinceFixed,
-    },
-    {
-      start: ANCHOR.timestamp,
-      end: projectionEnd,
-      amount: (PROJECTION_END_BLOCK - ANCHOR.block) * FIXED_REWARD,
-    },
-  );
-
-  return segments;
-};
-
-const SEGMENTS = buildSegments();
+// Block 145,000 (2014-03-17T22:17:59Z) switched Dogecoin from random rewards to fixed block subsidies.
+// Ref: https://github.com/dogecoin/dogecoin/blob/master/src/chainparams.cpp
+const FIXED_REWARD_ERA_TIMESTAMP = Date.UTC(2014, 2, 17, 23, 0, 0) / 1000;
 
 const fetch = async (options: FetchOptions) => {
   const dailyTokenIncentives = options.createBalances();
 
-  let amount = 0;
-  for (const seg of SEGMENTS) {
-    const overlapStart = Math.max(seg.start, options.startTimestamp);
-    const overlapEnd = Math.min(seg.end, options.endTimestamp);
-    if (overlapEnd > overlapStart && seg.end > seg.start) {
-      amount += (seg.amount * (overlapEnd - overlapStart)) / (seg.end - seg.start);
-    }
+  let blocks = 0;
+  let dogeMined = 0;
+
+  if (options.startTimestamp >= FIXED_REWARD_ERA_TIMESTAMP) {
+    // Blocks >= 145,000 have deterministic per-block subsidies from block height.
+    const [row] = await queryAllium(`
+      SELECT
+        COUNT(*) AS blocks,
+        COALESCE(SUM(
+          CASE
+            WHEN number >= 600000 THEN 10000
+            WHEN number >= 500000 THEN 15625
+            WHEN number >= 400000 THEN 31250
+            WHEN number >= 300000 THEN 62500
+            WHEN number >= 200000 THEN 125000
+            ELSE 250000
+          END
+        ), 0) AS doge_mined
+      FROM dogecoin.raw.blocks
+      WHERE number >= 145000
+        AND timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp})
+        AND timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
+    `);
+    blocks = Number(row?.blocks ?? 0);
+    dogeMined = Number(row?.doge_mined ?? 0);
+  } else {
+    // Early era (blocks 1..144,999 had random subsidies): combine observed coinbase outputs
+    // for blocks < 145,000 with deterministic subsidies for any blocks >= 145,000 in the window.
+    const [row] = await queryAllium(`
+      WITH early AS (
+        SELECT
+          COUNT(*) AS blocks,
+          COALESCE(SUM(output_value_float), 0) AS doge_mined
+        FROM dogecoin.raw.transactions
+        WHERE is_coinbase = TRUE
+          AND block_number > 0
+          AND block_number < 145000
+          AND block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp})
+          AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
+      ),
+      fixed AS (
+        SELECT
+          COUNT(*) AS blocks,
+          COALESCE(SUM(
+            CASE
+              WHEN number >= 600000 THEN 10000
+              WHEN number >= 500000 THEN 15625
+              WHEN number >= 400000 THEN 31250
+              WHEN number >= 300000 THEN 62500
+              WHEN number >= 200000 THEN 125000
+              ELSE 250000
+            END
+          ), 0) AS doge_mined
+        FROM dogecoin.raw.blocks
+        WHERE number >= 145000
+          AND timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp})
+          AND timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
+      )
+      SELECT
+        early.blocks + fixed.blocks AS blocks,
+        early.doge_mined + fixed.doge_mined AS doge_mined
+      FROM early, fixed
+    `);
+    blocks = Number(row?.blocks ?? 0);
+    dogeMined = Number(row?.doge_mined ?? 0);
   }
 
-  if (amount > 0) {
-    dailyTokenIncentives.addCGToken("dogecoin", amount, LABEL_MINING);
+  if (blocks === 0) {
+    throw new Error(`No Dogecoin blocks indexed in Allium for window ${options.startTimestamp}..${options.endTimestamp}`);
+  }
+
+  if (dogeMined > 0) {
+    dailyTokenIncentives.addCGToken("dogecoin", dogeMined, LABEL_MINING);
   }
 
   return { dailyTokenIncentives };
@@ -108,14 +95,15 @@ const adapter: SimpleAdapter = {
   fetch,
   chains: [CHAIN.DOGE],
   start: "2013-12-08",
+  dependencies: [Dependencies.ALLIUM],
   methodology: {
     TokenIncentives:
-      "Tracks DOGE block mining rewards based on Dogecoin's block reward schedule anchored to on-chain supply at block 6,472,357.",
+      "Tracks actual DOGE block subsidies issued to miners from dogecoin.raw.blocks (and coinbase transactions for pre-block 145,000 random-reward blocks) on Allium.",
   },
   breakdownMethodology: {
     TokenIncentives: {
       [LABEL_MINING]:
-        "DOGE block rewards issued to miners per epoch (10,000 DOGE/block from block 600,000 onward).",
+        "DOGE block subsidies mined and issued to miners.",
     },
   },
 };
