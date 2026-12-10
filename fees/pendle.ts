@@ -193,6 +193,7 @@ const fetch = async (options: FetchOptions) => {
     target: chainConfig[chain].treasury,
     tokens: rewardTokens.concat(sys),
   });
+  const countedTokens = new Set(rewardTokens.concat(sys).filter(Boolean).map((token) => token.toLowerCase()))
 
   const allRevenueTokenList = treasuryInflows.getBalances();
   const allSupplySideTokenList = dailySupplySideRevenue.getBalances();
@@ -261,10 +262,15 @@ const fetch = async (options: FetchOptions) => {
   // Only track tokens sent from addresses funded by the pendle deployer to the airdrop distributor, matching Pendle's Dune query
   let tokenToDistributor = options.createBalances()
   const sources = [chainConfig[chain].treasury, ...(chainConfig[chain].airdropFunders ?? [])]
+  const treasury = chainConfig[chain].treasury.toLowerCase()
   tokenToDistributor = await addTokensReceived({
     options,
     target: AIRDROP_DISTRIBUTOR,
     fromAdddesses: sources,
+    // Reward tokens and SYs are booked in treasuryInflows when the treasury receives them (if already listed then), so they are
+    // not booked again when the treasury sends them here. Pendle's revenue instructions note this overlap; it happened with
+    // SPK on Ethereum (tx 0xf012e11ce8f9c7649aaa884cbd6321f0012502879eb7d7e1b421b345683fb544) and WBERA on Berachain.
+    logFilter: (log) => !(log.from === treasury && countedTokens.has(log.token)),
   })
 
   if (chainConfig[chain].usdtAddress) tokenToDistributor.removeTokenBalance(chainConfig[chain].usdtAddress!) // ignore USDT airdrop
@@ -307,7 +313,6 @@ const fetch = async (options: FetchOptions) => {
     logs.forEach((log: any) => looperTxs.add(String(log.transactionHash).toLowerCase()))
   }
   if (looperTxs.size) {
-    const countedTokens = new Set(rewardTokens.concat(sys).filter(Boolean).map((token) => token.toLowerCase()))
     const treasuryTopic = chainConfig[chain].treasury.toLowerCase().replace('0x', '').padStart(64, '0')
     const receipts = await getTxReceiptsWithRetry(chain, [...looperTxs])
     const looperFees = options.createBalances()
@@ -348,7 +353,7 @@ const breakdownMethodology = {
     },
     Revenue: {
       'YT And Swap Fees': 'YT fees, AMM swap fees, and limit order fees collected by the treasury.',
-      'Other Fees': 'Non-USDT fees from negotiated points, distributed via airdrop distributor. sPENDLE sent to the distributor is not counted.',
+      'Other Fees': 'Non-USDT fees from negotiated points, distributed via airdrop distributor. Excludes sPENDLE, and transfers from the treasury in tracked reward tokens or SYs, so that treasury receipts are not counted again.',
       [EXIT_FEES_LABEL]: 'sPENDLE instant-exit fees received by the Ethereum treasury.',
       [LOOPER_FEES_LABEL]: 'PT Looper service fees and gas charges received by the treasury, before the gas Pendle pays its executors.',
     },
