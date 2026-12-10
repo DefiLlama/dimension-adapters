@@ -22,9 +22,7 @@ const FEE_WALLETS: any = {
 
 
 const fetchSolanaFees: any = async (options: FetchOptions) => {
-  // The fee wallet also sells the SOL it has collected, and what it gets back is not a fee: on 2025-12-27 it
-  // swapped 100 SOL for 12,233.22 USDC
-  // (3z3KCwALeAR9YVJujSsWYNf4uLGJ4n677dCce4eXpPrG5NQHeJEWZEYQR4j5PSfQHxuJDqjK5PyxEDE2SkAhcwom).
+  // skip txs where the fee wallet also sends: its own SOL sales, not fees
   const dailyFees = await getSolanaReceived({ options, targets: FEE_WALLETS[CHAIN.SOLANA], blacklist_tx_senders: FEE_WALLETS[CHAIN.SOLANA] })
   return { dailyFees, dailyRevenue: dailyFees, dailyProtocolRevenue: dailyFees, dailyHoldersRevenue: 0, }
 }

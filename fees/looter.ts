@@ -20,9 +20,7 @@ const contract: any = {
 const fetch = async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
   if (options.chain === CHAIN.SOLANA) {
-    // The fee wallet also sells the SOL it has collected, and what it gets back is not a fee: on 2025-03-08 it
-    // swapped 100 SOL for 13,953.49 USDC
-    // (2P8mT8ahvXxUS9baFZa5t1dUdnxdwcrxMJDJE23RSVhZooJhoqdideRUbejxPqcvDKu4EPm4VohS79n6nwdUBWUF).
+    // skip txs where the fee wallet also sends: its own SOL sales, not fees
     await getSolanaReceived({ options, target: contract[options.chain], balances: dailyFees, blacklist_tx_senders: [contract[options.chain]] })
   } else {
     await getETHReceived({ options, target: contract[options.chain], balances: dailyFees })
