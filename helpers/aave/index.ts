@@ -483,13 +483,22 @@ export function aaveExport(exportConfig: {[key: string]: AaveAdapterExportConfig
         const aaveInsolventMarketsCacheKey = `tvl-adapter-cache/cache/insolvent-markets/aave.json`;
         const insolventMarketsDetails = await cache.readCache(aaveInsolventMarketsCacheKey, { readFromR2Cache: true });
         // Keyed by lowercased pool address, value is the cache's reason string.
+        // The cache records when it first saw a pool in each list. Days before that keep their
+        // fees, as helpers/curators does with the same field; with no date recorded the entry
+        // applies to every day, as before.
+        const appliesOnThisDay = (section: string, poolAddress: string) => {
+          const firstSeen = insolventMarketsDetails.firstSeen?.[section]?.[options.chain] ?? {};
+          const key = Object.keys(firstSeen).find(item => item.toLowerCase() === poolAddress.toLowerCase());
+          const firstSeenTs = key === undefined ? undefined : firstSeen[key];
+          return !firstSeenTs || options.dateString >= new Date(firstSeenTs * 1000).toISOString().split('T')[0];
+        };
         const stuckReasons: Record<string, unknown> = {};
         for (const [poolAddress, reason] of Object.entries((insolventMarketsDetails.stuck ?? {})?.[options.chain] ?? {})) {
-          stuckReasons[poolAddress.toLowerCase()] = reason;
+          if (appliesOnThisDay('stuck', poolAddress)) stuckReasons[poolAddress.toLowerCase()] = reason;
         }
         const insolventReasons: Record<string, unknown> = {};
         for (const [poolAddress, reason] of Object.entries((insolventMarketsDetails.insolvent ?? {})?.[options.chain] ?? {})) {
-          insolventReasons[poolAddress.toLowerCase()] = reason;
+          if (appliesOnThisDay('insolvent', poolAddress)) insolventReasons[poolAddress.toLowerCase()] = reason;
         }
 
         for (const pool of config.pools) {
