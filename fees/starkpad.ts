@@ -4,11 +4,8 @@ import { CHAIN } from "../helpers/chains";
 import { METRIC } from "../helpers/metrics";
 import { getStarknetBlockRange, getStarknetEvents } from "../helpers/starknet";
 
-// STARKPad bonding-curve pad (pump.fun-style curve, graduates into a full-range Ekubo position the pad keeps).
-// Mainnet deployment, block 16,440,740: https://voyager.online/contract/0x047736b80d5bc29516bb11bca8a473127510b960606597b2e04d15083ebacc89
-// Fee rates are stamped per launch and emitted per trade, so nothing below is a hardcoded rate.
+// STARKPad bonding-curve pad: https://voyager.online/contract/0x047736b80d5bc29516bb11bca8a473127510b960606597b2e04d15083ebacc89
 const PAD = "0x047736b80d5bc29516bb11bca8a473127510b960606597b2e04d15083ebacc89";
-// selector of the pad's Trade event (starknet_keccak("Trade"))
 const TRADE = "0x2e0a012a863e6b614014d113e7285b06e30d2999e42e6e03ba2ef6158b0a8f1";
 
 const PLATFORM_FEES = "Curve Platform Fees";
@@ -17,26 +14,17 @@ const PLATFORM_TO_TREASURY = "Curve Platform Fees To Treasury";
 const PREMIUM_TO_TREASURY = "Launch Premium To Treasury";
 const CREATOR_SHARE = "Curve Creator Fees To Creators";
 
-const abi = (name: string, inputs: string[], outputs: string[]) => ({
-  name, type: "function", customInput: "address",
-  inputs: inputs.map((name) => ({ name, type: "felt" })),
-  outputs: outputs.map((name) => ({ name, type: "felt" })),
-});
-// get_launch(token) -> Launch struct; only `quote` is read
-const GET_LAUNCH = abi("get_launch", ["token"], ["exists", "creator", "quote"]);
+const GET_LAUNCH = {
+  name: "get_launch", type: "function", customInput: "address",
+  inputs: [{ name: "token", type: "felt" }],
+  outputs: ["exists", "creator", "quote"].map((name) => ({ name, type: "felt" })),
+};
 
 const hex = (value: string | bigint) => `0x${BigInt(value).toString(16)}`;
 const u256 = (low: string, high: string) => BigInt(low) + (BigInt(high) << 128n);
 
-export type CurveTrade = {
-  quote: string; isBuy: boolean;
-  quoteAmount: bigint; curveQuote: bigint; protocolFee: bigint; creatorFee: bigint; premiumFee: bigint;
-};
-
-/** Every curve trade in the window, with the launch's quote token (STRK today). */
-export async function getCurveTrades(options: FetchOptions): Promise<CurveTrade[]> {
+export async function getCurveTrades(options: FetchOptions) {
   const { fromBlock, toBlock } = await getStarknetBlockRange(options);
-  if (toBlock < fromBlock) return [];
   const events = await getStarknetEvents({ fromBlock, toBlock, keys: [[TRADE]], address: PAD });
   if (!events.length) return [];
 
@@ -70,14 +58,12 @@ const fetch = async (options: FetchOptions) => {
   const dailySupplySideRevenue = options.createBalances();
 
   for (const t of await getCurveTrades(options)) {
-    // protocol fee and anti-snipe premium are paid to STARKPad's fee recipient in the same call (curve_pad.cairo _pay)
     dailyFees.add(t.quote, t.protocolFee, PLATFORM_FEES);
     dailyRevenue.add(t.quote, t.protocolFee, PLATFORM_TO_TREASURY);
     if (t.premiumFee > 0n) {
       dailyFees.add(t.quote, t.premiumFee, LAUNCH_PREMIUM);
       dailyRevenue.add(t.quote, t.premiumFee, PREMIUM_TO_TREASURY);
     }
-    // creator fee goes to the token's creator wallet, or accrues to its holders when the share is community-owned
     dailyFees.add(t.quote, t.creatorFee, METRIC.CREATOR_FEES);
     dailySupplySideRevenue.add(t.quote, t.creatorFee, CREATOR_SHARE);
   }
@@ -91,8 +77,8 @@ const fetch = async (options: FetchOptions) => {
 const methodology = {
   Fees: "Trading fees paid by users on STARKPad bonding curves: the platform fee (1% at launch of the pad), the creator fee (0.3%) and, in the first seconds of a launch, an optional anti-snipe premium. Fees in the Ekubo pool a token graduates into are reported under STARKPad Pools.",
   UserFees: "Trading fees paid by users on STARKPad bonding curves, including the creator fee and any anti-snipe premium.",
-  Revenue: "The platform fee and anti-snipe premium on bonding-curve trades, kept by STARKPad.",
-  ProtocolRevenue: "The platform fee and anti-snipe premium on bonding-curve trades, sent to the STARKPad fee recipient.",
+  Revenue: "The platform fee and anti-snipe premium on bonding-curve trades, paid to the STARKPad fee recipient. Referral rewards (20% of the platform fee on trades by referred traders), which STARKPad pays later in batches from that wallet, are not deducted.",
+  ProtocolRevenue: "The platform fee and anti-snipe premium on bonding-curve trades, sent to the STARKPad fee recipient, before referral rewards paid later from that wallet.",
   SupplySideRevenue: "The creator fee on bonding-curve trades, paid to the token creator or to the token's holders when its creator share is community-owned.",
 };
 
@@ -108,11 +94,11 @@ const breakdownMethodology = {
     [METRIC.CREATOR_FEES]: "Creator fee paid by traders on the curve.",
   },
   Revenue: {
-    [PLATFORM_TO_TREASURY]: "Platform fee transferred to the STARKPad fee recipient.",
+    [PLATFORM_TO_TREASURY]: "Platform fee transferred to the STARKPad fee recipient, before referral rewards paid later from that wallet.",
     [PREMIUM_TO_TREASURY]: "Anti-snipe premium transferred to the STARKPad fee recipient.",
   },
   ProtocolRevenue: {
-    [PLATFORM_TO_TREASURY]: "Platform fee transferred to the STARKPad fee recipient.",
+    [PLATFORM_TO_TREASURY]: "Platform fee transferred to the STARKPad fee recipient, before referral rewards paid later from that wallet.",
     [PREMIUM_TO_TREASURY]: "Anti-snipe premium transferred to the STARKPad fee recipient.",
   },
   SupplySideRevenue: {

@@ -2,11 +2,10 @@ import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { getCurveTrades } from "../fees/starkpad";
 
-// Bonding-curve volume only. After graduation a token trades in an Ekubo pool, and that volume is Ekubo's.
 const fetch = async (options: FetchOptions) => {
   const dailyVolume = options.createBalances();
   for (const t of await getCurveTrades(options)) {
-    // gross of fees, one side: a buy counts what the trader paid, a sell counts the curve's gross output
+    // gross of fees: buys count what the trader paid, sells the curve's gross output
     dailyVolume.add(t.quote, t.isBuy ? t.quoteAmount : t.curveQuote);
   }
   return { dailyVolume };
