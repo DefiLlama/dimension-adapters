@@ -9,7 +9,8 @@ import { getStarknetBlockRange, getStarknetEvents, starknetCall, STARKNET_TRANSF
 const START = "2026-09-15";
 const POPULAR = "0x918d32f8a0b349584e96113ec425708374161d4798f8c28d63362602831b33ef"; // SUI bonding curves and graduation
 const LAUNCH_OPTIONS = "0x1db1337c289900d612897510ea47baddcb631530463fe1ee381480aefa167ad5"; // creator tax events
-const QUOTE = "0xfe9f27187eff1c0d1bb236166df360d0c12be4c0bd99d40ce1d3a51771cbe428"; // curves priced in USDC, wBTC, ETH, XAUM
+const QUOTE = "0xfe9f27187eff1c0d1bb236166df360d0c12be4c0bd99d40ce1d3a51771cbe428"; // curves priced in USDC, wBTC, ETH, XAUM and approved memecoins
+const BLUEFIN_QUOTE = "0xa318d5042991db2944316dfc038594a355a1352721cb9fdc3b6dbb602932e95a"; // curves priced in memecoins that graduate into Bluefin
 const LEND = "0xed3220b79cb14da863fe5cb746a3a69a47c1be4080ddc60b63c1defdff98f8c3"; // popular_p2p lending
 const CONFIG = "0xc5ebd57da4387a39b5af7cd149242d437c0d195471b4e0534c08d868e77e7015"; // config::Config, holds the curve fee split
 
@@ -427,6 +428,7 @@ async function fetch(options: FetchOptions) {
   };
   await graduations(`${POPULAR}::graduation::Graduated`, async () => ADDRESSES.sui.SUI);
   await graduations(`${QUOTE}::qgraduation::QuoteGraduated`, (json) => quoteCoinOf(json.curve_id));
+  await graduations(`${BLUEFIN_QUOTE}::qgraduation_bluefin::QuoteGraduatedOnBluefin`, (json) => quoteCoinOf(json.curve_id));
 
   // POPULAR's lending cuts also land in the fee wallet in the same tx; they are subtracted from its receipts below.
   // Loans POPULAR's own wallets borrow are self-paid and skipped.
