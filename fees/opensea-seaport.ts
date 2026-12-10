@@ -2,6 +2,7 @@ import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { METRIC } from "../helpers/metrics";
 
+const contract_v1_1 = '0x00000000006c3852cbef3e08e8df289169ede581';
 const contract_v1_4 = '0x00000000000001ad428e4906ae43d8f9852d0dd6';
 const contract_v1_5 = '0x00000000000000adc04c56bf30ac9d3c0aaf14dc';
 const contract_v1_6 = '0x0000000000000068F116a894984e2DB1123eB395';
@@ -17,7 +18,9 @@ const event_order_fulfilled = "event OrderFulfilled(bytes32 orderHash, address i
 
 const config: any = {
   [CHAIN.ETHEREUM]: {
-    fees_collectors: [...defaltFeeCollectors, '0x31314e41E743A638FD485d537F4a2B5F57D662bb', '0x1208e7F7AED9d39Ed25ef582B8933e4a1D0DA6af']
+    // Seaport 1.1 filled the Ethereum orders until 1.4 replaced it in March 2023; 0x8de9 took the OpenSea fee until September 2022
+    seaports: [contract_v1_1, ...defaultSeaports],
+    fees_collectors: [...defaltFeeCollectors, '0x31314e41E743A638FD485d537F4a2B5F57D662bb', '0x1208e7F7AED9d39Ed25ef582B8933e4a1D0DA6af', '0x8de9c5a032463c561423387a9648c5c7bcc5bc90']
   },
   [CHAIN.ARBITRUM]: {},
   [CHAIN.AVAX]: {},
