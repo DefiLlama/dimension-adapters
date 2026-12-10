@@ -244,9 +244,11 @@ const fetch = async (options: FetchOptions) => {
     if (swap) {
       // KalosBuyBurn's own $KALOS buys (it swaps through its own PoolManager unlock) are not fees
       if (lower(swap.args.sender) === lower(BUY_BURN)) return;
-      // a Swap's amounts are the swapper's: negative is paid in, so a buy pays the pair in
-      const buy = BigInt(pool.pairIs0 ? swap.args.amount0 : swap.args.amount1) < 0n;
-      if (Boolean(feeLog.args.buy) !== buy) throw new Error(`kalos-launch: Swap and FeeTaken disagree on direction in ${feeLog.transactionHash}`);
+      // a Swap's amounts are the swapper's: negative is paid in, so a buy pays the pair in. A tiny exact-input buy can move no
+      // pair at all (its whole input went to the rounded-up hook fee), so the direction is checked only when the pair moved.
+      const pairAmount = BigInt(pool.pairIs0 ? swap.args.amount0 : swap.args.amount1);
+      if (pairAmount !== 0n && Boolean(feeLog.args.buy) !== pairAmount < 0n)
+        throw new Error(`kalos-launch: Swap and FeeTaken disagree on direction in ${feeLog.transactionHash}`);
     }
     // nor are the $KALOS trades of Kalos's own wallets
     if (pool.coin === lower(KALOS) && kalosTraderTxs.has(lower(feeLog.transactionHash))) return;
