@@ -3,9 +3,6 @@ import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
 
 const ONE_YEAR = 365 * 24 * 60 * 60;
-// Retire Base extUSD v1 from the Arc listing date while keeping earlier data refillable.
-const EXT_USD_CUTOVER_DATE = "2026-12-09";
-const EXT_USD_CUTOVER_TIMESTAMP = Date.parse(EXT_USD_CUTOVER_DATE) / 1000;
 
 const abis = {
   baseToken: "address:baseToken",
@@ -25,7 +22,6 @@ interface VaultConfig {
   address: string;
   managementFee: number;
   performanceFee: number;
-  endTimestamp?: number;
   spikes?: string[];
 }
 
@@ -34,10 +30,7 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  const chainVaults = chainConfig[options.chain]?.vaults.filter(
-    (vault) => vault.endTimestamp == null || options.fromTimestamp < vault.endTimestamp,
-  );
-  if (!chainVaults?.length) return { dailyFees, dailyRevenue, dailySupplySideRevenue };
+  const chainVaults = chainConfig[options.chain].vaults;
 
   const vaultAddresses = chainVaults.map((v) => v.address);
 
@@ -112,15 +105,14 @@ const chainConfig: Record<string, { fetch: typeof fetch; start: string; vaults: 
     start: "2025-09-18",
     vaults: [
       { address: "0xaf69Bf9ea9E0166498c0502aF5B5945980Ed1E0E", managementFee: 0, performanceFee: 5 }, // ltPARA
-      { address: "0x4cE3ec1b7B4FFb33A0B70c64a0560A3F341AA2E1", managementFee: 0, performanceFee: 0, endTimestamp: EXT_USD_CUTOVER_TIMESTAMP }, // extUSD v1
+      { address: "0x4cE3ec1b7B4FFb33A0B70c64a0560A3F341AA2E1", managementFee: 0, performanceFee: 0 }, // extUSD (v1 vault, getSharePrice 0 since migrating to Arc)
     ],
   },
   [CHAIN.ARC]: {
     fetch,
-    start: EXT_USD_CUTOVER_DATE,
+    start: "2026-12-04",
     vaults: [
-      // extUSD v2. Fallback rates mirror the vault's on-chain fee getters.
-      { address: "0x8e05816FfA5a3Db090464cE5d95De608E48c3F7C", managementFee: 0, performanceFee: 10 },
+      { address: "0x8e05816FfA5a3Db090464cE5d95De608E48c3F7C", managementFee: 0, performanceFee: 10 }, // extUSD (v2 vault)
     ],
   },
   [CHAIN.ARBITRUM]: {
