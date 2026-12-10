@@ -102,9 +102,10 @@ const fetch = async (options: FetchOptions) => {
     dailyProtocolRevenue.add(USDG, toTreasury, LABEL.hookToTreasury)
   }
   // a FeeShare with no seat weight forwards what it receives to the Treasury: that part did not go to seats
-  // a fund launched after the window has no contract yet: its feeShare read fails and it is skipped
+  // a fund launched after the window has no contract yet: its feeShare read fails and it is skipped (before the first
+  // fund exists there is no FeeShare at all, and nothing to query)
   const feeShares = (await options.toApi.multiCall({ abi: 'address:feeShare', calls: FUND_VAULTS, permitFailure: true })).filter(Boolean)
-  const forwarded = await options.getLogs({ targets: feeShares, eventAbi: ABI.forwardedToTreasury })
+  const forwarded = feeShares.length ? await options.getLogs({ targets: feeShares, eventAbi: ABI.forwardedToTreasury }) : []
   for (const f of forwarded) {
     if (f.token.toLowerCase() !== USDG.toLowerCase()) continue
     dailyRevenue.subtractToken(USDG, f.amount, LABEL.hookToSeats)
@@ -155,16 +156,17 @@ const fetch = async (options: FetchOptions) => {
   // 4. GLDSTN buybacks paid with Treasury USDG: a reclassification from protocol revenue to holders revenue
   let bought = 0n
   for (const b of await options.getLogs({ target: BUYBACK_KEEPER, eventAbi: ABI.bought })) bought += BigInt(b.usdgIn)
-  // the shaper also swaps to place the GLDSTN floor, in both directions: only its net USDG -> GLDSTN spend in the window
-  // counts as a buyback, floored at 0
-  const shaper = await options.toApi.call({ target: TREASURY, abi: 'function destinationOf(uint8 kind) view returns (address)', params: [SHAPER_DESTINATION] })
-  let shaperNet = 0n
-  for (const s of await options.getLogs({ target: shaper, eventAbi: ABI.swapped })) {
-    const tokenIn = s.tokenIn.toLowerCase(), tokenOut = s.tokenOut.toLowerCase()
-    if (tokenIn === USDG.toLowerCase() && tokenOut === GLDSTN.toLowerCase()) shaperNet += BigInt(s.spent)
-    else if (tokenIn === GLDSTN.toLowerCase() && tokenOut === USDG.toLowerCase()) shaperNet -= BigInt(s.received)
+  // the shaper also swaps to place the GLDSTN floor, in both directions: its net USDG -> GLDSTN spend counts as a buyback,
+  // kept signed so a buy in one window and a sell in the next net out in the daily sum, wherever the hour boundary falls.
+  // Before the Treasury had a shaper, destinationOf(10) reverts: no shaper, no shaper buybacks (a node error still throws)
+  const shaper = await options.toApi.call({ target: TREASURY, abi: 'function destinationOf(uint8 kind) view returns (address)', params: [SHAPER_DESTINATION], permitFailure: true })
+  if (shaper && shaper !== ADDRESSES.null) {
+    for (const s of await options.getLogs({ target: shaper, eventAbi: ABI.swapped })) {
+      const tokenIn = s.tokenIn.toLowerCase(), tokenOut = s.tokenOut.toLowerCase()
+      if (tokenIn === USDG.toLowerCase() && tokenOut === GLDSTN.toLowerCase()) bought += BigInt(s.spent)
+      else if (tokenIn === GLDSTN.toLowerCase() && tokenOut === USDG.toLowerCase()) bought -= BigInt(s.received)
+    }
   }
-  if (shaperNet > 0n) bought += shaperNet
   dailyHoldersRevenue.add(USDG, bought, METRIC.TOKEN_BUY_BACK)
   dailyProtocolRevenue.subtractToken(USDG, bought, LABEL.hookToTreasury)
 
@@ -220,7 +222,8 @@ const adapter: SimpleAdapter = {
   start: '2026-10-28', // the funds' vaults and pools were deployed on 2026-10-28 (block 100,084,262)
   // negative values are expected: protocol revenue goes negative in a window where the Treasury buys back GLDSTN with
   // USDG earned earlier (fees/AGENTS.md: holders revenue funded from the protocol's side is a reclassification), and
-  // the seats' share goes negative in a window where a FeeShare forwards to the Treasury USDG it received earlier
+  // the seats' share goes negative in a window where a FeeShare forwards to the Treasury USDG it received earlier, and
+  // the buyback goes negative in a window where the shaper sells back GLDSTN it bought earlier
   allowNegativeValue: true,
   methodology,
   breakdownMethodology,
