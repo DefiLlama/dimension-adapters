@@ -6,11 +6,14 @@ import { METRIC } from '../../helpers/metrics';
 import { addOneToken, isCoreAsset } from '../../helpers/prices';
 
 // Meteora DLMM Pro volume and fees from the decoded EvtSwap event.
-// Amounts are pool-side: amount_in minus the Token-2022 input transfer fee, amount_out plus the output transfer fee.
+// Amounts are pool-side and gross of trading fees. amount_in minus the Token-2022 input transfer fee; any input-side
+// trading fee is already included. amount_out plus the output transfer fee, plus the five trading fees when they are
+// charged on the output (fees_on_input false).
 // Fees: mm_fee goes to LPs, limit_order_fee to limit-order makers, host_fee to the swap's referral account,
 // partner_fee to the pool's partner, protocol_fee to Meteora. All five are in the token fees_on_token_x names.
 // Each pool's mints come from its EvtInitializePool event, or from the decoded swap instruction of the same window.
 
+// program id from the official IDL: https://github.com/MeteoraAg/dlmm-pro-sdk/blob/main/src/idl/dlmm-pro/dlmm_pro.json
 const DLMM_PRO_PROGRAM = 'dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n';
 // share of the day's swaps allowed to have no pool mints (they cannot be valued)
 const MAX_SHARE_UNMAPPED = 0.001;
@@ -44,7 +47,8 @@ const fetch = async (options: FetchOptions) => {
         swap_for_y,
         fees_on_token_x,
         ${u64('amount_in')} - ${u64('transfer_fee_in')} AS pool_in,
-        ${u64('amount_out')} + ${u64('transfer_fee_out')} AS pool_out,
+        ${u64('amount_out')} + ${u64('transfer_fee_out')}
+          + IF(fees_on_input, 0, ${['mm_fee', 'limit_order_fee', 'host_fee', 'partner_fee', 'protocol_fee'].map(u64).join(' + ')}) AS pool_out,
         ${u64('mm_fee')} AS mm_fee,
         ${u64('limit_order_fee')} AS limit_order_fee,
         ${u64('host_fee')} AS host_fee,
