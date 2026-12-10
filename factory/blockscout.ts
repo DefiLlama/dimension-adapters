@@ -114,7 +114,7 @@ const protocolChainMap: Record<string, string> = {
   "coti": CHAIN.COTI,
   "mezo": CHAIN.MEZO,
   // "world-mobile": CHAIN.WORLD_MOBILE, moved to fees/world-mobile.ts to report revenue
-  "rise": CHAIN.RISE,
+  // "rise": CHAIN.RISE, moved to fees/rise.ts to account for Ethereum settlement costs
   "citrea": CHAIN.CITREA,
   "moca": CHAIN.MOCA,
   "fluent": CHAIN.FLUENT,
