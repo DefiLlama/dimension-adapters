@@ -163,9 +163,9 @@ const fetch = async (options: FetchOptions) => {
 
 const methodology = {
   Fees: "Robinhood Chain: the 0.0005 ETH launch fee, the 1% bonding curve trading fee, and after graduation the 1% Uniswap v4 LP fee. Arc and Elysium: the 1% Uniswap v4 LP fee. On every chain, the optional pool tax a creator sets at launch (0 to 10%).",
-  UserFees: "Same as Fees: all of them are paid by traders or token creators.",
+  UserFees: "Paid by traders and token creators: the 0.0005 ETH launch fee and the 1% bonding curve trading fee on Robinhood Chain, the 1% Uniswap v4 LP fee on goton pools on all three chains, and the optional pool tax (0 to 10%).",
   Revenue: "The launch fee and the bonding curve fee in full, plus the protocol share of LP fees and pool tax: 30% on Robinhood Chain, 20% on Arc and Elysium.",
-  ProtocolRevenue: "Same as Revenue.",
+  ProtocolRevenue: "Sent to the goton treasury: the full 0.0005 ETH launch fee and 1% bonding curve fee on Robinhood Chain, plus 30% (Robinhood Chain) or 20% (Arc, Elysium) of the Uniswap v4 LP fees and pool tax.",
   SupplySideRevenue: "The rest of the LP fees and pool tax: 70% on Robinhood Chain, 80% on Arc and Elysium, paid to each token's creator, holders, buyback or liquidity as the token's split sets.",
 };
 
@@ -175,6 +175,12 @@ const breakdownMethodology = {
     [LABEL.curve]: "1% of each bonding curve trade on Robinhood Chain, in ETH.",
     [LABEL.lp]: "1% Uniswap v4 LP fee on goton pools, quote side, counted when collected from the locked positions.",
     [LABEL.tax]: "Optional per-token buy and sell tax (0 to 10%) taken by GotonV4Hook in the pool's quote currency.",
+  },
+  UserFees: {
+    [LABEL.launch]: "0.0005 ETH paid by the creator per token launch on Robinhood Chain.",
+    [LABEL.curve]: "1% of each bonding curve trade on Robinhood Chain, paid by the trader in ETH.",
+    [LABEL.lp]: "1% Uniswap v4 LP fee paid by traders on goton pools, quote side.",
+    [LABEL.tax]: "Optional per-token buy and sell tax (0 to 10%) paid by traders in the pool's quote currency.",
   },
   Revenue: {
     [LABEL.launch]: "The full launch fee.",
@@ -198,7 +204,7 @@ const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
   fetch,
-  adapter: Object.fromEntries(Object.entries(config).map(([chain, c]) => [chain, { start: c.start }])),
+  adapter: config,
   methodology,
   breakdownMethodology,
   doublecounted: true, // the LP fees are also counted by the Uniswap v4 adapter
