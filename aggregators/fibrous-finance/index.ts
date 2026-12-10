@@ -8,6 +8,8 @@ const chainConfig: Record<string, { id: number, start: string }> = {
   [CHAIN.STARKNET]: {id:23448594291968336, start: '2024-03-02'},
   [CHAIN.MONAD]: {id:143, start: '2025-11-26'},
   [CHAIN.BSC]: { id: 56, start: '2026-08-26' },
+  [CHAIN.ETHEREUM]: { id: 1, start: '2026-12-10' },
+  [CHAIN.ROBINHOOD]: { id: 4663, start: '2026-12-03' },
 };
 
 const URL = "https://graph.fibrous.finance/volume/daily";
