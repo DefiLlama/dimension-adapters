@@ -6,6 +6,11 @@ import { httpPost } from "../utils/fetchURL";
 // https://hyperliquid.gitbook.io/hyperliquid-docs/trading/portfolio-margin
 type Reserve = { borrowYearlyRate: string; supplyYearlyRate: string; oraclePx: string; totalSupplied: string; totalBorrowed: string };
 
+const LABELS = {
+  toSuppliers: 'Borrow Interest To Suppliers',
+  toProtocol: 'Borrow Interest To Protocol',
+};
+
 const fetch = async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
@@ -20,16 +25,18 @@ const fetch = async (options: FetchOptions) => {
     const borrowInterest = Number(reserve.totalBorrowed) * price * Number(reserve.borrowYearlyRate) / 365;
     const supplyInterest = Number(reserve.totalSupplied) * price * Number(reserve.supplyYearlyRate) / 365;
     dailyFees.addUSDValue(borrowInterest, METRIC.BORROW_INTEREST);
-    dailySupplySideRevenue.addUSDValue(supplyInterest, METRIC.BORROW_INTEREST);
+    dailySupplySideRevenue.addUSDValue(supplyInterest, LABELS.toSuppliers);
     // the part of the borrow interest that is not paid to suppliers
-    dailyRevenue.addUSDValue(borrowInterest - supplyInterest, METRIC.BORROW_INTEREST);
+    dailyRevenue.addUSDValue(borrowInterest - supplyInterest, LABELS.toProtocol);
   }
 
-  return { dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue, dailySupplySideRevenue };
+  return { dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue.clone(), dailySupplySideRevenue };
 };
 
 const adapter: SimpleAdapter = {
   version: 2,
+  // the info API returns only the current reserve states, so an hourly slice cannot be read
+  pullHourly: false,
   fetch,
   chains: [CHAIN.HYPERLIQUID],
   runAtCurrTime: true,
@@ -41,9 +48,9 @@ const adapter: SimpleAdapter = {
   },
   breakdownMethodology: {
     Fees: { [METRIC.BORROW_INTEREST]: 'Borrowed amount x oracle price x yearly borrow rate / 365, summed over the reserves.' },
-    Revenue: { [METRIC.BORROW_INTEREST]: 'Borrow interest less the interest earned by suppliers.' },
-    ProtocolRevenue: { [METRIC.BORROW_INTEREST]: 'Borrow interest less the interest earned by suppliers.' },
-    SupplySideRevenue: { [METRIC.BORROW_INTEREST]: 'Supplied amount x oracle price x yearly supply rate / 365, summed over the reserves.' },
+    Revenue: { [LABELS.toProtocol]: 'Borrow interest less the interest earned by suppliers.' },
+    ProtocolRevenue: { [LABELS.toProtocol]: 'Borrow interest less the interest earned by suppliers.' },
+    SupplySideRevenue: { [LABELS.toSuppliers]: 'Supplied amount x oracle price x yearly supply rate / 365, summed over the reserves.' },
   },
 };
 
