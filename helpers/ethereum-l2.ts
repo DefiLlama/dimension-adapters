@@ -442,6 +442,16 @@ const l2FeeVaultConfigs: Record<string, L2FeeVaultConfig> = {
 			Revenue: 'Total revenue on Soneium, calculated by subtracting the L1 Batch Costs from the total gas fees',
 		},
 	},
+	'zircuit': {
+		// rollup config genesis is the 2026-08-04 13:12 UTC migration (L2 block 32956468), no RPC serves earlier state
+		chain: CHAIN.ZIRCUIT, start: '2026-08-05',
+		// batch inbox from optimism_rollupConfig (batch_inbox_address)
+		ethereumWallets: ['0xff00000000000000000000000000000000048900'],
+		methodology: {
+			Fees: 'Transaction fees paid by users',
+			Revenue: 'Total revenue on Zircuit, calculated by subtracting the L1 Batch Costs from the total gas fees',
+		},
+	},
 };
 
 const l2FeeVaultProtocols: Record<string, Adapter> = {};
