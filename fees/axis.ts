@@ -32,7 +32,7 @@ const fetch = async (options: FetchOptions) => {
     .filter((block) => block > firstBlock && block <= lastBlock)
     .sort((a, b) => a - b);
 
-  // sUSDx is an ERC-4626 vault of USDx: shares x growth of USDx per share is what the stakers earned; the window is split at each cancel block and the step in that block is left out
+  // sUSDx is an ERC-4626 vault of USDx: shares x growth of USDx per share is what the stakers earned; the window is split at each cancel block and the rate change of that block is left out, the step down and the rewards vested in that one block
   let supply = await readSupply(options.fromApi);
   let rate = await readRate(options.fromApi);
   let yieldE36 = 0n;
@@ -73,7 +73,7 @@ const fetch = async (options: FetchOptions) => {
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
-  // no allowNegativeValue: the vault has no loss function and the step at a cancelled request is left out, so a negative yield is a bad read and the run should fail
+  // no allowNegativeValue: the vault has no loss function and the block of a cancelled request is left out, so a negative yield is a bad read and the run should fail
   // fees and user fees only, no revenue split: Axis funds the rewards at its discretion and the docs do not state what it keeps
   skipBreakdownValidation: true,
   fetch,
@@ -81,12 +81,12 @@ const adapter: SimpleAdapter = {
   // day of the first reward funded into sUSDx
   start: '2026-08-05',
   methodology: {
-    Fees: 'USDx rewards paid to sUSDx stakers, measured on-chain from the growth of the sUSDx exchange rate, plus the fee on USDx redemptions. Axis funds the rewards at its discretion; the docs do not state how they relate to its trading result.',
+    Fees: 'USDx rewards paid to sUSDx stakers, measured on-chain from the growth of the sUSDx exchange rate, plus the fee on USDx redemptions. A cancelled redeem request lowers the exchange rate in its block without a loss; that block is left out, so the rewards vested in that one block are not counted. Axis funds the rewards at its discretion; the docs do not state how they relate to its trading result.',
     UserFees: 'The fee on USDx redemptions: USDx burned less the collateral paid out. Mints are 1:1.',
   },
   breakdownMethodology: {
     Fees: {
-      [LABELS.stakingYield]: 'sUSDx shares x the growth of USDx per sUSDx share, with USDx valued at 1 USD. The shares are read at the start of the window and again at each cancelled redeem request; the step down of the rate in the block of a cancel is left out, because it moves value between stakers and is not a loss.',
+      [LABELS.stakingYield]: 'sUSDx shares x the growth of USDx per sUSDx share, with USDx valued at 1 USD. The shares are read at the start of the window and again at each cancelled redeem request. The rate change in the block of a cancel is left out: the step down moves value between stakers and is not a loss, and the rewards vested in that one block are not counted.',
       [LABELS.redemptionFees]: 'USDx burned by the Redeem events of USDxMarket less the collateral paid out, counted in the collateral token.',
     },
     UserFees: { [LABELS.redemptionFees]: 'USDx burned by the Redeem events of USDxMarket less the collateral paid out.' },
