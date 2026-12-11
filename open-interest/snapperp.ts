@@ -25,6 +25,7 @@ const methodology = {
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: false, // open interest is a snapshot at the window end, hourly pulls would sum it
+  doublecounted: true, // positions live on Lighter, whose open interest is already tracked
   fetch,
   chains: [CHAIN.ZK_LIGHTER],
   start: "2026-12-06",
