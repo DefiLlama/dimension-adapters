@@ -24,8 +24,8 @@ import { base58Decode, base58Encode, findProgramAddress, getAccountBuffers, getP
 // Nyraa's revenue wallet, and the fee claimer of its DBC configs
 // https://solscan.io/account/HB62sq7jc85nGZMAMZZRa6pyWU1k2FniZdN1Qy7q3L4b
 const FEE_CLAIMER = "HB62sq7jc85nGZMAMZZRa6pyWU1k2FniZdN1Qy7q3L4b";
-const DBC_PROGRAM = "dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN";
-const DAMM_PROGRAM = "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG";
+export const DBC_PROGRAM = "dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN";
+export const DAMM_PROGRAM = "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG";
 const TOKEN_2022_PROGRAM = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
 
 // Anchor account discriminators: the first 8 bytes of sha256("account:<Name>")
@@ -75,7 +75,7 @@ type GraduatedPool = { quoteMint: string; nyraaLiquidity: bigint; sqrtMinPrice: 
 // DBC PoolConfig (MeteoraAg/dynamic-bonding-curve state/config.rs): quote_mint at 8, fee_claimer at 40,
 // collect_fee_mode at 232, creator_trading_fee_percentage at 245. A config is immutable, so its current values apply
 // to every past swap.
-const getConfigs = async (): Promise<Record<string, Config>> => {
+export const getConfigs = async (quoteMints?: string[]): Promise<Record<string, Config>> => {
   const accounts = await getProgramAccounts({
     programId: DBC_PROGRAM,
     encoding: "base64",
@@ -91,8 +91,7 @@ const getConfigs = async (): Promise<Record<string, Config>> => {
     // collect_fee_mode 0: the curve fee is always taken in the quote token
     if (data.readUInt8(232) !== 0) throw new Error(`nyraa: DBC config ${pubkey} does not collect fees in the quote token`);
     const quoteMint = base58Encode(data.subarray(8, 40));
-    // quote tokens with no reliable price are left out
-    if (!QUOTE_MINTS.includes(quoteMint)) return;
+    if (quoteMints && !quoteMints.includes(quoteMint)) return;
     configs[pubkey] = { quoteMint, creatorPercentage: data.readUInt8(245) };
   });
   return configs;
@@ -102,7 +101,7 @@ const getConfigs = async (): Promise<Record<string, Config>> => {
 // locks the partner's share of the liquidity (partner_permanent_locked_liquidity_percentage 50 in Nyraa's config) in
 // a position whose NFT (Token-2022, amount 1) goes to the config's fee claimer. Locked liquidity can never be
 // withdrawn, so reading it now gives the amount Nyraa held at any earlier time the pool existed.
-const getGraduatedPools = async (configs: Record<string, Config>): Promise<Record<string, GraduatedPool>> => {
+export const getGraduatedPools = async (configs: Record<string, Config>): Promise<Record<string, GraduatedPool>> => {
   // SPL token account: mint at 0, amount at 64
   const nfts = await solanaRpc("getTokenAccountsByOwner", [FEE_CLAIMER, { programId: TOKEN_2022_PROGRAM }, { encoding: "base64" }]);
   const positions: string[] = nfts.value
@@ -157,7 +156,8 @@ const getGraduatedPools = async (configs: Record<string, Config>): Promise<Recor
 };
 
 const fetch = async (options: FetchOptions) => {
-  const configs = await getConfigs();
+  // quote tokens with no reliable price are left out
+  const configs = await getConfigs(QUOTE_MINTS);
   const graduatedPools = await getGraduatedPools(configs);
 
   const configByHex: Record<string, string> = {};
