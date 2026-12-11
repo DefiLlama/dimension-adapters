@@ -1361,7 +1361,8 @@ const configs: Record<string, Record<string, any>> = {
   },
   "lfgswap": {
     // The first factory pair (0xC51a4ADa61DaF084A5d6E894f6fcA791C07a375D) uses a 3/1000 invariant at EthereumPoW block 25537656.
-    [CHAIN.ETHPOW]: { factory: '0xf66cef53c518659bFA0A9a4Aa07445AF08bf9B3a', useSyncReserves: true, scanLogsByTopic: true, fees: 0.003, customLogic: grossSwapFeesOnly },
+    // vvXEN is priced ~3,000x above its LFG pool price (vvXEN/WETHW pair 0x739b7690b19d25c31febad91b49b39c5655863dd)
+    [CHAIN.ETHPOW]: { factory: '0xf66cef53c518659bFA0A9a4Aa07445AF08bf9B3a', useSyncReserves: true, scanLogsByTopic: true, fees: 0.003, customLogic: grossSwapFeesOnly, blacklistTokens: [ADDRESSES.ethpow.vvXEN] },
   },
   "newswap": {
     // volume only: pair source is not verified, so the swap fee and its split are unknown
