@@ -19,9 +19,10 @@ const event_order_fulfilled = "event OrderFulfilled(bytes32 orderHash, address i
 
 const config: any = {
   [CHAIN.ETHEREUM]: {
-    // Seaport 1.1 filled the Ethereum orders until 1.4 replaced it in March 2023, 1.2 filled a few in February 2023; 0x8de9 took the OpenSea fee until September 2022
+    // Seaport 1.1 filled the Ethereum orders until 1.4 replaced it in March 2023, 1.2 filled a few in February 2023
     seaports: [contract_v1_1, contract_v1_2, ...defaultSeaports],
-    fees_collectors: [...defaltFeeCollectors, '0x31314e41E743A638FD485d537F4a2B5F57D662bb', '0x1208e7F7AED9d39Ed25ef582B8933e4a1D0DA6af', '0x8de9c5a032463c561423387a9648c5c7bcc5bc90']
+    // the OpenSea fee went to 0x5b32 until 2022-06-15, then to 0x8de9 until August 2022
+    fees_collectors: [...defaltFeeCollectors, '0x31314e41E743A638FD485d537F4a2B5F57D662bb', '0x1208e7F7AED9d39Ed25ef582B8933e4a1D0DA6af', '0x8de9c5a032463c561423387a9648c5c7bcc5bc90', '0x5b3256965e7c3cf26e11fcaf296dfc8807c01073']
   },
   [CHAIN.ARBITRUM]: {},
   [CHAIN.AVAX]: {},
