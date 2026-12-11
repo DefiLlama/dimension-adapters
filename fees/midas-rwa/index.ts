@@ -393,6 +393,14 @@ const config: Record<string, Record<string, TokenConfig>> = {
 			oracle: "0x165d2E3C0A368988F497F649B6fe2134bE20FD8c",
 			denomination: "BTC",
 		},
+		mROX: {
+			address: "0x6CF55183eA297ba200Cf88419Bba156EBA2Ed206",
+			oracle: "0x47b301D6Fe113F97376B82D41E5CD1Ea79a8F6C4",
+			vaults: [
+				"0xDcd123ba4E0833380ce66A5BaD3a11de4CeD452B",
+				"0x3359F3ADB4a8844DfB4416f56A454b144332Dacb",
+			],
+		},
 	},
 	[CHAIN.PLASMA]: {
 		mHYPER: {
