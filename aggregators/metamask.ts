@@ -72,6 +72,12 @@ export const configs: IConfig = {
     getTrasnactionLimit: 10000,
     start: '2026-07-10',
   },
+  // Bridge API quotes on chain 324 use this router, same selector and fee recipient as Robinhood; first swap 2023-09-08
+  [CHAIN.ERA]: {
+    routerAddress: '0xf504c1fe13d14df615e66dcd0abf39e60c697f34',
+    getTrasnactionLimit: 10000,
+    start: '2023-09-08',
+  },
 }
 
 // MetaMask's Solana fee wallets (extension, mobile). A swap pays one of them in the same transaction, which is

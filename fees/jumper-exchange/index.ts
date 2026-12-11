@@ -9,8 +9,10 @@ const SwapFee = 'Swap Fees';
 const BridgeFee = 'Bridge Fees';
 
 // FeesForwarded logs; X Layer skipped (RPCs reject the log scan, no Jumper fees seen)
+// Chains added to LifiFeeCollectors that keep their earlier path here (the API, none for X Layer)
+const SkippedOnchainChains: string[] = [CHAIN.XLAYER, CHAIN.FLARE, CHAIN.RONIN, CHAIN.KLAYTN, CHAIN.PLASMA, CHAIN.FLOW, CHAIN.STABLE];
 const OnchainChains = Object.keys(LifiFeeCollectors)
-  .filter((chain) => /^0x[0-9a-f]{40}$/i.test(LifiDiamonds[chain]?.id ?? ''));
+  .filter((chain) => /^0x[0-9a-f]{40}$/i.test(LifiDiamonds[chain]?.id ?? '') && !SkippedOnchainChains.includes(chain));
 
 // LI.FI API 'LIFI Fixed Fee' leg, equal to FeesForwarded per tx on EVM. Fee wallets: solana 34FKjAdVcTax2DHqV2XnbXa9J3zmyKcFuFKWbcmgxjgm,
 // bitcoin bc1qn2cstnjlvhxf60j3ujeyq0h0rqc7kklap8j94g, sui 0x90efcc7705e4b7753d79ae6c7430b9cb91c40ff281bc259c82f537f60be268a6

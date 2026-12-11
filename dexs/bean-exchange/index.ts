@@ -131,6 +131,9 @@ const methodology = {
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
+  // every LB pair is a beacon proxy and the beacon (0xb80d1e642169d38d7b959ffe427feecc9b4c2f79) now points at a
+  // 762-byte stub, so getTokenX and every other pair call reverts; last swap volume was on 2026-11-18
+  deadFrom: "2026-11-19",
   adapter: {
     [CHAIN.MONAD]: {
       fetch,

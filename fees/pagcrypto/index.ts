@@ -116,13 +116,19 @@ async function fetchEvmInflows(options: FetchOptions) {
 async function fetchSolanaInflows(options: FetchOptions) {
   const dailyFees = options.createBalances();
 
+  const treasury = ChainConfig[options.chain].treasury;
   const mints = ChainConfig[options.chain].assets.filter((a) => a.address !== "native").map((a) => a.address).concat([ADDRESSES.solana.SOL]);
 
-  await getSolanaReceived({ options, targets: [ChainConfig[options.chain].treasury], balances: dailyFees, mints });
+  await getSolanaReceived({
+    options,
+    targets: [treasury],
+    balances: dailyFees,
+    mints,
+    blacklist_tx_senders: [treasury],
+  });
 
   return dailyFees;
 }
-
 const fetch = async (options: FetchOptions) => {
   let dailyFees = options.createBalances();
   if (options.chain === CHAIN.SOLANA) {

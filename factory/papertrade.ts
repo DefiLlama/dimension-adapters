@@ -23,6 +23,7 @@ const builderConfigs: Record<string, PapertradeBuilderConfig> = {
   "wallet-v-papertrade": { builder: "0x68c68ba58f50bdbe5c4a6faf0186b140eab2b764", name: "Wallet V", start: "2026-10-27" }, // same operator as the wallet-v Hyperliquid builder code in factory/hyperliquid.ts
   "party-by-hit-one-papertrade": { builder: "0x7be2f61af1b47c70322bdb5dea3b3227538e6087", name: "Party by Hit One", start: "2026-10-26" },
   "the-pit-papertrade": { builder: "0x7c1f79b0e4fe2035a58711fa831de86297f3ff2e", name: "The Pit", start: "2026-10-26" },
+  "bloxwap-papertrade": { builder: "0x71b09a08257078a4d642f7dd7315e656c837329a", name: "Bloxwap", start: "2026-11-28" }, // same address as the bloxwap-perps / bloxwap-outcome Hyperliquid builder code in factory/hyperliquid.ts
 };
 
 const feesProtocols = Object.fromEntries(

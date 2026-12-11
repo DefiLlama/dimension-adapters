@@ -15252,6 +15252,221 @@
       }
     }
   },
+  "incentives": {
+    "avalanche": {
+      "modulePath": "-",
+      "codePath": "incentives/avalanche.ts",
+      "module": {
+        "deadFrom": "2021-10-25",
+        "protocolType": "chain",
+        "adapter": {
+          "avax": {
+            "fetch": "_f",
+            "start": "2021-01-24"
+          }
+        },
+        "version": 2,
+        "pullHourly": true,
+        "runAtCurrTime": false,
+        "methodology": {
+          "TokenIncentives": "AVAX Testnet Incentive Program emissions on Avalanche (ended October 25, 2021)."
+        }
+      }
+    },
+    "ethereum": {
+      "modulePath": "-",
+      "codePath": "incentives/ethereum.ts",
+      "module": {
+        "deadFrom": "2022-09-15",
+        "protocolType": "chain",
+        "adapter": {
+          "ethereum": {
+            "fetch": "_f",
+            "start": "2015-07-30"
+          }
+        },
+        "version": 2,
+        "pullHourly": true,
+        "runAtCurrTime": false,
+        "methodology": {
+          "TokenIncentives": "Historical Ethereum PoW mining rewards (ended at the Merge on September 15, 2022)."
+        }
+      }
+    },
+    "fantom": {
+      "modulePath": "-",
+      "codePath": "incentives/fantom.ts",
+      "module": {
+        "deadFrom": "2026-12-09",
+        "protocolType": "chain",
+        "adapter": {
+          "fantom": {
+            "fetch": "_f",
+            "start": "2018-06-15"
+          }
+        },
+        "version": 2,
+        "pullHourly": true,
+        "runAtCurrTime": false,
+        "methodology": {
+          "TokenIncentives": "Historical FTM platform incentive emissions on Fantom."
+        }
+      }
+    },
+    "fwa": {
+      "modulePath": "-",
+      "codePath": "incentives/fwa.ts",
+      "module": {
+        "deadFrom": "2026-10-20",
+        "adapter": {
+          "ethereum": {
+            "fetch": "_f",
+            "start": "2026-07-20"
+          }
+        },
+        "version": 2,
+        "pullHourly": true,
+        "runAtCurrTime": false,
+        "methodology": {
+          "TokenIncentives": "FWA depositor and purchaser emissions on Ethereum (fully minted as of October 20, 2026)."
+        }
+      }
+    },
+    "goldfinch": {
+      "modulePath": "-",
+      "codePath": "incentives/goldfinch.ts",
+      "module": {
+        "deadFrom": "2022-01-14",
+        "adapter": {
+          "ethereum": {
+            "fetch": "_f",
+            "start": "2022-01-13"
+          }
+        },
+        "version": 2,
+        "pullHourly": true,
+        "runAtCurrTime": false,
+        "methodology": {
+          "TokenIncentives": "GFI Senior Pool and Backer Pool liquidity mining incentives on Ethereum (ended January 2022)."
+        }
+      }
+    },
+    "kwenta": {
+      "modulePath": "-",
+      "codePath": "incentives/kwenta.ts",
+      "module": {
+        "deadFrom": "2026-10-29",
+        "adapter": {
+          "optimism": {
+            "fetch": "_f",
+            "start": "2022-11-17"
+          }
+        },
+        "version": 2,
+        "pullHourly": true,
+        "runAtCurrTime": false,
+        "methodology": {
+          "TokenIncentives": "KWENTA trading rewards emissions on Optimism (ended October 29, 2026)."
+        }
+      }
+    },
+    "lybra-finance": {
+      "modulePath": "-",
+      "codePath": "incentives/lybra-finance.ts",
+      "module": {
+        "deadFrom": "2025-04-30",
+        "adapter": {
+          "ethereum": {
+            "fetch": "_f",
+            "start": "2023-04-25"
+          }
+        },
+        "version": 2,
+        "pullHourly": true,
+        "runAtCurrTime": false,
+        "methodology": {
+          "TokenIncentives": "LBR Mining Pool and Ecosystem Incentives emissions on Ethereum (ended April 30, 2025)."
+        }
+      }
+    },
+    "pharaoh": {
+      "modulePath": "-",
+      "codePath": "incentives/pharaoh.ts",
+      "module": {
+        "deadFrom": "2025-10-31",
+        "adapter": {
+          "avax": {
+            "fetch": "_f",
+            "start": "2023-12-08"
+          }
+        },
+        "version": 2,
+        "pullHourly": true,
+        "runAtCurrTime": false,
+        "methodology": {
+          "TokenIncentives": "Legacy PHAR gauge emissions on Avalanche, migrated to Pharaoh V3 in October 2025."
+        }
+      }
+    },
+    "quickswap": {
+      "modulePath": "-",
+      "codePath": "incentives/quickswap.ts",
+      "module": {
+        "deadFrom": "2024-08-09",
+        "adapter": {
+          "polygon": {
+            "fetch": "_f",
+            "start": "2020-10-06"
+          }
+        },
+        "version": 2,
+        "pullHourly": true,
+        "runAtCurrTime": false,
+        "methodology": {
+          "TokenIncentives": "QUICK liquidity mining incentives on Polygon (ended August 9, 2024)."
+        }
+      }
+    },
+    "sophon": {
+      "modulePath": "-",
+      "codePath": "incentives/sophon.ts",
+      "module": {
+        "deadFrom": "2026-12-09",
+        "protocolType": "chain",
+        "adapter": {
+          "sophon": {
+            "fetch": "_f",
+            "start": "2025-08-27"
+          }
+        },
+        "version": 2,
+        "pullHourly": true,
+        "runAtCurrTime": false,
+        "methodology": {
+          "TokenIncentives": "Historical SOPH Guardian and Post-Mainnet Liquidity Mining emissions on Sophon."
+        }
+      }
+    },
+    "thorchain-dex": {
+      "modulePath": "-",
+      "codePath": "incentives/thorchain-dex.ts",
+      "module": {
+        "deadFrom": "2025-02-01",
+        "adapter": {
+          "thorchain": {
+            "fetch": "_f",
+            "start": "2021-04-01"
+          }
+        },
+        "version": 2,
+        "pullHourly": true,
+        "runAtCurrTime": false,
+        "methodology": {
+          "TokenIncentives": "RUNE node and pool emissions on THORChain (last recorded emission February 1, 2025)."
+        }
+      }
+    }
+  },
   "open-interest": {
     "01-xyz": {
       "commit": "79df3bd74a7bab0e7f6358ec4b7d9c6991da159b",

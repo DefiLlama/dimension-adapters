@@ -1,7 +1,7 @@
-import { request } from "graphql-request";
 import { FetchOptions, FetchV2, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
+import { httpGet } from "../../utils/fetchURL";
 import { cache } from "@defillama/sdk";
 import { getExcludedMarketIds, getExcludedAssets } from "../../helpers/morphoExclusions";
 
@@ -251,24 +251,7 @@ type MorphoBlueLiquidateEvent = {
   seizedAmount: bigint;
 };
 
-const BLUE_API_ENDPOINT = "https://blue-api.morpho.org/graphql";
-
-const query = `
-  query GetMarketsData($chainId: Int!, $first: Int!, $skip: Int!) {
-    markets(where: { chainId_in: [$chainId], listed: true }, first: $first, skip: $skip) {
-      items {
-        marketId
-        lltv
-        loanAsset {
-          address
-        }
-        collateralAsset {
-          address
-        }
-      }
-    }
-  }
-`;
+const MORPHO_MARKETS_API = "https://api.morpho.org/v0/blue/markets";
 
 const MorphoBlueAbis = {
   AccrueInterest: "event AccrueInterest(bytes32 indexed id, uint256 prevBorrowRate, uint256 interest, uint256 feeShares)",
@@ -284,28 +267,26 @@ function _getLIFFromLLTV(lltv: bigint): bigint {
   return LIF > M ? M : LIF
 }
 
-const _fetchMarkets = async (chainId: number, url: string): Promise<Array<MorphoMarket>> => {
-  let allMarkets: Array<MorphoMarket> = [];
-  let skip = 0;
-  const first = 300;
-  let marketsBatch: Array<MorphoMarket> = [];
+const fetchMarketsFromApi = async (chainId: number): Promise<Array<MorphoMarket>> => {
+  const markets: Array<MorphoMarket> = [];
+  let cursor: string | null = null;
   do {
-    const res = await request(url, query, { chainId, first, skip });
-    marketsBatch = res.markets.items
-      .map((item: any) => {
-        return {
-          marketId: item.marketId,
-          loanAsset: item.loanAsset.address,
-          collateralAsset: item.collateralAsset ? item.collateralAsset.address : undefined,
-          lltv: BigInt(item.lltv),
-          lif: _getLIFFromLLTV(BigInt(item.lltv)),
-        };
+    const query = new URLSearchParams({ chain_id: String(chainId), listed: "true", limit: "1000" });
+    if (cursor) query.set("cursor", cursor);
+    const body = await httpGet(`${MORPHO_MARKETS_API}?${query}`, { headers: { accept: "application/json" } });
+    for (const item of body.data) {
+      markets.push({
+        marketId: item.market_id,
+        loanAsset: item.loan_token,
+        collateralAsset: item.collateral_token,
+        lltv: BigInt(item.lltv_wad),
+        lif: _getLIFFromLLTV(BigInt(item.lltv_wad)),
       });
-    allMarkets = allMarkets.concat(marketsBatch);
-    skip += first;
-  } while (marketsBatch.length === first);
+    }
+    cursor = body.cursor;
+  } while (cursor);
 
-  return allMarkets;
+  return markets;
 };
 
 const fetchMarketsFromLogs = async (options: FetchOptions): Promise<Array<MorphoMarket>> => {
@@ -331,25 +312,12 @@ const fetchMarketsFromLogs = async (options: FetchOptions): Promise<Array<Morpho
   return markets;
 }
 
-async function fetchMarketsFromSubgraph(
-  chainId: number,
-  url: string
-): Promise<Array<MorphoMarket>> {
-  // return getConfig("morpho-blue/markets-" + chainId, "", {
-  //   fetcher: async () => _fetchMarkets(chainId, url),
-  // });
-  return _fetchMarkets(chainId, url)
-}
-
 const fetchEvents = async (
   options: FetchOptions
 ): Promise<{ interests: Array<MorphoBlueAccrueInterestEvent>, liquidations: Array<MorphoBlueLiquidateEvent> }> => {
   let markets: Array<MorphoMarket> = []
   if (MorphoBlues[options.chain].chainId) {
-    markets = await fetchMarketsFromSubgraph(
-      Number(MorphoBlues[options.chain].chainId),
-      BLUE_API_ENDPOINT
-    );
+    markets = await fetchMarketsFromApi(Number(MorphoBlues[options.chain].chainId));
   } else if (MorphoBlues[options.chain].fromBlock) {
     markets = await fetchMarketsFromLogs(options);
   }

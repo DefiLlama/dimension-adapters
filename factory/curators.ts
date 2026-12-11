@@ -310,6 +310,17 @@ const configs: Record<string, CuratorConfig> = {
       },
     },
   },
+  "dacm": {
+    ...lagoonCurator('DACM'),
+    vaults: {
+      [CHAIN.ARBITRUM]: {
+        lagoonVaults: [
+          { address: '0x018282d5b510f00dcacb8f4a81c3901d2fc9da51', initializedAt: 1771550855 }, // DACM LIT Strategy
+        ],
+        start: '2026-02-20',
+      },
+    },
+  },
   "damm-capital": {
     ...lagoonCurator('DAMM Capital'),
     // flagship vaults only, the Algo vaults they invest in charge no fees
@@ -407,6 +418,12 @@ const configs: Record<string, CuratorConfig> = {
   },
   "gami-labs": {
     ...lagoonCurator('Gami Labs'),
+    methodology: {
+      Fees: "Total yield earned by the vaults curated by Gami Labs, fees included: Lagoon vaults (change in depositors' share value at each NAV settlement plus performance, management, entry and exit fees), Silo vaults (interest), Spectra MetaVaults (profit reported at each epoch settlement) and Upshift vaults on Stellar (NAV growth). NAV losses reduce it.",
+      Revenue: "Fees kept by Gami Labs: Lagoon performance, management, entry and exit fees minted to its fee receiver after Lagoon's share, Silo vault performance fees, and 70% of the Spectra MetaVault performance fees. The Upshift Stellar vaults' performance fee is paid out off-chain with no readable split, so none of it is counted.",
+      ProtocolRevenue: "Fees kept by Gami Labs: Lagoon performance, management, entry and exit fees minted to its fee receiver after Lagoon's share, Silo vault performance fees, and 70% of the Spectra MetaVault performance fees. The Upshift Stellar vaults' performance fee is paid out off-chain with no readable split, so none of it is counted.",
+      SupplySideRevenue: "Yield credited to vault depositors after all fees, plus Lagoon's share of the Lagoon vault fees, Spectra's 30% of the MetaVault performance fees and the Upshift Stellar vaults' performance fee.",
+    },
     vaults: {
       [CHAIN.ETHEREUM]: {
         // Lagoon vaults the TVL adapter lists for these chains, except Coinshift Leveraged USPC
@@ -427,7 +444,27 @@ const configs: Record<string, CuratorConfig> = {
         lagoonVaults: [
           { address: '0xb3a2bcb30c1460d88db18b42a29fae2399952874', initializedAt: 1773404107 }, // USDC Avalanche Core
         ],
-        start: '2026-03-13',
+        siloVaults: [
+          '0x1F0570a081FeE0e4dF6eAC470f9d2D53CDEDa1c5', // Gami Silo USDC
+          '0x0F78Ea587D8E2950319e0b467c665bD2CB73051B', // Gami Silo AVAX
+        ],
+        start: '2025-11-10',
+      },
+      // Spectra MetaVaults: the treasury redistributes 70% of the fee to Gami's wallet and 30% to a Spectra Safe (fee-recipient registry)
+      [CHAIN.BASE]: {
+        spectraVaults: [{ infraVault: '0xc62734aecb095d2cb74b3ccebfdf973ec23fbaa1', curatorShareBps: 7000 }], // Gami Spectra USDC
+        start: '2025-12-10',
+      },
+      [CHAIN.FLARE]: {
+        spectraVaults: [{ infraVault: '0x0c95de2c03a4bd4efaeae697d7ff897a1bb3992f', curatorShareBps: 7000 }], // Gami Spectra XRP
+        start: '2026-02-27',
+      },
+      [CHAIN.STELLAR]: {
+        upshiftApiVaults: [
+          'CCL3WITWFFXIHV2I52ECV5DPIEOFSTU3PBPR53ILPLF2IP5KHECXRUTY', // Gami earnUSDC
+          'CC6TRAPQD3NK7THUKWPV5SL2JHKQGNXZVB6S6MVYFSLRWAKEFUWZKZ7J', // Gami earnXLM
+        ],
+        start: '2026-05-18',
       },
     },
   },
@@ -465,6 +502,18 @@ const configs: Record<string, CuratorConfig> = {
       [CHAIN.ROBINHOOD]: {
         morphoV2: ['0x54Bc097643BB9fd4ab004f11859893655529E954'], // hhUSDG
         start: '2026-10-27', // vault deployment, block 98846901
+      },
+    },
+  },
+  "hub-capital": {
+    ...lagoonCurator('Hub Capital'),
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        // the Lagoon vault the Hub Capital TVL adapter lists
+        lagoonVaults: [
+          { address: '0xca790385506b790554571cbc9da73f0130cdcfd5', initializedAt: 1756996823 }, // Hub Capital USDC
+        ],
+        start: '2025-09-04',
       },
     },
   },
@@ -628,6 +677,19 @@ const configs: Record<string, CuratorConfig> = {
       }
     },
   },
+  "mt-pelerin": {
+    ...lagoonCurator('Mt Pelerin'),
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        lagoonVaults: [
+          { address: '0x28663161f9fa2963eb6102b88a741e195e974df6', initializedAt: 1768388555 }, // Mt Pelerin USD strategy pool
+          { address: '0xb118de4917f4bac5c3a453ea8de915a7cd84891c', initializedAt: 1769862251 }, // Mt Pelerin ETH strategy pool
+          { address: '0xbc6a48b30405cc1660627d8dfb3872505f14bca0', initializedAt: 1763746391 }, // Mt Pelerin BTC strategy pool
+        ],
+        start: '2025-11-21',
+      },
+    },
+  },
   "muscadine": {
     vaults: {
       [CHAIN.BASE]: {
@@ -671,6 +733,31 @@ const configs: Record<string, CuratorConfig> = {
           },
         ],
         start: '2026-03-11',
+      },
+    },
+  },
+  "nova-nlp": {
+    ...lagoonCurator('Nova NLP'),
+    vaults: {
+      [CHAIN.HYPERLIQUID]: {
+        lagoonVaults: [
+          { address: '0xEeEd7BB939d65938Fe8f40dd898Cd5942E32f09E', initializedAt: 1779202615 }, // Nova NLP (sNLP)
+        ],
+        start: '2026-05-19',
+      },
+    },
+  },
+  "odyssey-digital-am": {
+    ...lagoonCurator('Odyssey Digital AM'),
+    vaults: {
+      [CHAIN.ETHEREUM]: {
+        // the vaults the Odyssey Digital AM TVL adapter lists; their on-chain names read "Moon Digital AM"
+        lagoonVaults: [
+          { address: '0xa00f63e85b3d242568a9edecb48f5e2cf879b07b', initializedAt: 1747927403 }, // USDC
+          { address: '0x2f945864126c6ba1dcadcb97ad114c9ef94f1379', initializedAt: 1748454059 }, // BTC
+          { address: '0x08d7eef35f3e317001fe12c19a32f93307b008b4', initializedAt: 1747927751 }, // ETH
+        ],
+        start: '2025-05-22',
       },
     },
   },
@@ -839,6 +926,12 @@ const configs: Record<string, CuratorConfig> = {
           '0xBD6d56b5b1b535B92D4A0A8C0a9e6Cfd9b545167',
         ],
         start: '2026-09-15',
+      },
+      [CHAIN.HYPERLIQUID]: {
+        // "RockawayX Liminal USDC" (Morpho V2, performanceFee 10%), owned and curated by the same
+        // RockawayX safe 0xbBac...f918; the TVL side lists the same address.
+        morphoV2: ['0x83107E84F9C5EAAf31F6D2e2B06e0aa14121370e'],
+        start: '2026-10-14',
       },
       [CHAIN.SOLANA]: {
         // Kamino kvaults curated by RockawayX. Both share vaultAdminAuthority
@@ -1010,6 +1103,16 @@ const configs: Record<string, CuratorConfig> = {
           '0xbeef00be37BdE921BAE06fad223125BAB16c41D1', // Steakhouse Prime EURC
         ],
         start: '2026-06-03', // first vault deployment (0xbeef0007)
+      },
+      [CHAIN.XLAYER]: {
+        // Morpho V2 vaults, listed directly: no Morpho vault factory is configured for xlayer.
+        // Both have curator() 0x827e86072B06674a077f592A531dcE4590aDeCdB, one of the addresses
+        // api.morpho.org lists for Steakhouse Financial; performanceFee and managementFee read 0.
+        morphoV2: [
+          '0xBeeFf2E26d8181CA5711741d7AFc780304825BD0', // Steakhouse USDC
+          '0xbEEFf8a9057E146E38a1853bdf2c5528184F2Ad4', // Steakhouse USDC
+        ],
+        start: '2026-10-30', // first vault deployment (0xBeeFf2E2)
       },
       [CHAIN.SOLANA]: {
         // Kamino kvaults whose vaultAdminAuthority is 9ceRgz579BcfWogs3RE11FKNQaWW7Lmtnev3MXspxUjF, the admin the

@@ -109,17 +109,7 @@ const ASSET_MANAGERS = [
 
   // --- V2.2.0 ---
   "0xd772812Ba8AeFBd4F2126E82e2D08a66856D0261", // Compounder Metadex CL
-  "0x164485C1602608edC714cFC358439D7FCb256358", // Compounder Slipstream V1
-  "0x81a125ea6F34921b221EeFE8e74aA505CB325de7", // Compounder Slipstream V2
-  "0x923c71a9Ff5f68d734669e149F674cC26EF13838", // Compounder Slipstream V3
-  "0x39A5c1e3c2dE5B20095e9f943B2A025117f80d7A", // Compounder Uniswap V3
-  "0xCA33d4EEd62a3AE9a94f33c0e166DfA2a02aD347", // Compounder Uniswap V4
   "0x9EA47b9db58970Ab5Ea686a5CaC3e80ec652d755", // Rebalancer Metadex CL
-  "0xe786c6C70bb0Ea6E81Ba59aE51aC794c54e5B202", // Rebalancer Slipstream V1
-  "0x91c406f72875D9e2d211CEd69559B4eC0fD2Bfb3", // Rebalancer Slipstream V2
-  "0x14FE1B7b7ab0dCc9E0bA0CCDb96a800296aa0417", // Rebalancer Slipstream V3
-  "0xC8F1a624705E5b3c361e8960B591C0560E0A32D4", // Rebalancer Uniswap V3
-  "0x15c31a7bda984147A4578455102e0D3688a90414", // Rebalancer Uniswap V4
   "0x0367C284b58d3531947c182C1aF203177Cc4D6ed", // Yield Claimer Metadex CL
 
   // --- CoW Swappers ---
