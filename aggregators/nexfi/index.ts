@@ -71,8 +71,13 @@ const COW_NETWORKS: Record<string, string> = {
   [CHAIN.INK]: 'ink',
 }
 
-// One valuation rule for every route (same as aggregators/jumper-exchange and aggregators/lifi): skip blacklisted tokens,
-// count the output when one side is on the chain's token list, otherwise count the core-asset side.
+// Which NexFi routes besides LI.FI exist on a chain. Used by fetch and by chainConfig, so both always agree.
+type Routes = { kyber: boolean; cowNetwork?: string }
+const routesOf = (chain: string): Routes => ({ kyber: KYBER_CHAINS.includes(chain), cowNetwork: COW_NETWORKS[chain] })
+
+// One valuation rule for every route (as aggregators/jumper-exchange and aggregators/lifi): skip blacklisted tokens,
+// count the output when one side is on the chain's token list, otherwise count the output if it is the native coin or a
+// core asset, else the input if it is the native coin or a core asset (so e.g. ETH -> unlisted token is not dropped).
 type TokenRules = { blacklisted: string[]; whitelisted: string[] }
 const addSwap = (options: FetchOptions, dailyVolume: any, rules: TokenRules, label: string,
   fromToken: string, fromAmount: any, toToken: string, toAmount: any) => {
@@ -87,7 +92,7 @@ const addSwap = (options: FetchOptions, dailyVolume: any, rules: TokenRules, lab
 
   if (toAsset === NATIVE || isCoreAsset(options.chain, toAsset)) {
     dailyVolume.add(toAsset, toAmount, label);
-  } else if (fromAsset !== NATIVE && isCoreAsset(options.chain, fromAsset)) {
+  } else if (fromAsset === NATIVE || isCoreAsset(options.chain, fromAsset)) {
     dailyVolume.add(fromAsset, fromAmount, label);
   }
 }
@@ -166,6 +171,10 @@ const cowOrdersByUids = async (network: string, uids: string[]): Promise<any[]> 
       async () => {
         const rows = await httpPost(`https://api.cow.fi/${network}/api/v1/orders/by_uids`, uids, { timeout: 30_000 });
         if (!Array.isArray(rows)) throw new Error('nexfi: unexpected CoW orders response');
+        // Unknown uids are simply left out of the response; an entry with an error object means the order could not be
+        // loaded, so retry (and fail the hour if it persists) instead of silently missing a NexFi order.
+        const failed = rows.find((row: any) => row?.error);
+        if (failed) throw new Error(`nexfi: CoW order lookup failed: ${JSON.stringify(failed.error).slice(0, 200)}`);
         return rows;
       },
       { retries: 4, minTimeout: 2000, maxTimeout: 15_000, factor: 2, randomize: true },
@@ -185,14 +194,14 @@ const isNexfiAppData = (fullAppData: any) => {
   }
 }
 
-const addCowSwaps = async (options: FetchOptions, dailyVolume: any, rules: TokenRules) => {
+const addCowSwaps = async (options: FetchOptions, dailyVolume: any, rules: TokenRules, network: string) => {
   const trades: any[] = await options.getLogs({ target: COW_SETTLEMENT, eventAbi: CowTradeEvent, onlyArgs: false });
   if (!trades.length) return;
 
   const uids = [...new Set(trades.map((log: any) => String(log.args.orderUid).toLowerCase()))];
   const nexfiUids = new Set<string>();
   for (let i = 0; i < uids.length; i += COW_UID_BATCH) {
-    const rows = await cowOrdersByUids(COW_NETWORKS[options.chain], uids.slice(i, i + COW_UID_BATCH));
+    const rows = await cowOrdersByUids(network, uids.slice(i, i + COW_UID_BATCH));
     for (const row of rows) {
       const order = row?.order ?? row;
       if (order?.uid && isNexfiAppData(order.fullAppData)) nexfiUids.add(String(order.uid).toLowerCase());
@@ -209,13 +218,12 @@ const addCowSwaps = async (options: FetchOptions, dailyVolume: any, rules: Token
 const fetch: any = async (options: FetchOptions): Promise<FetchResultVolume> => {
   const dailyVolume = options.createBalances();
   const lifiViaApi = LIFI_API_CHAINS.includes(options.chain as CHAIN);
-  const kyber = KYBER_CHAINS.includes(options.chain);
-  const cow = !!COW_NETWORKS[options.chain];
+  const { kyber, cowNetwork } = routesOf(options.chain);
 
   if (lifiViaApi) {
     // LI.FI analytics API, already in USD
     dailyVolume.addUSDValue(await fetchVolumeFromLIFIAPI(options.chain, options.startTimestamp, options.endTimestamp, LIFI_INTEGRATORS, [], 'same-chain'), 'LI.FI');
-    if (!kyber && !cow) return { dailyVolume } as any;
+    if (!kyber && !cowNetwork) return { dailyVolume } as any;
   }
 
   const rules: TokenRules = {
@@ -224,7 +232,7 @@ const fetch: any = async (options: FetchOptions): Promise<FetchResultVolume> => 
   };
   if (!lifiViaApi) await addLifiSwaps(options, dailyVolume, rules);
   if (kyber) await addKyberSwaps(options, dailyVolume, rules);
-  if (cow) await addCowSwaps(options, dailyVolume, rules);
+  if (cowNetwork) await addCowSwaps(options, dailyVolume, rules, cowNetwork);
 
   return { dailyVolume } as any;
 };
@@ -234,7 +242,8 @@ const later = (a: string, b: string) => (a > b ? a : b);
 // Every chain LI.FI serves, which already includes all KyberSwap and CoW chains above.
 // A chain LI.FI dropped stays live while NexFi still offers KyberSwap or CoW Swap there.
 const chainConfig = Object.keys(LifiDiamonds).reduce((acc, chain) => {
-  const otherRoutes = KYBER_CHAINS.includes(chain) || !!COW_NETWORKS[chain];
+  const { kyber, cowNetwork } = routesOf(chain);
+  const otherRoutes = kyber || !!cowNetwork;
   return {
     ...acc,
     [chain]: { start: later(LifiDiamonds[chain].start, START), deadFrom: otherRoutes ? undefined : LifiDiamonds[chain].deadFrom, }
