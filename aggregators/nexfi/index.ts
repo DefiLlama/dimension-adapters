@@ -50,30 +50,6 @@ const normalizeToken = (token: string) => {
   return t === KYBER_NATIVE ? NATIVE : t
 }
 
-// Chains where NexFi offers KyberSwap (same list as NexFi's KyberSwap integration). Mantle is left out: KyberSwap no
-// longer serves it (aggregators/kyberswap marks it dead since 2026-02-16, before NexFi started).
-const KYBER_CHAINS: string[] = [
-  CHAIN.ETHEREUM, CHAIN.BSC, CHAIN.ARBITRUM, CHAIN.POLYGON, CHAIN.OPTIMISM, CHAIN.AVAX, CHAIN.BASE, CHAIN.LINEA,
-  CHAIN.SONIC, CHAIN.BERACHAIN, CHAIN.RONIN, CHAIN.UNICHAIN, CHAIN.HYPERLIQUID, CHAIN.PLASMA, CHAIN.MONAD, CHAIN.ROBINHOOD,
-]
-
-// Chains where NexFi offers CoW Swap, with CoW's order book network name (https://api.cow.fi/<network>/api/v1)
-const COW_NETWORKS: Record<string, string> = {
-  [CHAIN.ETHEREUM]: 'mainnet',
-  [CHAIN.XDAI]: 'xdai',
-  [CHAIN.ARBITRUM]: 'arbitrum_one',
-  [CHAIN.BASE]: 'base',
-  [CHAIN.AVAX]: 'avalanche',
-  [CHAIN.POLYGON]: 'polygon',
-  [CHAIN.LINEA]: 'linea',
-  [CHAIN.BSC]: 'bnb',
-  [CHAIN.PLASMA]: 'plasma',
-  [CHAIN.INK]: 'ink',
-}
-
-// Which NexFi routes besides LI.FI exist on a chain. Used by fetch and by chainConfig, so both always agree.
-type Routes = { kyber: boolean; cowNetwork?: string }
-const routesOf = (chain: string): Routes => ({ kyber: KYBER_CHAINS.includes(chain), cowNetwork: COW_NETWORKS[chain] })
 
 // One valuation rule for every route (as aggregators/jumper-exchange and aggregators/lifi): skip blacklisted tokens,
 // count the output when one side is on the chain's token list, otherwise count the output if it is the native coin or a
@@ -215,10 +191,55 @@ const addCowSwaps = async (options: FetchOptions, dailyVolume: any, rules: Token
   }
 }
 
+// NexFi routes besides LI.FI on a chain:
+//  - kyber: NexFi offers KyberSwap there (same list as NexFi's KyberSwap integration). Mantle is left out: KyberSwap no longer
+//    serves it (aggregators/kyberswap marks it dead since 2026-02-16, before NexFi started).
+//  - cowNetwork: NexFi offers CoW Swap there; CoW's order book network name (https://api.cow.fi/<network>/api/v1).
+const ROUTES: Record<string, { kyber?: boolean; cowNetwork?: string }> = {
+  [CHAIN.ETHEREUM]: { kyber: true, cowNetwork: 'mainnet' },
+  [CHAIN.BSC]: { kyber: true, cowNetwork: 'bnb' },
+  [CHAIN.ARBITRUM]: { kyber: true, cowNetwork: 'arbitrum_one' },
+  [CHAIN.POLYGON]: { kyber: true, cowNetwork: 'polygon' },
+  [CHAIN.OPTIMISM]: { kyber: true },
+  [CHAIN.AVAX]: { kyber: true, cowNetwork: 'avalanche' },
+  [CHAIN.BASE]: { kyber: true, cowNetwork: 'base' },
+  [CHAIN.LINEA]: { kyber: true, cowNetwork: 'linea' },
+  [CHAIN.SONIC]: { kyber: true },
+  [CHAIN.BERACHAIN]: { kyber: true },
+  [CHAIN.RONIN]: { kyber: true },
+  [CHAIN.UNICHAIN]: { kyber: true },
+  [CHAIN.HYPERLIQUID]: { kyber: true },
+  [CHAIN.PLASMA]: { kyber: true, cowNetwork: 'plasma' },
+  [CHAIN.MONAD]: { kyber: true },
+  [CHAIN.ROBINHOOD]: { kyber: true },
+  [CHAIN.XDAI]: { cowNetwork: 'xdai' },
+  [CHAIN.INK]: { cowNetwork: 'ink' },
+}
+
+const later = (a: string, b: string) => (a > b ? a : b);
+
+// One entry per chain LI.FI serves (which already includes every chain in ROUTES): lifecycle plus NexFi's other routes there.
+// The LI.FI diamond address stays in the shared helper (LifiDiamonds[chain].id). A chain LI.FI dropped stays live while NexFi
+// still offers KyberSwap or CoW Swap there.
+type ChainConfig = { start: string; deadFrom?: string; kyber: boolean; cowNetwork?: string }
+const chainConfig = Object.keys(LifiDiamonds).reduce((acc, chain) => {
+  const kyber = !!ROUTES[chain]?.kyber;
+  const cowNetwork = ROUTES[chain]?.cowNetwork;
+  return {
+    ...acc,
+    [chain]: {
+      start: later(LifiDiamonds[chain].start, START),
+      deadFrom: kyber || cowNetwork ? undefined : LifiDiamonds[chain].deadFrom,
+      kyber,
+      cowNetwork,
+    },
+  }
+}, {} as Record<string, ChainConfig>);
+
 const fetch: any = async (options: FetchOptions): Promise<FetchResultVolume> => {
   const dailyVolume = options.createBalances();
   const lifiViaApi = LIFI_API_CHAINS.includes(options.chain as CHAIN);
-  const { kyber, cowNetwork } = routesOf(options.chain);
+  const { kyber, cowNetwork } = chainConfig[options.chain];
 
   if (lifiViaApi) {
     // LI.FI analytics API, already in USD
@@ -236,19 +257,6 @@ const fetch: any = async (options: FetchOptions): Promise<FetchResultVolume> => 
 
   return { dailyVolume } as any;
 };
-
-const later = (a: string, b: string) => (a > b ? a : b);
-
-// Every chain LI.FI serves, which already includes all KyberSwap and CoW chains above.
-// A chain LI.FI dropped stays live while NexFi still offers KyberSwap or CoW Swap there.
-const chainConfig = Object.keys(LifiDiamonds).reduce((acc, chain) => {
-  const { kyber, cowNetwork } = routesOf(chain);
-  const otherRoutes = kyber || !!cowNetwork;
-  return {
-    ...acc,
-    [chain]: { start: later(LifiDiamonds[chain].start, START), deadFrom: otherRoutes ? undefined : LifiDiamonds[chain].deadFrom, }
-  }
-}, {} as Record<string, { start: string; deadFrom?: string }>);
 
 const adapter: SimpleAdapter = {
   version: 2,
