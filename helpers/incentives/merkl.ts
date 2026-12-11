@@ -29,7 +29,7 @@ export interface MerklCampaign {
   computeChainId?: number;
   // computedUntil = timestamp Merkl actually computed rewards through. Crediting up to
   // min(computedUntil, endTimestamp) handles both live campaigns and FAILED-but-computed ones.
-  campaignStatus?: { status?: string; computedUntil?: number } | string;
+  campaignStatus?: { status?: string; computedUntil?: number; processingStarted?: number } | string;
   rewardToken?: {
     address?: string;
     chainId?: number;
@@ -39,9 +39,15 @@ export interface MerklCampaign {
 }
 
 export type MerklCampaignRule = {
-  /** EVM chain ID for the campaign's reward token. */
+  /** EVM chain ID where the campaign runs (used to query Merkl and filter campaigns). */
   chainId: number;
-  /** Canonical reward token address on `chainId` (case-insensitive exact match). */
+  /**
+   * EVM chain ID of the reward token when it settles on a different chain than `chainId`
+   * (e.g. Unichain campaigns paying UNI on Ethereum: `chainId: 130, rewardTokenChainId: 1`).
+   * Defaults to `chainId`.
+   */
+  rewardTokenChainId?: number;
+  /** Canonical reward token address on `rewardTokenChainId ?? chainId` (case-insensitive exact match). */
   token: string;
   /** Breakdown label (must exist in `breakdownMethodology.TokenIncentives`). */
   label: string;
@@ -144,10 +150,23 @@ function getMerklCampaigns(rule: MerklCampaignRule): Promise<MerklCampaign[]> {
   return pending;
 }
 
-const getComputedUntil = (campaign: MerklCampaign): number =>
-  typeof campaign.campaignStatus === "object" && campaign.campaignStatus?.computedUntil != null
-    ? Number(campaign.campaignStatus.computedUntil)
-    : Number(campaign.endTimestamp);
+const getComputedUntil = (campaign: MerklCampaign): number => {
+  const endTs = Number(campaign.endTimestamp);
+  if (typeof campaign.campaignStatus !== "object" || campaign.campaignStatus?.computedUntil == null) {
+    return endTs;
+  }
+  const computedUntil = Number(campaign.campaignStatus.computedUntil);
+  // Legacy v3-migrated campaigns report status="SUCCESS" with computedUntil === startTimestamp
+  // and processingStarted === 0 even though they ran to completion.
+  if (
+    computedUntil <= Number(campaign.startTimestamp) &&
+    campaign.campaignStatus.status === "SUCCESS" &&
+    !campaign.campaignStatus.processingStarted
+  ) {
+    return endTs;
+  }
+  return computedUntil;
+};
 
 /**
  * Queries Merkl campaigns matching `rule` and adds their pro-rata emissions for
@@ -167,12 +186,17 @@ export async function addMerklCampaignIncentives(
   const priceTarget = rule.priceToken ?? rule.token;
   const priceOpts = !isCoingecko && rule.priceToken?.includes(":") ? { skipChain: true } : undefined;
 
+  const expectedTokenChainId = rule.rewardTokenChainId ?? rule.chainId;
   let totalRaw = 0n;
 
   for (const campaign of campaigns) {
     const tokenChainId = campaign.rewardToken?.chainId ?? campaign.chainId ?? campaign.computeChainId;
     const tokenAddress = campaign.rewardToken?.address?.toLowerCase();
-    if (tokenChainId !== rule.chainId || tokenAddress !== targetToken) continue;
+    if (tokenChainId !== expectedTokenChainId || tokenAddress !== targetToken) continue;
+    if (rule.rewardTokenChainId != null) {
+      const campaignChainId = campaign.computeChainId ?? campaign.chainId;
+      if (campaignChainId != null && campaignChainId !== rule.chainId) continue;
+    }
 
     const startTs = Number(campaign.startTimestamp);
     const endTs = Number(campaign.endTimestamp);
