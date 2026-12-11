@@ -5,6 +5,7 @@ import { CHAIN } from "../helpers/chains";
 import { METRIC } from "../helpers/metrics";
 import { getStarknetBlockRange, getStarknetEvents, STARKNET_TRANSFER_SELECTOR } from "../helpers/starknet";
 import { getSolanaReceived } from "../helpers/token";
+import { getTransactionsWithRetry } from "../helpers/getTxReceipts";
 
 // Gloam's original vault (ShieldPoolPayments). Robinhood Chain, Tempo, Base and Ethereum share one
 // address; Elysium and BNB Chain share another (the same deployer at the same nonce).
@@ -51,6 +52,30 @@ const SOLANA_TREASURY = "HzBmGsdh5WkKDg2ZAgn6yW9pyXR3qbUHNLL2Jb1F1gA8";
 const SOLANA_ZEC = "A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS"; // the ZEC mint Gloam lists on Privacy Rings
 const SOLANA_ASSETS = [ADDRESSES.solana.SOL, ADDRESSES.solana.USDC, ADDRESSES.solana.USDT, SOLANA_ZEC];
 
+// Cloak on Elysium: Gloam gives Cloak half of the vaults' cash-out fee on each withdrawal Cloak makes from them, in
+// the asset the fee was taken in, paid monthly off-chain (agreed 10 December 2026, owed from Elysium block 6038202,
+// where Cloak v2 went live next to Gloam's vault). A withdrawal is Cloak's when Cloak's keeper sent it or it called
+// one of Cloak's contracts. Nothing else is shared. Cloak's own adapter (fees/cloak) does not count this share.
+// Contracts: https://github.com/cloakonelysium-beep/Cloak/blob/main/deployments/elysium-mainnet-gloam.json and
+// elysium-mainnet-drops.json; keeper: https://github.com/cloakonelysium-beep/Cloak/blob/main/docs/WALLETS.md
+const CLOAK_KEEPER = "0x4039f9dd5198108e417a6e568d53b4a8fd0f5442";
+const CLOAK_CONTRACTS = new Set([
+  "0x13de29b8801fcaba9d476c68869a4286cf3203b3", // router
+  "0xa0aed21d694809ade5b001d413c826ca63247818", // launchSwapV4
+  "0xabc13cb154e5c708600d54622bc37fb4ec14b16a", // batcherV4
+  "0xe2a8af9c67e63b7be92c3d1cc308496ba5c8ef9e", // receive
+  "0x03344099637832bb26922dca9178675244271758", // bids
+  "0xdcd44b68626d5b9c6cff317e2f41992481997d91", // fundsGate
+  "0x849097aa6081aa9977ceaf30b6d1cd8467b01726", // launchVault
+  "0x5ab0ecc7cc6654cf1bfc7247cfeee1ab2887046d", // ecosystemVault
+  "0x01bbba502e4a9bef60f261cf04d8d04e48f2fb12", // launchFactory
+  "0x6b10a7c9873a99d69a68456bfc34b204b85c0ca3", // dropFactory
+  "0x6c3e17b589c5514b8db61d6533231612f5b012d7", // spotBook
+  "0xa995207204e79459caed54f26580ed3676b0d7d9", // escrowDropFactory
+]);
+const CLOAK_SHARE_FROM_BLOCK = 6038202;
+const CLOAK_SHARE = "Cloak partner share of cash-out fees";
+
 // $GLOAM on Robinhood Chain, priced through its CoinGecko id (https://www.coingecko.com/en/coins/gloam).
 const GLOAM = "0xdcd885f5c60b3ad49f6d58718696417314e8724d";
 
@@ -81,12 +106,38 @@ const allFeesToProtocol = (dailyFees: Balances) => ({
   dailyProtocolRevenue: dailyFees,
 });
 
+// the window's Elysium withdrawals that are Cloak's (by transaction hash)
+async function cloakWithdrawals(options: FetchOptions, logs: any[]): Promise<Set<string>> {
+  const hashes = [...new Set(logs.filter((l) => l.blockNumber >= CLOAK_SHARE_FROM_BLOCK).map((l) => l.transactionHash.toLowerCase()))];
+  const cloak = new Set<string>();
+  if (!hashes.length) return cloak;
+  const txs = await getTransactionsWithRetry(options.chain, hashes);
+  txs.forEach((tx, i) => {
+    // an unread transaction would put Cloak's half in Gloam's revenue, so fail the window instead
+    if (!tx) throw new Error(`gloam: could not read Elysium transaction ${hashes[i]}`);
+    if (tx.from?.toLowerCase() === CLOAK_KEEPER || CLOAK_CONTRACTS.has((tx.to ?? "").toLowerCase())) cloak.add(hashes[i]);
+  });
+  return cloak;
+}
+
 const fetch = async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
-  const logs = await options.getLogs({ targets: chainConfig[options.chain].vaults, eventAbi: abis.withdrawFee });
+  const dailyRevenue = options.createBalances();
+  const dailySupplySideRevenue = options.createBalances();
+  const add = (balances: Balances, asset: string, amount: bigint, label: string) => {
+    if (asset.toLowerCase() === GLOAM) balances.addCGToken("gloam", Number(amount) / 1e18, label);
+    else balances.add(asset, amount, label);
+  };
+
+  const logs = await options.getLogs({ targets: chainConfig[options.chain].vaults, eventAbi: abis.withdrawFee, onlyArgs: false });
+  const cloak = options.chain === CHAIN.ELYSIUM ? await cloakWithdrawals(options, logs) : new Set<string>();
   for (const log of logs) {
-    if (log.asset.toLowerCase() === GLOAM) dailyFees.addCGToken("gloam", Number(log.fee) / 1e18, METRIC.DEPOSIT_WITHDRAW_FEES);
-    else dailyFees.add(log.asset, log.fee, METRIC.DEPOSIT_WITHDRAW_FEES);
+    const asset: string = log.args.asset;
+    const fee = BigInt(log.args.fee);
+    const toCloak = cloak.has(log.transactionHash.toLowerCase()) ? fee / 2n : 0n;
+    add(dailyFees, asset, fee, METRIC.DEPOSIT_WITHDRAW_FEES);
+    add(dailyRevenue, asset, fee - toCloak, METRIC.DEPOSIT_WITHDRAW_FEES);
+    if (toCloak > 0n) add(dailySupplySideRevenue, asset, toCloak, CLOAK_SHARE);
   }
 
   if (options.chain === CHAIN.ROBINHOOD) {
@@ -94,11 +145,23 @@ const fetch = async (options: FetchOptions) => {
       options.getLogs({ target: NAMES, eventAbi: abis.nameRegistered }),
       options.getLogs({ target: NAMES, eventAbi: abis.nameRenewed }),
     ]);
-    for (const log of registered) dailyFees.addCGToken("gloam", Number(log.paid) / 1e18, NAME_REGISTRATION);
-    for (const log of renewed) dailyFees.addCGToken("gloam", Number(log.paid) / 1e18, NAME_RENEWAL);
+    for (const log of registered) {
+      dailyFees.addCGToken("gloam", Number(log.paid) / 1e18, NAME_REGISTRATION);
+      dailyRevenue.addCGToken("gloam", Number(log.paid) / 1e18, NAME_REGISTRATION);
+    }
+    for (const log of renewed) {
+      dailyFees.addCGToken("gloam", Number(log.paid) / 1e18, NAME_RENEWAL);
+      dailyRevenue.addCGToken("gloam", Number(log.paid) / 1e18, NAME_RENEWAL);
+    }
   }
 
-  return allFeesToProtocol(dailyFees);
+  return {
+    dailyFees,
+    dailyUserFees: dailyFees,
+    dailyRevenue,
+    dailyProtocolRevenue: dailyRevenue,
+    dailySupplySideRevenue,
+  };
 };
 
 const fetchStarknetRelayFees = async (options: FetchOptions) => {
@@ -133,8 +196,9 @@ const fetchSolanaCashOutFees = async (options: FetchOptions) => {
 const methodology = {
   Fees: "A 0.5% fee on every cash-out from Gloam's vaults (the post-quantum vault and the original vault on each EVM chain) and on Solana, the yearly $GLOAM price of Gloam names (@names), and on Starknet a fixed relay fee on each move Gloam's relay sends. Deposits and private payments are free.",
   UserFees: "Users pay the 0.5% cash-out fee, taken from the amount they cash out, the price of the names they register or renew, and the Starknet relay fee.",
-  Revenue: "All cash-out fees and name payments go to the Gloam treasury (on Solana, Gloam's Solana treasury); Starknet relay fees go to Gloam's relay.",
-  ProtocolRevenue: "All cash-out fees and name payments go to the Gloam treasury (on Solana, Gloam's Solana treasury); Starknet relay fees go to Gloam's relay.",
+  Revenue: "Cash-out fees and name payments go to the Gloam treasury (on Solana, Gloam's Solana treasury), less Cloak's half of the cash-out fee on Cloak's withdrawals on Elysium; Starknet relay fees go to Gloam's relay.",
+  ProtocolRevenue: "Cash-out fees and name payments go to the Gloam treasury (on Solana, Gloam's Solana treasury), less Cloak's half of the cash-out fee on Cloak's withdrawals on Elysium; Starknet relay fees go to Gloam's relay.",
+  SupplySideRevenue: "On Elysium, half of the cash-out fee on each withdrawal Cloak makes from Gloam's vaults (one Cloak's keeper sent or that called one of Cloak's contracts), which Gloam pays Cloak monthly in the asset the fee was taken in, from Elysium block 6038202. No other fee is shared.",
 };
 
 const breakdownMethodology = {
@@ -151,16 +215,19 @@ const breakdownMethodology = {
     [RELAY_FEES]: "Paid by the user whose move the relay sends.",
   },
   Revenue: {
-    [METRIC.DEPOSIT_WITHDRAW_FEES]: "All cash-out fees are kept by the protocol.",
+    [METRIC.DEPOSIT_WITHDRAW_FEES]: "Cash-out fees kept by Gloam: all of them, less Cloak's half on Cloak's withdrawals on Elysium.",
     [NAME_REGISTRATION]: "All name payments go to the Gloam treasury.",
     [NAME_RENEWAL]: "All name payments go to the Gloam treasury.",
     [RELAY_FEES]: "Kept by Gloam's Starknet relay, which pays the proving and STRK gas for those moves.",
   },
   ProtocolRevenue: {
-    [METRIC.DEPOSIT_WITHDRAW_FEES]: "All cash-out fees go to the Gloam treasury 0xB3900ac9350903218e4c7597bAb0f008F01B30B8, and on Solana to Gloam's Solana treasury HzBmGsdh5WkKDg2ZAgn6yW9pyXR3qbUHNLL2Jb1F1gA8.",
+    [METRIC.DEPOSIT_WITHDRAW_FEES]: "Cash-out fees go to the Gloam treasury 0xB3900ac9350903218e4c7597bAb0f008F01B30B8, and on Solana to Gloam's Solana treasury HzBmGsdh5WkKDg2ZAgn6yW9pyXR3qbUHNLL2Jb1F1gA8, less Cloak's half on Cloak's withdrawals on Elysium.",
     [NAME_REGISTRATION]: "Sent by the GloamNames contract to the Gloam treasury 0xB3900ac9350903218e4c7597bAb0f008F01B30B8 in the same transaction.",
     [NAME_RENEWAL]: "Sent by the GloamNames contract to the Gloam treasury 0xB3900ac9350903218e4c7597bAb0f008F01B30B8 in the same transaction.",
     [RELAY_FEES]: "Paid to Gloam's Starknet relay 0x04599d3c3b2563458752733b983e57d3df55decfbc66f33d432ca8f5db3ae4ec.",
+  },
+  SupplySideRevenue: {
+    [CLOAK_SHARE]: "Half of the cash-out fee on each Cloak withdrawal from Gloam's Elysium vaults (sent by Cloak's keeper 0x4039F9dD5198108e417A6e568D53b4A8Fd0F5442 or calling one of Cloak's contracts), paid by Gloam to Cloak monthly in the asset the fee was taken in.",
   },
 };
 
