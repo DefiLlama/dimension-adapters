@@ -31,6 +31,7 @@ type MidasToken = { token: string; oracle: string; redemptionVault: string; from
 // The accountants share their addresses across chains but not their version
 const chainConfig: Record<string, { start: string; vaults: Vault[]; midasTokens: MidasToken[] }> = {
   [CHAIN.ETHEREUM]: {
+    // first day of the TVL series published for the Nonce Capital listing
     start: '2025-10-01',
     vaults: [LIQUID_ETH, LIQUID_USD, { ...LIQUID_BTC, performanceFeeSlot: true }],
     midasTokens: [],
@@ -39,7 +40,7 @@ const chainConfig: Record<string, { start: string; vaults: Vault[]; midasTokens:
     // USD and BTC accountants deployed 2026-03-31, same start as fees/ether-fi
     start: '2026-04-01',
     vaults: [LIQUID_ETH, LIQUID_USD, LIQUID_BTC].map((v) => ({ ...v, performanceFeeSlot: true })),
-    // each redemption vault returns its token from mToken()
+    // each redemption vault returns its token from mToken(); from is the day of the first answer of the price oracle
     midasTokens: [
       { token: '0xca5921DF65E2e1b0B98Ae91c0187BA80D4124898', oracle: '0x58ddf77a329ccbe2f4c2114c64ed9e12ec8a1356', redemptionVault: '0xc87b51735ea5eeee59d3e12601dc931f77f2837a', from: '2026-04-07' }, // Liquid Reserve
       { token: '0x17bC8Ffd82b8a36e737Ca1141C025089589B915e', oracle: '0xd5aae6ac1a9ed4be5dcc1fc172edeffd5b6d8080', redemptionVault: '0x12ae90dce5c2a4ee5141fbfc408ff1022d051f42', from: '2026-05-29' }, // Liquid RWA
@@ -54,7 +55,7 @@ const LABELS = {
   midasRedemptionFees: 'Midas Token Redemption Fees',
 };
 
-// token amount x oracle price in USD, kept in BigInt down to 1e-6 USD
+// token amount x oracle price in USD: BigInt down to millionths of a dollar (decimals - 6), then / 1e6 back to dollars
 const toUsd = (amount: bigint, price: bigint, decimals: number) => Number(amount * price / 10n ** BigInt(decimals - 6)) / 1e6;
 
 const fetch = async (options: FetchOptions) => {
@@ -69,9 +70,14 @@ const fetch = async (options: FetchOptions) => {
   const bases = await options.api.multiCall({ abi: 'address:base', calls: accountants });
   const ratesBefore = await options.fromApi.multiCall({ abi: 'uint256:getRate', calls: accountants });
   const ratesAfter = await options.toApi.multiCall({ abi: 'uint256:getRate', calls: accountants });
-  // the two accountant versions return different structs, so each state is read with its own ABI
+  // the two accountant versions return different structs, so each version is read in one multiCall with its own ABI
+  const withSlot = vaults.map((_, i) => i).filter((i) => vaults[i].performanceFeeSlot);
+  const withoutSlot = vaults.map((_, i) => i).filter((i) => !vaults[i].performanceFeeSlot);
+  const slotStates = await options.fromApi.multiCall({ abi: ABI.stateWithPerformanceFee, calls: withSlot.map((i) => accountants[i]) });
+  const plainStates = await options.fromApi.multiCall({ abi: ABI.state, calls: withoutSlot.map((i) => accountants[i]) });
   const states: any[] = [];
-  for (const v of vaults) states.push((await options.fromApi.multiCall({ abi: v.performanceFeeSlot ? ABI.stateWithPerformanceFee : ABI.state, calls: [v.accountant] }))[0]);
+  withSlot.forEach((i, k) => { states[i] = slotStates[k]; });
+  withoutSlot.forEach((i, k) => { states[i] = plainStates[k]; });
 
   const window = BigInt(options.endTimestamp - options.startTimestamp);
   vaults.forEach((_, i) => {
@@ -79,7 +85,7 @@ const fetch = async (options: FetchOptions) => {
     const supply = BigInt(supplies[i]);
     // getRate() is net of the platform fee, so shares x rate growth is what the depositors earned
     const netYield = supply * (BigInt(ratesAfter[i]) - BigInt(ratesBefore[i])) / unit;
-    // the platform fee is an annual rate on the vault's assets, accrued by the accountant outside the rate
+    // the platform fee is an annual rate in basis points (1/10000) on the vault's assets, accrued by the accountant outside the rate
     const platformFee = supply * BigInt(ratesBefore[i]) / unit * BigInt(states[i].platformFee) * window / 10000n / BigInt(YEAR);
     dailyFees.add(bases[i], netYield, LABELS.vaultYields);
     dailyFees.add(bases[i], platformFee, LABELS.platformFees);
