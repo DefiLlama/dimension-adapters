@@ -260,7 +260,7 @@ async function addSecuritizeYields(options: FetchOptions, dailyFees: Balances) {
         if (feedTypes[i] === "dailyYieldPercentage") {
             const ONE_DAY_IN_SECONDS = 86400;
             // the feed returns the accrual of one day, so the reading is the daily rate
-            const yieldPercentageForPeriod = oracleDataAfter * (options.toTimestamp - options.fromTimestamp) / ONE_DAY_IN_SECONDS;
+            const yieldPercentageForPeriod = oracleDataAfter * (options.endTimestamp - options.startTimestamp) / ONE_DAY_IN_SECONDS;
             yieldForPeriod = balance * yieldPercentageForPeriod;
         }
         else if (feedTypes[i] === "price") {
