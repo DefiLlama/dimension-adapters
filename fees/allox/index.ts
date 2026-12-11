@@ -38,20 +38,30 @@ const configs: Record<string, any> = {
     start: "2026-05-05",
     messageContract: "0xd33f10222a9783d30cb3a4dab51fed1a045c81e0",
   },
+  // No message-purchase contract on these chains: swap fees only.
+  [CHAIN.ROBINHOOD]: {
+    start: "2026-09-17",
+  },
+  [CHAIN.ARBITRUM]: {
+    start: "2026-10-13",
+  },
 };
 
 const fetch = async (options: FetchOptions) => {
   const dailyTradeFees = await getTradeFees(options);
 
-  const dailyMessageFees = await addTokensReceived({
-    options,
-    target: configs[options.chain].messageContract,
-  });
-
   const dailyFees = options.createBalances();
 
   dailyFees.add(dailyTradeFees, 'Trading Fees');
-  dailyFees.add(dailyMessageFees, 'Message Fees');
+
+  const messageContract = configs[options.chain].messageContract;
+  if (messageContract) {
+    const dailyMessageFees = await addTokensReceived({
+      options,
+      target: messageContract,
+    });
+    dailyFees.add(dailyMessageFees, 'Message Fees');
+  }
   
   return { dailyFees, dailyRevenue: dailyFees, dailyProtocolRevenue: dailyFees };
 };

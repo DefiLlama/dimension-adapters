@@ -27,6 +27,8 @@ const ListaStakeManagerAddress = "0x1adB950d8bB3dA4bE104211D5AB038628e477fE6";
 //     remaining holders.
 // Inferring from the rate overstated Revenue by ~3.5% in Aug-2026 versus the fee actually minted.
 const REWARDS_COMPOUNDED = "event RewardsCompounded(uint256 _amount)";
+const LISTA_STAKE_MANAGER_UPGRADE_BLOCK = 38738901;
+const TEN_DECIMALS = 10n ** 10n;
 
 const fetch = async (options: FetchOptions) => {
   const logs = await getPositionedLogArgs(options, {
@@ -41,16 +43,29 @@ const fetch = async (options: FetchOptions) => {
   for (const log of logs) {
     const block = log.blockNumber;
     const before = new ChainApi({ chain: options.chain, block: block - 1 });
-    const after = new ChainApi({ chain: options.chain, block });
-    const [delegatedBefore, delegatedAfter, synFee] = await Promise.all([
-      before.call({ target: ListaStakeManagerAddress, abi: 'uint256:totalDelegated' }),
-      after.call({ target: ListaStakeManagerAddress, abi: 'uint256:totalDelegated' }),
-      before.call({ target: ListaStakeManagerAddress, abi: 'uint256:synFee' }),
-    ]);
-    const commission = BigInt(log._amount);
-    const rewards = BigInt(delegatedAfter) - BigInt(delegatedBefore);
-    if (rewards < commission || rewards * BigInt(synFee) / 10n ** 10n > commission)
-      throw new Error(`compoundRewards at block ${block}: totalDelegated rose by ${rewards}, which does not fit the emitted fee ${commission} at synFee ${synFee}`);
+    const synFee = BigInt(await before.call({ target: ListaStakeManagerAddress, abi: 'uint256:synFee' }));
+    const emitted = BigInt(log._amount);
+    let rewards: bigint;
+    let commission: bigint;
+
+    if (block < LISTA_STAKE_MANAGER_UPGRADE_BLOCK) {
+      rewards = emitted * TEN_DECIMALS / (TEN_DECIMALS - synFee);
+      commission = rewards - emitted;
+    } else {
+      const after = new ChainApi({ chain: options.chain, block });
+      const [delegatedBefore, delegatedAfter, annualRate] = await Promise.all([
+        before.call({ target: ListaStakeManagerAddress, abi: 'uint256:totalDelegated' }),
+        after.call({ target: ListaStakeManagerAddress, abi: 'uint256:totalDelegated' }),
+        before.call({ target: ListaStakeManagerAddress, abi: 'uint256:annualRate', permitFailure: true }),
+      ]);
+      commission = emitted;
+      rewards = BigInt(delegatedAfter) - BigInt(delegatedBefore);
+      const feeFromProfit = rewards * synFee / TEN_DECIMALS;
+      const feeFromPrincipal = BigInt(delegatedBefore) * BigInt(annualRate ?? 0) / 365n / TEN_DECIMALS;
+      const expectedFee = feeFromProfit > feeFromPrincipal ? feeFromProfit : feeFromPrincipal;
+      if (rewards < commission || expectedFee !== commission)
+        throw new Error(`compoundRewards at block ${block}: totalDelegated rose by ${rewards}, which gives a fee of ${expectedFee}, not the emitted ${commission}`);
+    }
 
     dailyFees.addGasToken(rewards.toString(), 'BNB Staking Rewards');
     dailyRevenue.addGasToken(commission.toString(), 'BNB Staking Rewards Commission');
@@ -69,8 +84,8 @@ const fetch = async (options: FetchOptions) => {
   };
 };
 const methodology = {
-  Fees: 'Total BNB staking rewards booked by each ListaStakeManager.compoundRewards run, read as the rise in totalDelegated across it.',
-  Revenue: 'Lista DAO charges a commission (ListaStakeManager.synFee) on the staking yields, read from the daily RewardsCompounded event, i.e. the commission actually minted to revenuePool.',
+  Fees: 'Total BNB staking rewards booked by each ListaStakeManager.compoundRewards run, read as the rise in totalDelegated across it; before the 2024-05-15 upgrade, the net reward the event carried grossed up by synFee.',
+  Revenue: 'Lista DAO charges a commission (ListaStakeManager.synFee) on the staking yields, read from the daily RewardsCompounded event, i.e. the commission actually minted to revenuePool; before the 2024-05-15 upgrade the event carried the stakers net reward, so the commission is the synFee share of the grossed-up reward.',
   ProtocolRevenue: '70% of the commission is retained by the treasury.',
   HoldersRevenue: '30% of the commission is used to buy back LISTA.',
   SupplySideRevenue: 'Stakers earn the staking rewards net of the commission.',

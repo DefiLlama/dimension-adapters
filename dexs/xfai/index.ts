@@ -27,6 +27,8 @@ const fetchTotalFees = async (api: ChainApi): Promise<number> => {
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
+  // website is down and the INFT fee balances stopped growing: last non-zero day is 2026-10-19 ($2)
+  deadFrom: "2026-10-20",
   adapter: {
     [CHAIN.LINEA]: {
       fetch: async (options: FetchOptions) => {

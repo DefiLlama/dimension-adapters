@@ -51,6 +51,10 @@ const abi = {
   TAKER_ORDER_MATCHED: 'event TakerOrderMatched(bytes32 indexed takerOrderHash, address indexed taker, uint256 indexed tokenId, uint8 side, uint256 takerFillAmount, uint256 notional, uint256 shares, uint256 takerFeeAmount, uint256 maxFeeRateBps, address feeRecipient, address operator)',
 };
 
+// FPMM trades under $0.001/share are flash-loan dust sweeps of resolved markets
+const MAX_FPMM_SHARES_PER_COLLATERAL = 1000;
+const isDustFpmmTrade = (collateralAmount: bigint, shares: bigint) => Number(shares) > Number(collateralAmount) * MAX_FPMM_SHARES_PER_COLLATERAL;
+
 const FEE_LABELS = {
   ORDERBOOK: 'Orderbook Fees',
   AMM: 'AMM Fees',
@@ -97,6 +101,7 @@ async function fetch(options: FetchOptions) {
   buyLogs.forEach(log => {
     const collateralToken = fpmmMarketMap[log.address.toLowerCase()]
     if (!collateralToken || FLASHLOAN_WALLETS.has(log.args.buyer.toLowerCase())) return;
+    if (isDustFpmmTrade(log.args.investmentAmount, log.args.outcomeTokensBought)) return;
     dailyVolume.addToken(collateralToken, log.args.investmentAmount);
     dailyNotionalVolume.addToken(collateralToken, log.args.outcomeTokensBought);
     ammFees.addToken(collateralToken, log.args.feeAmount);
@@ -104,6 +109,7 @@ async function fetch(options: FetchOptions) {
   sellLogs.forEach(log => {
     const collateralToken = fpmmMarketMap[log.address.toLowerCase()]
     if (!collateralToken || FLASHLOAN_WALLETS.has(log.args.seller.toLowerCase())) return;
+    if (isDustFpmmTrade(log.args.returnAmount, log.args.outcomeTokensSold)) return;
     dailyVolume.addToken(collateralToken, log.args.returnAmount);
     dailyNotionalVolume.addToken(collateralToken, log.args.outcomeTokensSold);
     ammFees.addToken(collateralToken, log.args.feeAmount);

@@ -594,7 +594,10 @@ export const getUniV2LogAdapter: any = (v2Config: UniV2Config): FetchV2 => {
       : await filterPools({ api, pairs: pairsToFilter, createBalances, maxPairSize, minUSDValue, enforceBalanceFailureRatio })
     const pairIds = Object.keys(filteredPairs)
     api.log(`uniV2RunLog: Filtered to ${pairIds.length}/${pairs.length} pairs Factory: ${factory} Chain: ${chain}`)
-    const isStablePair = noStablePairs ? [] : await api.multiCall({ abi: 'bool:stable', calls: pairIds, permitFailure: true })
+    // useSyncReserves marks a chain whose RPCs cannot serve state at the window's block, and an RPC failure fails
+    // the multiCall even with permitFailure. A pair's stable flag never changes, so read it at the head there.
+    const stableApi = useSyncReserves ? new ChainApi({ chain }) : api
+    const isStablePair = noStablePairs ? [] : await stableApi.multiCall({ abi: 'bool:stable', calls: pairIds, permitFailure: true })
     const pairFeeRates: number[] | undefined = pairFee && (await api.multiCall({ abi: pairFee.abi, calls: pairIds })).map((fee: string) => Number(fee) / pairFee.denominator)
 
     if (!pairIds.length) return {

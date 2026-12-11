@@ -40,6 +40,13 @@ const DEFAULTS: any = {
   '0G_ARCHIVAL_RPC': "https://0g.drpc.org,https://16661.rpc.thirdweb.com",
   '0G_RPC': "https://0g.drpc.org,https://16661.rpc.thirdweb.com",
   BITLAYER_RPC: "https://rpc.bitlayer.org,https://rpc.ankr.com/bitlayer,https://rpc.bitlayer-rpc.com,https://rpc-bitlayer.rockx.com",
+  // eth_call at a past block: rpc.coredao.org, zan and the other SDK defaults prune state ("missing trie node"), and drpc/thirdweb
+  // 429 under load. rpcar.coredao.org is Core's own archive node, so it leads (the sdk sends past-block calls to the first RPC first).
+  CORE_RPC: 'https://rpcar.coredao.org',
+  // merlin has no multicall contract in the sdk, so every call is its own request (avalon: ~120 per hourly run) and rpc.merlinchain.io
+  // and drpc answer 429 under the sdk's default 100 parallel requests. The explorer proxy serves past-block state as a second endpoint.
+  MERLIN_RPC: 'https://rpc.merlinchain.io,https://scan.merlinchain.io/api/eth-rpc',
+  MERLIN_RPC_MAX_PARALLEL: '10',
   PLANQ_RPC: "https://planq-rpc.nodies.app,https://jsonrpc.planq.nodestake.top",
   VELAS_RPC: 'https://evmexplorer.velas.com/rpc', // the /api/eth-rpc proxy stopped serving eth_getBlockByNumber ("Action not found")
   HARMONY_RPC: 'https://explorer.harmony.one/api/eth-rpc',

@@ -1,43 +1,55 @@
-import fetchURL from "../../utils/fetchURL";
-import { Adapter, FetchResultIncentives, ProtocolType, FetchOptions, FetchV2 } from "../../adapters/types";
+import { Dependencies, FetchOptions, ProtocolType, SimpleAdapter } from "../../adapters/types";
+import { queryAllium } from "../../helpers/allium";
 import { CHAIN } from "../../helpers/chains";
-import * as sdk from "@defillama/sdk";
 
-type IResponse = Array<{
-    hash: string
-    height: number
-    time: number
-    block_index: number
+const LABEL_MINING = "Mining rewards";
+// Bitcoin halving interval is 210,000 blocks with an initial subsidy of 50 BTC (5e9 sats).
+const GENESIS_RESUME_TIMESTAMP = 1231459200; // 2009-01-09 UTC (no blocks were mined Jan 4-8, 2009)
 
-}>
+const fetch = async (options: FetchOptions) => {
+  const dailyTokenIncentives = options.createBalances();
 
-const BASE_REWARD = 50
-const HALVING_BLOCKS = 210000
-const getBTCRewardByBlock = (block: number) => BASE_REWARD / Math.pow(2, Math.floor(block / HALVING_BLOCKS))
+  const [row] = await queryAllium(`
+    SELECT
+      COUNT(*) AS blocks,
+      COALESCE(SUM(FLOOR(5000000000 / POWER(2, FLOOR(number / 210000))) / 1e8), 0) AS btc_mined
+    FROM bitcoin.raw.blocks
+    WHERE timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp})
+      AND timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
+  `);
 
-const getDailyBlocksByTimestampLast24h = async (timestamp: number) => {
-    const url = `https://blockchain.info/blocks/${timestamp * 1000}?format=json`
-    return (await fetchURL(url)) as IResponse
-}
+  const blocks = Number(row?.blocks ?? 0);
+  const isFullDayOrLonger = options.endTimestamp - options.startTimestamp >= 86400;
+  if (!row || (isFullDayOrLonger && blocks === 0 && options.startTimestamp >= GENESIS_RESUME_TIMESTAMP)) {
+    throw new Error(`No Bitcoin blocks indexed in Allium for window ${options.startTimestamp}..${options.endTimestamp}`);
+  }
 
-const getIncentives: FetchV2 = async (options: FetchOptions): Promise<FetchResultIncentives> => {
-    const dayBlocks = await getDailyBlocksByTimestampLast24h(options.toTimestamp)
-    const rewardByBlock = getBTCRewardByBlock(dayBlocks[0].height)
-    const tokens = await sdk.Balances.getUSDString({ 'coingecko:bitcoin': dayBlocks.length * rewardByBlock }, options.toTimestamp)
-    return {
-        block: dayBlocks[0].height,
-        tokenIncentives: tokens,
-    }
-}
+  const btcMined = Number(row.btc_mined);
+  if (btcMined > 0) {
+    dailyTokenIncentives.addCGToken("bitcoin", btcMined, LABEL_MINING);
+  }
 
-const adapter: Adapter = {
-    adapter: {
-        [CHAIN.BITCOIN]: {
-            fetch: getIncentives,
-            start: '2015-07-30',
-        },
+  return { dailyTokenIncentives };
+};
+
+const adapter: SimpleAdapter = {
+  version: 2,
+  pullHourly: true,
+  fetch,
+  chains: [CHAIN.BITCOIN],
+  start: "2009-01-03",
+  protocolType: ProtocolType.CHAIN,
+  dependencies: [Dependencies.ALLIUM],
+  methodology: {
+    TokenIncentives:
+      "Tracks BTC block subsidies issued to miners from bitcoin.raw.blocks on Allium using Bitcoin's 210,000-block halving schedule.",
+  },
+  breakdownMethodology: {
+    TokenIncentives: {
+      [LABEL_MINING]:
+        "BTC block subsidies mined and issued to miners.",
     },
-    protocolType: ProtocolType.CHAIN
-}
+  },
+};
 
-export default adapter
+export default adapter;
