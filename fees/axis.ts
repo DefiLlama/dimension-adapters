@@ -13,6 +13,7 @@ const LABELS = {
 };
 
 const CONVERT_TO_ASSETS = 'function convertToAssets(uint256) view returns (uint256)';
+const CANCEL_EVENT = 'event RedeemRequestCancelled(uint256 indexed requestId, address indexed controller, address indexed owner, uint256 sharesReturned, uint256 assetsReleased)';
 
 const fetch = async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
@@ -25,7 +26,11 @@ const fetch = async (options: FetchOptions) => {
   const [rateAfter] = await options.toApi.multiCall({ abi: CONVERT_TO_ASSETS, calls: rateCall });
 
   // sUSDx is an ERC-4626 vault of USDx: shares x growth of USDx per share is what the stakers earned (18 + 18 decimals: / 1e30 leaves millionths of USDx, / 1e6 gives USDx)
-  const yieldUsdx = Number(BigInt(supply) * (BigInt(rateAfter) - BigInt(rateBefore)) / 10n ** 30n) / 1e6;
+  let yieldE36 = BigInt(supply) * (BigInt(rateAfter) - BigInt(rateBefore));
+  // a cancelled redeem request gets its shares back against the USDx reserved at the older rate, which lowers the rate; what the other stakers lose is the gain of that account, so it is added back
+  const cancels = await options.getLogs({ target: SUSDX, eventAbi: CANCEL_EVENT });
+  for (const log of cancels) yieldE36 += BigInt(log.sharesReturned) * BigInt(rateAfter) - BigInt(log.assetsReleased) * 10n ** 18n;
+  const yieldUsdx = Number(yieldE36 / 10n ** 30n) / 1e6;
   // USDx is minted and redeemed at 1 USD; valued at the peg because the coins API has no USDx price before 2026-09-04
   dailyFees.addUSDValue(yieldUsdx, LABELS.stakingYield);
 
@@ -53,6 +58,7 @@ const fetch = async (options: FetchOptions) => {
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
+  // no allowNegativeValue: the vault has no loss function and the cancelled requests are added back, so a negative yield is a bad read and the run should fail
   // fees and user fees only, no revenue split: Axis funds the rewards at its discretion and the docs do not state what it keeps
   skipBreakdownValidation: true,
   fetch,
@@ -65,7 +71,7 @@ const adapter: SimpleAdapter = {
   },
   breakdownMethodology: {
     Fees: {
-      [LABELS.stakingYield]: 'sUSDx shares at the start of the window x the growth of USDx per sUSDx share, with USDx valued at 1 USD.',
+      [LABELS.stakingYield]: 'sUSDx shares at the start of the window x the growth of USDx per sUSDx share, plus the gain of the shares returned by cancelled redeem requests (their value at the rate less the USDx released with them), with USDx valued at 1 USD.',
       [LABELS.redemptionFees]: 'USDx burned by the Redeem events of USDxMarket less the collateral paid out, counted in the collateral token.',
     },
     UserFees: { [LABELS.redemptionFees]: 'USDx burned by the Redeem events of USDxMarket less the collateral paid out.' },
