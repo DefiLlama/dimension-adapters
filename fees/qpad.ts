@@ -46,7 +46,7 @@ const LABELS = {
   creationProtocol: "Token Creation Fees To Protocol",
   creators: "Swap Fees To Creators And Token Holders",
   ekubo: "Swap Fees To Ekubo",
-  locked: "Swap Fees Locked In Vault",
+  locked: "Swap Fees To Protocol Locked In Vault",
 };
 
 const Q128 = 1n << 128n;
@@ -149,9 +149,10 @@ export const fetchPoolFees = async (options: FetchOptions) => {
       dailyRevenue.add(STRK, protocol.toString(), LABELS.protocolShare);
       dailyHoldersRevenue.add(STRK, protocol.toString(), LABELS.buyback);
     } else {
-      // Any other token paid as a fee stays in the vault for good too. Nobody can spend it, so it
-      // is not counted as revenue: it leaves that token's circulating supply.
-      dailySupplySideRevenue.add(STRK, protocol.toString(), LABELS.locked);
+      // Any other token paid as a fee is QPad's share as well, but it stays in the vault for good:
+      // it is reported under its own label so it can be told apart from what the team receives.
+      dailyRevenue.add(STRK, protocol.toString(), LABELS.locked);
+      dailyProtocolRevenue.add(STRK, protocol.toString(), LABELS.locked);
     }
   }
 
