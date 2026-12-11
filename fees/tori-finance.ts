@@ -32,6 +32,7 @@ const fetch = async (options: FetchOptions) => {
   dailyFees.addUSDValue(yieldTrusd, LABELS.stakingYield);
 
   // same rule as fees/ethena.ts: collateral in less trUSD minted, and trUSD burned less collateral out, stay in the backing
+  // Tori quotes the collateral at its market rate, so the mint difference includes the price gap of the collateral, not only the 0.1% fee
   const mints = await options.getLogs({ target: MINTING, eventAbi: MINTED_EVENT });
   const redeems = await options.getLogs({ target: MINTING, eventAbi: REDEEMED_EVENT });
   const assets = [...new Set<string>([...mints, ...redeems].map((log: any) => log.collateral_asset.toLowerCase()))];
@@ -69,16 +70,16 @@ const adapter: SimpleAdapter = {
   allowNegativeValue: true,
   methodology: {
     Fees: 'Net yield paid to strUSD stakers, measured on-chain from the growth of the strUSD exchange rate, plus the fees on trUSD mints and redemptions. Tori keeps a share of gross carry before distribution; the docs do not state its size, so it is not included and no revenue is reported.',
-    UserFees: 'Fees on trUSD mints and redemptions: collateral paid in less trUSD minted, and trUSD burned less collateral paid out.',
+    UserFees: 'Fees on trUSD mints and redemptions: collateral paid in less trUSD minted, and trUSD burned less collateral paid out. The mint difference includes the price gap of the collateral in the quote.',
   },
   breakdownMethodology: {
     Fees: {
       [LABELS.stakingYield]: 'strUSD shares at the start of the window x the growth of trUSD per strUSD share, with trUSD valued at 1 USD.',
-      [LABELS.mintFees]: 'Collateral paid in less trUSD minted, from the Minted events of the Minting contract, counted in the collateral token.',
+      [LABELS.mintFees]: 'Collateral paid in less trUSD minted, from the Minted events of the Minting contract, counted in the collateral token. Tori quotes the collateral at its market rate, so this includes the price gap of the collateral, not only the 0.1% mint fee.',
       [LABELS.redeemFees]: 'trUSD burned less collateral paid out, from the Redeemed events of the Minting contract, counted in the collateral token.',
     },
     UserFees: {
-      [LABELS.mintFees]: 'Collateral paid in less trUSD minted, from the Minted events of the Minting contract.',
+      [LABELS.mintFees]: 'Collateral paid in less trUSD minted, from the Minted events of the Minting contract. It includes the price gap of the collateral in the quote, not only the 0.1% mint fee.',
       [LABELS.redeemFees]: 'trUSD burned less collateral paid out, from the Redeemed events of the Minting contract.',
     },
   },
