@@ -56,16 +56,13 @@ const fetch = async (options: FetchOptions): Promise<FetchResultVolume> => {
   return { dailyVolume };
 };
 
-const later = (a: string, b: string) => (a > b ? a : b);
-
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
   doublecounted: true, // GROM Instant Swap volume is also included in the LI.FI swap adapter
-  adapter: chains.reduce((acc, chain) => ({
-    ...acc,
-    [chain]: { fetch, start: later(LifiDiamonds[chain].start, START), deadFrom: LifiDiamonds[chain].deadFrom },
-  }), {}),
+  fetch,
+  chains,
+  start: START,
   methodology: {
     Volume: "Same-chain swap volume completed through GROM Instant Swap on LI.FI (integrator grom-exchange), read from LiFiGenericSwapCompleted events. Other GROM routers are excluded.",
   },
