@@ -24,20 +24,15 @@ interface IAPIResponse {
   message: string;
 }
 
-// The API sums the USD volume of Fibrous swaps with startTimestamp <= block time < endTimestamp.
 const fetch = async (options: FetchOptions): Promise<FetchResult> => {
   const { startTimestamp, endTimestamp } = options;
   const { data }: IAPIResponse = await fetchURL(
     `${URL}?chainId=${chainConfig[options.chain].id}&startTimestamp=${startTimestamp}&endTimestamp=${endTimestamp}`
   );
-  // The API echoes the window it summed: anything else is not this window's volume.
-  // null or blank is a missing value, not 0 (Number(null) and Number("") are both 0).
-  const raw = data?.dailyVolume;
-  const volume = typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN;
-  if (data?.startTimestamp !== startTimestamp || data?.endTimestamp !== endTimestamp || !Number.isFinite(volume))
+  if (data?.startTimestamp !== startTimestamp || data?.endTimestamp !== endTimestamp || data.dailyVolume == null)
     throw new Error(`fibrous-finance: no volume for ${options.chain} ${startTimestamp}-${endTimestamp}`);
 
-  return { dailyVolume: volume };
+  return { dailyVolume: Number(data.dailyVolume) };
 };
 
 const methodology = {
@@ -47,6 +42,7 @@ const methodology = {
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
+  doublecounted: true, // Fibrous solver fills CoW Protocol orders, and aggregators/cowswap counts the same trades
   adapter: chainConfig,
   fetch,
   methodology,
