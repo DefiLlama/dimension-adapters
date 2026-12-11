@@ -45,11 +45,13 @@ const indexTokenKey = (market: string) => ethers.keccak256(abi.encode(['address'
 const PRICE_IMPACT = 'Price Impact'
 const REFERRAL_REBATES = 'Referral Rebates'
 
-// Revenue is the fee receiver's share read from each event (feeReceiverAmount): 37% of fees, with position fees
-// counted after referral rebates. GMX splits it into 10% of fees for the treasury and 27% for GMX stakers:
-// https://docs.gmx.io/docs/tokenomics/gmx-token and https://docs.gmx.io/docs/providing-liquidity (63% LPs / 37% protocol)
-const PROTOCOL_OF_REVENUE = 10 / 37
-const HOLDERS_OF_REVENUE = 27 / 37
+// Revenue is the fee receiver's share read from each event (feeReceiverAmount), with position fees
+// counted after referral rebates. FeeHandler._getFeeAmounts assigns buybackGmxFactor of that share to
+// GMX buybacks and the rest to WNT. For v2 that factor is 0, so the whole share is the WNT bucket
+// (protocol treasury side) and none is allocated to GMX stakers:
+// https://github.com/gmx-io/gmx-synthetics/blob/main/contracts/fee/FeeHandler.sol
+const PROTOCOL_OF_REVENUE = 1
+const HOLDERS_OF_REVENUE = 0
 
 type KeyValue = { key?: string; value?: any; 0?: string; 1?: any }
 const toRecord = (items: KeyValue[]): Record<string, any> =>
@@ -155,9 +157,9 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
 const methodology = {
   Fees: "Fees from opening/closing perpetual positions, borrowing fees, swap fees, liquidation fees, and positive price impact distributed from the impact pool, decoded from EventEmitter logs",
   UserFees: "Fees from opening/closing perpetual positions, swap fees, and liquidation fees paid by traders",
-  Revenue: "37% of position fees (after referral rebates) and of borrowing, liquidation and swap fees, split between protocol treasury (10%) and GMX token holders (27%); distributed price impact goes to liquidity providers instead",
-  ProtocolRevenue: "10% of position fees (after referral rebates) and of borrowing, liquidation and swap fees goes to the protocol treasury",
-  HoldersRevenue: "27% of position fees (after referral rebates) and of borrowing, liquidation and swap fees goes to GMX token stakers",
+  Revenue: "Fee receiver share of position fees (after referral rebates) and of borrowing, liquidation and swap fees, read from feeReceiverAmount; distributed price impact goes to liquidity providers instead",
+  ProtocolRevenue: "All of the fee receiver share goes to the WNT bucket (protocol treasury side), because FeeHandler buybackGmxFactor for v2 is 0",
+  HoldersRevenue: "None of the fee receiver share is allocated to GMX stakers while buybackGmxFactor for v2 is 0",
   SupplySideRevenue: "63% of position fees (after referral rebates) and of borrowing, liquidation and swap fees, plus all distributed price impact, goes to GM token liquidity providers; referral discounts and affiliate rewards go to traders and affiliates",
 }
 
@@ -169,19 +171,19 @@ const breakdownMethodology = {
     [PRICE_IMPACT]: "Positive price impact distributed from the position impact pool to the market pool, in index token",
   },
   Revenue: {
-    [METRIC.MARGIN_FEES]: "37% of margin fees (after referral rebates) and borrowing fees retained by protocol",
-    [METRIC.SWAP_FEES]: "37% of swap fees retained by protocol",
-    [METRIC.LIQUIDATION_FEES]: "37% of liquidation fees retained by protocol",
+    [METRIC.MARGIN_FEES]: "Fee receiver share of margin fees (after referral rebates) and borrowing fees",
+    [METRIC.SWAP_FEES]: "Fee receiver share of swap fees",
+    [METRIC.LIQUIDATION_FEES]: "Fee receiver share of liquidation fees",
   },
   ProtocolRevenue: {
-    [METRIC.MARGIN_FEES]: "10% of margin fees (after referral rebates) and borrowing fees to protocol treasury",
-    [METRIC.SWAP_FEES]: "10% of swap fees to protocol treasury",
-    [METRIC.LIQUIDATION_FEES]: "10% of liquidation fees to protocol treasury",
+    [METRIC.MARGIN_FEES]: "Fee receiver share of margin fees (after referral rebates) and borrowing fees to the WNT / protocol treasury bucket",
+    [METRIC.SWAP_FEES]: "Fee receiver share of swap fees to the WNT / protocol treasury bucket",
+    [METRIC.LIQUIDATION_FEES]: "Fee receiver share of liquidation fees to the WNT / protocol treasury bucket",
   },
   HoldersRevenue: {
-    [METRIC.MARGIN_FEES]: "27% of margin fees (after referral rebates) and borrowing fees distributed to GMX token stakers",
-    [METRIC.SWAP_FEES]: "27% of swap fees distributed to GMX token stakers",
-    [METRIC.LIQUIDATION_FEES]: "27% of liquidation fees distributed to GMX token stakers",
+    [METRIC.MARGIN_FEES]: "No margin or borrowing fees are allocated to GMX stakers while buybackGmxFactor for v2 is 0",
+    [METRIC.SWAP_FEES]: "No swap fees are allocated to GMX stakers while buybackGmxFactor for v2 is 0",
+    [METRIC.LIQUIDATION_FEES]: "No liquidation fees are allocated to GMX stakers while buybackGmxFactor for v2 is 0",
   },
   SupplySideRevenue: {
     [METRIC.MARGIN_FEES]: "63% of margin fees (after referral rebates) and borrowing fees distributed to GM token liquidity providers",
