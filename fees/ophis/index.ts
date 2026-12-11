@@ -7,6 +7,8 @@ const COW_HOSTED_SHARE = "CoW Protocol hosted-chain share";
 
 const fetch = async (options: FetchOptions) => {
   const row = await fetchOphisChainDay(options);
+  if (row && (row.feesUsd === null || row.revenueUsd === null))
+    throw new Error(`ophis: incomplete fee attribution for ${options.chain} on ${options.dateString}`);
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
@@ -27,10 +29,10 @@ const fetch = async (options: FetchOptions) => {
 // https://github.com/ophis-fi/ophis/blob/main/apps/rebate-indexer/src/stats-page.ts
 // https://github.com/ophis-fi/ophis/blob/main/apps/rebate-indexer/src/earnings.ts
 const methodology = {
-  Fees: "Ophis fees assessed on successfully settled Ophis-attributed fills, including the 1 bp base fee and capped price-improvement capture. Values come from Ophis' settlement-fill ledger, are bucketed by settlement date, and are valued in USD by the reporting indexer. Unichain, OP Mainnet and Robinhood Chain are temporarily excluded while their reporting sources are unavailable.",
-  Revenue: "Fees retained by Ophis. Ophis-operated chains retain the full fee; on CoW-hosted chains this is net of CoW Protocol's 25% partner-fee share. Unichain, OP Mainnet and Robinhood Chain are temporarily excluded while their reporting sources are unavailable.",
-  ProtocolRevenue: "Revenue retained by Ophis after CoW Protocol's hosted-chain share. Unichain, OP Mainnet and Robinhood Chain are temporarily excluded while their reporting sources are unavailable.",
-  SupplySideRevenue: "CoW Protocol's 25% share of Ophis fees on CoW-hosted chains; zero on Ophis-operated chains. Unichain, OP Mainnet and Robinhood Chain are temporarily excluded while their reporting sources are unavailable.",
+  Fees: "Ophis fees assessed on successfully settled Ophis-attributed fills, including base and capped price-improvement fees. On native Solana the base rate is 1 bp for recognized stablecoin pairs and SOL/stablecoin pairs, or 5 bps on other pairs. Uses the executed fee in its actual mint and excludes network fees, execution costs and account rent. EVM uses the Ophis settlement ledger. Solana fees are read from finalized receipts or the matching public orderbook fill and valued at settlement. Historical Unichain coverage is paused pending source reconciliation.",
+  Revenue: "Ophis fees after the upstream settlement share. CoW-hosted chains deduct CoW Protocol's 25% share. Ophis-operated settlements, including native Solana, have no CoW deduction. This series is before separate affiliate or rebate payouts. Historical Unichain coverage is paused pending source reconciliation.",
+  ProtocolRevenue: "Ophis fees after the upstream settlement share, before separate affiliate or rebate payouts. Historical Unichain coverage is paused pending source reconciliation.",
+  SupplySideRevenue: "CoW Protocol's 25% share of Ophis fees on CoW-hosted chains; zero on Ophis-operated chains. Historical Unichain coverage is paused pending source reconciliation.",
 };
 
 const breakdownMethodology = {
@@ -38,10 +40,10 @@ const breakdownMethodology = {
     [OPHIS_FEES]: "Base and capped price-improvement fees assessed on successfully settled Ophis fills.",
   },
   Revenue: {
-    [OPHIS_REVENUE]: "Fees retained by Ophis after any hosted-chain share.",
+    [OPHIS_REVENUE]: "Ophis fees after the hosted-chain share, before separate affiliate or rebate payouts.",
   },
   ProtocolRevenue: {
-    [OPHIS_REVENUE]: "Fees retained by Ophis after any hosted-chain share.",
+    [OPHIS_REVENUE]: "Ophis fees after the hosted-chain share, before separate affiliate or rebate payouts.",
   },
   SupplySideRevenue: {
     [COW_HOSTED_SHARE]: "CoW Protocol's share on CoW-hosted chains.",
