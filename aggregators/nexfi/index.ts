@@ -135,13 +135,15 @@ const addKyberSwaps = async (options: FetchOptions, dailyVolume: any, rules: Tok
 }
 
 // CoW's order book: up to 128 uids per by_uids request (256 return HTTP 413, see aggregators/pennysia).
-// On repeated failures later calls fail fast for a few minutes so the hourly job does not time out; failed hours are re-run.
+// On repeated failures later calls for the same network fail fast for a few minutes so the hourly job does not time out;
+// other networks keep fetching. Failed hours are re-run.
 const COW_UID_BATCH = 128;
 const COW_OUTAGE_COOLDOWN_MS = 5 * 60 * 1000;
-let cowOutage: { error: unknown; until: number } | undefined;
+const cowOutages: Record<string, { error: unknown; until: number }> = {};
 
 const cowOrdersByUids = async (network: string, uids: string[]): Promise<any[]> => {
-  if (cowOutage && Date.now() < cowOutage.until) throw cowOutage.error;
+  const outage = cowOutages[network];
+  if (outage && Date.now() < outage.until) throw outage.error;
   try {
     return await asyncRetry(
       async () => {
@@ -156,7 +158,7 @@ const cowOrdersByUids = async (network: string, uids: string[]): Promise<any[]> 
       { retries: 4, minTimeout: 2000, maxTimeout: 15_000, factor: 2, randomize: true },
     );
   } catch (error) {
-    cowOutage = { error, until: Date.now() + COW_OUTAGE_COOLDOWN_MS };
+    cowOutages[network] = { error, until: Date.now() + COW_OUTAGE_COOLDOWN_MS };
     throw error;
   }
 }
