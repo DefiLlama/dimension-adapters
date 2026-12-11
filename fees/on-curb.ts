@@ -1,66 +1,36 @@
+import ADDRESSES from "../helpers/coreAssets.json";
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { METRIC } from "../helpers/metrics";
 
-/**
- * On Curb (https://oncurb.fun, https://x.com/oncurbfun) - memecoin launchpad on Robinhood Chain.
- *
- * Every coin is a plain ERC-20 launched by CurbFactory into its own Uniswap v4 pool. All of those
- * pools share one hook (CurbHook 0xe08C3057A1402c7dc18972264811A192B8F7eACc) that sets the fee from
- * the coin's trading schedule: 1% base, plus a capped opening / after-hours fee on some coins.
- * The launch liquidity is owned by the factory, so the factory collects the pool's LP fees and
- * the hook's fees above the 1% base together, and emits one Collected event per collection.
- * Source (verified, Sourcify exact match): https://robinhoodchain.blockscout.com/address/0x27fA2d9323a9C5Bdcdd502f73D30731396A39Db8
- *
- * Fees counted here:
- *  1. Launched coins (CurbFactory.Collected): fees in the pool's pair currency (ETH for almost every
- *     coin) are split by constants in CurbFactory.collect():
- *       CREATOR_BPS 7000 -> the coin's creator
- *       OPEN24_BPS  1000 -> buy-and-burn of the platform token $ONCURB
- *       OPS_BPS     1500 -> On Curb operations
- *       rest         500 -> a bid wall (buy orders below the price) for that same coin
- *     Fees taken in the coin itself (only exact-output trades or coins that chose the
- *     sellFeeInToken add-on) are not counted: 70% go to the creator in the coin and 30% are
- *     burned, and most of these coins have no price feed.
- *  2. Referrals (CurbFactory.Referred): a referred trade sends a tenth of its LP fee to the
- *     referrer instead of the pool (the trader pays the same), so it is a fee that never reaches
- *     Collected. The website's own default referrer is the operations wallet, which is protocol
- *     revenue; any other referrer is supply-side.
- *  3. The platform token's own pool (OncurbLaunch.FeesCollected): $ONCURB trades in a plain
- *     Uniswap v4 pool (no hook, 1%) whose launch liquidity is locked in OncurbLaunch. Its ETH fees go
- *     to CreatorSplit (CLOSED_BPS 200 -> $CLOSED buy-and-burn, then thirds: $ONCURB buy-and-burn,
- *     $ONCURB floor (buys and burns when the floor is full), weekly user drop fund). Its $ONCURB-side
- *     fees are burned.
- */
-
-const FACTORY = "0x27fA2d9323a9C5Bdcdd502f73D30731396A39Db8";
-const ONCURB_LAUNCH = "0x4Bca5f055c24d5Ef82f2a9f9289F47D72396Ff02";
+// contract sources verified on Sourcify (chain 4663)
+const CURB_FACTORY = "0x27fA2d9323a9C5Bdcdd502f73D30731396A39Db8";
+const ONCURB_LAUNCH = "0x4Bca5f055c24d5Ef82f2a9f9289F47D72396Ff02"; // holds the locked liquidity of the $ONCURB/ETH pool
 const ONCURB = "0x2b7e24cF12070E1A5abfd5cbE2edDe51E529A2Ec";
-const OPS = "0xaae27aabe3ebcf57dd5c98e3ca8e09d43bfcf052"; // CurbFactory.ops(), also the site's default referrer
-const NATIVE = "0x0000000000000000000000000000000000000000";
+const OPS = "0xAAE27Aabe3EbCf57dd5C98E3CA8e09d43BFcF052"; // CurbFactory.ops(), also the site's default referrer
 
-// CurbFactory constants (shares of pair-currency fees)
+// CurbFactory constants CREATOR_BPS, OPEN24_BPS, OPS_BPS; the 5% rest goes to the $ONCURB buyback once a shop has MAX_WALLS bid walls
 const CREATOR_SHARE = 0.7;
 const ONCURB_BUYBACK_SHARE = 0.1;
 const OPS_SHARE = 0.15;
 const BID_WALL_SHARE = 0.05;
+const MAX_WALLS = 16;
 
-// CreatorSplit (0xB23A7ebb38AF1A698066055A935CB457Ee1A45B2): 2% to the $CLOSED sink, the rest in thirds
+// CreatorSplit 0xB23A7ebb38AF1A698066055A935CB457Ee1A45B2: CLOSED_BPS 200, the rest in thirds (two buy and burn $ONCURB, one buys $ONCURB for user drops)
 const CLOSED_SHARE = 0.02;
-const ONCURB_BURN_SHARE = (1 - CLOSED_SHARE) * (2 / 3); // buy-and-burn third + floor third
-const DROP_FUND_SHARE = (1 - CLOSED_SHARE) / 3;
+const ONCURB_BURN_SHARE = (1 - CLOSED_SHARE) * 2 / 3;
+const USER_DROPS_SHARE = (1 - CLOSED_SHARE) / 3;
 
 const LABEL = {
-  creator: METRIC.CREATOR_FEES,
-  buyback: METRIC.TOKEN_BUY_BACK,
-  ops: "Operations Share",
-  wall: "Coin Bid Wall",
-  refOps: "Referral Fees To On Curb",
-  refOther: "Referral Fees To Referrers",
-  oncurbPool: "ONCURB Pool Fees",
-  oncurbBurned: "ONCURB Pool Fees Burned",
-  closed: "CLOSED Buy Back",
-  drops: "Weekly Drop Fund",
+  referralFees: "Referral Fees",
+  oncurbPoolFees: "ONCURB Pool Swap Fees",
+  operations: "Swap Fees To Operations",
+  bidWall: "Swap Fees To Coin Bid Walls",
+  referralsToOnCurb: "Referral Fees To On Curb",
+  referralsToReferrers: "Referral Fees To Referrers",
+  userDrops: "ONCURB Drops To Users",
+  closedBuyback: "CLOSED Buy And Burn",
+  oncurbBurned: "ONCURB Fees Burned",
 };
 
 const fetch = async (options: FetchOptions) => {
@@ -70,132 +40,119 @@ const fetch = async (options: FetchOptions) => {
   const dailyHoldersRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  // 1. launched coins
+  const toSupplySide = (token: string, amount: number | string, label: string) => dailySupplySideRevenue.add(token, amount, label);
+  const toProtocol = (token: string, amount: number | string, label: string) => {
+    dailyRevenue.add(token, amount, label);
+    dailyProtocolRevenue.add(token, amount, label);
+  };
+  const toHolders = (token: string, amount: number | string, label: string) => {
+    dailyRevenue.add(token, amount, label);
+    dailyHoldersRevenue.add(token, amount, label);
+  };
+
   const collected = await options.getLogs({
-    target: FACTORY,
+    target: CURB_FACTORY,
     eventAbi: "event Collected(bytes32 indexed id, uint256 pairFees, uint256 tokenFees, uint256 tokenBurned)",
   });
-  const ids = [...new Set(collected.map((l: any) => l.id as string))];
-  const shops = ids.length
-    ? await options.api.multiCall({
-      target: FACTORY,
-      abi: "function shops(bytes32) view returns (address creator, address feeRecipient, bool recipientLocked, address token, address pair, uint256 wallReserve)",
-      calls: ids,
-    })
-    : [];
-  const pairOf: Record<string, string> = {};
-  ids.forEach((id, i) => { pairOf[id] = shops[i].pair; });
+  const shopIds = [...new Set(collected.map((log: any) => log.id as string))];
+  const shops = await options.api.multiCall({
+    target: CURB_FACTORY,
+    abi: "function shops(bytes32) view returns (address creator, address feeRecipient, bool recipientLocked, address token, address pair, uint256 wallReserve)",
+    calls: shopIds,
+  });
+  const ranges = await options.api.multiCall({
+    target: CURB_FACTORY,
+    abi: "function rangesOf(bytes32) view returns (tuple(int24 lower, int24 upper)[])",
+    calls: shopIds,
+  });
+  const shopById: Record<string, { pair: string; wallsFull: boolean }> = {};
+  shopIds.forEach((id, i) => { shopById[id] = { pair: shops[i].pair, wallsFull: ranges[i].length > MAX_WALLS }; });
 
-  for (const l of collected) {
-    const pair = pairOf[l.id];
-    const fee = Number(l.pairFees);
-    if (!fee) continue;
-    dailyFees.add(pair, fee * CREATOR_SHARE, LABEL.creator);
-    dailyFees.add(pair, fee * ONCURB_BUYBACK_SHARE, LABEL.buyback);
-    dailyFees.add(pair, fee * OPS_SHARE, LABEL.ops);
-    dailyFees.add(pair, fee * BID_WALL_SHARE, LABEL.wall);
-
-    dailySupplySideRevenue.add(pair, fee * CREATOR_SHARE, LABEL.creator);
-    dailySupplySideRevenue.add(pair, fee * BID_WALL_SHARE, LABEL.wall);
-    dailyRevenue.add(pair, fee * ONCURB_BUYBACK_SHARE, LABEL.buyback);
-    dailyRevenue.add(pair, fee * OPS_SHARE, LABEL.ops);
-    dailyHoldersRevenue.add(pair, fee * ONCURB_BUYBACK_SHARE, LABEL.buyback);
-    dailyProtocolRevenue.add(pair, fee * OPS_SHARE, LABEL.ops);
+  for (const { id, pairFees } of collected) {
+    const { pair, wallsFull } = shopById[id];
+    const fees = Number(pairFees);
+    dailyFees.add(pair, fees, METRIC.SWAP_FEES);
+    toSupplySide(pair, fees * CREATOR_SHARE, METRIC.CREATOR_FEES);
+    toProtocol(pair, fees * OPS_SHARE, LABEL.operations);
+    toHolders(pair, fees * (wallsFull ? ONCURB_BUYBACK_SHARE + BID_WALL_SHARE : ONCURB_BUYBACK_SHARE), METRIC.TOKEN_BUY_BACK);
+    if (!wallsFull) toSupplySide(pair, fees * BID_WALL_SHARE, LABEL.bidWall);
   }
 
-  // 2. referrals
-  const referred = await options.getLogs({
-    target: FACTORY,
+  const referrals = await options.getLogs({
+    target: CURB_FACTORY,
     eventAbi: "event Referred(bytes32 indexed id, address indexed referrer, address currency, uint256 amount)",
   });
-  for (const l of referred) {
-    const toOps = String(l.referrer).toLowerCase() === OPS;
-    const label = toOps ? LABEL.refOps : LABEL.refOther;
-    dailyFees.add(l.currency, l.amount, label);
-    if (toOps) {
-      dailyRevenue.add(l.currency, l.amount, label);
-      dailyProtocolRevenue.add(l.currency, l.amount, label);
-    } else {
-      dailySupplySideRevenue.add(l.currency, l.amount, label);
-    }
+  for (const { referrer, currency, amount } of referrals) {
+    dailyFees.add(currency, amount, LABEL.referralFees);
+    if (referrer.toLowerCase() === OPS.toLowerCase()) toProtocol(currency, amount, LABEL.referralsToOnCurb);
+    else toSupplySide(currency, amount, LABEL.referralsToReferrers);
   }
 
-  // 3. the platform token's own pool
-  const home = await options.getLogs({
+  const oncurbPoolCollects = await options.getLogs({
     target: ONCURB_LAUNCH,
     eventAbi: "event FeesCollected(uint256 eth, uint256 burned)",
   });
-  for (const l of home) {
-    const eth = Number(l.eth);
-    if (eth) {
-      dailyFees.add(NATIVE, eth, LABEL.oncurbPool);
-      dailyRevenue.add(NATIVE, eth, LABEL.oncurbPool);
-      dailyHoldersRevenue.add(NATIVE, eth * ONCURB_BURN_SHARE, LABEL.buyback);
-      dailyProtocolRevenue.add(NATIVE, eth * DROP_FUND_SHARE, LABEL.drops);
-      dailyProtocolRevenue.add(NATIVE, eth * CLOSED_SHARE, LABEL.closed);
-    }
-    if (Number(l.burned)) {
-      dailyFees.add(ONCURB, l.burned, LABEL.oncurbBurned);
-      dailyRevenue.add(ONCURB, l.burned, LABEL.oncurbBurned);
-      dailyHoldersRevenue.add(ONCURB, l.burned, LABEL.oncurbBurned);
-    }
+  for (const { eth, burned } of oncurbPoolCollects) {
+    const ethFees = Number(eth);
+    dailyFees.add(ADDRESSES.null, ethFees, LABEL.oncurbPoolFees);
+    toHolders(ADDRESSES.null, ethFees * ONCURB_BURN_SHARE, METRIC.TOKEN_BUY_BACK);
+    toSupplySide(ADDRESSES.null, ethFees * USER_DROPS_SHARE, LABEL.userDrops);
+    toSupplySide(ADDRESSES.null, ethFees * CLOSED_SHARE, LABEL.closedBuyback);
+
+    dailyFees.add(ONCURB, burned, LABEL.oncurbPoolFees);
+    toHolders(ONCURB, burned, LABEL.oncurbBurned);
   }
 
   return { dailyFees, dailyRevenue, dailyProtocolRevenue, dailyHoldersRevenue, dailySupplySideRevenue };
 };
 
 const methodology = {
-  Fees: "Trading fees on coins launched through On Curb (1% base plus the hook's capped opening / after-hours fees, collected by the factory in the pair currency), referral fees, and the LP fees of the platform token's own pool.",
-  Revenue: "The 10% $ONCURB buy-and-burn and 15% operations shares of launched-coin fees, referral fees paid to On Curb, and all fees of the $ONCURB pool.",
-  ProtocolRevenue: "15% operations share of launched-coin fees, referral fees paid to On Curb's wallet, the weekly drop fund and $CLOSED buy-back shares of the $ONCURB pool fees.",
-  HoldersRevenue: "10% of launched-coin fees buy and burn $ONCURB, two thirds of the $ONCURB pool's ETH fees (after 2%) buy and burn $ONCURB, and the pool's $ONCURB-side fees are burned.",
-  SupplySideRevenue: "70% of launched-coin fees to each coin's creator, 5% to a bid wall for that coin, and referral fees paid to outside referrers.",
+  Fees: "Swap fees on coins launched through On Curb (1% base plus the hook's opening / after-hours fees, paid in the pair currency), the referral share of those fees, and the swap fees of the $ONCURB/ETH pool, whose liquidity On Curb holds locked. Fees taken in a launched coin itself are not counted.",
+  Revenue: "15% operations and 10% $ONCURB buy-and-burn shares of launched-coin fees (plus the 5% bid-wall share once a coin has 16 walls), referral fees paid to On Curb, two thirds of the $ONCURB pool's ETH fees after 2%, and its $ONCURB-side fees, which are burned.",
+  ProtocolRevenue: "15% operations share of launched-coin fees and referral fees paid to On Curb's operations wallet.",
+  HoldersRevenue: "Launched-coin and $ONCURB pool fees that buy and burn $ONCURB, and the $ONCURB pool's $ONCURB-side fees, which are burned.",
+  SupplySideRevenue: "70% of launched-coin fees to each coin's creator, 5% to that coin's bid wall, referral fees paid to other referrers, one third of the $ONCURB pool's ETH fees after 2% buying $ONCURB airdropped to users, and 2% buying and burning $CLOSED.",
 };
 
 const breakdownMethodology = {
   Fees: {
-    [LABEL.creator]: "70% of a launched coin's pair-currency fees (CurbFactory CREATOR_BPS).",
-    [LABEL.buyback]: "10% of a launched coin's pair-currency fees, sent to the $ONCURB buy-and-burn sink (OPEN24_BPS).",
-    [LABEL.ops]: "15% of a launched coin's pair-currency fees, to On Curb operations (OPS_BPS).",
-    [LABEL.wall]: "5% of a launched coin's pair-currency fees, kept as buy orders below that coin's price.",
-    [LABEL.refOps]: "A tenth of the LP fee on trades referred by On Curb's own wallet (the site's default referrer).",
-    [LABEL.refOther]: "A tenth of the LP fee on trades referred by other wallets.",
-    [LABEL.oncurbPool]: "ETH fees of the $ONCURB pool (plain Uniswap v4, 1%), collected by OncurbLaunch.",
-    [LABEL.oncurbBurned]: "$ONCURB-side fees of the $ONCURB pool, burned by OncurbLaunch.",
+    [METRIC.SWAP_FEES]: "Pair-currency swap fees of coins launched through On Curb, collected by CurbFactory.",
+    [LABEL.referralFees]: "A tenth of the liquidity fee on referred trades, paid to the referrer instead of the pool.",
+    [LABEL.oncurbPoolFees]: "Swap fees of the $ONCURB/ETH pool (plain Uniswap v4, 1%), collected by OncurbLaunch.",
   },
   Revenue: {
-    [LABEL.buyback]: "Launched-coin buy-back share of $ONCURB.",
-    [LABEL.ops]: "Launched-coin operations share.",
-    [LABEL.refOps]: "Referral fees paid to On Curb's own wallet.",
-    [LABEL.oncurbPool]: "All ETH fees of the $ONCURB pool.",
-    [LABEL.oncurbBurned]: "$ONCURB-side fees of the $ONCURB pool, burned.",
+    [LABEL.operations]: "15% of launched-coin fees to On Curb operations.",
+    [LABEL.referralsToOnCurb]: "Referral fees on trades referred by On Curb's operations wallet (the site's default referrer).",
+    [METRIC.TOKEN_BUY_BACK]: "10% of launched-coin fees (15% once the coin has 16 bid walls) and two thirds of the $ONCURB pool's ETH fees after 2%, spent buying and burning $ONCURB.",
+    [LABEL.oncurbBurned]: "$ONCURB-side fees of the $ONCURB pool, burned by OncurbLaunch.",
   },
   ProtocolRevenue: {
-    [LABEL.ops]: "15% of launched-coin pair-currency fees.",
-    [LABEL.refOps]: "Referral fees paid to On Curb's own wallet.",
-    [LABEL.drops]: "One third of the $ONCURB pool's ETH fees after 2%, to the weekly user drop fund.",
-    [LABEL.closed]: "2% of the $ONCURB pool's ETH fees, to the $CLOSED buy-and-burn sink.",
+    [LABEL.operations]: "15% of launched-coin fees to On Curb operations.",
+    [LABEL.referralsToOnCurb]: "Referral fees on trades referred by On Curb's operations wallet.",
   },
   HoldersRevenue: {
-    [LABEL.buyback]: "Launched-coin fees and $ONCURB pool fees that buy and burn $ONCURB.",
-    [LABEL.oncurbBurned]: "$ONCURB-side fees of the $ONCURB pool, burned.",
+    [METRIC.TOKEN_BUY_BACK]: "Launched-coin and $ONCURB pool fees spent buying and burning $ONCURB.",
+    [LABEL.oncurbBurned]: "$ONCURB-side fees of the $ONCURB pool, burned by OncurbLaunch.",
   },
   SupplySideRevenue: {
-    [LABEL.creator]: "70% of launched-coin pair-currency fees to each coin's creator.",
-    [LABEL.wall]: "5% of launched-coin pair-currency fees kept as a bid wall for that coin.",
-    [LABEL.refOther]: "Referral fees paid to outside referrers.",
+    [METRIC.CREATOR_FEES]: "70% of launched-coin fees to each coin's creator.",
+    [LABEL.bidWall]: "5% of launched-coin fees added as buy liquidity for that coin, until it has 16 bid walls.",
+    [LABEL.referralsToReferrers]: "Referral fees on trades referred by wallets other than On Curb's.",
+    [LABEL.userDrops]: "One third of the $ONCURB pool's ETH fees after 2%, sent to the DropFund, which buys $ONCURB and airdrops it to users.",
+    [LABEL.closedBuyback]: "2% of the $ONCURB pool's ETH fees, spent buying and burning $CLOSED, a separate token.",
   },
 };
 
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
+  doublecounted: true, // the $ONCURB pool is a plain Uniswap v4 pool and the shops' pools are Uniswap v4 hook pools, both tracked by uniswap-v4
   methodology,
   breakdownMethodology,
   adapter: {
     [CHAIN.ROBINHOOD]: {
       fetch,
-      start: "2026-12-09", // CurbFactory deployed 2026-12-09 (block 133578557)
+      start: "2026-12-09",
     },
   },
 };
