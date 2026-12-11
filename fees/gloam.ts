@@ -15,20 +15,6 @@ import { getTransactionsWithRetry } from "../helpers/getTxReceipts";
 const POOL = "0x39e28cde55cab798874746ac52cb4b5cc99a0194";
 const ELYSIUM_POOL = "0x89d3042390204f57b8b4f8949d3c2203e4002164";
 
-// On 8-9 December 2026 every chain moved to a post-quantum vault: the same ShieldPoolPayments code, checking
-// hash-based proofs, with the same 0.5% cash-out fee to the same treasury. The original vault keeps the notes
-// made before the move until their owner moves them across (GloamVaultMigrate, which pays the original vault's
-// cash-out fee on the way out) or cashes out, so fees are read from both.
-// Addresses and deploy blocks: https://github.com/gloamtrade/gloam/blob/main/contracts/deployments/pq-plan.json
-const PQ_VAULTS: Record<string, string> = {
-  [CHAIN.ROBINHOOD]: "0xc62c2485f9cd4485f506be5f8a897645e7cf387e", // deploy block 133321069
-  [CHAIN.TEMPO]: "0x9d32c9412d7766d303f33f8188b786d0ab2d1a09", // deploy block 52937341
-  [CHAIN.BASE]: "0xecba273cbece6b3b26d8f5c95c52a9685fab45c6", // deploy block 67978015
-  [CHAIN.ETHEREUM]: "0x0754b84232f18f6718cf4b7fc6463863a7dae51d", // deploy block 26589843
-  [CHAIN.ELYSIUM]: "0x10c4b04c78c9d4713877f36f0ded13ac61f487e1", // deploy block 20559329
-  [CHAIN.BSC]: "0x0fc0f7748907300c7f518ae6d5da4d501b5888a2", // deploy block 138264905
-};
-
 // Gloam names (GloamNames) on Robinhood Chain: an @name for a Gloam address, paid for each year in
 // $GLOAM, which the contract sends to the Gloam treasury in the same transaction. One registry serves
 // every chain. Source: https://github.com/gloamtrade/gloam/blob/main/contracts/src/GloamNames.sol
@@ -42,22 +28,14 @@ const NAME_RENEWAL = "Name renewal fees";
 const STARKNET_RELAY = "0x4599d3c3b2563458752733b983e57d3df55decfbc66f33d432ca8f5db3ae4ec";
 const RELAY_FEES = "Relay fees";
 
-// Solana: Gloam runs on Helius Privacy Rings, whose pool takes no fee, so a cash out in Gloam is two withdrawals:
-// the amount less 0.5% to where it goes, then the 0.5% to Gloam's Solana treasury, a wallet set aside for the
-// fee (https://github.com/gloamtrade/gloam/blob/main/app/src/lib/solanaRings/cashOutFee.ts).
-// The fee began on 4 December 2026, but the only inflows before 8 December were the treasury's own test round
-// trip through the pool on 7 December (a cash out to itself and the fee on its own cash out), which are not user
-// fees, so Solana is counted from 8 December.
+// Solana cash-outs run on Helius Privacy Rings (no pool fee); Gloam withdraws its 0.5% to this fee-only treasury.
+// Source: https://github.com/gloamtrade/gloam/blob/main/app/src/lib/solanaRings/cashOutFee.ts
 const SOLANA_TREASURY = "HzBmGsdh5WkKDg2ZAgn6yW9pyXR3qbUHNLL2Jb1F1gA8";
 const SOLANA_ZEC = "A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS"; // the ZEC mint Gloam lists on Privacy Rings
 const SOLANA_ASSETS = [ADDRESSES.solana.SOL, ADDRESSES.solana.USDC, ADDRESSES.solana.USDT, SOLANA_ZEC];
 
-// Cloak on Elysium: Gloam gives Cloak half of the vaults' cash-out fee on each withdrawal Cloak makes from them, in
-// the asset the fee was taken in, paid monthly off-chain (agreed 10 December 2026, owed from Elysium block 6038202,
-// where Cloak v2 went live next to Gloam's vault). A withdrawal is Cloak's when Cloak's keeper sent it or it called
-// one of Cloak's contracts. Nothing else is shared. Cloak's own adapter (fees/cloak) does not count this share.
-// Contracts: https://github.com/cloakonelysium-beep/Cloak/blob/main/deployments/elysium-mainnet-gloam.json and
-// elysium-mainnet-drops.json; keeper: https://github.com/cloakonelysium-beep/Cloak/blob/main/docs/WALLETS.md
+// Gloam pays Cloak half the cash-out fee on Cloak's Elysium withdrawals (sent by Cloak's keeper or calling a Cloak contract).
+// Source: https://github.com/cloakonelysium-beep/Cloak/blob/main/deployments (elysium-mainnet-gloam.json, elysium-mainnet-drops.json), docs/WALLETS.md
 const CLOAK_KEEPER = "0x4039f9dd5198108e417a6e568d53b4a8fd0f5442";
 const CLOAK_CONTRACTS = new Set([
   "0x13de29b8801fcaba9d476c68869a4286cf3203b3", // router
@@ -73,7 +51,7 @@ const CLOAK_CONTRACTS = new Set([
   "0x6c3e17b589c5514b8db61d6533231612f5b012d7", // spotBook
   "0xa995207204e79459caed54f26580ed3676b0d7d9", // escrowDropFactory
 ]);
-const CLOAK_SHARE_FROM_BLOCK = 6038202;
+const CLOAK_SHARE_FROM_BLOCK = 6038202; // Cloak v2 deploy block
 const CLOAK_SHARE = "Cloak partner share of cash-out fees";
 
 // $GLOAM on Robinhood Chain, priced through its CoinGecko id (https://www.coingecko.com/en/coins/gloam).
@@ -89,14 +67,15 @@ const abis = {
   nameRenewed: "event NameRenewed(bytes32 indexed node, uint64 expires, uint256 paid)",
 };
 
-// the original vault first, then the post-quantum vault
+// vaults: the original vault, then the post-quantum vault; both charge the cash-out fee
+// Post-quantum vaults: https://github.com/gloamtrade/gloam/blob/main/contracts/deployments/pq-plan.json
 const chainConfig: Record<string, { start: string; vaults: string[] }> = {
-  [CHAIN.ROBINHOOD]: { start: "2026-10-21", vaults: [POOL, PQ_VAULTS[CHAIN.ROBINHOOD]] }, // deploy block 94194599
-  [CHAIN.TEMPO]: { start: "2026-10-21", vaults: [POOL, PQ_VAULTS[CHAIN.TEMPO]] }, // deploy block 45172561
-  [CHAIN.BASE]: { start: "2026-10-26", vaults: [POOL, PQ_VAULTS[CHAIN.BASE]] }, // deploy block 53109632
-  [CHAIN.ETHEREUM]: { start: "2026-10-26", vaults: [POOL, PQ_VAULTS[CHAIN.ETHEREUM]] }, // deploy block 26276183
-  [CHAIN.ELYSIUM]: { start: "2026-11-09", vaults: [ELYSIUM_POOL, PQ_VAULTS[CHAIN.ELYSIUM]] }, // deploy block 3248495
-  [CHAIN.BSC]: { start: "2026-11-19", vaults: [ELYSIUM_POOL, PQ_VAULTS[CHAIN.BSC]] }, // deploy block 134431196
+  [CHAIN.ROBINHOOD]: { start: "2026-10-21", vaults: [POOL, "0xc62c2485f9cd4485f506be5f8a897645e7cf387e"] }, // deploy blocks 94194599, 133321069
+  [CHAIN.TEMPO]: { start: "2026-10-21", vaults: [POOL, "0x9d32c9412d7766d303f33f8188b786d0ab2d1a09"] }, // deploy blocks 45172561, 52937341
+  [CHAIN.BASE]: { start: "2026-10-26", vaults: [POOL, "0xecba273cbece6b3b26d8f5c95c52a9685fab45c6"] }, // deploy blocks 53109632, 67978015
+  [CHAIN.ETHEREUM]: { start: "2026-10-26", vaults: [POOL, "0x0754b84232f18f6718cf4b7fc6463863a7dae51d"] }, // deploy blocks 26276183, 26589843
+  [CHAIN.ELYSIUM]: { start: "2026-11-09", vaults: [ELYSIUM_POOL, "0x10c4b04c78c9d4713877f36f0ded13ac61f487e1"] }, // deploy blocks 3248495, 20559329
+  [CHAIN.BSC]: { start: "2026-11-19", vaults: [ELYSIUM_POOL, "0x0fc0f7748907300c7f518ae6d5da4d501b5888a2"] }, // deploy blocks 134431196, 138264905
 };
 
 const allFeesToProtocol = (dailyFees: Balances) => ({
@@ -106,14 +85,12 @@ const allFeesToProtocol = (dailyFees: Balances) => ({
   dailyProtocolRevenue: dailyFees,
 });
 
-// the window's Elysium withdrawals that are Cloak's (by transaction hash)
 async function cloakWithdrawals(options: FetchOptions, logs: any[]): Promise<Set<string>> {
   const hashes = [...new Set(logs.filter((l) => l.blockNumber >= CLOAK_SHARE_FROM_BLOCK).map((l) => l.transactionHash.toLowerCase()))];
   const cloak = new Set<string>();
   if (!hashes.length) return cloak;
   const txs = await getTransactionsWithRetry(options.chain, hashes);
   txs.forEach((tx, i) => {
-    // an unread transaction would put Cloak's half in Gloam's revenue, so fail the window instead
     if (!tx) throw new Error(`gloam: could not read Elysium transaction ${hashes[i]}`);
     if (tx.from?.toLowerCase() === CLOAK_KEEPER || CLOAK_CONTRACTS.has((tx.to ?? "").toLowerCase())) cloak.add(hashes[i]);
   });
@@ -239,7 +216,7 @@ const adapter: SimpleAdapter = {
   adapter: {
     ...chainConfig,
     [CHAIN.STARKNET]: { start: "2026-11-27", fetch: fetchStarknetRelayFees }, // relay deploy block 18596782
-    [CHAIN.SOLANA]: { start: "2026-12-08", fetch: fetchSolanaCashOutFees },
+    [CHAIN.SOLANA]: { start: "2026-12-08", fetch: fetchSolanaCashOutFees }, // earlier inflows are the treasury's own test cash-outs
   },
   methodology,
   breakdownMethodology,
