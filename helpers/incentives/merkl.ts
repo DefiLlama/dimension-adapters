@@ -156,7 +156,10 @@ function getMerklCampaigns(rule: MerklCampaignRule): Promise<MerklCampaign[]> {
 function getMerklToken(id: string): Promise<MerklCampaign["rewardToken"]> {
   let pending = tokenCache.get(id);
   if (!pending) {
-    pending = httpGet(`${MERKL_TOKENS_URL}/${id}`, { headers: getMerklHeaders(), timeout: 30000 });
+    pending = httpGet(`${MERKL_TOKENS_URL}/${id}`, { headers: getMerklHeaders(), timeout: 30000 }).catch((e: unknown) => {
+      tokenCache.delete(id);
+      throw e;
+    });
     tokenCache.set(id, pending);
   }
   return pending;
@@ -213,8 +216,6 @@ export async function addMerklCampaignIncentives(
   for (const campaign of campaigns) {
     const tokenChainId = campaign.rewardToken?.chainId ?? campaign.chainId ?? campaign.computeChainId;
     if (tokenChainId !== expectedTokenChainId) continue;
-    const tokenAddress = await getRewardTokenAddress(campaign, targetToken);
-    if (tokenAddress !== targetToken) continue;
     if (rule.rewardTokenChainId != null) {
       const campaignChainId = campaign.computeChainId ?? campaign.chainId;
       if (campaignChainId != null && campaignChainId !== rule.chainId) continue;
@@ -235,6 +236,9 @@ export async function addMerklCampaignIncentives(
 
     const rawAmount = BigInt(campaign.amount);
     if (rawAmount <= 0n) continue;
+
+    const tokenAddress = await getRewardTokenAddress(campaign, targetToken);
+    if (tokenAddress !== targetToken) continue;
 
     totalRaw += (rawAmount * BigInt(overlapSeconds)) / BigInt(duration);
   }
