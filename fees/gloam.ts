@@ -1,17 +1,32 @@
 import { Balances } from "@defillama/sdk";
-import { FetchOptions, SimpleAdapter } from "../adapters/types";
+import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
 import ADDRESSES from "../helpers/coreAssets.json";
 import { CHAIN } from "../helpers/chains";
 import { METRIC } from "../helpers/metrics";
 import { getStarknetBlockRange, getStarknetEvents, STARKNET_TRANSFER_SELECTOR } from "../helpers/starknet";
+import { getSolanaReceived } from "../helpers/token";
 
-// Gloam's shielded pool (ShieldPoolPayments). Robinhood Chain, Tempo, Base and Ethereum share one
+// Gloam's original vault (ShieldPoolPayments). Robinhood Chain, Tempo, Base and Ethereum share one
 // address; Elysium and BNB Chain share another (the same deployer at the same nonce).
 // Source: https://github.com/gloamtrade/gloam/blob/main/contracts/src/ShieldPoolCore.sol
 // Deploy txs: Robinhood Chain 0x585d7310a3b2c29d024ea1dd80ab6b58730df933c470f3ec928fa035d05917bd,
 // Tempo 0x2a04959f8980c49506305c72ec68bed261af02d49b8701cad0aeb9c500f4814b
 const POOL = "0x39e28cde55cab798874746ac52cb4b5cc99a0194";
 const ELYSIUM_POOL = "0x89d3042390204f57b8b4f8949d3c2203e4002164";
+
+// On 8-9 December 2026 every chain moved to a post-quantum vault: the same ShieldPoolPayments code, checking
+// hash-based proofs, with the same 0.5% cash-out fee to the same treasury. The original vault keeps the notes
+// made before the move until their owner moves them across (GloamVaultMigrate, which pays the original vault's
+// cash-out fee on the way out) or cashes out, so fees are read from both.
+// Addresses and deploy blocks: https://github.com/gloamtrade/gloam/blob/main/contracts/deployments/pq-plan.json
+const PQ_VAULTS: Record<string, string> = {
+  [CHAIN.ROBINHOOD]: "0xc62c2485f9cd4485f506be5f8a897645e7cf387e", // deploy block 133321069
+  [CHAIN.TEMPO]: "0x9d32c9412d7766d303f33f8188b786d0ab2d1a09", // deploy block 52937341
+  [CHAIN.BASE]: "0xecba273cbece6b3b26d8f5c95c52a9685fab45c6", // deploy block 67978015
+  [CHAIN.ETHEREUM]: "0x0754b84232f18f6718cf4b7fc6463863a7dae51d", // deploy block 26589843
+  [CHAIN.ELYSIUM]: "0x10c4b04c78c9d4713877f36f0ded13ac61f487e1", // deploy block 20559329
+  [CHAIN.BSC]: "0x0fc0f7748907300c7f518ae6d5da4d501b5888a2", // deploy block 138264905
+};
 
 // Gloam names (GloamNames) on Robinhood Chain: an @name for a Gloam address, paid for each year in
 // $GLOAM, which the contract sends to the Gloam treasury in the same transaction. One registry serves
@@ -26,6 +41,16 @@ const NAME_RENEWAL = "Name renewal fees";
 const STARKNET_RELAY = "0x4599d3c3b2563458752733b983e57d3df55decfbc66f33d432ca8f5db3ae4ec";
 const RELAY_FEES = "Relay fees";
 
+// Solana: Gloam runs on Helius Privacy Rings, whose pool takes no fee, so a cash out in Gloam is two withdrawals:
+// the amount less 0.5% to where it goes, then the 0.5% to Gloam's Solana treasury, a wallet set aside for the
+// fee (https://github.com/gloamtrade/gloam/blob/main/app/src/lib/solanaRings/cashOutFee.ts).
+// The fee began on 4 December 2026, but the only inflows before 8 December were the treasury's own test round
+// trip through the pool on 7 December (a cash out to itself and the fee on its own cash out), which are not user
+// fees, so Solana is counted from 8 December.
+const SOLANA_TREASURY = "HzBmGsdh5WkKDg2ZAgn6yW9pyXR3qbUHNLL2Jb1F1gA8";
+const SOLANA_ZEC = "A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS"; // the ZEC mint Gloam lists on Privacy Rings
+const SOLANA_ASSETS = [ADDRESSES.solana.SOL, ADDRESSES.solana.USDC, ADDRESSES.solana.USDT, SOLANA_ZEC];
+
 // $GLOAM on Robinhood Chain, priced through its CoinGecko id (https://www.coingecko.com/en/coins/gloam).
 const GLOAM = "0xdcd885f5c60b3ad49f6d58718696417314e8724d";
 
@@ -39,13 +64,14 @@ const abis = {
   nameRenewed: "event NameRenewed(bytes32 indexed node, uint64 expires, uint256 paid)",
 };
 
-const chainConfig: Record<string, { start: string; pool: string }> = {
-  [CHAIN.ROBINHOOD]: { start: "2026-10-21", pool: POOL }, // deploy block 94194599
-  [CHAIN.TEMPO]: { start: "2026-10-21", pool: POOL }, // deploy block 45172561
-  [CHAIN.BASE]: { start: "2026-10-26", pool: POOL }, // deploy block 53109632
-  [CHAIN.ETHEREUM]: { start: "2026-10-26", pool: POOL }, // deploy block 26276183
-  [CHAIN.ELYSIUM]: { start: "2026-11-09", pool: ELYSIUM_POOL }, // deploy block 3248495
-  [CHAIN.BSC]: { start: "2026-11-19", pool: ELYSIUM_POOL }, // deploy block 134431196
+// the original vault first, then the post-quantum vault
+const chainConfig: Record<string, { start: string; vaults: string[] }> = {
+  [CHAIN.ROBINHOOD]: { start: "2026-10-21", vaults: [POOL, PQ_VAULTS[CHAIN.ROBINHOOD]] }, // deploy block 94194599
+  [CHAIN.TEMPO]: { start: "2026-10-21", vaults: [POOL, PQ_VAULTS[CHAIN.TEMPO]] }, // deploy block 45172561
+  [CHAIN.BASE]: { start: "2026-10-26", vaults: [POOL, PQ_VAULTS[CHAIN.BASE]] }, // deploy block 53109632
+  [CHAIN.ETHEREUM]: { start: "2026-10-26", vaults: [POOL, PQ_VAULTS[CHAIN.ETHEREUM]] }, // deploy block 26276183
+  [CHAIN.ELYSIUM]: { start: "2026-11-09", vaults: [ELYSIUM_POOL, PQ_VAULTS[CHAIN.ELYSIUM]] }, // deploy block 3248495
+  [CHAIN.BSC]: { start: "2026-11-19", vaults: [ELYSIUM_POOL, PQ_VAULTS[CHAIN.BSC]] }, // deploy block 134431196
 };
 
 const allFeesToProtocol = (dailyFees: Balances) => ({
@@ -57,7 +83,7 @@ const allFeesToProtocol = (dailyFees: Balances) => ({
 
 const fetch = async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
-  const logs = await options.getLogs({ target: chainConfig[options.chain].pool, eventAbi: abis.withdrawFee });
+  const logs = await options.getLogs({ targets: chainConfig[options.chain].vaults, eventAbi: abis.withdrawFee });
   for (const log of logs) {
     if (log.asset.toLowerCase() === GLOAM) dailyFees.addCGToken("gloam", Number(log.fee) / 1e18, METRIC.DEPOSIT_WITHDRAW_FEES);
     else dailyFees.add(log.asset, log.fee, METRIC.DEPOSIT_WITHDRAW_FEES);
@@ -91,16 +117,29 @@ const fetchStarknetRelayFees = async (options: FetchOptions) => {
   return allFeesToProtocol(dailyFees);
 };
 
+const fetchSolanaCashOutFees = async (options: FetchOptions) => {
+  const received = await getSolanaReceived({
+    options,
+    target: SOLANA_TREASURY,
+    mints: SOLANA_ASSETS,
+    blacklists: [SOLANA_TREASURY],
+    blacklist_signers: [SOLANA_TREASURY],
+  });
+  const dailyFees = options.createBalances();
+  dailyFees.addBalances(received, METRIC.DEPOSIT_WITHDRAW_FEES);
+  return allFeesToProtocol(dailyFees);
+};
+
 const methodology = {
-  Fees: "A 0.5% fee on every cash-out from the Gloam shielded pool, the yearly $GLOAM price of Gloam names (@names), and on Starknet a fixed relay fee on each move Gloam's relay sends. Deposits and private payments on the Gloam pool are free.",
+  Fees: "A 0.5% fee on every cash-out from Gloam's vaults (the post-quantum vault and the original vault on each EVM chain) and on Solana, the yearly $GLOAM price of Gloam names (@names), and on Starknet a fixed relay fee on each move Gloam's relay sends. Deposits and private payments are free.",
   UserFees: "Users pay the 0.5% cash-out fee, taken from the amount they cash out, the price of the names they register or renew, and the Starknet relay fee.",
-  Revenue: "All cash-out fees and name payments go to the Gloam treasury; Starknet relay fees go to Gloam's relay.",
-  ProtocolRevenue: "All cash-out fees and name payments go to the Gloam treasury; Starknet relay fees go to Gloam's relay.",
+  Revenue: "All cash-out fees and name payments go to the Gloam treasury (on Solana, Gloam's Solana treasury); Starknet relay fees go to Gloam's relay.",
+  ProtocolRevenue: "All cash-out fees and name payments go to the Gloam treasury (on Solana, Gloam's Solana treasury); Starknet relay fees go to Gloam's relay.",
 };
 
 const breakdownMethodology = {
   Fees: {
-    [METRIC.DEPOSIT_WITHDRAW_FEES]: "0.5% of every cash-out (unshield) from the pool, read from WithdrawFee events.",
+    [METRIC.DEPOSIT_WITHDRAW_FEES]: "0.5% of every cash-out (unshield) from the vaults, read from WithdrawFee events on both the post-quantum and the original vault; on Solana, the 0.5% withdrawn to Gloam's Solana treasury after each cash-out.",
     [NAME_REGISTRATION]: "$GLOAM paid to register a Gloam name (50 / 15 / 5 GLOAM a year for 3 / 4 / 5+ characters), read from NameRegistered events.",
     [NAME_RENEWAL]: "$GLOAM paid to renew a Gloam name, read from NameRenewed events.",
     [RELAY_FEES]: "A fixed USDC fee (0.25 now) on each Starknet move Gloam's relay sends for a user (add, pay, cash out), read from USDC transfers to the relay.",
@@ -118,7 +157,7 @@ const breakdownMethodology = {
     [RELAY_FEES]: "Kept by Gloam's Starknet relay, which pays the proving and STRK gas for those moves.",
   },
   ProtocolRevenue: {
-    [METRIC.DEPOSIT_WITHDRAW_FEES]: "All cash-out fees go to the Gloam treasury 0xB3900ac9350903218e4c7597bAb0f008F01B30B8.",
+    [METRIC.DEPOSIT_WITHDRAW_FEES]: "All cash-out fees go to the Gloam treasury 0xB3900ac9350903218e4c7597bAb0f008F01B30B8, and on Solana to Gloam's Solana treasury HzBmGsdh5WkKDg2ZAgn6yW9pyXR3qbUHNLL2Jb1F1gA8.",
     [NAME_REGISTRATION]: "Sent by the GloamNames contract to the Gloam treasury 0xB3900ac9350903218e4c7597bAb0f008F01B30B8 in the same transaction.",
     [NAME_RENEWAL]: "Sent by the GloamNames contract to the Gloam treasury 0xB3900ac9350903218e4c7597bAb0f008F01B30B8 in the same transaction.",
     [RELAY_FEES]: "Paid to Gloam's Starknet relay 0x04599d3c3b2563458752733b983e57d3df55decfbc66f33d432ca8f5db3ae4ec.",
@@ -128,10 +167,12 @@ const breakdownMethodology = {
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
+  dependencies: [Dependencies.ALLIUM], // Solana
   fetch,
   adapter: {
     ...chainConfig,
     [CHAIN.STARKNET]: { start: "2026-11-27", fetch: fetchStarknetRelayFees }, // relay deploy block 18596782
+    [CHAIN.SOLANA]: { start: "2026-12-08", fetch: fetchSolanaCashOutFees },
   },
   methodology,
   breakdownMethodology,
