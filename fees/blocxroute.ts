@@ -73,12 +73,19 @@ const fetch: any = async (options: FetchOptions) => {
 }
 
 // https://docs.bloxroute.com/bsc-and-eth/apis/transaction-bundles/bundle-submission/bsc-bundle-submission
+const BSC_TIP_ADDRESS = '0x74c5F8C6ffe41AD4789602BDB9a48E6Cad623520';
+// bloXroute's own wallet: the tip address sends it bloXroute's share and pays the rest to validators and other block builders
+const BSC_BLOXROUTE_WALLET = '0x965Df5Ff6116C395187E288e5C87fb96CfB8141c';
+// split contract that carried part of bloXroute's share from 2024-10 to 2025-03
+const BSC_SPLIT_CONTRACT = '0xd152f549545093347a162dce210e7293f1452150';
+
 const fetchBSC: any = async (options: FetchOptions) => {
-  const dailyFees = await getETHReceived({
-    options,
-    target: '0x74c5F8C6ffe41AD4789602BDB9a48E6Cad623520',
-  })
-  return { dailyFees, dailyRevenue: dailyFees, dailyProtocolRevenue: dailyFees }
+  const dailyFees = await getETHReceived({ options, target: BSC_TIP_ADDRESS })
+  const dailyRevenue = await getETHReceived({ options, target: BSC_BLOXROUTE_WALLET, fromSenders: [BSC_TIP_ADDRESS, BSC_SPLIT_CONTRACT] })
+  const dailySupplySideRevenue = dailyFees.clone()
+  dailySupplySideRevenue.subtract(dailyRevenue)
+
+  return { dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue, dailySupplySideRevenue }
 }
 
 const adapter: SimpleAdapter = {
@@ -96,8 +103,9 @@ const adapter: SimpleAdapter = {
   dependencies: [Dependencies.DUNE, Dependencies.ALLIUM],
   methodology: {
     Fees: "mev fees to blocXroute, subtracted routed jito mev fees to prevent double counting",
-    Revenue: "All MEV fees are kept by bloXroute as protocol revenue.",
-    ProtocolRevenue: "All MEV fees are kept by bloXroute as protocol revenue.",
+    Revenue: "On Solana, all MEV fees are kept by bloXroute. On BSC, the share of bundle tips sent to bloXroute's own wallet.",
+    ProtocolRevenue: "On Solana, all MEV fees are kept by bloXroute. On BSC, the share of bundle tips sent to bloXroute's own wallet.",
+    SupplySideRevenue: "Share of BSC bundle tips paid to validators (including through the gas price of the payout transactions) and to other block builders.",
   }
 };
 
