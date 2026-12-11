@@ -16,6 +16,7 @@ import { getEnv } from "../env";
  */
 
 const MERKL_CAMPAIGNS_URL = "https://api.merkl.xyz/v4/campaigns";
+const MERKL_TOKENS_URL = "https://api.merkl.xyz/v4/tokens";
 const PAGE_SIZE = 100;
 const MAX_PAGES = 30;
 const MAX_PASSES = 6;
@@ -35,6 +36,7 @@ export interface MerklCampaign {
     chainId?: number;
     symbol?: string;
     decimals?: number;
+    underlyingTokenId?: string;
   };
 }
 
@@ -77,6 +79,7 @@ export type MerklProtocolConfig = {
 };
 
 const campaignCache = new Map<string, Promise<MerklCampaign[]>>();
+const tokenCache = new Map<string, Promise<MerklCampaign["rewardToken"]>>();
 
 function getMerklHeaders(): Record<string, string> {
   const key = getEnv("MERKL_API_KEY");
@@ -150,6 +153,24 @@ function getMerklCampaigns(rule: MerklCampaignRule): Promise<MerklCampaign[]> {
   return pending;
 }
 
+function getMerklToken(id: string): Promise<MerklCampaign["rewardToken"]> {
+  let pending = tokenCache.get(id);
+  if (!pending) {
+    pending = httpGet(`${MERKL_TOKENS_URL}/${id}`, { headers: getMerklHeaders(), timeout: 30000 });
+    tokenCache.set(id, pending);
+  }
+  return pending;
+}
+
+async function getRewardTokenAddress(campaign: MerklCampaign, targetToken: string): Promise<string | undefined> {
+  const rewardToken = campaign.rewardToken;
+  const address = rewardToken?.address?.toLowerCase();
+  if (address === targetToken || !rewardToken?.underlyingTokenId) return address;
+  const underlying = await getMerklToken(rewardToken.underlyingTokenId);
+  if (underlying?.chainId !== rewardToken.chainId || underlying?.decimals !== rewardToken.decimals) return address;
+  return underlying?.address?.toLowerCase();
+}
+
 const getComputedUntil = (campaign: MerklCampaign): number => {
   const endTs = Number(campaign.endTimestamp);
   if (typeof campaign.campaignStatus !== "object" || campaign.campaignStatus?.computedUntil == null) {
@@ -191,8 +212,9 @@ export async function addMerklCampaignIncentives(
 
   for (const campaign of campaigns) {
     const tokenChainId = campaign.rewardToken?.chainId ?? campaign.chainId ?? campaign.computeChainId;
-    const tokenAddress = campaign.rewardToken?.address?.toLowerCase();
-    if (tokenChainId !== expectedTokenChainId || tokenAddress !== targetToken) continue;
+    if (tokenChainId !== expectedTokenChainId) continue;
+    const tokenAddress = await getRewardTokenAddress(campaign, targetToken);
+    if (tokenAddress !== targetToken) continue;
     if (rule.rewardTokenChainId != null) {
       const campaignChainId = campaign.computeChainId ?? campaign.chainId;
       if (campaignChainId != null && campaignChainId !== rule.chainId) continue;
