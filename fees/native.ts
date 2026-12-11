@@ -56,6 +56,14 @@ const configs: Record<string, any> = {
     ],
     start: '2026-06-16',
   },
+  [CHAIN.MORPH]: {
+    creditVault: '0x4Df7557734B382EB542BEa6c74786D398DF4CC19',
+    routers: [
+      '0x45F4D4AED68A04E9a48EED69E1C8b15d7875d25F',
+      '0xDBb3F5F906fDa25784a8eD1Dd208Cf3772EFE6cB',
+    ],
+    start: '2026-05-25',
+  },
 };
 
 const Abis = {
