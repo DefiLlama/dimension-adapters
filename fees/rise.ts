@@ -1,30 +1,22 @@
-import * as sdk from "@defillama/sdk";
 import { Dependencies, FetchOptions, ProtocolType, SimpleAdapter } from "../adapters/types";
 import { queryAllium } from "../helpers/allium";
 import { CHAIN } from "../helpers/chains";
 import { getVaultCountersAccruedWei } from "../helpers/ethereum-l2";
 import { METRIC } from "../helpers/metrics";
 
-const OPERATOR_FEE_VAULT = '0x420000000000000000000000000000000000001b';
+// The OperatorFeeVault (0x42…1b) forwards to the BaseFeeVault, so its fees are counted when they arrive there.
 const FEE_VAULTS = [
   '0x4200000000000000000000000000000000000011', // SequencerFeeVault
   '0x4200000000000000000000000000000000000019', // BaseFeeVault
   '0x420000000000000000000000000000000000001a', // L1FeeVault
-  OPERATOR_FEE_VAULT,
 ];
 
 // RISE's BatchInbox and DisputeGameFactory on Ethereum: https://ethbeat.org/layer2s/projects/rise
 const BATCH_INBOX = '0x00bb2bf8245e13498af31fb3647e26694cdc9d4a';
-const DISPUTE_GAME_FACTORY = '0x6a4139810986cf13408330e14c4ac9daf0511aa3';
 // SystemConfig.batcherHash() used 0x499a…8a41 at launch and rotated to 0x0ae4…b67d on 2026-07-28.
 const BATCHERS = ['0x499a15427f46685a362dab7886a491fefdf68a41', '0x0ae4b35f7f5efeb4c651684e1bca12993dcbb67d'];
-// The first and current proposers can be checked on the factory's Ethereum transaction history.
+// First and current proposers; besides a few ETH transfers they only call create() on the DisputeGameFactory 0x6a4139810986cf13408330e14c4ac9daf0511aa3 and resolve() on its games.
 const PROPOSERS = ['0xec112bf7acf4782e1555e3680f5ca955c9156b82', '0xa069f839728264e2eada60d98bb303859de154ba'];
-const GAME_CREATED = '0x5b565efe82411da98814f356d0e7bcb8f0219b8d970307c5afb4a6903a8b2e35'; // DisputeGameCreated(address,uint32,bytes32)
-const CREATE_GAME = '0x82ecf2f6'; // create(uint32,bytes32,bytes)
-const CREATE_GAME_WITH_INIT_DATA = '0x1011f377'; // createWithInitData(uint32,bytes32,bytes,bytes)
-const RESOLVE_GAME = '0x2810e1d6'; // resolve()
-const GENESIS = 1767605759; // 2026-01-05 09:35:59 UTC, RISE block 0
 const FIRST_BATCH = 1767609239; // 2026-01-05 10:33:59 UTC, first transaction to the batch inbox
 const BATCHER_SILENCE = 24 * 60 * 60;
 
@@ -43,33 +35,18 @@ async function getSettlementCosts({ startTimestamp, endTimestamp }: FetchOptions
   const batchers = BATCHERS.map(address => `'${address}'`).join(', ');
   const proposers = PROPOSERS.map(address => `'${address}'`).join(', ');
   const [costs]: SettlementCosts[] = await queryAllium(`
-    WITH candidates AS (
-      SELECT to_address, LEFT(input, 10) AS selector,
+    WITH settlement_txs AS (
+      SELECT from_address,
         receipt_gas_used * receipt_effective_gas_price
           + COALESCE(receipt_blob_gas_used, 0) * COALESCE(receipt_blob_gas_price, 0) AS gas_cost
       FROM ethereum.raw.transactions
       WHERE block_timestamp >= TO_TIMESTAMP_NTZ(${startTimestamp})
         AND block_timestamp < TO_TIMESTAMP_NTZ(${endTimestamp})
-        AND ((from_address IN (${batchers}) AND to_address = '${BATCH_INBOX}')
-          OR (from_address IN (${proposers}) AND (
-            (to_address = '${DISPUTE_GAME_FACTORY}' AND LEFT(input, 10) IN ('${CREATE_GAME}', '${CREATE_GAME_WITH_INIT_DATA}'))
-            OR LEFT(input, 10) = '${RESOLVE_GAME}'
-          )))
-    ),
-    rise_games AS (
-      SELECT DISTINCT CONCAT('0x', RIGHT(topic1, 40)) AS game_address
-      FROM ethereum.raw.logs
-      WHERE address = '${DISPUTE_GAME_FACTORY}' AND topic0 = '${GAME_CREATED}'
-        AND block_timestamp >= TO_TIMESTAMP_NTZ(${FIRST_BATCH})
-        AND block_timestamp < TO_TIMESTAMP_NTZ(${endTimestamp})
-        AND topic1 IN (
-          SELECT CONCAT('0x000000000000000000000000', SUBSTR(to_address, 3))
-          FROM candidates WHERE selector = '${RESOLVE_GAME}'
-        )
+        AND ((from_address IN (${batchers}) AND to_address = '${BATCH_INBOX}') OR from_address IN (${proposers}))
     )
     SELECT
-      TO_VARCHAR(COALESCE(SUM(IFF(to_address = '${BATCH_INBOX}', gas_cost, 0)), 0)) AS batch_posting_wei,
-      TO_VARCHAR(COALESCE(SUM(IFF(to_address = '${DISPUTE_GAME_FACTORY}' OR game_address IS NOT NULL, gas_cost, 0)), 0)) AS state_root_wei,
+      TO_VARCHAR(COALESCE(SUM(IFF(from_address IN (${batchers}), gas_cost, 0)), 0)) AS batch_posting_wei,
+      TO_VARCHAR(COALESCE(SUM(IFF(from_address IN (${proposers}), gas_cost, 0)), 0)) AS state_root_wei,
       (SELECT COUNT(*) FROM ethereum.raw.transactions
         WHERE to_address = '${BATCH_INBOX}' AND from_address IN (${batchers})
           AND block_timestamp >= TO_TIMESTAMP_NTZ(${endTimestamp - BATCHER_SILENCE})
@@ -77,8 +54,7 @@ async function getSettlementCosts({ startTimestamp, endTimestamp }: FetchOptions
       (SELECT COUNT(*) FROM ethereum.raw.transactions
         WHERE block_timestamp >= TO_TIMESTAMP_NTZ(${endTimestamp})
           AND block_timestamp < TO_TIMESTAMP_NTZ(${endTimestamp + 60})) AS txs_after_window
-    FROM candidates
-    LEFT JOIN rise_games ON to_address = game_address
+    FROM settlement_txs
   `);
 
   if (!costs || !(Number(costs.txs_after_window) > 0))
@@ -89,32 +65,9 @@ async function getSettlementCosts({ startTimestamp, endTimestamp }: FetchOptions
   return { batchPosting: BigInt(costs.batch_posting_wei), stateRoots: BigInt(costs.state_root_wei) };
 }
 
-async function getUserFees(options: FetchOptions) {
-  if (options.endTimestamp <= GENESIS) return 0n;
-  // Use the genesis state as the opening snapshot for the first window.
-  const vaultOptions = options.startTimestamp <= GENESIS
-    ? { ...options, getFromBlock: async () => 1 }
-    : options;
-
-  // OperatorFeeVault forwards to BaseFeeVault on RISE, so its withdrawals never leave the tracked vaults.
-  const totalProcessed = (block: number) => sdk.api2.abi.call({
-    target: OPERATOR_FEE_VAULT, abi: 'uint256:totalProcessed', chain: options.chain, block,
-  }).then(BigInt);
-  const [firstBlock, lastBlock] = await Promise.all([vaultOptions.getFromBlock(), vaultOptions.getToBlock()]);
-  const [grossAccrual, forwardedBefore, forwardedAfter] = await Promise.all([
-    getVaultCountersAccruedWei(vaultOptions, FEE_VAULTS),
-    totalProcessed(firstBlock - 1),
-    totalProcessed(lastBlock),
-  ]);
-  const userFees = grossAccrual - (forwardedAfter - forwardedBefore);
-  if (userFees < 0n || forwardedAfter < forwardedBefore)
-    throw new Error(`rise: inconsistent fee vault counters over blocks ${firstBlock}-${lastBlock}`);
-  return userFees;
-}
-
 async function fetch(options: FetchOptions) {
   const [userFees, { batchPosting, stateRoots }] = await Promise.all([
-    getUserFees(options), getSettlementCosts(options),
+    getVaultCountersAccruedWei(options, FEE_VAULTS), getSettlementCosts(options),
   ]);
 
   const dailyFees = options.createBalances();
@@ -136,7 +89,7 @@ const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
   chains: [CHAIN.RISE],
-  start: '2026-01-05',
+  start: '2026-01-06',
   protocolType: ProtocolType.CHAIN,
   dependencies: [Dependencies.ALLIUM],
   allowNegativeValue: true, // Ethereum settlement costs can exceed user fees over an hourly window.
