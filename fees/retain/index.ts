@@ -2,7 +2,11 @@ import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { getPositionedLogArgs } from "../../helpers/logs";
 
+// RetainEscrow on Elysium (chain 99901), immutable, 0% protocol fee.
+// Verified source (exact_match): https://sourcify.dev/server/v2/contract/99901/0x1c3ad48dedf52fd1ea547535ebaada89eebec81d
+// Deployment manifest: https://github.com/retain-count/retain/blob/main/contracts/deployments/99901.json
 const ESCROW = "0x1c3ad48dedf52fd1ea547535ebaada89eebec81d";
+// RetainEscrow creation block on Elysium (chain 99901), used as replay start for per-loan active principal tracking.
 const DEPLOY_BLOCK = 19161727;
 
 const SEALED_EVENT =
@@ -15,6 +19,11 @@ const REFINANCED_EVENT =
   "event Refinanced(uint256 indexed loanId, uint256 indexed newOfferId, address indexed newLender, uint256 newPrincipal, uint256 newRepayAmount, uint256 topUp, uint64 newMaturity)";
 const REPAID_EVENT =
   "event Repaid(uint256 indexed loanId, address indexed lender, uint256 repayAmount)";
+
+const LABEL = {
+  loanInterest: "Fixed-Term Loan Interest",
+  commitmentFee: "Reserve-Line Commitment Fees",
+};
 
 interface TermEvent {
   blockNumber: number;
@@ -43,8 +52,8 @@ const fetch = async (options: FetchOptions) => {
   for (const log of reserveLogs) {
     const fee = BigInt(log.commitmentFee);
     if (fee > 0n) {
-      dailyFees.addGasToken(fee);
-      dailySupplySideRevenue.addGasToken(fee);
+      dailyFees.addGasToken(fee, LABEL.commitmentFee);
+      dailySupplySideRevenue.addGasToken(fee, LABEL.commitmentFee);
     }
   }
 
@@ -111,16 +120,16 @@ const fetch = async (options: FetchOptions) => {
       const prevPrincipal = activePrincipal.get(ev.loanId) ?? 0n;
       if (inWindow && ev.repayAmount > prevPrincipal) {
         const interest = ev.repayAmount - prevPrincipal;
-        dailyFees.addGasToken(interest);
-        dailySupplySideRevenue.addGasToken(interest);
+        dailyFees.addGasToken(interest, LABEL.loanInterest);
+        dailySupplySideRevenue.addGasToken(interest, LABEL.loanInterest);
       }
       activePrincipal.set(ev.loanId, ev.principal);
     } else if (ev.kind === "repaid") {
       const prevPrincipal = activePrincipal.get(ev.loanId) ?? 0n;
       if (inWindow && ev.repayAmount > prevPrincipal) {
         const interest = ev.repayAmount - prevPrincipal;
-        dailyFees.addGasToken(interest);
-        dailySupplySideRevenue.addGasToken(interest);
+        dailyFees.addGasToken(interest, LABEL.loanInterest);
+        dailySupplySideRevenue.addGasToken(interest, LABEL.loanInterest);
       }
       activePrincipal.delete(ev.loanId);
     }
@@ -143,15 +152,29 @@ const methodology = {
   ProtocolRevenue: "RetainEscrow takes 0% protocol fee.",
 };
 
+export const breakdownMethodology = {
+  Fees: {
+    [LABEL.loanInterest]: "Realized fixed-term HYPE loan interest paid on Repaid, RollExecuted, and Refinanced events.",
+    [LABEL.commitmentFee]: "Upfront HYPE commitment fees paid when reserving a RESERVE-B refinance line on RollReserved events.",
+  },
+  UserFees: {
+    [LABEL.loanInterest]: "Fixed-term HYPE interest paid by borrowers on repayment, rollover, or refinancing.",
+    [LABEL.commitmentFee]: "Upfront HYPE commitment fees paid by borrowers to lock a RESERVE-B refinance line.",
+  },
+  SupplySideRevenue: {
+    [LABEL.loanInterest]: "100% of realized fixed-term loan interest paid directly to lenders.",
+    [LABEL.commitmentFee]: "100% of upfront RESERVE-B commitment fees paid directly to reserve-line lenders.",
+  },
+};
+
 const adapter: SimpleAdapter = {
   version: 2,
-  adapter: {
-    [CHAIN.ELYSIUM]: {
-      fetch,
-      start: "2026-12-07",
-    },
-  },
+  pullHourly: true,
+  fetch,
+  chains: [CHAIN.ELYSIUM],
+  start: "2026-12-07",
   methodology,
+  breakdownMethodology,
 };
 
 export default adapter;
