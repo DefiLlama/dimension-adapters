@@ -1,7 +1,3 @@
-/**
- * Nyraa (https://nyraa.xyz): wallets that traded or launched a Nyraa coin for the first time that day. What a user
- * is, and how Nyraa's calls are told from the rest of Meteora's programs, is in active-users/nyraa.ts.
- */
 import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { queryAllium } from "../helpers/allium";
@@ -14,7 +10,6 @@ const fetch = async (options: FetchOptions) => {
   const end = start + 86400;
   const targets = await getNyraaTargets();
 
-  // Every wallet's first swap or launch since Nyraa's first day; the new ones are those whose first falls in the day
   const [row] = await queryAllium(`
     WITH first_calls AS (
       SELECT wallet, MIN(block_timestamp) AS first_call
@@ -26,15 +21,14 @@ const fetch = async (options: FetchOptions) => {
       COUNT_IF(wallet IS NULL) AS missing_wallet,
       ${indexedSql(end)} AS indexed
     FROM first_calls`);
-  if (!row) throw new Error("nyraa: empty Allium response");
-  if (!row.indexed) throw new Error(`nyraa: Allium has not indexed Solana past ${new Date(end * 1e3).toISOString()} yet`);
+  if (!row?.indexed) throw new Error(`nyraa: Allium has not indexed Solana past ${new Date(end * 1e3).toISOString()} yet`);
   if (Number(row.missing_wallet) > 0) throw new Error("nyraa: a swap or launch has no wallet account, an instruction layout changed");
 
   return { dailyNewUsers: Number(row.new_users) };
 };
 
 const adapter: SimpleAdapter = {
-  version: 1,
+  version: 1, // unique wallets per day cannot be summed from hourly counts
   fetch,
   chains: [CHAIN.SOLANA],
   start: NYRAA_START,
