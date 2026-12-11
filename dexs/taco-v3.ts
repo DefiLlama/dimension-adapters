@@ -1,109 +1,87 @@
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import ADDRESSES from "../helpers/coreAssets.json";
+import { METRIC } from "../helpers/metrics";
 
-// Taco BNBExchange proxy on BNB Smart Chain (first mainnet positionId=1 opened 2026-12-04 01:23:02 UTC).
-// Source: https://taco.trade/docs/contract-addresses/
+// BNBExchange proxy, https://taco.trade/docs/contract-addresses/
 const EXCHANGE = "0x65385ef7ad0caf3ac0dccc8f4c1a45868728ae71";
-// 18-decimal BSC USDT collateral used by BNBExchange.
 const USDT = ADDRESSES.bsc.USDT;
 
-const POSITION_OPENED_ABI =
-  "event PositionOpened(uint256 indexed positionId, address indexed user, uint32 marketId, bool isLong, bool debt, uint64 entryPrice, uint128 margin, uint32 leverage)";
-
-const POSITION_CLOSED_ABI =
-  "event PositionClosed(uint256 indexed positionId, address indexed user, uint64 exitPrice, int256 rawPnl, int256 adjustedPnl, bool debt, uint256 fee)";
-
-const PROTOCOL_FEE_ABI =
-  "event ProtocolFee(uint256 indexed positionId, uint256 feeDeducted, uint256 feeDistributed, uint256 vaultFee, uint256 platformFee)";
-
-// Closed positions retain their original margin and leverage in BNBExchange storage,
-// allowing deterministic lookup for cross-window closes opened before the current slice.
-const GET_POSITION_ABI =
-  "function getPosition(uint256 positionId) view returns ((address user, uint32 instrumentId, uint64 entryPrice, uint128 margin, uint32 leverage, uint64 openedAt, bool isLong, bool debt, bool active, uint256 quantity))";
+const POSITION_OPENED_ABI = "event PositionOpened(uint256 indexed positionId, address indexed user, uint32 marketId, bool isLong, bool debt, uint64 entryPrice, uint128 margin, uint32 leverage)";
+const POSITION_CLOSED_ABI = "event PositionClosed(uint256 indexed positionId, address indexed user, uint64 exitPrice, int256 rawPnl, int256 adjustedPnl, bool debt, uint256 fee)";
+const PROTOCOL_FEE_ABI = "event ProtocolFee(uint256 indexed positionId, uint256 feeDeducted, uint256 feeDistributed, uint256 vaultFee, uint256 platformFee)";
+const MARKET_FEES_CLAIMED_ABI = "event MarketFeesClaimed(address indexed recipient, uint256 amount)";
+const GET_POSITION_ABI = "function getPosition(uint256 positionId) view returns ((address user, uint32 instrumentId, uint64 entryPrice, uint128 margin, uint32 leverage, uint64 openedAt, bool isLong, bool debt, bool active, uint256 quantity))";
 
 const LABELS = {
-  settlementFeesToVault: "Settlement Fees To TLP Vault",
-  settlementFeesToProtocol: "Settlement Fees To Protocol",
+  SETTLEMENT_FEES: "Settlement Fees",
+  PROFIT_DEDUCTION: "Profit Deduction",
+  OPEN_CLOSE_FEES_TO_PROTOCOL: "Open/Close Fees To Protocol",
+  SETTLEMENT_FEES_TO_PROTOCOL: "Settlement Fees To Protocol",
+  SETTLEMENT_FEES_TO_VAULT: "Settlement Fees To TLP Vault",
+  PROFIT_DEDUCTION_TO_VAULT: "Profit Deduction To TLP Vault",
 };
+
+const isHedgedPair = (a: any, b: any) =>
+  a.user !== b.user && a.openedAt === b.openedAt && a.instrumentId === b.instrumentId &&
+  a.margin === b.margin && a.leverage === b.leverage && a.isLong !== b.isLong;
 
 const fetch = async (options: FetchOptions) => {
   const dailyVolume = options.createBalances();
   const dailyFees = options.createBalances();
+  const dailyUserFees = options.createBalances();
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  const [openLogs, closeLogs, protocolFeeLogs] = await Promise.all([
+  const [openLogs, closeLogs, protocolFeeLogs, marketFeeClaims, accruedMarketFeesStart, accruedMarketFeesEnd] = await Promise.all([
     options.getLogs({ target: EXCHANGE, eventAbi: POSITION_OPENED_ABI }),
     options.getLogs({ target: EXCHANGE, eventAbi: POSITION_CLOSED_ABI }),
     options.getLogs({ target: EXCHANGE, eventAbi: PROTOCOL_FEE_ABI }),
+    options.getLogs({ target: EXCHANGE, eventAbi: MARKET_FEES_CLAIMED_ABI }),
+    options.fromApi.call({ target: EXCHANGE, abi: "uint256:accruedMarketFees", permitFailure: true }),
+    options.toApi.call({ target: EXCHANGE, abi: "uint256:accruedMarketFees", permitFailure: true }),
   ]);
 
-  const notionalByPositionId = new Map<string, bigint>();
+  const tradedIds = [...openLogs, ...closeLogs].map((log) => Number(log.positionId));
+  const lookupIds = [...new Set(tradedIds.flatMap((id) => [id - 1, id, id + 1]))];
+  const positions = await options.api.multiCall({ abi: GET_POSITION_ABI, target: EXCHANGE, calls: lookupIds });
+  const positionById = new Map(lookupIds.map((id, i) => [id, positions[i]]));
 
-  for (const log of openLogs) {
-    const notional = BigInt(log.margin) * BigInt(log.leverage);
-    notionalByPositionId.set(String(log.positionId), notional);
-    if (notional > 0n) {
-      dailyVolume.add(USDT, notional);
-    }
+  // Wash: wallets funded by one EOA open equal and opposite positions side by side (adjacent ids, same second)
+  for (const id of tradedIds) {
+    const position = positionById.get(id);
+    const isWash = [id - 1, id + 1].some((neighbourId) => isHedgedPair(position, positionById.get(neighbourId)));
+    if (!isWash) dailyVolume.add(USDT, BigInt(position.margin) * BigInt(position.leverage));
   }
 
-  // Resolve cross-window closes (opened before this slice) via a batched getPosition multiCall.
-  const crossWindowIds = Array.from(
-    new Set(
-      closeLogs
-        .map((log) => String(log.positionId))
-        .filter((id) => !notionalByPositionId.has(id))
-    )
-  );
+  const marketFees = BigInt(accruedMarketFeesEnd ?? 0) - BigInt(accruedMarketFeesStart ?? 0)
+    + marketFeeClaims.reduce((sum, log) => sum + BigInt(log.amount), 0n);
+  dailyFees.add(USDT, marketFees, METRIC.OPEN_CLOSE_FEES);
+  dailyUserFees.add(USDT, marketFees, METRIC.OPEN_CLOSE_FEES);
+  dailyRevenue.add(USDT, marketFees, LABELS.OPEN_CLOSE_FEES_TO_PROTOCOL);
 
-  if (crossWindowIds.length > 0) {
-    const positions = await options.api.multiCall({
-      abi: GET_POSITION_ABI,
-      target: EXCHANGE,
-      calls: crossWindowIds,
-    });
-    for (let idx = 0; idx < crossWindowIds.length; idx++) {
-      const pos = positions[idx];
-      if (!pos) {
-        throw new Error(`taco-v3: missing position data for positionId ${crossWindowIds[idx]}`);
-      }
-      const notional = BigInt(pos.margin) * BigInt(pos.leverage);
-      notionalByPositionId.set(crossWindowIds[idx], notional);
-    }
-  }
-
+  const winningIds = new Set<string>();
   for (const log of closeLogs) {
-    const id = String(log.positionId);
-    const notional = notionalByPositionId.get(id);
-    if (notional === undefined) {
-      throw new Error(`taco-v3: unresolved closing notional for positionId ${id}`);
-    }
-    if (notional > 0n) {
-      dailyVolume.add(USDT, notional);
-    }
+    if (BigInt(log.rawPnl) <= 0n) continue;
+    winningIds.add(String(log.positionId));
+    const profitDeduction = BigInt(log.rawPnl) - BigInt(log.adjustedPnl);
+    dailyFees.add(USDT, profitDeduction, LABELS.PROFIT_DEDUCTION);
+    dailyUserFees.add(USDT, profitDeduction, LABELS.PROFIT_DEDUCTION);
+    dailySupplySideRevenue.add(USDT, profitDeduction, LABELS.PROFIT_DEDUCTION_TO_VAULT);
   }
 
-  // ProtocolFee splits distributed cash settlement fees 50/50 into vaultFee + platformFee (https://taco.trade/docs/fees/);
-  // feeDeducted can also include non-cash debt-margin deductions that accrue to neither side.
   for (const log of protocolFeeLogs) {
-    const vaultFee = BigInt(log.vaultFee);
-    const platformFee = BigInt(log.platformFee);
-    if (vaultFee > 0n) {
-      dailyFees.add(USDT, vaultFee, LABELS.settlementFeesToVault);
-      dailySupplySideRevenue.add(USDT, vaultFee, LABELS.settlementFeesToVault);
-    }
-    if (platformFee > 0n) {
-      dailyFees.add(USDT, platformFee, LABELS.settlementFeesToProtocol);
-      dailyRevenue.add(USDT, platformFee, LABELS.settlementFeesToProtocol);
-    }
+    const settlementFee = BigInt(log.vaultFee) + BigInt(log.platformFee);
+    dailyFees.add(USDT, settlementFee, LABELS.SETTLEMENT_FEES);
+    if (winningIds.has(String(log.positionId))) dailyUserFees.add(USDT, settlementFee, LABELS.SETTLEMENT_FEES);
+    dailySupplySideRevenue.add(USDT, log.vaultFee, LABELS.SETTLEMENT_FEES_TO_VAULT);
+    dailyRevenue.add(USDT, log.platformFee, LABELS.SETTLEMENT_FEES_TO_PROTOCOL);
   }
 
   return {
     dailyVolume,
     dailyFees,
-    dailyUserFees: dailyFees.clone(),
+    dailyUserFees,
     dailyRevenue,
     dailyProtocolRevenue: dailyRevenue.clone(),
     dailySupplySideRevenue,
@@ -111,44 +89,36 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Volume:
-    "Single-sided taker notional volume (margin * leverage) from both PositionOpened and PositionClosed events on Taco V3's BNBExchange contract on BNB Smart Chain. Cross-window closes resolve position notional via getPosition(positionId). Liquidations are excluded.",
-  Fees:
-    "Position close and liquidation settlement fees distributed on Taco V3 (vaultFee + platformFee from ProtocolFee events on BNBExchange).",
-  UserFees:
-    "Position close and liquidation settlement fees paid by traders on Taco V3.",
-  Revenue:
-    "Protocol share (platformFee) of position settlement fees from ProtocolFee events on BNBExchange.",
-  ProtocolRevenue:
-    "Protocol share (platformFee) of position settlement fees accruing to the Taco platform.",
-  SupplySideRevenue:
-    "Liquidity provider share (vaultFee) of position settlement fees retained by the TLP liquidity vault.",
+  Volume: "Notional value (margin times leverage) of positions opened and closed on Taco. Excludes liquidations and wash pairs, where two wallets open equal and opposite positions on the same market at the same moment.",
+  Fees: "Open and close fees on position notional (since 2026-12-08), the 2% settlement fee on realized profit, realized loss or liquidated margin, and the part of winning traders' profit the TLP Vault keeps.",
+  UserFees: "Open and close fees, the 2% settlement fee on winning traders' profit, and the part of their profit the TLP Vault keeps. Settlement fees on losses and liquidations come out of what the Vault receives, so traders do not pay them.",
+  Revenue: "Open and close fees, and half of the 2% settlement fees, kept by Taco. Referral rewards Taco pays off-chain from its share are not deducted.",
+  ProtocolRevenue: "Open and close fees, and half of the 2% settlement fees, kept by the Taco platform. Referral rewards Taco pays off-chain from its share are not deducted.",
+  SupplySideRevenue: "Half of the 2% settlement fees, plus the part of winning traders' profit withheld at settlement, kept by TLP Vault depositors.",
 };
 
 const breakdownMethodology = {
   Fees: {
-    [LABELS.settlementFeesToVault]:
-      "Share of position close and liquidation settlement fees distributed to the TLP liquidity vault.",
-    [LABELS.settlementFeesToProtocol]:
-      "Share of position close and liquidation settlement fees distributed to the Taco platform.",
+    [METRIC.OPEN_CLOSE_FEES]: "Fee on position notional charged when a position is opened and when it is closed (since 2026-12-08).",
+    [LABELS.SETTLEMENT_FEES]: "2% fee on realized profit, realized loss or liquidated margin.",
+    [LABELS.PROFIT_DEDUCTION]: "Part of a winning trader's profit withheld at settlement (price buffer and asymmetric deduction).",
   },
   UserFees: {
-    [LABELS.settlementFeesToVault]:
-      "Share of position close and liquidation settlement fees distributed to the TLP liquidity vault.",
-    [LABELS.settlementFeesToProtocol]:
-      "Share of position close and liquidation settlement fees distributed to the Taco platform.",
-  },
-  SupplySideRevenue: {
-    [LABELS.settlementFeesToVault]:
-      "Share of position close and liquidation settlement fees retained by TLP liquidity providers.",
+    [METRIC.OPEN_CLOSE_FEES]: "Fee on position notional paid by traders when they open and close positions (since 2026-12-08).",
+    [LABELS.SETTLEMENT_FEES]: "2% fee deducted from winning traders' profit.",
+    [LABELS.PROFIT_DEDUCTION]: "Part of a winning trader's profit withheld at settlement (price buffer and asymmetric deduction).",
   },
   Revenue: {
-    [LABELS.settlementFeesToProtocol]:
-      "Share of position close and liquidation settlement fees accruing to the Taco protocol.",
+    [LABELS.OPEN_CLOSE_FEES_TO_PROTOCOL]: "Open and close fees, sent to Taco's market fee recipient.",
+    [LABELS.SETTLEMENT_FEES_TO_PROTOCOL]: "Half of the 2% settlement fees, kept by Taco.",
   },
   ProtocolRevenue: {
-    [LABELS.settlementFeesToProtocol]:
-      "Share of position close and liquidation settlement fees accruing to the Taco protocol.",
+    [LABELS.OPEN_CLOSE_FEES_TO_PROTOCOL]: "Open and close fees, sent to Taco's market fee recipient.",
+    [LABELS.SETTLEMENT_FEES_TO_PROTOCOL]: "Half of the 2% settlement fees, kept by Taco.",
+  },
+  SupplySideRevenue: {
+    [LABELS.SETTLEMENT_FEES_TO_VAULT]: "Half of the 2% settlement fees, kept in the TLP Vault.",
+    [LABELS.PROFIT_DEDUCTION_TO_VAULT]: "Part of winning traders' profit withheld at settlement, kept in the TLP Vault.",
   },
 };
 
