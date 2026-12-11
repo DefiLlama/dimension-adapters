@@ -458,9 +458,10 @@ export const evmReceivedGasAndTokens = (receiverWallet: string, tokens: string[]
  * @param blacklists - Optional array of addresses to exclude from the sender side
  * @param blacklist_signers - Optional array of transaction signers to exclude
  * @param blacklist_tx_senders - Optional. Exclude every transfer in a tx in which one of these addresses also sends tokens
+ * @param exclude_direct_transfers - Optional. Count only transfers made by a program (inner instructions), skipping direct wallet transfers
  * @returns The balances object with added USD value from received tokens
  */
-export async function getSolanaReceived({ options, balances, target, targets, mints, blacklists, blacklist_signers, blacklist_tx_senders, blacklist_mints, fromAddress, fromAddresses }: {
+export async function getSolanaReceived({ options, balances, target, targets, mints, blacklists, blacklist_signers, blacklist_tx_senders, blacklist_mints, fromAddress, fromAddresses, exclude_direct_transfers }: {
   options: FetchOptions;
   balances?: sdk.Balances;
   target?: string;
@@ -472,6 +473,7 @@ export async function getSolanaReceived({ options, balances, target, targets, mi
   blacklist_mints?: string[];
   fromAddress?: string;
   fromAddresses?: string[];
+  exclude_direct_transfers?: boolean;
 }) {
   // Initialize balances if not provided
   if (!balances) balances = options.createBalances();
@@ -546,6 +548,7 @@ export async function getSolanaReceived({ options, balances, target, targets, mi
     ${blacklist_tx_sendersCondition}
     ${blacklist_mintsCondition}
     ${fromAddressesCondition}
+    ${exclude_direct_transfers ? 'AND inner_instruction_index IS NOT NULL' : ''}
     GROUP BY mint
   `;
 
