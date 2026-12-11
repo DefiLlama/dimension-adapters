@@ -27,8 +27,6 @@ export interface MerklCampaign {
   endTimestamp: number;
   chainId?: number;
   computeChainId?: number;
-  // computedUntil = timestamp Merkl actually computed rewards through. Crediting up to
-  // min(computedUntil, endTimestamp) handles both live campaigns and FAILED-but-computed ones.
   campaignStatus?: { status?: string; computedUntil?: number; processingStarted?: number } | string;
   rewardToken?: {
     address?: string;
@@ -165,6 +163,7 @@ const getComputedUntil = (campaign: MerklCampaign): number => {
   ) {
     return endTs;
   }
+  if (campaign.campaignStatus.status === "SUCCESS" && computedUntil > Number(campaign.startTimestamp)) return endTs;
   return computedUntil;
 };
 
