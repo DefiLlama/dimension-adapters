@@ -57,6 +57,13 @@ const fluxionRevenueRatio = ({ protocolFeeRatioToken0, protocolFeeRatioToken1 }:
   return { _revenueRatio: rate, _protocolRevenueRatio: rate }
 }
 
+// SoneVibe V3: stock uniV3 slot0().feeProtocol, replayed per swap (protocolFeePerSwap): each swap gets its input token's share in force
+// at its block, so asymmetric shares and in-window SetFeeProtocol changes are booked exactly
+const sonevibeV3RevenueRatio = ({ protocolFeeRatio }: UniGetRevenueRatioProps) => {
+  if (protocolFeeRatio === undefined) throw new Error('sonevibe-v3: protocol fee share missing')
+  return { _revenueRatio: protocolFeeRatio, _protocolRevenueRatio: protocolFeeRatio }
+}
+
 // Agni: the protocol share of each swap's fee, measured from the Swap log's protocolFeesToken0/1
 const agniRevenueRatio = ({ protocolFeeRatio }: UniGetRevenueRatioProps) => {
   if (protocolFeeRatio === undefined) throw new Error('agni-fi: protocol fee ratio missing')
@@ -565,6 +572,23 @@ const configs: Record<string, Record<string, any>> = {
     [CHAIN.AVAX]: { factory: '0xa03242Dd1e91f54A2104fC6F7D6e6745A9553503', start: '2026-11-18', userFeesRatio: 1, dynamicProtocolFees: true, getRevenueRatio: slot0AverageRevenueRatio },
     [CHAIN.ROBINHOOD]: { factory: '0x67CCfaCA25248cd5cC9efe4c40cDc4AB8a6a49CD', start: '2026-11-18', userFeesRatio: 1, dynamicProtocolFees: true, getRevenueRatio: slot0AverageRevenueRatio },
   },
+  // SoneVibe V3 (https://sonevibe.github.io/Lending/, https://x.com/Sonevibe): unmodified Uniswap v3-core v1.0.0 factories (pool init code hash
+  // 0xe34f199b19b2b4f47f68442619d555527d244f78a3297ea89325f843f87b8b54); each pool's fee tier is read from its PoolCreated log
+  // (0.05% on the BSC pools, 0.01% and 0.005% on the Base pools on 2026-12-12). Deployments:
+  // https://github.com/SoneVibe/Lending/tree/main/docs/deployments. A separate listing from the V2 VibeSwap pairs (dexs/sonevibe.ts, key sonevibe).
+  // Protocol share: slot0().feeProtocol per pool, collectable by the factory owner, 0 on every pool until the owner sets it.
+  // TVL: DefiLlama-Adapters projects/sonevibe fills the PoolCreated cache this entry reads.
+  "sonevibe-v3": {
+    // factory deployed 2026-12-03 03:44:25 UTC, block 137120115; pools USDT/WBNB 0.05% 0x4d6D27e419181d384BB56D884E917eda1E5aCD6E, ETH/USDT 0.05% 0x60fD05b76425779c134EF7e2A9A8695D957a102e
+    [CHAIN.BSC]: { factory: '0xE8F28c9702526A309EF7B74c3B9d7579861b5fe0', start: '2026-12-03', userFeesRatio: 1, dynamicProtocolFees: true, protocolFeePerSwap: true, getRevenueRatio: sonevibeV3RevenueRatio },
+    // factory deployed 2026-12-09 17:39:12 UTC, block 68237882, tx 0x2f79dde6e45dcec3781709b9b7ab6886d669298819a898cfc6342e8e63e62e8b
+    [CHAIN.BASE]: { factory: '0xCe4a761e8673928E40F9C573777590b7d7e2212D', start: '2026-12-09', userFeesRatio: 1, dynamicProtocolFees: true, protocolFeePerSwap: true, getRevenueRatio: sonevibeV3RevenueRatio },
+    // Not listed until their first pool exists (no PoolCreated log on 2026-12-12; getUniV3LogAdapter throws on a factory without pools):
+    // Soneium factory 0x4F93440A790c7356715A99Bfe6482e4c22CDf1bc, deployed 2026-12-11 16:28:23 UTC, block 31935876, tx 0x8577d0c746511f88b39dc440568adcf8e502c1329d154686a5f01d26511b1255
+    // [CHAIN.SONEIUM]: { factory: '0x4F93440A790c7356715A99Bfe6482e4c22CDf1bc', start: '2026-12-11', userFeesRatio: 1, dynamicProtocolFees: true, protocolFeePerSwap: true, getRevenueRatio: sonevibeV3RevenueRatio },
+    // Astar factory 0xB9bFE0b79c1F4f3D2aca857b47270292Bd827e8E, deployed 2026-12-11 16:41:54 UTC, block 15857659, tx 0x478c4d31910818dacc0dd09df64b41e7a4cc863ff8c28a22b058f93f770e4495
+    // [CHAIN.ASTAR]: { factory: '0xB9bFE0b79c1F4f3D2aca857b47270292Bd827e8E', start: '2026-12-11', userFeesRatio: 1, dynamicProtocolFees: true, protocolFeePerSwap: true, getRevenueRatio: sonevibeV3RevenueRatio },
+  },
   "superswap-v3": {
     [CHAIN.OPTIMISM]: { factory: '0xe52a36Bb76e8f40e1117db5Ff14Bd1f7b058B720', userFeesRatio: 1, revenueRatio: 0.8, protocolRevenueRatio: 0.8 },
   },
@@ -915,6 +939,14 @@ const methodologyMap: Record<string, any> = {
     Revenue: "The protocol share of StockiumSwap pool swap fees, set per pool by slot0().feeProtocol (0 on every pool checked on 2026-11-12).",
     ProtocolRevenue: "The protocol share of StockiumSwap pool swap fees, set per pool by slot0().feeProtocol and collectable by the factory owner.",
     SupplySideRevenue: "The swap fees of StockiumSwap pools earned by liquidity providers.",
+  },
+  "sonevibe-v3": {
+    Volume: "Swap volume of the SoneVibe V3 pools (Uniswap V3 pools created by the SoneVibe V3 factories), from their Swap events, counted on one side of each swap. Excludes the SoneVibe V2 (VibeSwap) pairs, listed separately as sonevibe.",
+    Fees: "Swap fees paid by traders in SoneVibe V3 pools, at each pool's fee tier.",
+    UserFees: "Swap fees paid by traders in SoneVibe V3 pools, at the pool fee tier.",
+    Revenue: "The protocol share of each swap's fee: the slot0().feeProtocol share of the swap's input token in force at the swap (0 until the factory owner sets it).",
+    ProtocolRevenue: "The protocol share of each swap's fee, collectable by the factory owner (0 until the factory owner sets it).",
+    SupplySideRevenue: "The rest of the swap fees, earned by liquidity providers.",
   },
   "owlswap": {
     Volume: "Swap volume of the OwlSwap V3 pools (Uniswap V3 pools created by the OwlSwap factories on BSC, Optimism, Polygon, Avalanche and Robinhood), from their Swap events.",
@@ -1488,6 +1520,15 @@ protocols['etcswap-v3'].breakdownMethodology = {
   SupplySideRevenue: { 'LP fees': '75% of swap fees, earned by liquidity providers.' },
 }
 protocols['etcswap-v3'].skipBreakdownValidation = false
+
+protocols['sonevibe-v3'].breakdownMethodology = {
+  Fees: { 'Token Swap Fees': methodologyMap['sonevibe-v3'].Fees },
+  UserFees: { 'Trading fees': methodologyMap['sonevibe-v3'].UserFees },
+  Revenue: { 'Protocol fees': methodologyMap['sonevibe-v3'].Revenue },
+  ProtocolRevenue: { 'Protocol fees': methodologyMap['sonevibe-v3'].ProtocolRevenue },
+  SupplySideRevenue: { 'LP fees': methodologyMap['sonevibe-v3'].SupplySideRevenue },
+}
+protocols['sonevibe-v3'].skipBreakdownValidation = false
 
 protocols['tradegpt'].breakdownMethodology = {
   Fees: { 'Token Swap Fees': "Swap fees paid by traders in Zia pools, at the pool fee tier." },

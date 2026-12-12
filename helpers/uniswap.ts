@@ -677,10 +677,21 @@ const defaultFeeChangeEvent = 'event SetFee(uint24 feeOld, uint24 feeNew)'
 // Algebra Constants.COMMUNITY_FEE_DENOMINATOR, same on V1.9 and Integral
 const COMMUNITY_FEE_DENOMINATOR = 1e3
 
-export const getUniV3LogAdapter: any = ({ factory, poolCreatedEvent, swapEvent = defaultV3SwapEvent, customLogic, isAlgebraV3 = false, isAlgebraV2 = false, feeFromSlot0 = false, feeChangeEvent = defaultFeeChangeEvent, userFeesRatio, revenueRatio, protocolRevenueRatio, holdersRevenueRatio, blacklistPools, blacklistTokens, blacklistedAddresses, pools, getRevenueRatio, dynamicProtocolFees = false, algebraCommunityFee = false, noStateReads = false, protocolFeesInSwapEvent = false }: UniV3Config): FetchV2 => {
+const uniV3Slot0Abi = "function slot0() view returns (uint160 sqrtPriceX96, int24 tick, uint16 observationIndex, uint16 observationCardinality, uint16 observationCardinalityNext, uint8 feeProtocol, bool unlocked)"
+const setFeeProtocolEvent = 'event SetFeeProtocol(uint8 feeProtocol0Old, uint8 feeProtocol1Old, uint8 feeProtocol0New, uint8 feeProtocol1New)'
+// slot0().feeProtocol packs the protocol share denominator of token0 (low 4 bits) and token1 (high 4 bits), 0 = no share
+const feeProtocolShares = (feeProtocol: number) => {
+  const token0Denominator = feeProtocol & 0x0f
+  const token1Denominator = (feeProtocol >> 4) & 0x0f
+  return { token0: token0Denominator > 0 ? 1 / token0Denominator : 0, token1: token1Denominator > 0 ? 1 / token1Denominator : 0 }
+}
+
+export const getUniV3LogAdapter: any = ({ factory, poolCreatedEvent, swapEvent = defaultV3SwapEvent, customLogic, isAlgebraV3 = false, isAlgebraV2 = false, feeFromSlot0 = false, feeChangeEvent = defaultFeeChangeEvent, userFeesRatio, revenueRatio, protocolRevenueRatio, holdersRevenueRatio, blacklistPools, blacklistTokens, blacklistedAddresses, pools, getRevenueRatio, dynamicProtocolFees = false, algebraCommunityFee = false, noStateReads = false, protocolFeesInSwapEvent = false, protocolFeePerSwap = false }: UniV3Config): FetchV2 => {
   const blacklistedAddressesSet = blacklistedAddresses ? new Set(blacklistedAddresses.map(i => i.toLowerCase())) : null
   if (noStateReads && (!factory || isAlgebraV3 || isAlgebraV2 || algebraCommunityFee || dynamicProtocolFees || feeFromSlot0))
     throw new Error('noStateReads needs factory pools whose fee tier is in the PoolCreated log, every other option reads pool state')
+  if (protocolFeePerSwap && (!dynamicProtocolFees || !getRevenueRatio || protocolFeesInSwapEvent))
+    throw new Error('protocolFeePerSwap needs dynamicProtocolFees and getRevenueRatio, and cannot be combined with protocolFeesInSwapEvent')
   const fetch: FetchV2 = async (fetchOptions) => {
     const { createBalances, getLogs, chain, api } = fetchOptions
     const pairObject: IJSON<string[]> = {}
@@ -795,7 +806,7 @@ export const getUniV3LogAdapter: any = ({ factory, poolCreatedEvent, swapEvent =
 
     if (dynamicProtocolFees) {
       const slot0Results = await api.multiCall({
-        abi: "function slot0() view returns (uint160 sqrtPriceX96, int24 tick, uint16 observationIndex, uint16 observationCardinality, uint16 observationCardinalityNext, uint8 feeProtocol, bool unlocked)",
+        abi: uniV3Slot0Abi,
         calls: pairs,
         permitFailure: true,
       })
@@ -803,14 +814,7 @@ export const getUniV3LogAdapter: any = ({ factory, poolCreatedEvent, swapEvent =
       slot0Results.forEach((slot0: any, i: number) => {
         // a failed read leaves the ratio undefined, so getRevenueRatio can reject it instead of seeing feeProtocol = 0
         if (!slot0) return
-        const feeProtocol = Number(slot0.feeProtocol)
-        const token0Denominator = feeProtocol & 0x0f
-        const token1Denominator = (feeProtocol >> 4) & 0x0f
-
-        protocolFeeRatios[pairs[i]] = {
-          token0: token0Denominator > 0 ? 1 / token0Denominator : 0,
-          token1: token1Denominator > 0 ? 1 / token1Denominator : 0,
-        }
+        protocolFeeRatios[pairs[i]] = feeProtocolShares(Number(slot0.feeProtocol))
       })
     }
 
@@ -859,7 +863,58 @@ export const getUniV3LogAdapter: any = ({ factory, poolCreatedEvent, swapEvent =
       })
     }
 
+    // protocolFeePerSwap: each pool's feeProtocol shares through the window, rebuilt from the opening slot0 and the pool's SetFeeProtocol
+    // logs ordered by (blockNumber, logIndex), so every swap is booked at the share in force at its own position
+    const protocolFeeTimelines: IJSON<{ blockNumber: number, logIndex: number, token0: number, token1: number }[]> = {}
+    if (protocolFeePerSwap) {
+      const unreadClosing = pairs.filter((pair: string) => !protocolFeeRatios[pair])
+      if (unreadClosing.length) throw new Error(`slot0().feeProtocol unreadable on ${unreadClosing.length} of ${pairs.length} pools: first ${unreadClosing[0]}`)
+      const openingApi = new ChainApi({ chain, block: (await fetchOptions.getFromBlock()) - 1 })
+      // a pool created inside the window has no opening slot0; it starts at feeProtocol 0 and any later change is logged
+      const openingSlots = await openingApi.multiCall({ abi: uniV3Slot0Abi, calls: pairs, permitFailure: true })
+      const changeLogs = await getLogs({ targets: pairs, eventAbi: setFeeProtocolEvent, flatten: false, onlyArgs: false })
+      changeLogs.forEach((logs: any[], i: number) => {
+        const pair = pairs[i]
+        const closing = protocolFeeRatios[pair]
+        const opening = openingSlots[i] == null ? undefined : feeProtocolShares(Number(openingSlots[i].feeProtocol))
+        if (!logs?.length) {
+          if (opening && (opening.token0 !== closing.token0 || opening.token1 !== closing.token1))
+            throw new Error(`SetFeeProtocol logs missing on ${pair}: feeProtocol changed in the window but no change was logged`)
+          protocolFeeTimelines[pair] = [{ blockNumber: -1, logIndex: -1, ...closing }]
+          return
+        }
+        const positions = new Set()
+        const changes = logs.map(toPositionedLogArgs)
+          .filter((change: any) => {
+            const position = `${change.blockNumber}:${change.logIndex}`
+            if (positions.has(position)) return false
+            positions.add(position)
+            return true
+          })
+          .sort((a, b) => a.blockNumber - b.blockNumber || a.logIndex - b.logIndex)
+        const share = (denominator: any) => Number(denominator) > 0 ? 1 / Number(denominator) : 0
+        const chained = changes.every((change: any, j: number) => j === 0 || (Number(change.feeProtocol0Old) === Number(changes[j - 1].feeProtocol0New) && Number(change.feeProtocol1Old) === Number(changes[j - 1].feeProtocol1New)))
+        const first = changes[0], last = changes[changes.length - 1]
+        const opensAtOpening = opening === undefined || (share(first.feeProtocol0Old) === opening.token0 && share(first.feeProtocol1Old) === opening.token1)
+        const closesAtClosing = share(last.feeProtocol0New) === closing.token0 && share(last.feeProtocol1New) === closing.token1
+        if (!chained || !opensAtOpening || !closesAtClosing) throw new Error(`SetFeeProtocol logs incomplete on ${pair}: ${changes.length} changes do not link the opening feeProtocol to the closing one`)
+        protocolFeeTimelines[pair] = [
+          { blockNumber: -1, logIndex: -1, token0: share(first.feeProtocol0Old), token1: share(first.feeProtocol1Old) },
+          ...changes.map((change: any) => ({ blockNumber: change.blockNumber, logIndex: change.logIndex, token0: share(change.feeProtocol0New), token1: share(change.feeProtocol1New) })),
+        ]
+      })
+    }
+    const protocolFeeAt = (timeline: { blockNumber: number, logIndex: number, token0: number, token1: number }[], blockNumber: number, logIndex: number) => {
+      let shares = timeline[0]
+      for (const change of timeline.slice(1)) {
+        if (change.blockNumber > blockNumber || (change.blockNumber === blockNumber && change.logIndex > logIndex)) break
+        shares = change
+      }
+      return shares
+    }
+
     const hasFeeTimelines = Object.keys(feeTimelines).length > 0
+    const needsLogPositions = hasFeeTimelines || protocolFeePerSwap
     const feeAt = (timeline: { blockNumber: number, logIndex: number, fee: number }[], blockNumber: number, logIndex: number) => {
       let fee = timeline[0].fee
       for (const change of timeline.slice(1)) {
@@ -869,13 +924,13 @@ export const getUniV3LogAdapter: any = ({ factory, poolCreatedEvent, swapEvent =
       return fee
     }
 
-    const allLogs = poolSwapLogs ? pairs.map(pair => poolSwapLogs![pair]) : await getLogs({ targets: pairs, eventAbi: swapEvent, flatten: false, ...(hasFeeTimelines ? { onlyArgs: false } : {}) })
+    const allLogs = poolSwapLogs ? pairs.map(pair => poolSwapLogs![pair]) : await getLogs({ targets: pairs, eventAbi: swapEvent, flatten: false, ...(needsLogPositions ? { onlyArgs: false } : {}) })
 
     allLogs.map((rawLogs: any, index) => {
       if (!rawLogs.length) return;
       const pair = pairs[index]
       if (blacklistPoolsSet && blacklistPoolsSet.has(pair.toLowerCase())) return;
-      const logs = hasFeeTimelines ? rawLogs.map(toPositionedLogArgs) : rawLogs
+      const logs = needsLogPositions ? rawLogs.map(toPositionedLogArgs) : rawLogs
       const [token0, token1] = pairObject[pair]
       const feeTier = fees[pair]
       const feeTimeline = feeTimelines[pair]
@@ -885,7 +940,7 @@ export const getUniV3LogAdapter: any = ({ factory, poolCreatedEvent, swapEvent =
       let pairHoldersRevenueRatio = holdersRevenueRatio;
 
       // only use custom revenue ratio when revenueRatio is not set
-      if (revenueRatio === undefined && getRevenueRatio && !protocolFeesInSwapEvent) {
+      if (revenueRatio === undefined && getRevenueRatio && !protocolFeesInSwapEvent && !protocolFeePerSwap) {
         const { _revenueRatio, _protocolRevenueRatio, _holdersRevenueRatio } = getRevenueRatio({
           options: fetchOptions,
           poolFeeTier: feeTier,
@@ -912,6 +967,15 @@ export const getUniV3LogAdapter: any = ({ factory, poolCreatedEvent, swapEvent =
           if (protocolFee === undefined) throw new Error('protocolFeesInSwapEvent needs a swap event with protocolFeesToken0/1 fields')
           const inputFee = Number(isInput0 ? log.amount0 : log.amount1) * swapFeeTier
           const ratios = getRevenueRatio({ options: fetchOptions, poolFeeTier: swapFeeTier, protocolFeeRatio: inputFee > 0 ? Number(protocolFee) / inputFee : 0 })
+          pairRevenueRatio = ratios._revenueRatio
+          pairProtocolRevenueRatio = ratios._protocolRevenueRatio
+          pairHoldersRevenueRatio = ratios._holdersRevenueRatio
+        }
+        if (protocolFeePerSwap && revenueRatio === undefined && getRevenueRatio) {
+          // stock uniV3 takes the protocol fee from the input token only: feeProtocol0 when token0 is paid in, feeProtocol1 otherwise
+          const isInput0 = BigInt(log.amount0) > 0n
+          const shares = protocolFeeAt(protocolFeeTimelines[pair], log.blockNumber, log.logIndex)
+          const ratios = getRevenueRatio({ options: fetchOptions, poolFeeTier: swapFeeTier, protocolFeeRatio: isInput0 ? shares.token0 : shares.token1, protocolFeeRatioToken0: shares.token0, protocolFeeRatioToken1: shares.token1 })
           pairRevenueRatio = ratios._revenueRatio
           pairProtocolRevenueRatio = ratios._protocolRevenueRatio
           pairHoldersRevenueRatio = ratios._holdersRevenueRatio
@@ -992,6 +1056,7 @@ export interface UniGetRevenueRatioProps {
   options: FetchOptions;
   poolFeeTier: number;
   // protocolFeesInSwapEvent: share of this swap's fee the protocol took, read from the Swap log
+  // protocolFeePerSwap: the input token's slot0().feeProtocol share in force at this swap
   protocolFeeRatio?: number;
   protocolFeeRatioToken0?: number;
   protocolFeeRatioToken1?: number;
@@ -1026,6 +1091,10 @@ type UniV3Config = {
   noStateReads?: boolean,
   // PancakeV3: the Swap event logs the protocol fee taken per swap; getRevenueRatio is called per swap with protocolFeeRatio
   protocolFeesInSwapEvent?: boolean,
+  // stock uniV3 slot0().feeProtocol, needs dynamicProtocolFees: getRevenueRatio is called per swap with protocolFeeRatio = the share of
+  // the swap's input token (feeProtocol0 for token0 in, feeProtocol1 for token1 in) in force at its block, rebuilt from the opening
+  // slot0 and the pool's SetFeeProtocol logs, instead of one averaged closing-block rate per pool
+  protocolFeePerSwap?: boolean,
 
   // support to get custom revenue ratio from given pool fee tier
   getRevenueRatio?: (props: UniGetRevenueRatioProps) => { _revenueRatio: number, _protocolRevenueRatio?: number, _holdersRevenueRatio?: number };
