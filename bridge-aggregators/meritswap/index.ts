@@ -93,8 +93,10 @@ const fetch = async (options: FetchOptions) => {
     const { inPriceUSD, streamingSwapMeta } = swap.metadata.swap;
     const price = Number(inPriceUSD);
     if (!Number.isFinite(price)) throw new Error(`meritswap: THORChain swap at ${swap.date} has no inPriceUSD`);
+    // a swap still streaming has not executed in full yet, throw so the day is retried once it has finished
+    if (swap.status !== "success") throw new Error(`meritswap: THORChain swap at ${swap.date} is ${swap.status}`);
     // a finished streaming swap can execute less than the deposit (the rest is refunded), inCoin is what was swapped
-    const coins = swap.status === "success" && streamingSwapMeta?.inCoin ? [streamingSwapMeta.inCoin] : swap.in.flatMap((i) => i.coins);
+    const coins = streamingSwapMeta?.inCoin ? [streamingSwapMeta.inCoin] : swap.in.flatMap((i) => i.coins);
     for (const coin of coins) dailyBridgeVolume.addUSDValue(Number(coin.amount) / 1e8 * price); // THORChain reports every asset in 1e8 units
   }
   return { dailyBridgeVolume };
