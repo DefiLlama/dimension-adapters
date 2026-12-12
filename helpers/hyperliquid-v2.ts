@@ -9,7 +9,7 @@ import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { httpGet } from "../utils/fetchURL";
 import { CHAIN } from "./chains";
 import { getEnv } from "./env";
-import { BuilderAddressConfig, CoinGeckoMaps, getUnitDeployedCoins, LLAMA_HL_INDEXER_FROM_TIME } from "./hyperliquid";
+import { BuilderAddressConfig, CoinGeckoMaps, getSpotFeeTokenOwners, LLAMA_HL_INDEXER_FROM_TIME } from "./hyperliquid";
 
 // Daily summaries from the /v2 routes of the DefiLlama Hyperliquid indexer. The indexer sums the 24 hourly
 // rows of a UTC day itself, replacing the client-side summing of /v1/data/hourly in queryHyperliquidIndexer.
@@ -65,6 +65,8 @@ export interface QueryHyperliquidIndexerV2Result {
   // by Unit go to Unit, the rest is Hyperliquid's
   dailySpotFees: Balances;
   dailyUnitFees: Balances;
+  // the HIP-1 deployer's share of dailySpotFees paid in its token, net of builder fees
+  dailySpotDeployerFees: Balances;
   // spot volume of tokens deployed by Unit, priced from the base-token units traded
   dailyUnitVolume: Balances;
 
@@ -84,7 +86,7 @@ export interface QueryHyperliquidIndexerV2Result {
 
   // perp fees kept by Hyperliquid: perp fees - perp builder fees - HIP-3 deployer fees - perp maker rebates
   dailyHyperliquidRevenue: Balances;
-  // spot fees kept by Hyperliquid: dailySpotFees - dailySpotBuildersFees - dailySpotMakerRebates
+  // spot fees kept by Hyperliquid: dailySpotFees - dailySpotBuildersFees - dailySpotMakerRebates - dailySpotDeployerFees
   dailySpotHyperliquidRevenue: Balances;
 
   // AQAv2 reserve yield accrued that day, summed over the tracked stablecoins, 0 before 2026-08-27
@@ -130,7 +132,7 @@ function addTokenMap(balances: Balances, tokenMap: TokenMap = {}, include: (toke
 export async function queryHyperliquidIndexerV2(options: FetchOptions): Promise<QueryHyperliquidIndexerV2Result> {
   const fees = await requestDaily<FeesDailyResponse>("fees", options);
   const volume = await requestDaily<VolumeDailyResponse>("volume", options);
-  const coinsDeployedByUnit = await getUnitDeployedCoins();
+  const { coinsDeployedByUnit, deployerFeeShares } = await getSpotFeeTokenOwners();
 
   const usd = (value: number) => {
     const balances = options.createBalances();
@@ -168,6 +170,10 @@ export async function queryHyperliquidIndexerV2(options: FetchOptions): Promise<
   const dailyUnitFees = unitTokens(fees.spotFees);
   const dailySpotBuildersFees = hyperliquidTokens(fees.spotBuildersFees);
   const dailyUnitBuildersFees = unitTokens(fees.spotBuildersFees);
+  const dailySpotDeployerFees = options.createBalances();
+  for (const [token, share] of Object.entries(deployerFeeShares)) {
+    dailySpotDeployerFees.addCGToken(CoinGeckoMaps[token], share * await queryHyperliquidSpotDeployerFeesV2(options, token));
+  }
   // rebates paid in Unit tokens are paid by Hyperliquid too, so they are not netted against Unit's fees
   const dailySpotMakerRebates = hyperliquidTokens(fees.spotMakerRebates);
   dailySpotMakerRebates.add(unitTokens(fees.spotMakerRebates));
@@ -182,6 +188,7 @@ export async function queryHyperliquidIndexerV2(options: FetchOptions): Promise<
     await dailySpotFees.getUSDValue()
     - await dailySpotBuildersFees.getUSDValue()
     - await dailySpotMakerRebates.getUSDValue()
+    - await dailySpotDeployerFees.getUSDValue()
   );
 
   return {
@@ -194,6 +201,7 @@ export async function queryHyperliquidIndexerV2(options: FetchOptions): Promise<
     dailyPerpDeployersFees,
     dailySpotFees,
     dailyUnitFees,
+    dailySpotDeployerFees,
     dailyUnitVolume: unitTokens(volume.spotVolumeByTokens),
     dailyOutcomeFees: tokens(fees.outcomeFees),
     dailyPerpBuildersFees,

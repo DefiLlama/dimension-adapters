@@ -33,6 +33,9 @@ const getUniV2LogAdapterConfig = {
   allowReadPairs: true,
 }
 
+// SushiMaker 0x5ad6211c last converted fees into the SushiBar (xSUSHI) on 2025-10-16
+const PROTOCOL_FEES_TO_TREASURY_FROM = "2025-10-17";
+
 async function fetch(options: FetchOptions) {
   const config = sushiClassicConfigs[options.chain];
   if (!config) throw new Error(`No SushiSwap Classic config for ${options.chain}`);
@@ -41,10 +44,19 @@ async function fetch(options: FetchOptions) {
 
   const dailyFees = options.createBalances()
   const dailyRevenue = options.createBalances()
+  const dailyHoldersRevenue = options.createBalances()
+  const dailyProtocolRevenue = options.createBalances()
   const dailySupplySideRevenue = options.createBalances()
 
   dailyFees.add(results.dailyFees, 'Token Swap Fees')
-  dailyRevenue.add(results.dailyFees.clone(1/6), 'Swap Fees To xSUSHI Stakers')
+  const protocolFeeShare = results.dailyFees.clone(1/6)
+  if (options.dateString < PROTOCOL_FEES_TO_TREASURY_FROM) {
+    dailyRevenue.add(protocolFeeShare, 'Swap Fees To xSUSHI Stakers')
+    dailyHoldersRevenue.add(protocolFeeShare, 'Swap Fees To xSUSHI Stakers')
+  } else {
+    dailyRevenue.add(protocolFeeShare, 'Swap Fees To Treasury')
+    dailyProtocolRevenue.add(protocolFeeShare, 'Swap Fees To Treasury')
+  }
   dailySupplySideRevenue.add(results.dailyFees.clone(5/6), 'Swap Fees To Liquidity Providers')
 
   return {
@@ -52,8 +64,8 @@ async function fetch(options: FetchOptions) {
     dailyFees,
     dailyUserFees: dailyFees,
     dailyRevenue,
-    dailyHoldersRevenue: dailyRevenue,
-    dailyProtocolRevenue: 0,
+    dailyHoldersRevenue,
+    dailyProtocolRevenue,
     dailySupplySideRevenue,
   };
 }
@@ -66,9 +78,9 @@ export default {
   methodology: {
     Fees: "SushiSwap Classic charges a flat 0.3% fee.",
     UserFees: "Users pay a 0.3% fee on each trade.",
-    Revenue: "A share of each trade fee goes to xSUSHI stakers.",
-    HoldersRevenue: "A share of each trade fee goes to xSUSHI stakers.",
-    ProtocolRevenue: "Treasury does not receive SushiSwap Classic swap fees.",
+    Revenue: "1/6 of swap fees (0.05% of volume), paid to xSUSHI stakers until 2025-10-16 and kept by Sushi since 2025-10-17.",
+    HoldersRevenue: "1/6 of swap fees (0.05% of volume), paid to xSUSHI stakers until 2025-10-16; 0 since, as Sushi stopped sending fees to the SushiBar.",
+    ProtocolRevenue: "1/6 of swap fees (0.05% of volume), kept by Sushi since 2025-10-17; 0 before, when it went to xSUSHI stakers.",
     SupplySideRevenue: "Liquidity providers receive 5/6 of swap fees from trades in their pools.",
   },
   breakdownMethodology: {
@@ -79,10 +91,14 @@ export default {
       "Token Swap Fees": "Swap fees paid by users on SushiSwap Classic pools.",
     },
     Revenue: {
-      "Swap Fees To xSUSHI Stakers": "The 1/6 protocol fee share from SushiSwap Classic swaps.",
+      "Swap Fees To xSUSHI Stakers": "The 1/6 protocol fee share from SushiSwap Classic swaps, paid to xSUSHI stakers until 2025-10-16.",
+      "Swap Fees To Treasury": "The 1/6 protocol fee share from SushiSwap Classic swaps, kept by Sushi since 2025-10-17.",
     },
     HoldersRevenue: {
-      "Swap Fees To xSUSHI Stakers": "The 1/6 protocol fee share from SushiSwap Classic swaps.",
+      "Swap Fees To xSUSHI Stakers": "The 1/6 protocol fee share from SushiSwap Classic swaps, paid to xSUSHI stakers until 2025-10-16.",
+    },
+    ProtocolRevenue: {
+      "Swap Fees To Treasury": "The 1/6 protocol fee share from SushiSwap Classic swaps, kept by Sushi since 2025-10-17.",
     },
     SupplySideRevenue: {
       "Swap Fees To Liquidity Providers": "The 5/6 fee share retained by liquidity providers.",

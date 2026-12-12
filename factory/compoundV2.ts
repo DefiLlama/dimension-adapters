@@ -93,6 +93,8 @@ const configs: Record<string, Config> = {
   },
   "morpho-compound": {
     chains: { [CHAIN.ETHEREUM]: { comptroller: "0x930f1b46e1d081ec1524efd95752be3ece51ef67", start: '2023-07-01' } },
+    // its markets are Compound V2 cTokens, so the LiquidateBorrow logs are Compound V2's own liquidations
+    skipLiquidations: true,
   },
   "qie-lend": {
     chains: { [CHAIN.QIEV3]: { comptroller: "0x69a31E3D361C69B37463aa67Ef93067dC760fBD4" } },

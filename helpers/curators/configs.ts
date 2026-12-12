@@ -48,6 +48,9 @@ export const ABI = {
     getAssetAccruedFees: 'function getAssetAccruedFees(uint256) view returns (uint256)',
     MintFeeShares: 'event MintFeeShares(uint256 indexed assetId, address indexed feeReceiver, uint256 shares, uint256 assets)',
   },
+  spectra: {
+    EpochEnd: 'event EpochEnd(uint256 indexed timestamp, uint256 lastSavedBalance, uint256 returnedAssets, uint256 fees, uint256 totalShares)',
+  },
 }
 
 export const MorphoConfigs: any = {

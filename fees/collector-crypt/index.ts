@@ -30,7 +30,10 @@ const CARDS_MINT = 'CARDSccUMFKoPRZxt5vt3ksUbxEFEcnZ3H2pd3dKxYjp';
 //   goes to fees, revenue and protocol revenue; the CARDS side (burned by the team) goes to fees,
 //   revenue and holders revenue. Only fee-only claims are counted (Raydium decrease_liquidity
 //   with liquidity = 0), so liquidity withdrawals are excluded.
-const BUYBACK_BOT = '3nGNwiz1qevPjhEoQi1dLj16oTkjmbevTnpV9piWY7Kq'; // active since 2026-04-19
+const BUYBACK_BOTS = [
+  '3nGNwiz1qevPjhEoQi1dLj16oTkjmbevTnpV9piWY7Kq', // active 2026-04-19..2026-11-23, kept for history
+  'ECASD6kih8qMvZS9D75SUUEUcj2zsosTYcFrN4WPUc87', // funded by the gacha sink from 2026-11-24, buys from 2026-12-02
+];
 const TREASURY = '3PnVBrb4wPLFLW38oaYR7dA6HSfKpawxHGESPj5kF1QB'; // Squads multisig
 const CARDS_USDC_POOL = 'HnhpJPJgBG2KwniMTNW8cVBHvk1hFog3RC3kjnyc23tD'; // Raydium CLMM pool state (owner of the vaults)
 const RAYDIUM_CLMM = 'CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK';
@@ -64,7 +67,7 @@ const TEAM_ADDRESSES = [
   'GachazZscHZ5bn3vnq1yEC4zpYdhAYJBzuKJwSJksc9z',
   '96DULv1BqYfe5wyMr6pVUNC6Uyrtj6yr3tNi6VtfwW9s',
   'jrS7Pbn38wKiPsXbyNhGCr3icfXuJxdytZr1N4TwdFu', // CC bot wallet, sends USDC into the gacha sink
-  '3nGNwiz1qevPjhEoQi1dLj16oTkjmbevTnpV9piWY7Kq', // buyback bot: its USDC funding from the gacha sink is not a pack buyback spend
+  ...BUYBACK_BOTS, // buyback bots: their USDC funding from the gacha sink is not a pack buyback spend
   TREASURY,
   'DwMFE83LZM8AsHyyPTPncp2BD7uqHFmc4Q4CV6Yejqwa', // CC ops wallet, forwards USDC to DFEstp
 ]
@@ -98,6 +101,7 @@ const timeRange = (options: FetchOptions) =>
 const teamAddresses = TEAM_ADDRESSES.map(addr => `'${addr}'`).join(', ');
 const decreaseLiquidityDiscriminators = DECREASE_LIQUIDITY_DISCRIMINATORS.map(d => `'${d}'`).join(', ');
 const gachaOnchainAddresses = GACHA_ONCHAIN_ADDRESSES.map(addr => `'${addr}'`).join(', ');
+const buybackBots = BUYBACK_BOTS.map(addr => `'${addr}'`).join(', ');
 
 const fetchEvm = async (options: FetchOptions) => {
   const paymentToken = chainConfig[options.chain].paymentToken!;
@@ -169,7 +173,7 @@ const fetchSolana = async (options: FetchOptions) => {
     cards_buyback AS (
       SELECT COALESCE(SUM(raw_amount), 0) AS cards_bought
       FROM solana.assets.transfers
-      WHERE to_address = '${BUYBACK_BOT}'
+      WHERE to_address IN (${buybackBots})
         AND from_address = '${CARDS_USDC_POOL}'
         AND mint = '${CARDS_MINT}'
         AND ${timeRange(options)}

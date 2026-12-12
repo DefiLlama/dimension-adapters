@@ -243,20 +243,17 @@ export const CoinGeckoMaps: Record<string, string> = {
   USDA: "angle-usd",
 };
 
-export async function getUnitDeployedCoins(): Promise<Record<string, string>> {
-  const coins: Record<string, string> = {};
-
-  const response = await httpPost("https://api-ui.hyperliquid.xyz/info", {
-    type: "spotMeta",
-  });
-  const names = response.tokens
-    .filter((item: any) => String(item.fullName).startsWith("Unit "))
-    .map((item: any) => item.name);
-  for (const name of names) {
-    coins[name] = CoinGeckoMaps[name];
+// Spot fees Hyperliquid doesn't keep: fees in tokens deployed by Unit go to Unit, and a HIP-1 deployer takes
+// deployerTradingFeeShare of the fees paid in its token. Today's share applies to every day: a deployer can only lower it
+export async function getSpotFeeTokenOwners() {
+  const response = await httpPost("https://api-ui.hyperliquid.xyz/info", { type: "spotMeta" });
+  const coinsDeployedByUnit: Record<string, string> = {};
+  const deployerFeeShares: Record<string, number> = {};
+  for (const { name, fullName, deployerTradingFeeShare } of response.tokens) {
+    if (String(fullName).startsWith("Unit ")) coinsDeployedByUnit[name] = CoinGeckoMaps[name];
+    else if (CoinGeckoMaps[name] && Number(deployerTradingFeeShare) > 0) deployerFeeShares[name] = Number(deployerTradingFeeShare);
   }
-
-  return coins;
+  return { coinsDeployedByUnit, deployerFeeShares };
 }
 
 interface Hip3DeployerMetrics {
@@ -322,7 +319,7 @@ export async function queryHyperliquidIndexer(
     .replace("-", "");
   const response = await _requestIndexer(endpoint, dateString);
 
-  const coinsDeployedByUnit = await getUnitDeployedCoins();
+  const { coinsDeployedByUnit } = await getSpotFeeTokenOwners();
 
   const dailyPerpVolume = options.createBalances();
   const dailySpotVolume = options.createBalances();

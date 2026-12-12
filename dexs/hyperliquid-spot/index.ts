@@ -16,10 +16,10 @@ const SPOT_DEPLOYMENT_AUCTION_BURNS = "Spot Deployment Auction Burns";
 
 const methodology = {
   Fees: "Include spot trading fees (builder code fees included), unit protocol fees, and HYPE burned in successful HIP-1 token-deployment auctions, excluding perps fees.",
-  Revenue: "97% of spot trading fees before 30 Aug 2025 and 99% thereafter, after builder code fees and maker rebates, go to Assistance Fund for buying HYPE tokens, excluding unit protocol fees; HYPE paid in successful HIP-1 token-deployment auctions is burned.",
+  Revenue: "97% of spot trading fees before 30 Aug 2025 and 99% thereafter, after builder code fees and maker rebates, go to Assistance Fund for buying HYPE tokens, excluding unit protocol fees and, from 1 Aug 2025, fees paid in HIP-1 tokens whose deployer takes a fee share; HYPE paid in successful HIP-1 token-deployment auctions is burned.",
   ProtocolRevenue: "Protocol doesn't keep any fees.",
-  HoldersRevenue: "97% of spot trading fees before 30 Aug 2025 and 99% thereafter, after builder code fees and maker rebates, go to Assistance Fund for buying HYPE tokens, excluding unit protocol fees; HYPE paid in successful HIP-1 token-deployment auctions is permanently burned.",
-  SupplySideRevenue: "1% of spot fees after builder code fees and maker rebates go to HLP Vault suppliers (3% before 30 Aug 2025), plus fees for unit protocol, spot builder code fees and spot maker rebates.",
+  HoldersRevenue: "97% of spot trading fees before 30 Aug 2025 and 99% thereafter, after builder code fees and maker rebates, go to Assistance Fund for buying HYPE tokens, excluding unit protocol fees and, from 1 Aug 2025, fees paid in HIP-1 tokens whose deployer takes a fee share; HYPE paid in successful HIP-1 token-deployment auctions is permanently burned.",
+  SupplySideRevenue: "1% of spot fees after builder code fees and maker rebates go to HLP Vault suppliers (3% before 30 Aug 2025), plus fees for unit protocol, spot builder code fees, spot maker rebates and, from 1 Aug 2025, the HIP-1 deployer's share of fees paid in its token.",
 }
 
 const breakdownMethodology = {
@@ -30,17 +30,18 @@ const breakdownMethodology = {
     [SPOT_DEPLOYMENT_AUCTION_BURNS]: 'HYPE paid and permanently burned in successful HIP-1 token-deployment auctions.',
   },
   Revenue: {
-    'Spot Fees': '97% of spot trade fees before 30 Aug 2025 and 99% thereafter, after builder code fees and maker rebates, excluding perp fees and unit protocol fees.',
+    'Spot Fees': '97% of spot trade fees before 30 Aug 2025 and 99% thereafter, after builder code fees and maker rebates, excluding perp fees and unit protocol fees and, from 1 Aug 2025, fees paid in HIP-1 tokens whose deployer takes a fee share.',
     [SPOT_DEPLOYMENT_AUCTION_BURNS]: 'HIP-1 token-deployment auction payments permanently burned rather than retained or distributed.',
   },
   SupplySideRevenue: {
     'Unit Revenue': 'Fees earned on Unit spot markets go to Unit, after builder code fees paid in Unit assets.',
-    'HLP': '1% of the spot fees after builder code fees and maker rebates go to HLP vault (used to be 3% before 30 Aug 2025)',
+    'HLP': '1% of the spot fees after builder code fees, maker rebates and, from 1 Aug 2025, HIP-1 deployer fees go to HLP vault (used to be 3% before 30 Aug 2025)',
     'Builder Code Distribution': 'All builder code fees on spot trades are passed down to the platforms that routed them.',
     'Maker Rebates': 'Spot fees rebated and distributed back to makers, all paid by Hyperliquid, including rebates paid in Unit assets.',
+    'HIP-1 Deployer Fees': 'From 1 Aug 2025, spot fees paid in a HIP-1 token (eg XAUT0) go to the token deployer by its deployerTradingFeeShare, after builder code fees paid in that token.',
   },
   HoldersRevenue: {
-    [METRIC.TOKEN_BUY_BACK]: "97% of spot trade fees before 30 Aug 2025 and 99% thereafter, after builder code fees and maker rebates, excluding perp fees and unit protocol fees, for buying back HYPE tokens.",
+    [METRIC.TOKEN_BUY_BACK]: "97% of spot trade fees before 30 Aug 2025 and 99% thereafter, after builder code fees and maker rebates, excluding perp fees and unit protocol fees and, from 1 Aug 2025, fees paid in HIP-1 tokens whose deployer takes a fee share, for buying back HYPE tokens.",
     [SPOT_DEPLOYMENT_AUCTION_BURNS]: 'HYPE permanently removed from supply through successful HIP-1 token-deployment auctions.',
   },
 }
@@ -107,12 +108,13 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
     dailyFees.add(result.dailyUnitBuildersFees, 'Builder Code Fees')
     dailyFees.add(dailySpotAuctionBurns, SPOT_DEPLOYMENT_AUCTION_BURNS)
 
-    // unit revenue + builder fees + maker rebates + 1% spot revenue
+    // unit revenue + builder fees + maker rebates + HIP-1 deployer fees + 1% spot revenue
     dailySupplySideRevenue.add(result.dailySpotHyperliquidRevenue.clone(hlpShare), 'HLP')
     dailySupplySideRevenue.add(dailyUnitRevenue, 'Unit Revenue')
     dailySupplySideRevenue.add(result.dailySpotBuildersFees, 'Builder Code Distribution')
     dailySupplySideRevenue.add(result.dailyUnitBuildersFees, 'Builder Code Distribution')
     dailySupplySideRevenue.add(result.dailySpotMakerRebates, 'Maker Rebates')
+    dailySupplySideRevenue.add(result.dailySpotDeployerFees, 'HIP-1 Deployer Fees')
 
     // 99% of spot fees kept by Hyperliquid
     dailyRevenue.add(result.dailySpotHyperliquidRevenue.clone(holdersShare), 'Spot Fees')

@@ -11,7 +11,11 @@ const SWAP_EVENT = "wasm-dexter-vault::swap";
 
 const config: CosmosChainMetricConfig = {
   chain: CHAIN.PERSISTENCE,
-  rpcs: ["https://rpc.core.persistence.one", "https://persistence-rpc.polkachu.com"],
+  // rpc.core.persistence.one is left out: it answers 403 Forbidden to the production runners (fine from elsewhere),
+  // and a hard failure on one endpoint next to "height pruned" on the others fails the block search instead of
+  // letting it walk up to the heights the pruned nodes still serve. These two return the same vault tx_search
+  // results as it does for the same block window (checked 2026-12-10).
+  rpcs: ["https://persistence-rpc.polkachu.com", "https://persistence-mainnet-rpc.cosmonautstakes.com"],
   denoms: {},
 };
 
@@ -30,18 +34,28 @@ const denomConfigs: Record<string, { cgToken: string; decimals: number }> = {
 
 async function getVaultTxs(fromBlock: number, toBlock: number): Promise<any[]> {
   const query = `execute._contract_address='${VAULT}' AND tx.height>=${fromBlock} AND tx.height<=${toBlock}`;
-  const txs: any[] = [];
-  let page = 1;
-  while (true) {
-    const url = `${config.rpcs[0]}/tx_search?query=${encodeURIComponent('"' + query + '"')}&page=${page}&per_page=100&order_by=${encodeURIComponent('"asc"')}`;
-    const res = await fetchURL(url);
-    if (res?.error || !Array.isArray(res?.result?.txs) || res?.result?.total_count === undefined)
-      throw new Error(`dexter: bad tx_search response for blocks ${fromBlock}-${toBlock} page ${page}`);
-    txs.push(...res.result.txs);
-    if (txs.length >= Number(res.result.total_count) || !res.result.txs.length) break;
-    page++;
+  // one endpoint serves the whole window (pages of different nodes are not mixed); the next one is tried only
+  // when an endpoint fails, so a blocked or down RPC no longer fails the adapter
+  let lastError: any;
+  for (const rpc of config.rpcs) {
+    try {
+      const txs: any[] = [];
+      let page = 1;
+      while (true) {
+        const url = `${rpc}/tx_search?query=${encodeURIComponent('"' + query + '"')}&page=${page}&per_page=100&order_by=${encodeURIComponent('"asc"')}`;
+        const res = await fetchURL(url);
+        if (res?.error || !Array.isArray(res?.result?.txs) || res?.result?.total_count === undefined)
+          throw new Error(`dexter: bad tx_search response from ${rpc} for blocks ${fromBlock}-${toBlock} page ${page}`);
+        txs.push(...res.result.txs);
+        if (txs.length >= Number(res.result.total_count) || !res.result.txs.length) break;
+        page++;
+      }
+      return txs;
+    } catch (e) {
+      lastError = e;
+    }
   }
-  return txs;
+  throw lastError;
 }
 
 const fetch = async (options: FetchOptions) => {

@@ -37,6 +37,9 @@ const config: any = {
       "0x46AFE01D758a46d64c7d8E0791314D5db3E2e683",
       "0x3a64Ec3606FF7310E8fAd6FcC008e39705fB496d",
     ],
+    blacklistTokens: [
+      "0xb4e876f6c9d5ba104112d222083527b1dad17103", // VOLLAR - collapsed on chain 2026-11-22, the price service kept its pre-crash quote until 2026-11-23 04:08 UTC
+    ],
   },
   [CHAIN.BOBA]: {
     DODOFeeRouteProxys: [
@@ -129,7 +132,7 @@ const fetch = async (
   { createBalances, getLogs, chain }: FetchOptions
 ) => {
   const dailyVolume = createBalances();
-  const blacklistTokens = getDefaultDexTokensBlacklisted(chain)
+  const blacklistTokens = getDefaultDexTokensBlacklisted(chain).concat((config[chain].blacklistTokens ?? []).map(formatAddress))
   const logs = (await getLogs({
     targets: config[chain].DODOFeeRouteProxys,
     eventAbi: abis.OrderHistory,

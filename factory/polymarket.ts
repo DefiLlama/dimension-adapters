@@ -2,6 +2,7 @@ import ADDRESSES from "../helpers/coreAssets.json";
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { getPolymarketVolume, polymarketBuilderExports, polymarketBuilderPayoutFeesExports, polymarketV2BuilderFeesExports } from "../helpers/polymarket";
+import { getOnagiHoldersRatio } from "../helpers/onagi";
 import { createFactoryExports } from "./registry";
 
 // builderCode values sourced from https://data-api.polymarket.com/v1/builders/volume
@@ -48,9 +49,15 @@ const dexsConfigs: Record<string, { builder: string; start: string; builderCode:
   // eRival (https://erival.gg): builder name "eRival.gg" and code as listed in https://data-api.polymarket.com/v2/builders/volume
   // (verified); the code is also set in the public client code of https://erival.gg/dashboard; first attributed trade 2026-09-26
   "erival": { builder: "eRival.gg", start: "2026-09-26", builderCode: "0x887fb9c12a401879896f42a828178d0c29094df17a6e22a3475cfaeb2362ae84" },
+  // Polyfollow (https://www.polyfollow.com): builder name "Polyfollow" and code as listed in
+  // https://data-api.polymarket.com/v2/builders/volume (verified); first attributed v2 trade 2026-04-28.
+  "polyfollow": { builder: "Polyfollow", start: "2026-04-28", builderCode: "0x06e115b53c3710296e968de43972341441c33e0f127fe8c3dbecb2043f159c1a" },
+  // Rambo (https://rambo.markets): builder name "rambo" and code as listed in https://data-api.polymarket.com/v2/builders/leaderboard
+  // (verified); first attributed trade in https://clob.polymarket.com/builder/trades for this code: 2026-07-29
+  "rambo": { builder: "rambo", start: "2026-07-29", builderCode: "0x35a59e49c8c64b279c7dfd19beff5642ba26b2cabaa9e1f9f3d301cfbcc90543" },
 };
 
-const feesConfigs: Record<string, { builderName: string; builderCode: string; start: string; revenueToHolders?: boolean; holdersRevenueRatio?: number; supplySideRevenueRatio?: number }> = {
+const feesConfigs: Record<string, { builderName: string; builderCode: string; start: string; revenueToHolders?: boolean; holdersRevenueRatio?: number; supplySideRevenueRatio?: number; holdersRevenueRatioAt?: (options: FetchOptions) => Promise<number> }> = {
   "polygun": { builderName: "Polygun", builderCode: "0xd625c78659cda77fc5e1b2c2657ec4ecc9187ec82fbc4a2300337269332c046b", start: "2026-04-28" },
   "bullpen": { builderName: "Bullpen", builderCode: "0x2a80e1ef1d7842f27f2e6be0972bb708b9a135c38860dbe73c27c3486c34f4de", start: "2026-04-21" },
   "evplusai": { builderName: "EvplusAI", builderCode: "0xb8d6bf0c9ec3c806c30fcb0e8da931f2940a5141cf420394c4b1d82ae7c6d415", start: "2026-04-28" },
@@ -66,15 +73,16 @@ const feesConfigs: Record<string, { builderName: string; builderCode: string; st
   "yeno": { builderName: "yeno-markets", builderCode: "0x5bffd61a6dbfca06f19a543cac4b9e433378ac9992d70b8a40824720e353498f", start: "2026-06-26" },
   "smartx": { builderName: "SmartX", builderCode: "0x58d3820045831c879b218ec64514dc191eebadf31a4641670293fddf542643c3", start: "2026-04-28" },
   "virae": { builderName: "Virae.ai", builderCode: "0xcb5f0c1b63c47ad9193a5d1a95a2055076eec604be4abb019025dd0e3554a7cc", start: "2026-04-28" },
-  // Onagi pools these with its other fees (fees/onagi.ts, dexs/onagi-perps.ts) and splits all of it the same way:
-  // 50% USDG payouts to ONAGI holders + 25% ONAGI buyback and burn, 25% treasury (split.*Bps in https://onagi.si/data/cycles.json)
-  "onagi-predict": { builderName: "Onagi", builderCode: "0x2ce40875d56e3e37d1ec456cedb0d252d611fd7afea48497b6d323729e6a0f7f", start: "2026-10-22", holdersRevenueRatio: 0.75 },
+  // Onagi pools these with its other fees (fees/onagi.ts, dexs/onagi-perps.ts) and splits them per cycle (helpers/onagi.ts)
+  "onagi-predict": { builderName: "Onagi", builderCode: "0x2ce40875d56e3e37d1ec456cedb0d252d611fd7afea48497b6d323729e6a0f7f", start: "2026-10-22", holdersRevenueRatioAt: getOnagiHoldersRatio },
   "blackboard-predict": { builderName: "Blackboard", builderCode: "0x9bbe9aa6257b0e4ff355d037e3f018b72789ae765b92c5a681c7afea303b9a7c", start: "2026-04-29" },
   "wallet-v-predictions": { builderName: "Wallet V", builderCode: "0x569d18dd9e5cc8758e66ed53f6ad41172997cd10317f4e07d67fe4e3ac6a2a04", start: "2026-09-09" },
   // first trade with a builder fee in https://clob.polymarket.com/builder/trades for this code: 2026-09-13
   "sparkling-predict": { builderName: "Sparkling", builderCode: "0xc31925c98db2b5eef3e1516f67115e3220a65b13c21eabd5e6244f997d08827a", start: "2026-09-13" },
   // first trade with a builder fee in https://clob.polymarket.com/builder/trades for this code: 2026-09-25
   "syndicate-predictions": { builderName: "Syndicate", builderCode: "0x629f43fadac903c36ff0310552bbc73749c96c939f0c85142f666c03282603d1", start: "2026-09-25" },
+  // first trade with a builder fee in https://clob.polymarket.com/builder/trades for this code: 2026-08-14
+  "rambo": { builderName: "Rambo", builderCode: "0x35a59e49c8c64b279c7dfd19beff5642ba26b2cabaa9e1f9f3d301cfbcc90543", start: "2026-08-14" },
 }
 
 // Polymarket-style CTF exchanges on other chains: OrderFilled logs of the listed exchange contracts, the collateral

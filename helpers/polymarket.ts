@@ -89,30 +89,35 @@ export async function fetchPolymarketV2BuilderFees({ options, builderCode }: { o
 // holdersRevenueRatio: only that share goes to token holders (e.g. 0.75), the builder keeps the rest.
 // supplySideRevenueRatio: that share goes to the builder's market provider (e.g. 0.25), the builder keeps the rest.
 // When both are set, the holders split applies to the share the builder keeps.
-export function polymarketV2BuilderFeesExports({ builderCode, builderName, start, revenueToHolders, holdersRevenueRatio, supplySideRevenueRatio }: { builderCode: string, builderName: string, start: string, revenueToHolders?: boolean, holdersRevenueRatio?: number, supplySideRevenueRatio?: number }) {
+// holdersRevenueRatioAt: holders share per fetch window, for builders whose split changes over time (replaces holdersRevenueRatio).
+export function polymarketV2BuilderFeesExports({ builderCode, builderName, start, revenueToHolders, holdersRevenueRatio, supplySideRevenueRatio, holdersRevenueRatioAt }: { builderCode: string, builderName: string, start: string, revenueToHolders?: boolean, holdersRevenueRatio?: number, supplySideRevenueRatio?: number, holdersRevenueRatioAt?: (options: FetchOptions) => Promise<number> }) {
   const holdersRatio = revenueToHolders ? 1 : holdersRevenueRatio ?? 0;
+  const hasHolders = !!holdersRatio || !!holdersRevenueRatioAt;
   const supplySideRatio = supplySideRevenueRatio ?? 0;
   const percent = (ratio: number) => `${Math.round(ratio * 10000) / 100}%`;
   const feesText = supplySideRatio ? `Builder fees charged by ${builderName} on trades on Polymarket v2` : `Builder fees received by ${builderName} from trades on Polymarket v2`;
   const revenueText = supplySideRatio ? `${percent(1 - supplySideRatio)} of builder fees from trades on Polymarket v2, kept by ${builderName}` : feesText;
   const supplySideText = `${percent(supplySideRatio)} of builder fees from trades on Polymarket v2, paid on to ${builderName}'s market provider`;
-  const protocolRevenueText = holdersRatio === 0 ? revenueText
+  const protocolRevenueText = holdersRevenueRatioAt ? `The share of builder fees received by ${builderName} that is not distributed to its token holders, kept by ${builderName}`
+    : holdersRatio === 0 ? revenueText
     : holdersRatio === 1 ? `No builder fees are kept by ${builderName}`
     : `${percent(1 - holdersRatio)} of builder fees received by ${builderName}, kept by ${builderName}`;
-  const holdersRevenueText = holdersRatio === 1 ? `Builder fees received by ${builderName}, all distributed to its token holders`
+  const holdersRevenueText = holdersRevenueRatioAt ? `The share of builder fees received by ${builderName} that is distributed to its token holders, as published by ${builderName} for each period`
+    : holdersRatio === 1 ? `Builder fees received by ${builderName}, all distributed to its token holders`
     : `${percent(holdersRatio)} of builder fees received by ${builderName}, distributed to its token holders`;
 
   const fetch = async (options: FetchOptions) => {
     const res = await fetchPolymarketV2BuilderFees({ options, builderCode });
-    if (!holdersRatio && !supplySideRatio) return res;
+    if (!hasHolders && !supplySideRatio) return res;
     const dailyFees = res.dailyFees;
     const dailyRevenue = supplySideRatio ? dailyFees.clone(1 - supplySideRatio) : dailyFees;
-    const dailyProtocolRevenue = holdersRatio === 1 ? options.createBalances() : dailyRevenue.clone(1 - holdersRatio);
+    const ratio = holdersRevenueRatioAt ? await holdersRevenueRatioAt(options) : holdersRatio;
+    const dailyProtocolRevenue = ratio === 1 ? options.createBalances() : dailyRevenue.clone(1 - ratio);
     return {
       dailyFees,
       dailyRevenue,
       dailyProtocolRevenue,
-      ...(holdersRatio ? { dailyHoldersRevenue: dailyRevenue.clone(holdersRatio) } : {}),
+      ...(hasHolders ? { dailyHoldersRevenue: dailyRevenue.clone(ratio) } : {}),
       ...(supplySideRatio ? { dailySupplySideRevenue: dailyFees.clone(supplySideRatio, 'Polymarket Builder Fees To Provider') } : {}),
     };
   }
@@ -128,7 +133,7 @@ export function polymarketV2BuilderFeesExports({ builderCode, builderName, start
       Fees: feesText,
       Revenue: revenueText,
       ProtocolRevenue: protocolRevenueText,
-      ...(holdersRatio ? { HoldersRevenue: holdersRevenueText } : {}),
+      ...(hasHolders ? { HoldersRevenue: holdersRevenueText } : {}),
       ...(supplySideRatio ? { SupplySideRevenue: supplySideText } : {}),
     },
     breakdownMethodology: {
@@ -139,7 +144,7 @@ export function polymarketV2BuilderFeesExports({ builderCode, builderName, start
         'Polymarket Builder Fees': revenueText,
       },
       ...(holdersRatio < 1 ? { ProtocolRevenue: { 'Polymarket Builder Fees': protocolRevenueText } } : {}),
-      ...(holdersRatio ? { HoldersRevenue: { 'Polymarket Builder Fees': holdersRevenueText } } : {}),
+      ...(hasHolders ? { HoldersRevenue: { 'Polymarket Builder Fees': holdersRevenueText } } : {}),
       ...(supplySideRatio ? { SupplySideRevenue: { 'Polymarket Builder Fees To Provider': supplySideText } } : {}),
     }
   }
