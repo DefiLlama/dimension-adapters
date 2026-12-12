@@ -37,15 +37,12 @@ const interest_paid_events = [
 
 // MIP-021 applies one rate to the WHOLE month's revenue: 10% under $1.5m, 20% from $1.5m to $2m,
 // 30% above $2m (https://community.maple.finance/t/mip-021-a-rules-based-buyback-that-scales-with-revenue/1153).
-// A daily fetch cannot see the month total, so it defaults to the 20% tier (confirmed for Sep 2026:
-// $1.57m revenue -> $314,116 buyback) and months Maple published at another tier are listed here;
+// A daily fetch cannot see the month total, so it defaults to the 10% tier (Jul, Aug, Oct and Nov 2026
+// were published at 10%) and months Maple published at another tier are listed here;
 // each new entry needs a refill of that month. Check https://maple.finance/transparency/syrup monthly.
-const MIP_021_DEFAULT_RATE = 0.2
+const MIP_021_DEFAULT_RATE = 0.1
 const MIP_021_MONTH_RATES: Record<string, number> = {
-  '2026-07': 0.1, // $136,768 buyback published by Maple, revenue under $1.5m
-  '2026-08': 0.1, // $147,098 buyback published by Maple, revenue under $1.5m
-  '2026-10': 0.1, // $146,535 buyback published by Maple, 10% of its $1.465m revenue
-  '2026-11': 0.1, // $132,832 buyback published by Maple, 10% of its $1.328m revenue
+  '2026-09': 0.2, // $314,116 buyback published by Maple, 20% of its $1.57m revenue
 }
 
 // Share of revenue spent buying back SYRUP. Each rate is confirmed against the monthly
