@@ -98,14 +98,15 @@ const SOLANA_REFERRAL_WALLETS = [
   'Tw5uhE2uyApRCt9LqN6qMSiEeLYvzvC3P5ToEvTeGEi',
   '69SNcRC8NqjHBSXEcugCN5oFKRQoKmddmWzZYc3tqtxk',
 ];
-// GMGN operations wallet, also funded from BCNsHAH28…: it pays partners, campaigns
-// and treasury wallets in round sums (and tops up the two wallets above), not
-// per-trade referral, so its outflows are not supply side.
-const SOLANA_OPS_WALLET = 'EzcD6Kc7GYBqBdRo6Lnv3YiwpAUtxYtb5xKWw8r7Q7H8';
-// Internal counterparties excluded from referral outflows (the referral wallets,
-// the operations wallet and the GMGN funding wallet) so only true referrer
-// payouts count as supply-side.
-const SOLANA_REFERRAL_INTERNAL = [...SOLANA_REFERRAL_WALLETS, SOLANA_OPS_WALLET, 'BCNsHAH2887uUF4gdZsph28oNYbgpjgrtVk7Fi7yN67t'];
+// GMGN partner and campaign distribution wallet, also funded from BCNsHAH28…:
+// pays active KOL/partner referrers and trading campaigns in round sums (and
+// tops up the two wallets above). Kept in SupplySideRevenue under its own label
+// ('Partner and campaign payouts'), separate from per-trade 'Referral rewards'.
+const SOLANA_PARTNER_WALLET = 'EzcD6Kc7GYBqBdRo6Lnv3YiwpAUtxYtb5xKWw8r7Q7H8';
+// Internal counterparties excluded from supply-side outflows (the two referral
+// wallets, the partner wallet and the GMGN funding wallet) so internal top-ups
+// are never counted as external payouts.
+const SOLANA_REFERRAL_INTERNAL = [...SOLANA_REFERRAL_WALLETS, SOLANA_PARTNER_WALLET, 'BCNsHAH2887uUF4gdZsph28oNYbgpjgrtVk7Fi7yN67t'];
 // Stablecoins GMGN pays referral in (all 6dp ≈ $1; summed and booked as USDC).
 const SOLANA_REFERRAL_STABLES = [
   ADDRESSES.solana.USDC,
@@ -121,26 +122,34 @@ const REFERRAL_MAX_USD = 150000;
 const NATIVE = ADDRESSES.null;
 const sqlList = (xs: string[]) => xs.map((x) => `'${x}'`).join(', ');
 
-// Outflows from the given Solana wallets that count as referral payouts, one row
-// per transfer (day, sol_raw, usdc_raw, ref_sol_raw, ref_stable_raw).
+// Outflows from the given Solana wallets split into per-trade referral payouts
+// (ref_sol_raw / ref_stable_raw) and partner/campaign payouts (partner_sol_raw /
+// partner_stable_raw) in one scan.
 const referralParts = (fromWallets: string[]) => {
   const refWallets = sqlList(fromWallets);
   const refInternal = sqlList(SOLANA_REFERRAL_INTERNAL);
   const refStables = sqlList(SOLANA_REFERRAL_STABLES);
   return `
-      -- referral payouts in native SOL (outflows from referral wallets), excluding
-      -- single transfers >= $150k (treasury/CEX spikes) via the daily SOL price.
+      -- supply-side payouts in native SOL (outflows from referral/partner wallets),
+      -- excluding single transfers >= $150k (treasury/CEX spikes) via the daily SOL price.
       SELECT CAST(date(s.block_time) AS varchar) AS day, 0e0 AS sol_raw, 0e0 AS usdc_raw,
-             CAST(s.amount AS double) AS ref_sol_raw, 0e0 AS ref_stable_raw
+             CASE WHEN s.from_owner = '${SOLANA_PARTNER_WALLET}' THEN 0e0 ELSE CAST(s.amount AS double) END AS ref_sol_raw,
+             0e0 AS ref_stable_raw,
+             CASE WHEN s.from_owner = '${SOLANA_PARTNER_WALLET}' THEN CAST(s.amount AS double) ELSE 0e0 END AS partner_sol_raw,
+             0e0 AS partner_stable_raw
       FROM tokens_solana.sol_transfers s
       LEFT JOIN prices.usd_daily p ON p.day = date(s.block_time) AND p.blockchain = 'solana' AND p.symbol = 'SOL'
       WHERE TIME_RANGE AND s.action = 'transfer'
         AND s.from_owner IN (${refWallets}) AND (s.to_owner IS NULL OR s.to_owner NOT IN (${refInternal}))
         AND (p.price IS NULL OR s.amount / 1e9 * p.price < ${REFERRAL_MAX_USD})
       UNION ALL
-      -- referral payouts in stablecoins (USDC/USDT/USD1 outflows), excluding single
-      -- transfers >= $150k (stables ≈ $1, so raw/1e6 is the USD value).
-      SELECT CAST(date(block_time) AS varchar), 0e0, 0e0, 0e0, CAST(amount AS double)
+      -- supply-side payouts in stablecoins (USDC/USDT/USD1 outflows), excluding
+      -- single transfers >= $150k (stables ≈ $1, so raw/1e6 is the USD value).
+      SELECT CAST(date(block_time) AS varchar), 0e0, 0e0,
+             0e0,
+             CASE WHEN from_owner = '${SOLANA_PARTNER_WALLET}' THEN 0e0 ELSE CAST(amount AS double) END,
+             0e0,
+             CASE WHEN from_owner = '${SOLANA_PARTNER_WALLET}' THEN CAST(amount AS double) ELSE 0e0 END
       FROM tokens_solana.transfers
       WHERE TIME_RANGE AND action = 'transfer'
         AND token_mint_address IN (${refStables})
@@ -150,9 +159,10 @@ const referralParts = (fromWallets: string[]) => {
 
 // Single query for ALL chains, one row per (day, chain). EVM legs report fees in
 // USD; Solana reports raw native-SOL (lamports) + raw USDC (6dp) fees plus
-// referral payouts (ref_sol_raw lamports + ref_stable_raw 6dp) so DefiLlama
-// prices the (dominant) SOL leg itself. Mirrors the saved query (7819191) used
-// for the historical cache. TIME_RANGE is expanded by the dune helper per table.
+// referral payouts (ref_sol_raw / ref_stable_raw) and partner/campaign payouts
+// (partner_sol_raw / partner_stable_raw) so DefiLlama prices the SOL leg itself.
+// Mirrors the saved query (7819191) used for the historical cache. TIME_RANGE is
+// expanded by the dune helper per table.
 const liveQuery = () => {
   const evmFilter = Object.values(EVM_CHAINS)
     .map(({ dune, usdc }) => `(blockchain = '${dune}' AND contract_address IN (${[NATIVE, usdc].filter(Boolean).join(', ')}))`)
@@ -162,7 +172,9 @@ const liveQuery = () => {
     WITH evm AS (
       SELECT CAST(date(block_time) AS varchar) AS day, blockchain AS chain,
              CAST(NULL AS double) AS sol_raw, CAST(NULL AS double) AS usdc_raw,
-             SUM(amount_usd) AS usd, CAST(NULL AS double) AS ref_sol_raw, CAST(NULL AS double) AS ref_stable_raw
+             SUM(amount_usd) AS usd,
+             CAST(NULL AS double) AS ref_sol_raw, CAST(NULL AS double) AS ref_stable_raw,
+             CAST(NULL AS double) AS partner_sol_raw, CAST(NULL AS double) AS partner_stable_raw
       FROM tokens.transfers
       WHERE TIME_RANGE AND "to" IN (${feeCollectors.join(',')}) AND (${evmFilter})
       GROUP BY 1, 2
@@ -170,26 +182,28 @@ const liveQuery = () => {
     sol_parts AS (
       -- native-SOL fees (account_activity balance_change)
       SELECT CAST(date(block_time) AS varchar) AS day,
-             CAST(balance_change AS double) AS sol_raw, 0e0 AS usdc_raw, 0e0 AS ref_sol_raw, 0e0 AS ref_stable_raw
+             CAST(balance_change AS double) AS sol_raw, 0e0 AS usdc_raw,
+             0e0 AS ref_sol_raw, 0e0 AS ref_stable_raw, 0e0 AS partner_sol_raw, 0e0 AS partner_stable_raw
       FROM solana.account_activity
       WHERE TIME_RANGE AND address IN (${wallets}) AND tx_success AND balance_change > 0
       UNION ALL
       -- USDC fees (SPL inflow to fee wallets). Kept as its own scan: a single
       -- AND-predicate pushes down and reads far less than an OR-combined scan.
-      SELECT CAST(date(block_time) AS varchar), 0e0, CAST(amount AS double), 0e0, 0e0
+      SELECT CAST(date(block_time) AS varchar), 0e0, CAST(amount AS double), 0e0, 0e0, 0e0, 0e0
       FROM tokens_solana.transfers
       WHERE TIME_RANGE AND action = 'transfer'
         AND token_mint_address = '${ADDRESSES.solana.USDC}' AND to_owner IN (${wallets})
-      UNION ALL${referralParts(SOLANA_REFERRAL_WALLETS)}
+      UNION ALL${referralParts([...SOLANA_REFERRAL_WALLETS, SOLANA_PARTNER_WALLET])}
     ),
     sol AS (
       SELECT day, SUM(sol_raw) AS sol_raw, SUM(usdc_raw) AS usdc_raw,
-             SUM(ref_sol_raw) AS ref_sol_raw, SUM(ref_stable_raw) AS ref_stable_raw
+             SUM(ref_sol_raw) AS ref_sol_raw, SUM(ref_stable_raw) AS ref_stable_raw,
+             SUM(partner_sol_raw) AS partner_sol_raw, SUM(partner_stable_raw) AS partner_stable_raw
       FROM sol_parts GROUP BY day
     )
-    SELECT day, chain, sol_raw, usdc_raw, usd, ref_sol_raw, ref_stable_raw FROM evm
+    SELECT day, chain, sol_raw, usdc_raw, usd, ref_sol_raw, ref_stable_raw, partner_sol_raw, partner_stable_raw FROM evm
     UNION ALL
-    SELECT day, 'solana' AS chain, sol_raw, usdc_raw, CAST(NULL AS double) AS usd, ref_sol_raw, ref_stable_raw FROM sol
+    SELECT day, 'solana' AS chain, sol_raw, usdc_raw, CAST(NULL AS double) AS usd, ref_sol_raw, ref_stable_raw, partner_sol_raw, partner_stable_raw FROM sol
   `;
 };
 
@@ -205,17 +219,25 @@ const HISTORY_QUERY_ID = '7819191';
 const prefetch = async (options: FetchOptions) => {
   if (options.startOfDay <= HISTORICAL_CUTOFF) {
     const rows = await queryDuneResult(options, HISTORY_QUERY_ID, `day = '${options.dateString}'`);
-    // The cached history still counts the operations wallet's outflows as referral:
-    // read them for the day and take them back out of the Solana referral columns.
+    // The cached history sums all three wallets into ref_sol_raw / ref_stable_raw:
+    // read the partner wallet's counted outflows for the day to split them into
+    // their own supply-side label while leaving total Solana supply side and revenue unchanged.
     const sol = rows.find((r: any) => r.chain === 'solana');
     if (sol) {
-      const [ops] = await queryDuneSql(options, `
-        SELECT COALESCE(SUM(ref_sol_raw), 0) AS ref_sol_raw, COALESCE(SUM(ref_stable_raw), 0) AS ref_stable_raw
-        FROM (${referralParts([SOLANA_OPS_WALLET])}
-        )`, { extraUIDKey: 'ops' });
-      if (!ops) throw new Error(`gmgnai: no operations-wallet outflow row for ${options.dateString}`);
-      sol.ref_sol_raw = (Number(sol.ref_sol_raw) || 0) - Number(ops.ref_sol_raw);
-      sol.ref_stable_raw = (Number(sol.ref_stable_raw) || 0) - Number(ops.ref_stable_raw);
+      const [partner] = await queryDuneSql(options, `
+        SELECT COALESCE(SUM(partner_sol_raw), 0) AS partner_sol_raw,
+               COALESCE(SUM(partner_stable_raw), 0) AS partner_stable_raw
+        FROM (${referralParts([SOLANA_PARTNER_WALLET])}
+        )`, { extraUIDKey: 'partner' });
+      if (!partner) throw new Error(`gmgnai: no partner-wallet outflow row for ${options.dateString}`);
+      const cachedSol = Number(sol.ref_sol_raw) || 0;
+      const cachedStable = Number(sol.ref_stable_raw) || 0;
+      const partnerSol = Math.min(cachedSol, Number(partner.partner_sol_raw) || 0);
+      const partnerStable = Math.min(cachedStable, Number(partner.partner_stable_raw) || 0);
+      sol.partner_sol_raw = partnerSol;
+      sol.partner_stable_raw = partnerStable;
+      sol.ref_sol_raw = cachedSol - partnerSol;
+      sol.ref_stable_raw = cachedStable - partnerStable;
     }
     return rows;
   }
@@ -223,14 +245,18 @@ const prefetch = async (options: FetchOptions) => {
 };
 
 const REFERRAL = 'Referral rewards';
+const PARTNER_PAYOUTS = 'Partner and campaign payouts';
 const REFERRAL_EST = 'Referral rewards (estimated)';
 // GMGN's referral payout wallets are only identifiable on Solana (EVM fees
 // off-ramp to a Pionex CEX hot wallet, so EVM referral can't be isolated
 // on-chain). EVM referral is therefore ESTIMATED by applying the measured Solana
-// referral rate (referral_usd / fees_usd) to EVM fees. Rate = 16% = the 2025-2026
-// blended Solana rate after excluding >=$150k spikes (referral $15.3M / fees
-// $94.8M; from cached query 7819191, SOL-priced). Tune if the measured rate shifts.
-const EVM_REFERRAL_RATE = 0.16;
+// per-trade referral rate (two-wallet referral_usd / fees_usd) to EVM fees.
+// Rate = 20% = the two referral wallets' active-period blended Solana rate over
+// 2025-06-12..2026-12-11 ($13.19M referral / $65.07M Solana fees = 20.27%;
+// 19.64% across 2026; the two wallets began paying out on 2025-06-12). Partner
+// and campaign payouts from EzcD6Kc7... are settled globally on Solana and are
+// already booked in full on Solana, so they are not extrapolated onto EVM.
+const EVM_REFERRAL_RATE = 0.20;
 
 const fetch: any = async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
@@ -243,15 +269,18 @@ const fetch: any = async (options: FetchOptions) => {
     if (options.chain === CHAIN.SOLANA) {
       const feeSol = Number(row.sol_raw) || 0, feeUsdc = Number(row.usdc_raw) || 0;
       const refSol = Number(row.ref_sol_raw) || 0, refStable = Number(row.ref_stable_raw) || 0;
+      const partnerSol = Number(row.partner_sol_raw) || 0, partnerStable = Number(row.partner_stable_raw) || 0;
       dailyFees.add(ADDRESSES.solana.SOL, feeSol, METRIC.TRADING_FEES);
       dailyFees.add(ADDRESSES.solana.USDC, feeUsdc, METRIC.TRADING_FEES);
-      // Referral payouts (supply-side), netted from revenue. They are paid in a
-      // different token mix than fees are collected, so revenue is reconciled in
-      // USD across tokens (a per-token leg can go negative; allowNegativeValue).
+      // Referral and partner/campaign payouts (supply-side), netted from revenue.
+      // They are paid in a different token mix than fees are collected, so revenue
+      // is reconciled in USD across tokens (a per-token leg can go negative; allowNegativeValue).
       dailySupplySideRevenue.add(ADDRESSES.solana.SOL, refSol, REFERRAL);
       dailySupplySideRevenue.add(ADDRESSES.solana.USDC, refStable, REFERRAL);
-      dailyRevenue.add(ADDRESSES.solana.SOL, feeSol - refSol, METRIC.TRADING_FEES);
-      dailyRevenue.add(ADDRESSES.solana.USDC, feeUsdc - refStable, METRIC.TRADING_FEES);
+      dailySupplySideRevenue.add(ADDRESSES.solana.SOL, partnerSol, PARTNER_PAYOUTS);
+      dailySupplySideRevenue.add(ADDRESSES.solana.USDC, partnerStable, PARTNER_PAYOUTS);
+      dailyRevenue.add(ADDRESSES.solana.SOL, feeSol - refSol - partnerSol, METRIC.TRADING_FEES);
+      dailyRevenue.add(ADDRESSES.solana.USDC, feeUsdc - refStable - partnerStable, METRIC.TRADING_FEES);
     } else {
       // EVM: referral isn't isolable on-chain (off-ramps to a CEX), so it is
       // estimated at the measured Solana referral rate and netted from revenue.
@@ -292,23 +321,24 @@ const adapter: SimpleAdapter = {
   dependencies: [Dependencies.DUNE],
   methodology: {
     Fees: "All trading fees paid by users while using GMGN AI bot (1% per trade), collected in both the native gas token and USDC, tracked via Dune. Solana = native-SOL + USDC inflows to the fee wallets; EVM = native gas-token + USDC inflows to the fee collector; Elysium (not on Dune) = the FeeCollected events of GMGN's router there.",
-    Revenue: "Trading fees retained by GMGN after referral commissions. Solana referral is measured on-chain; EVM referral is estimated at the measured Solana referral rate (~16% of fees).",
-    ProtocolRevenue: "Trading fees retained by GMGN after referral commissions (Solana measured on-chain, EVM estimated at the Solana referral rate); all of it is kept by GMGN.",
-    SupplySideRevenue: "Referral commissions GMGN pays to referrers. Solana = measured outflows (SOL + USDC/USDT/USD1) from its two referral-distribution wallets (not its operations wallet, which pays partners, campaigns and treasury wallets in round sums); EVM = estimated at the Solana referral rate since EVM fees off-ramp to a CEX and referral can't be isolated on-chain.",
+    Revenue: "Trading fees retained by GMGN after referral commissions and partner/campaign payouts. Solana payouts are measured on-chain; EVM referral is estimated at the measured Solana per-trade referral rate (~20% of fees).",
+    ProtocolRevenue: "Trading fees retained by GMGN after referral commissions and partner/campaign payouts (Solana measured on-chain, EVM estimated at the Solana per-trade referral rate); all of it is kept by GMGN.",
+    SupplySideRevenue: "Referral commissions and partner/campaign payouts GMGN pays out of trading fees. Solana = measured outflows (SOL + USDC/USDT/USD1) from its two per-trade referral wallets ('Referral rewards') and from its partner/campaign distribution wallet ('Partner and campaign payouts'); EVM = estimated at the measured Solana per-trade referral rate (~20%) since EVM fees off-ramp to a CEX and referral can't be isolated on-chain.",
   },
   breakdownMethodology: {
     Fees: {
       [METRIC.TRADING_FEES]: "Fees paid by users while using GMGN bot.",
     },
     Revenue: {
-      [METRIC.TRADING_FEES]: "Trading fees retained by GMGN after referral payouts.",
+      [METRIC.TRADING_FEES]: "Trading fees retained by GMGN after referral and partner/campaign payouts.",
     },
     ProtocolRevenue: {
-      [METRIC.TRADING_FEES]: "Trading fees retained by GMGN after referral payouts.",
+      [METRIC.TRADING_FEES]: "Trading fees retained by GMGN after referral and partner/campaign payouts.",
     },
     SupplySideRevenue: {
-      [REFERRAL]: "Referral commissions measured as outflows from GMGN's Solana referral wallets.",
-      [REFERRAL_EST]: "EVM referral commissions, estimated at the measured Solana referral rate (EVM payouts off-ramp to a CEX and can't be isolated on-chain).",
+      [REFERRAL]: "Per-trade referral commissions measured as outflows from GMGN's two Solana referral wallets.",
+      [PARTNER_PAYOUTS]: "Partner, KOL and trading-campaign payouts measured as outflows from GMGN's Solana partner distribution wallet.",
+      [REFERRAL_EST]: "EVM referral commissions, estimated at the measured Solana per-trade referral rate (~20%; EVM payouts off-ramp to a CEX and can't be isolated on-chain).",
     },
   },
 };
