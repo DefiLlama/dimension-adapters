@@ -377,6 +377,19 @@ const builderConfigs: Record<string, BuilderConfig> = {
     },
     breakdownFees: true,
   },
+  "hypurr-desk": {
+    // Hypurr Desk shows the full builder address in Settings > Account > Builder fee. https://hypurr.app/docs/fees/#builder
+    addresses: ["0x6b2c80baa5e56b489d2457319aecbb379a1f8dc2"],
+    // First UTC day with perpetual fills in Hyperliquid's public builder_fills archive.
+    start: "2026-10-26",
+    methodology: {
+      Volume: "Notional value of Hyperliquid perpetual trades using Hypurr Desk's builder code, including HIP-3 markets.",
+      Fees: "Builder fees paid by traders on Hyperliquid perpetuals through Hypurr Desk, excluding exchange and market deployer fees.",
+      Revenue: "Gross builder fees received by Hypurr Desk on Hyperliquid perpetual trades.",
+      ProtocolRevenue: "Gross builder fees credited to Hypurr Desk's builder account on Hyperliquid perpetual trades.",
+    },
+    breakdownFees: true,
+  },
   "hypurrtrade": {
     addresses: ["0x0e024a4fad828e8f976fdccbeeaab72d4205be3c"],
     start: "2026-10-01",
