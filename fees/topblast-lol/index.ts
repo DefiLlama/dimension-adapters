@@ -147,9 +147,9 @@ const fetch = async (options: FetchOptions): Promise<FetchResult> => {
 
 const methodology = {
   Fees: "TON fees paid to topblast.lol: what TopBlast V2 bonding curves send the TopBlast V2 multisig (the fee on each buy and sell, the graduation fee and its share of the pool fees a graduated curve harvests), the Uranus partner fees and graduated-pool creator and LP fees claimed by groypfilaunchpad.ton, and 'Topblast Launch' payments to groypfilaunchpad.ton and groypfihouse.ton. The Uranus partner and graduated-pool fees groypfihouse.ton claims are counted in the GroypFi listing, not here. Other transfers into these wallets (from other wallets, deposits passed straight on, swap payouts, gas refunds) are not fees.",
-  UserFees: "Same as Fees: traders pay the curve and pool fees, and creators pay the launch fee.",
-  Revenue: "Fees minus the creator rewards groypfilaunchpad.ton pays out to token creators.",
-  ProtocolRevenue: "Same as Revenue.",
+  UserFees: "TON fees paid by topblast.lol users: traders pay the TopBlast V2 curve fees and the Uranus curve and graduated-pool trading fees claimed by groypfilaunchpad.ton, and token creators pay the launch fee.",
+  Revenue: "TopBlast V2 curve fees, launch fees and the Uranus partner and graduated-pool fees claimed by groypfilaunchpad.ton, minus the creator rewards it pays out to token creators.",
+  ProtocolRevenue: "TopBlast V2 curve fees, launch fees and the Uranus partner and graduated-pool fees claimed by groypfilaunchpad.ton, minus the creator rewards it pays out to token creators. All of it is kept by topblast.lol.",
   SupplySideRevenue: "Creator rewards groypfilaunchpad.ton pays to token creators, matched by their on-chain comment (Creator Rewards, Topblast Rewards).",
   HoldersRevenue: "0, no fees are distributed to token holders.",
 };
