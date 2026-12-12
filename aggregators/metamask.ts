@@ -11,6 +11,8 @@ type IConfig = {
     routerAddress: string;
     getTrasnactionLimit: number;
     start: string;
+    feeWallets?: string[];
+    gaslessFeeWallet?: string;
   };
 }
 
@@ -49,6 +51,9 @@ export const configs: IConfig = {
     routerAddress: '0x9dda6ef3d919c9bc8885d5560999a3640431e8e6',
     getTrasnactionLimit: 10000,
     start: '2023-10-03',
+    // MetaMask's swap fee wallets on Linea; 0xe3478b0b is the gasless wallet (fee plus gas)
+    feeWallets: ['0x1f3c3f0243d06a0353abcb066be9140747aeb8c9', '0x4acb6c4321253548a7d4bb9c84032cc4ee04bfd7', '0xe3478b0bb1a5084567c319096437924948be1964'],
+    gaslessFeeWallet: '0xe3478b0bb1a5084567c319096437924948be1964',
   },
   [CHAIN.AVAX]: {
     routerAddress: '0x1a1ec25dc08e98e5e93f1104b5e5cdd298707d31',
@@ -156,7 +161,29 @@ const EMBEDDED_SWAP = '5f575529' + '80'.padStart(64, '0')
 // longer hash lists hit HTTP 414 on the indexer
 const INDEXER_HASH_BATCH = 50
 
-const addSmartAccountSwaps = async (options: FetchOptions, dailyVolume: sdk.Balances, blacklistTokens: Array<string>, routerTxs: Set<string>) => {
+// The data argument of swap(string,address,uint256,bytes) starts with (tokenFrom, tokenTo, amount, minReturn, offset, fee,
+// feeWallet, feeOnOutput): the fee the swap pays MetaMask, in tokenFrom or in tokenTo when feeOnOutput is 1.
+// Linea 0x00aa423b31223c8cf5ae87973f27c52a4ceff3d58d5e2a9ee3f91684d2efd008 sells 11180.370584 USDT with fee 8.944296 USDT (8 bps).
+// Only the gasless wallet's fee is capped at MetaMask's standard 0.875%, since its amount includes the network gas (for an
+// output-side fee the cap is on minReturn plus the fee, the least the swap returns). A fee naming another
+// wallet is not MetaMask's (46 small swaps on Linea in 2025-10 and 2025-11 name other wallets).
+const addSwapFee = (options: FetchOptions, dailyFees: sdk.Balances, blacklistTokens: Array<string>, args: string, amount: bigint) => {
+  const feeWallets = configs[options.chain].feeWallets
+  if (!feeWallets) return
+  const word = (i: number) => args.slice(i * 64, (i + 1) * 64)
+  const dataWord = Number(BigInt('0x' + word(3)) / 32n) + 1
+  const field = (i: number) => word(dataWord + i)
+  const wallet = '0x' + field(6).slice(24)
+  const feeOnOutput = BigInt('0x' + field(7))
+  if (feeOnOutput > 1n) throw new Error(`metamask: unknown fee side ${feeOnOutput} in a ${options.chain} swap`)
+  if (!feeWallets.includes(wallet)) return
+  const fee = BigInt('0x' + field(5))
+  const token = '0x' + field(feeOnOutput ? 1 : 0).slice(24)
+  const cap = wallet === configs[options.chain].gaslessFeeWallet ? (feeOnOutput ? BigInt('0x' + field(3)) + fee : amount) * 875n / 100000n : fee
+  if (!blacklistTokens.includes(formatAddress(token))) dailyFees.add(token, fee < cap ? fee : cap)
+}
+
+const addSmartAccountSwaps = async (options: FetchOptions, dailyVolume: sdk.Balances, dailyFees: sdk.Balances, blacklistTokens: Array<string>, routerTxs: Set<string>) => {
   const logs = await options.getLogs({ target: configs[options.chain].routerAddress, eventAbi: SWAP_EVENT, entireLog: true })
   const swapsPerTx: Record<string, number> = {}
   for (const log of logs) {
@@ -184,12 +211,14 @@ const addSmartAccountSwaps = async (options: FetchOptions, dailyVolume: sdk.Bala
       const amount = BigInt('0x' + args.slice(128, 192))
       found++
       if (!blacklistTokens.includes(formatAddress(tokenAddress))) dailyVolume.add(tokenAddress, amount)
+      addSwapFee(options, dailyFees, blacklistTokens, args, amount)
     }
   }
 }
 
 export const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   const dailyVolume = options.createBalances()
+  const dailyFees = options.createBalances()
 
   const blacklistTokens: Array<string> = getDefaultDexTokensBlacklisted(options.chain)
   
@@ -213,16 +242,19 @@ export const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
       if (!blacklistTokens.includes(formatAddress(tokenAddress))) {
         dailyVolume.add(tokenAddress, amount);
       }
+      addSwapFee(options, dailyFees, blacklistTokens, data, BigInt('0x' + data.slice(128, 192)));
     }
   }
 
-  await addSmartAccountSwaps(options, dailyVolume, blacklistTokens, routerTxs)
+  await addSmartAccountSwaps(options, dailyVolume, dailyFees, blacklistTokens, routerTxs)
 
-  // MetaMask's standard fee is 87.5 bps of the swap amount, the same `amount` booked as volume above.
+  // Where the fee wallets are listed (Linea), the fee is what each swap's calldata pays MetaMask (addSwapFee): MetaMask
+  // reduces or waives it for some programs and promotions. Elsewhere it is still MetaMask's standard 87.5 bps of the swap
+  // amount, the same `amount` booked as volume above.
   // https://support.metamask.io/trade/metamask-fees/
   // Arbitrum 0xf913d20314991095fcae3b3c0c4066027a54c9dfcd5a3f11dd7b7e2e967262a8: 10000000 USDC in, 87500 to the fee wallet.
   // Ethereum 0xbdd6ced98097fc96c39ee3a40cd83d78398bf82a4e587e0c3b16424c3fa400e6: taken from the output, 475840 of 54316129 USDC.
-  const dailyFees = dailyVolume.clone(0.00875)
+  if (!configs[options.chain].feeWallets) dailyFees.addBalances(dailyVolume.clone(0.00875))
 
   return {
     dailyVolume,

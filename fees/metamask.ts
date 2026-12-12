@@ -93,7 +93,7 @@ const methodology = {
 
 const breakdownMethodology = {
   Fees: {
-    [LABEL]: '0.875% fee users pay MetaMask on swaps, and on bridges and cross-chain swaps on Solana, Ethereum, BSC, Arbitrum, Base, Polygon, Optimism, Linea and Avalanche; the network gas added on gas-included bridges is excluded.',
+    [LABEL]: 'Fee users pay MetaMask on swaps, and on bridges and cross-chain swaps on Solana, Ethereum, BSC, Arbitrum, Base, Polygon, Optimism, Linea and Avalanche; the network gas added on gas-included bridges is excluded. On Linea swaps it is the fee each swap pays MetaMask (reduced or waived for some programs and promotions), and on gasless swaps, whose fee includes the network gas, it is capped at the standard 0.875%; on the other EVM chains swaps are counted at the standard 0.875% of the amount sold.',
   },
   Revenue: {
     [LABEL]: 'Trading and bridging fees collected by MetaMask.',
