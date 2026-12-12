@@ -132,7 +132,7 @@ async function firstBlocksAtOrAfter(rpc: string, timestamps: number[], first: nu
 }
 
 // the public portal often answers 529 (overloaded) for minutes, or 429, so retry everything but the other 4xx with a capped backoff
-async function portalStream(dataset: string, query: any): Promise<any[]> {
+export async function portalStream(dataset: string, query: any): Promise<any[]> {
     for (let i = 0; ; i++) {
         try {
             const text: string = await httpPost(`https://portal.sqd.dev/datasets/${dataset}/stream`, { type: 'substrate', ...query }, { responseType: 'text', timeout: 120_000, validateStatus: (status: number) => status === 200 }, { withMetadata: true })
