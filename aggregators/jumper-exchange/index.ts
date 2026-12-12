@@ -8,7 +8,8 @@ import { formatAddress } from "../../utils/utils";
 
 const LifiSwapEvent = "event LiFiGenericSwapCompleted(bytes32 indexed transactionId, string integrator, string referrer, address receiver, address fromAssetId, address toAssetId, uint256 fromAmount, uint256 toAmount)"
 const NATIVE = nullAddress
-const integrators = ['jumper.exchange', 'transferto.xyz', 'jumper.exchange.gas', 'lifi-gasless-jumper']
+// 'jumperadvanced' and 'jumperrwa' are Jumper's Advanced and RWA products (same tags as JumperIntegrators in fees/lifi/feeSources.ts)
+const integrators = ['jumper.exchange', 'transferto.xyz', 'jumper.exchange.gas', 'lifi-gasless-jumper', 'jumperadvanced', 'jumperrwa']
 
 const fetch: any = async (options: FetchOptions): Promise<FetchResultVolume> => {
   if (LIFI_API_CHAINS.includes(options.chain as CHAIN)) {
