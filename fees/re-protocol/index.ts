@@ -43,9 +43,8 @@ const contracts: Record<Chain,chainContractsInterface>  = {
     },
 }
 const feeRecordedEvent = "event FeeRecorded(address indexed token, uint256 amount)"
-const SOLANA_REUSD_MINT = "2uxaYT1fVrp6Fg2BrxQcyKSW91hefM6dG9krpbeDiirT"
+const SOLANA_REUSD_MINT = "2uxaYT1fVrp6Fg2BrxQcyKSW91hefM6dG9krpbeDiirT" // 9 decimals
 
-// Monad and Solana have no getSharePrice calculator; the token is the same share, so the Ethereum calculator's change applies
 async function getEthereumSharePriceChange(options: FetchOptions) {
     const calculator = contracts[CHAIN.ETHEREUM].reUsdPriceCalculator!
     const [blockFrom, blockTo] = await Promise.all([options.fromTimestamp - 1, options.toTimestamp].map(t => options.getBlock(t, CHAIN.ETHEREUM, {})))
@@ -73,7 +72,6 @@ async function getFees(options: FetchOptions, token: string, priceCalculator?: s
     return fees
 }
 
-// Solana reUSD (9 decimals): its supply at the period end times the Ethereum share price change
 async function getSolanaFees(options: FetchOptions) {
     const { endTimestamp } = options
     const rows = await queryAllium(`
@@ -136,12 +134,11 @@ async function fetch(options: FetchOptions) {
 }
 
 const adapter : SimpleAdapter = {
-    version: 2,
-    pullHourly: true,
+    version: 1, // Allium Solana balances lag 10-40 min, so hourly v2 runs would throw most hours
     fetch,
     chains: [CHAIN.ETHEREUM, CHAIN.AVAX, CHAIN.ARBITRUM, CHAIN.BASE, [CHAIN.MONAD, { start: '2026-08-21' }], [CHAIN.SOLANA, { start: '2026-06-10' }]],
     dependencies: [Dependencies.ALLIUM],
-    allowNegativeValue: true,
+    allowNegativeValue: true, // getSharePrice can decrease, which books a negative yield
     methodology: {
         Fees: "Yield accrued by reUSD and reUSDe, plus fees recorded in the fee vault",
         Revenue: "Fees recorded in the fee vault",
