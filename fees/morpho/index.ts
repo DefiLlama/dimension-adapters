@@ -4,6 +4,7 @@ import { METRIC } from "../../helpers/metrics";
 import { httpGet } from "../../utils/fetchURL";
 import { cache } from "@defillama/sdk";
 import { getExcludedMarketIds, getExcludedAssets } from "../../helpers/morphoExclusions";
+import listedMarketsHistory from "./listedMarketsHistory.json";
 
 interface MorphoBlueConfig {
   chainId?: number;
@@ -289,6 +290,25 @@ const fetchMarketsFromApi = async (chainId: number): Promise<Array<MorphoMarket>
   return markets;
 };
 
+// Morpho's API only tells which markets are listed now. A market leaves that list when no listed vault has it
+// in its withdraw queue any more, so a past day read with today's list loses markets that were listed on that day.
+// listedMarketsHistory.json has, up to `until`, the periods when a MetaMorpho vault listed by Morpho had the
+// market in its withdraw queue. Vault listing dates: `listingHistory` of https://blue-api.morpho.org/graphql.
+// Withdraw queues: SetWithdrawQueue logs of those vaults. Markets listed only through vaults v2 are not in it.
+// Row: [marketId, loanToken, collateralToken, lltv, [[from, to], ...]], unix seconds, to = null: still listed at `until`.
+const fetchMarketsFromHistory = (chain: string, timestamp: number): Array<MorphoMarket> => {
+  const rows = ((listedMarketsHistory as any)[chain] ?? []) as Array<[string, string, string, string, Array<[number, number | null]>]>;
+  return rows
+    .filter(([, , , , periods]) => periods.some(([from, to]) => from <= timestamp && (to === null || timestamp < to)))
+    .map(([marketId, loanAsset, collateralAsset, lltv]) => ({
+      marketId,
+      loanAsset,
+      collateralAsset,
+      lltv: BigInt(lltv),
+      lif: _getLIFFromLLTV(BigInt(lltv)),
+    }));
+};
+
 const fetchMarketsFromLogs = async (options: FetchOptions): Promise<Array<MorphoMarket>> => {
   const markets: Array<MorphoMarket> = [];
 
@@ -318,6 +338,10 @@ const fetchEvents = async (
   let markets: Array<MorphoMarket> = []
   if (MorphoBlues[options.chain].chainId) {
     markets = await fetchMarketsFromApi(Number(MorphoBlues[options.chain].chainId));
+    // add the markets that were listed at the end of this window; API rows go last, so they win in marketMap
+    if (options.toTimestamp <= listedMarketsHistory.until) {
+      markets = [...fetchMarketsFromHistory(options.chain, options.toTimestamp), ...markets];
+    }
   } else if (MorphoBlues[options.chain].fromBlock) {
     markets = await fetchMarketsFromLogs(options);
   }
