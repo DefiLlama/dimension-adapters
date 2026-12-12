@@ -128,8 +128,19 @@ const protocols = {
   'perpl': normalizedVolumeAdapter('perpl', CHAIN.MONAD, '2026-06-22', 2),
   'derive': normalizedVolumeAdapter('derive', CHAIN.LYRA, '2026-07-22'),
   'gum': normalizedVolumeAdapter('gum', CHAIN.JUPNET, '2026-07-01'),
+  // keys and chains below match each venue's dexs adapter, start = first day of markets API history
+  'ondo-perps': normalizedVolumeAdapter('ondo', CHAIN.OFF_CHAIN, '2026-07-22'),
+  'qfex': normalizedVolumeAdapter('qfex', CHAIN.OFF_CHAIN, '2026-07-22'),
+  'lighter-rh': normalizedVolumeAdapter('lighter-robinhood', CHAIN.ROBINHOOD, '2026-11-06'),
+  'polymarket-perps': normalizedVolumeAdapter('polymarket-perps', CHAIN.OFF_CHAIN, '2026-09-16'),
+  'txflow-perps': normalizedVolumeAdapter('txflow', CHAIN.TXFLOW, '2026-10-05'),
+  'bulk-trade': normalizedVolumeAdapter('bulk', CHAIN.BULK, '2026-09-28'),
+  'aevo': normalizedVolumeAdapter('aevo', CHAIN.ETHEREUM, '2026-10-22'),
+  'reya-dex': normalizedVolumeAdapter('reya', CHAIN.REYA, '2026-11-18'),
+  'orderly': normalizedVolumeAdapter('orderly', CHAIN.ORDERLY, '2026-10-15'),
+  // history also has 2026-12-01, then nothing until 2026-12-10
+  'popdex-perp': normalizedVolumeAdapter('popdex', CHAIN.MORPH_TACHYON, '2026-12-10'),
   // 'edgeX': normalizedVolumeAdapter('edgex', CHAIN.EDGEX, '2026-05-28'),
-  // 'orderly': normalizedVolumeAdapter('orderly', CHAIN.ORDERLY, '2026-05-28'),
 } as const;
 
 export const { protocolList, getAdapter } = createFactoryExports(protocols);
