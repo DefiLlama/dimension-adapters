@@ -125,6 +125,7 @@ const fetch = async (options: FetchOptions) => {
     ]);
 
     const housePoolLower = HOUSE_POOL.toLowerCase();
+    const cfdEngineLower = CFD_ENGINE.toLowerCase();
     const sortedLiqs = [...liquidationLogs].sort(
       (a: any, b: any) =>
         Number(a.blockNumber) - Number(b.blockNumber) || Number(a.logIndex) - Number(b.logIndex)
@@ -164,14 +165,19 @@ const fetch = async (options: FetchOptions) => {
       }
       if (totalCharge === 0n) continue;
 
+      // Only inspect AssetSeized logs within _applyLiquidationSettlementPlan (after posUnlock when present)
+      // and exclude both HOUSE_POOL (seized margin/LP fee) and CFD_ENGINE (preceding carry seizure).
+      const settlementStartIdx = posUnlock ? Number(posUnlock.logIndex) : minLogIndex;
       let protocolShare = 0n;
       for (const s of seizedLogs) {
+        const recipient = String(s.args.recipient).toLowerCase();
         if (
           String(s.transactionHash).toLowerCase() === txHash &&
           String(s.args.account).toLowerCase() === account &&
-          Number(s.logIndex) > minLogIndex &&
+          Number(s.logIndex) > settlementStartIdx &&
           Number(s.logIndex) < liqLogIndex &&
-          String(s.args.recipient).toLowerCase() !== housePoolLower
+          recipient !== housePoolLower &&
+          recipient !== cfdEngineLower
         ) {
           protocolShare += BigInt(s.args.amount);
         }
