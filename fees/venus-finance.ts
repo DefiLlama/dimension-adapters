@@ -132,7 +132,14 @@ const resolveHolderTargets = async (destinations: string[], api: sdk.ChainApi) =
 // are read at the start of the window rather than replayed against each accrual. A schema left at 0%
 // keeps its income in the reserve, which governance controls, so it stays on the protocol side.
 const readReserveSplits = async (protocolShareReserve: string, api: sdk.ChainApi): Promise<ReserveSplits> => {
-  const denominator = BigInt(await api.call({ target: protocolShareReserve, abi: protocolShareReserveABI.maxPercent }));
+  const maxPercent = await api.call({ target: protocolShareReserve, abi: protocolShareReserveABI.maxPercent, permitFailure: true });
+  if (maxPercent === null || maxPercent === undefined) {
+    // A reserve deployed inside the window has no state at its opening block; its income stays protocol revenue.
+    const bytecode = await api.provider.getCode(protocolShareReserve, api.block);
+    if (bytecode && bytecode.length > 2) throw new Error(`maxPercent of ${protocolShareReserve} failed at ${api.chain} block ${api.block}`);
+    return { [protocolReservesSchema]: treasuryOnlySplit, [additionalRevenueSchema]: treasuryOnlySplit };
+  }
+  const denominator = BigInt(maxPercent);
   const count = Number(await api.call({ target: protocolShareReserve, abi: protocolShareReserveABI.totalDistributions }));
   const targets = count === 0 ? [] : await api.multiCall({
     target: protocolShareReserve,
