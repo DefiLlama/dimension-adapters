@@ -94,6 +94,7 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const adapter: SimpleAdapter = {
+  version: 1, // the stats api only serves whole UTC days
   fetch,
   chains: [CHAIN.KADENA],
   start: '2022-08-01',

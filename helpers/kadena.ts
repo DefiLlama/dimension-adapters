@@ -111,9 +111,10 @@ const getChainBlocks = async (chainId: number, minHeight: number, wantedMaxHeigh
   if (highest.height !== maxHeight || blockCount !== highest.height - lowest.height + 1) {
     throw new Error(`kadena: got ${blockCount} blocks for heights ${lowest.height}-${maxHeight} on chain ${chainId}, refusing to return a partial list`);
   }
-  // the range has to start before the window and end after it, unless it hits the chain's first block or its tip
+  // the range has to start before the window (unless it hits the chain's first block) and end after it.
+  // A tip created before the window end means the node has not seen the whole window yet, so that throws too.
   const startsBeforeWindow = lowest.time < window.startTimestamp || lowest.height > minHeight || minHeight === 0;
-  const endsAfterWindow = highest.time >= window.endTimestamp || maxHeight === tip.height;
+  const endsAfterWindow = highest.time >= window.endTimestamp;
   if (!startsBeforeWindow || !endsAfterWindow) {
     throw new Error(`kadena: blocks ${lowest.height}-${highest.height} on chain ${chainId} do not cover the whole window, refusing to return a partial list`);
   }
