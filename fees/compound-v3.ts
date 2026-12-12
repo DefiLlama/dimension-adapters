@@ -10,7 +10,16 @@ const CometAbis: any = {
   getUtilization: 'uint256:getUtilization',
   getBorrowRate: 'function getBorrowRate(uint256 utilization) view returns (uint256 borrowRate)',
   getSupplyRate: 'function getSupplyRate(uint256 utilization) view returns (uint256 supplyRate)',
+  baseScale: 'uint64:baseScale',
+  baseTokenPriceFeed: 'address:baseTokenPriceFeed',
+  getPrice: 'function getPrice(address priceFeed) view returns (uint256)',
+  storeFrontPriceFactor: 'uint256:storeFrontPriceFactor',
+  getAssetInfoByAddress: 'function getAssetInfoByAddress(address asset) view returns ((uint8 offset, address asset, address priceFeed, uint64 scale, uint64 borrowCollateralFactor, uint64 liquidateCollateralFactor, uint64 liquidationFactor, uint128 supplyCap))',
+  AbsorbCollateral: 'event AbsorbCollateral(address indexed absorber, address indexed borrower, address indexed asset, uint256 collateralAbsorbed, uint256 usdValue)',
+  AbsorbDebt: 'event AbsorbDebt(address indexed absorber, address indexed borrower, uint256 basePaidOut, uint256 usdValue)',
 }
+
+const LIQUIDATION_FEES_TO_LIQUIDATORS = 'Liquidation Fees To Liquidators'
 
 export const CometAddresses: {[key: string]: Array<string>} = {
   [CHAIN.ETHEREUM]: [
@@ -87,6 +96,29 @@ const fetchComets: FetchV2 = async (options: FetchOptions): Promise<FetchResultV
     options.api.multiCall({ abi: CometAbis.getSupplyRate, calls: rateCalls, permitFailure: true }),
   ])
 
+  // coins.llama.fi has no price for some base tokens in their Comets' early days: WRON before 2026-03, WETH on Arbitrum and
+  // Optimism before 2024-08-15 and on Base before 2024-08-20, bridged USDC.e on Arbitrum before 2023-06-09 and on Polygon before
+  // 2023-11-16, USDbC on Base before 2023-08-08, and USDT on Arbitrum and Polygon before 2025-01-23. These are booked 1:1 as a token
+  // with the same decimals that it prices on those days: the chain's native RON or ETH, native USDC, or Ethereum USDT.
+  const pricedAs: {[chain: string]: Array<[string, string]>} = {
+    [CHAIN.RONIN]: [[ADDRESSES.ronin.WRON, `${CHAIN.RONIN}:${ADDRESSES.null}`]],
+    [CHAIN.ARBITRUM]: [
+      [ADDRESSES.arbitrum.WETH, `${CHAIN.ARBITRUM}:${ADDRESSES.null}`],
+      [ADDRESSES.arbitrum.USDC, `${CHAIN.ARBITRUM}:${ADDRESSES.arbitrum.USDC_CIRCLE}`],
+      [ADDRESSES.arbitrum.USDT, `${CHAIN.ETHEREUM}:${ADDRESSES.ethereum.USDT}`],
+    ],
+    [CHAIN.BASE]: [
+      [ADDRESSES.base.WETH, `${CHAIN.BASE}:${ADDRESSES.null}`],
+      [ADDRESSES.base.USDbC, `${CHAIN.BASE}:${ADDRESSES.base.USDC}`],
+    ],
+    [CHAIN.OPTIMISM]: [[ADDRESSES.optimism.WETH_1, `${CHAIN.OPTIMISM}:${ADDRESSES.null}`]],
+    [CHAIN.POLYGON]: [
+      [ADDRESSES.polygon.USDC, `${CHAIN.POLYGON}:${ADDRESSES.polygon.USDC_CIRCLE}`],
+      [ADDRESSES.polygon.USDT, `${CHAIN.ETHEREUM}:${ADDRESSES.ethereum.USDT}`],
+    ],
+  }
+  const tokens = assets.map((asset: string) => asset && ((pricedAs[options.chain] ?? []).find(([token]) => token.toLowerCase() === asset.toLowerCase())?.[1] ?? `${options.chain}:${asset}`))
+
   const DAY = (options.fromTimestamp && options.toTimestamp) ? options.toTimestamp - options.fromTimestamp : 24 * 60 * 60
   for (let i = 0; i < assets.length; i++) {
     if (!assets[i]) continue
@@ -105,11 +137,67 @@ const fetchComets: FetchV2 = async (options: FetchOptions): Promise<FetchResultV
     const supplyInterest = Math.min(supplyInterestRaw, borrowInterest)
     const reserveFlow = borrowInterest - supplyInterest
 
-    // coins.llama.fi has no historical WRON price before 2026-03, so WRON is booked as native RON (1:1, 18 decimals)
-    const token = options.chain === CHAIN.RONIN && assets[i].toLowerCase() === ADDRESSES.ronin.WRON ? ADDRESSES.null : assets[i]
-    dailyFees.add(token, borrowInterest, METRIC.BORROW_INTEREST)
-    dailySupplySideRevenue.add(token, supplyInterest, METRIC.BORROW_INTEREST)
-    dailyProtocolRevenue.add(token, reserveFlow, METRIC.BORROW_INTEREST)
+    const token = tokens[i]
+    dailyFees.addTokenVannila(token, borrowInterest, METRIC.BORROW_INTEREST)
+    dailySupplySideRevenue.addTokenVannila(token, supplyInterest, METRIC.BORROW_INTEREST)
+    dailyProtocolRevenue.addTokenVannila(token, reserveFlow, METRIC.BORROW_INTEREST)
+  }
+
+  // Liquidations: absorb() seizes an underwater account's collateral and credits its debt with liquidationFactor x the
+  // collateral's value, so the borrower's penalty is sum(AbsorbCollateral.usdValue) - AbsorbDebt.usdValue per absorbed
+  // account. buyCollateral() sells each seized asset storeFrontPriceFactor x (1 - liquidationFactor) below its value: that
+  // discount goes to the buyer (at most the penalty), the rest stays in the Comet's reserves.
+  const absorbLogs = { targets: comets, flatten: false, onlyArgs: false }
+  const [collateralLogs, debtLogs]: any[][][] = await Promise.all([
+    options.getLogs({ ...absorbLogs, eventAbi: CometAbis.AbsorbCollateral }),
+    options.getLogs({ ...absorbLogs, eventAbi: CometAbis.AbsorbDebt }),
+  ])
+  const penalties = comets.map((_: string, i: number) => {
+    const absorbs: Record<string, { value: bigint, collateral: Array<[string, bigint]> }> = {}
+    const absorbOf = (log: any) => {
+      const key = `${log.transactionHash}-${log.args.borrower}`.toLowerCase()
+      return absorbs[key] = absorbs[key] ?? { value: BigInt(0), collateral: [] }
+    }
+    for (const log of collateralLogs[i]) {
+      const absorb = absorbOf(log)
+      absorb.value += BigInt(log.args.usdValue)
+      absorb.collateral.push([log.args.asset.toLowerCase(), BigInt(log.args.usdValue)])
+    }
+    for (const log of debtLogs[i]) absorbOf(log).value -= BigInt(log.args.usdValue)
+    // debt above the collateral's value is bad debt the protocol takes on, not a fee
+    return Object.values(absorbs).filter((absorb) => absorb.value > BigInt(0))
+  })
+  const absorbed = comets.map((_: string, i: number) => i).filter((i: number) => penalties[i].length)
+  if (absorbed.length) {
+    const calls = absorbed.map((i: number) => comets[i])
+    const [baseScales, priceFeeds, storeFrontPriceFactors] = await Promise.all([
+      options.api.multiCall({ abi: CometAbis.baseScale, calls }),
+      options.api.multiCall({ abi: CometAbis.baseTokenPriceFeed, calls }),
+      options.api.multiCall({ abi: CometAbis.storeFrontPriceFactor, calls }),
+    ])
+    const basePrices = await options.api.multiCall({ abi: CometAbis.getPrice, calls: calls.map((target: string, j: number) => ({ target, params: [priceFeeds[j]] })) })
+    const assetCalls = absorbed.flatMap((i: number) => [...new Set(penalties[i].flatMap((absorb) => absorb.collateral.map(([asset]) => asset)))].map((asset) => ({ target: comets[i], params: [asset] })))
+    const assetInfos = await options.api.multiCall({ abi: CometAbis.getAssetInfoByAddress, calls: assetCalls })
+    const liquidationFactors: Record<string, bigint> = {}
+    assetCalls.forEach((call: any, k: number) => liquidationFactors[`${call.target}-${call.params[0]}`] = BigInt(assetInfos[k].liquidationFactor))
+    absorbed.forEach((i: number, j: number) => {
+      if (!tokens[i]) throw new Error(`compound-v3: no baseToken for ${comets[i]} on ${options.chain}`)
+      // quoteCollateral() sells each asset storeFrontPriceFactor x (1 - liquidationFactor) below its value; when absorb() clamped
+      // the borrower's balance to 0, the penalty is smaller than that discount, and the buyer's discount is capped at the penalty
+      let penaltyUsd = BigInt(0)
+      let toLiquidatorsUsd = BigInt(0)
+      for (const absorb of penalties[i]) {
+        const discountUsd = BigInt(storeFrontPriceFactors[j]) * absorb.collateral.reduce((sum, [asset, usdValue]) => sum + usdValue * (BigInt(1e18) - liquidationFactors[`${comets[i]}-${asset}`]) / BigInt(1e18), BigInt(0)) / BigInt(1e18)
+        penaltyUsd += absorb.value
+        toLiquidatorsUsd += discountUsd < absorb.value ? discountUsd : absorb.value
+      }
+      // usdValue is in the Comet's price unit (USD, or the base asset on the WETH/wstETH/WBTC markets), 8 decimals
+      const penalty = penaltyUsd * BigInt(baseScales[j]) / BigInt(basePrices[j])
+      const toLiquidators = toLiquidatorsUsd * BigInt(baseScales[j]) / BigInt(basePrices[j])
+      dailyFees.addTokenVannila(tokens[i], penalty, METRIC.LIQUIDATION_FEES)
+      dailySupplySideRevenue.addTokenVannila(tokens[i], toLiquidators, LIQUIDATION_FEES_TO_LIQUIDATORS)
+      dailyProtocolRevenue.addTokenVannila(tokens[i], penalty - toLiquidators, METRIC.LIQUIDATION_FEES)
+    })
   }
 
   return {
@@ -166,23 +254,27 @@ const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
   methodology: {
-    Fees: 'Total borrow interest paid by borrowers across Compound V3 markets.',
-    Revenue: 'Spread between borrow interest paid by borrowers and supply interest distributed to lenders. Accumulates as protocol reserves on each Comet contract, withdrawable to the Compound DAO Treasury via Governance.',
-    ProtocolRevenue: 'Spread between borrow interest paid by borrowers and supply interest distributed to lenders. Accumulates as protocol reserves on each Comet contract, withdrawable to the Compound DAO Treasury via Governance.',
-    SupplySideRevenue: 'Supply interest distributed to lenders (supplyRate × totalSupply).',
+    Fees: 'Total borrow interest paid by borrowers across Compound V3 markets, plus the liquidation penalty borrowers lose when their accounts are absorbed.',
+    Revenue: 'Spread between borrow interest paid by borrowers and supply interest distributed to lenders, plus the share of liquidation penalties the Comet keeps after selling the absorbed collateral at a discount. Accumulates as protocol reserves on each Comet contract, withdrawable to the Compound DAO Treasury via Governance.',
+    ProtocolRevenue: 'Spread between borrow interest paid by borrowers and supply interest distributed to lenders, plus the share of liquidation penalties the Comet keeps after selling the absorbed collateral at a discount. Accumulates as protocol reserves on each Comet contract, withdrawable to the Compound DAO Treasury via Governance.',
+    SupplySideRevenue: 'Supply interest distributed to lenders (supplyRate × totalSupply), plus the discount buyers of absorbed collateral receive.',
   },
   breakdownMethodology: {
     Fees: {
       [METRIC.BORROW_INTEREST]: 'Interest paid by borrowers across all Comet markets, computed as getBorrowRate(utilization) × totalBorrow.',
+      [METRIC.LIQUIDATION_FEES]: 'Liquidation penalty of absorbed accounts: the value of the collateral seized (AbsorbCollateral) minus the debt credited for it (AbsorbDebt), which is (1 - liquidationFactor) of the collateral value. Absorbs with bad debt (debt credited above the collateral value) are not counted.',
     },
     Revenue: {
       [METRIC.BORROW_INTEREST]: 'Per-market reserve accumulation (borrow interest − supply interest), excluding markets that are in temporary deficit.',
+      [METRIC.LIQUIDATION_FEES]: 'Share of the liquidation penalty kept in reserves when the absorbed collateral is sold: the penalty minus the buyer\'s discount, storeFrontPriceFactor × (1 - liquidationFactor) × the absorbed collateral value, at most the penalty.',
     },
     ProtocolRevenue: {
       [METRIC.BORROW_INTEREST]: 'Per-market reserve accumulation (borrow interest − supply interest), excluding markets that are in temporary deficit.',
+      [METRIC.LIQUIDATION_FEES]: 'Share of the liquidation penalty kept in reserves when the absorbed collateral is sold: the penalty minus the buyer\'s discount, storeFrontPriceFactor × (1 - liquidationFactor) × the absorbed collateral value, at most the penalty.',
     },
     SupplySideRevenue: {
       [METRIC.BORROW_INTEREST]: 'Supply interest paid to lenders, computed as getSupplyRate(utilization) × totalSupply.',
+      [LIQUIDATION_FEES_TO_LIQUIDATORS]: 'Discount buyers of absorbed collateral receive through buyCollateral(): storeFrontPriceFactor × (1 - liquidationFactor) × the absorbed collateral value, at most the penalty; the rest of the penalty stays in reserves.',
     },
   }
 };
