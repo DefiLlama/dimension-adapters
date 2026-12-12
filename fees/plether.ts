@@ -1,3 +1,4 @@
+import * as sdk from "@defillama/sdk";
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 
@@ -6,10 +7,13 @@ import { CHAIN } from "../helpers/chains";
 const CFD_ENGINE = "0x8F21285D61A401aca4DB69e042f991Ac3bAEe602";
 const ORDER_LIFECYCLE_BOOK = "0xE3452be7c1703c3f16fD80fCaEB61732F43bDAA6";
 const SETTLEMENT_SIDECAR = "0xD2153F5Eeb05ba79DaE41fBAB67A8cA72e795BCA";
+const MARGIN_CLEARINGHOUSE = "0x009Be4f9b826d0eF4D19975FB6c40b8b5A39AEF8";
+const HOUSE_POOL = "0x128f195B92b50db1eEBCbBd249d5C5e946DCd786";
 const USDG = "0x004B506865409877C9fA29bfb1ebA929984B9bbC"; // Global Dollar (6 decimals)
 
 const LIFECYCLE_STATUS_EXECUTED = 2n; // OrderV3Types.LifecycleStatus.Executed
-const BPS_DENOMINATOR = 10000n;
+const MARGIN_BUCKET_POSITION = 0n; // IMarginClearinghouse.MarginBucket.Position
+const MARGIN_BUCKET_LIQUIDATION_RESERVE = 3n; // IMarginClearinghouse.MarginBucket.LiquidationReserve
 
 // Exact deployed event signatures verified against Plether-Fi/plether-core
 const ORDER_FINALIZED_EVENT =
@@ -24,11 +28,14 @@ const FROZEN_CLOSE_SPREAD_EVENT =
 const POSITION_LIQUIDATED_EVENT =
   "event PositionLiquidated(address indexed account, uint8 side, uint256 size, uint256 price, uint256 keeperBounty)";
 
+const MARGIN_UNLOCKED_EVENT =
+  "event MarginUnlocked(address indexed account, uint8 indexed bucket, uint256 amountAssets)";
+
+const ASSET_SEIZED_EVENT =
+  "event AssetSeized(address indexed account, address indexed asset, uint256 amount, address recipient)";
+
 const BOUNTY_CREDITED_EVENT =
   "event BountyCredited(address indexed sourceAccount, address indexed beneficiary, uint256 amountAssets)";
-
-const RISK_PARAMS_ABI =
-  "function riskParams() view returns (uint256 vpiFactor, uint256 maxSkewRatio, uint256 maintMarginBps, uint256 initMarginBps, uint256 fadMarginBps, uint256 baseCarryBps, uint256 minBountyAssets, uint256 bountyBps, uint256 keeperShareBps, uint256 protocolShareBps)";
 
 const fetch = async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
@@ -39,8 +46,8 @@ const fetch = async (options: FetchOptions) => {
     options.getLogs({ target: ORDER_LIFECYCLE_BOOK, eventAbi: ORDER_FINALIZED_EVENT }),
     options.getLogs({ target: CFD_ENGINE, eventAbi: CARRY_REALIZED_EVENT }),
     options.getLogs({ target: SETTLEMENT_SIDECAR, eventAbi: FROZEN_CLOSE_SPREAD_EVENT }),
-    options.getLogs({ target: CFD_ENGINE, eventAbi: POSITION_LIQUIDATED_EVENT }),
-    options.getLogs({ target: CFD_ENGINE, eventAbi: BOUNTY_CREDITED_EVENT }),
+    options.getLogs({ target: CFD_ENGINE, eventAbi: POSITION_LIQUIDATED_EVENT, onlyArgs: false }),
+    options.getLogs({ target: CFD_ENGINE, eventAbi: BOUNTY_CREDITED_EVENT, onlyArgs: false }),
   ]);
 
   // 1. Execution fees (0.04% of notional -> treasury) and Virtual Price Impact (signed -> LPs)
@@ -55,9 +62,9 @@ const fetch = async (options: FetchOptions) => {
     const assessedExecFee = BigInt(econ.executionFeeAssets);
     const vpi = BigInt(econ.vpiAssets);
 
-    // When nothing is waived, treasury receives 100% of executionFeeAssets (even if negative VPI
-    // reduces the trader's net debit, since HousePool funds the VPI rebate). On underwater full
-    // closes with waivedAction > 0, collection priority is: execution fee -> carry -> positive VPI -> frozen spread.
+    // On unwaived executions, traders pay 100% of executionFeeAssets (credited to treasury directly
+    // or via HousePool _settleProtocolFeeTopUp, which does not emit a separate event). On underwater
+    // full closes with waivedAction > 0, collection priority is: execution fee -> carry -> positive VPI -> frozen spread.
     let collectedExecFee = assessedExecFee;
     if (waivedAction > 0n) {
       const availableForExecFee = recoveredAction + (vpi < 0n ? -vpi : 0n);
@@ -103,19 +110,67 @@ const fetch = async (options: FetchOptions) => {
     }
   }
 
-  // 4. Liquidation charges (0.10% min 1 USDG -> keeper + LPs, plus optional treasury share)
+  // 4. Liquidation charges read directly from MarginClearinghouse settlement events
+  // In MarginClearinghouse._applyLiquidationSettlementPlan, each liquidation emits:
+  //   (a) MarginUnlocked(account, LiquidationReserve=3, totalCharge) BEFORE MarginUnlocked(account, Position=0, ...)
+  //   (b) AssetSeized(account, USDG, protocolFee, treasury) when protocolShareBps > 0 (recipient != HOUSE_POOL)
+  //   (c) trailing MarginUnlocked(account, LiquidationReserve=3, unusedReserve) AFTER MarginUnlocked(Position=0)
+  // Reading these directly avoids rounding from inverting keeperBounty and handles keeperShareBps = 0 or mid-window changes.
   if (liquidationLogs.length > 0) {
-    const riskParams = await options.toApi.call({ target: CFD_ENGINE, abi: RISK_PARAMS_ABI });
-    const keeperShareBps = BigInt(riskParams.keeperShareBps);
-    const protocolShareBps = BigInt(riskParams.protocolShareBps);
+    const [unlockLogs, seizedLogs] = await Promise.all([
+      options.getLogs({ target: MARGIN_CLEARINGHOUSE, eventAbi: MARGIN_UNLOCKED_EVENT, onlyArgs: false }),
+      options.getLogs({ target: MARGIN_CLEARINGHOUSE, eventAbi: ASSET_SEIZED_EVENT, onlyArgs: false }),
+    ]);
 
-    for (const log of liquidationLogs) {
-      const keeperBounty = BigInt(log.keeperBounty);
-      if (keeperBounty === 0n) continue;
+    const housePoolLower = HOUSE_POOL.toLowerCase();
+    const sortedLiqs = [...liquidationLogs].sort(
+      (a: any, b: any) =>
+        Number(a.blockNumber) - Number(b.blockNumber) || Number(a.logIndex) - Number(b.logIndex)
+    );
+    const prevLiqIndexByTxAccount = new Map<string, number>();
 
-      const totalCharge =
-        keeperShareBps > 0n ? (keeperBounty * BPS_DENOMINATOR) / keeperShareBps : keeperBounty;
-      const protocolShare = (totalCharge * protocolShareBps) / BPS_DENOMINATOR;
+    for (const liq of sortedLiqs) {
+      const txHash = String(liq.transactionHash).toLowerCase();
+      const account = String(liq.args.account).toLowerCase();
+      const liqLogIndex = Number(liq.logIndex);
+      const key = `${txHash}:${account}`;
+      const minLogIndex = prevLiqIndexByTxAccount.get(key) ?? -1;
+      prevLiqIndexByTxAccount.set(key, liqLogIndex);
+
+      const txUnlocks = unlockLogs
+        .filter(
+          (l: any) =>
+            String(l.transactionHash).toLowerCase() === txHash &&
+            String(l.args.account).toLowerCase() === account &&
+            Number(l.logIndex) > minLogIndex &&
+            Number(l.logIndex) < liqLogIndex
+        )
+        .sort((a: any, b: any) => Number(a.logIndex) - Number(b.logIndex));
+
+      const posUnlock = txUnlocks.find((l: any) => BigInt(l.args.bucket) === MARGIN_BUCKET_POSITION);
+      const chargeCutoff = posUnlock ? Number(posUnlock.logIndex) : liqLogIndex;
+
+      let totalCharge = 0n;
+      for (const u of txUnlocks) {
+        if (BigInt(u.args.bucket) === MARGIN_BUCKET_LIQUIDATION_RESERVE && Number(u.logIndex) < chargeCutoff) {
+          totalCharge += BigInt(u.args.amountAssets);
+        }
+      }
+      if (totalCharge === 0n) continue;
+
+      let protocolShare = 0n;
+      for (const s of seizedLogs) {
+        if (
+          String(s.transactionHash).toLowerCase() === txHash &&
+          String(s.args.account).toLowerCase() === account &&
+          Number(s.logIndex) > minLogIndex &&
+          Number(s.logIndex) < liqLogIndex &&
+          String(s.args.recipient).toLowerCase() !== housePoolLower
+        ) {
+          protocolShare += BigInt(s.args.amount);
+        }
+      }
+      if (protocolShare > totalCharge) protocolShare = totalCharge;
       const supplySideShare = totalCharge - protocolShare;
 
       dailyFees.add(USDG, totalCharge, "Liquidation Fees");
@@ -130,19 +185,36 @@ const fetch = async (options: FetchOptions) => {
 
   // 5. Execution & TP/SL trigger bounties (paid to keepers, or forfeited to treasury on liquidation)
   if (bountyLogs.length > 0) {
-    const treasury = (
-      await options.toApi.call({ target: CFD_ENGINE, abi: "address:protocolTreasury" })
-    ).toLowerCase();
+    const [fromTreasuryRaw, toTreasuryRaw] = await Promise.all([
+      options.fromApi.call({ target: CFD_ENGINE, abi: "address:protocolTreasury" }),
+      options.toApi.call({ target: CFD_ENGINE, abi: "address:protocolTreasury" }),
+    ]);
+    const fromTreasury = String(fromTreasuryRaw).toLowerCase();
+    const toTreasury = String(toTreasuryRaw).toLowerCase();
+    const treasuryByBlock = new Map<number, string>();
+
+    const getTreasuryAtBlock = async (blockNumber: number): Promise<string> => {
+      if (fromTreasury === toTreasury) return toTreasury;
+      const cached = treasuryByBlock.get(blockNumber);
+      if (cached) return cached;
+      const blockApi = new sdk.ChainApi({ chain: options.chain, block: blockNumber });
+      const resolved = String(
+        await blockApi.call({ target: CFD_ENGINE, abi: "address:protocolTreasury" })
+      ).toLowerCase();
+      treasuryByBlock.set(blockNumber, resolved);
+      return resolved;
+    };
 
     for (const log of bountyLogs) {
-      const source = String(log.sourceAccount).toLowerCase();
-      const beneficiary = String(log.beneficiary).toLowerCase();
-      const amount = BigInt(log.amountAssets);
+      const source = String(log.args.sourceAccount).toLowerCase();
+      const beneficiary = String(log.args.beneficiary).toLowerCase();
+      const amount = BigInt(log.args.amountAssets);
       // Skip self-refunds back to the trader's own clearinghouse account
       if (amount === 0n || source === beneficiary) continue;
 
+      const activeTreasury = await getTreasuryAtBlock(Number(log.blockNumber));
       dailyFees.add(USDG, amount, "Keeper Execution Bounties");
-      if (beneficiary === treasury) {
+      if (beneficiary === activeTreasury) {
         dailyRevenue.add(USDG, amount, "Forfeited Bounties To Treasury");
       } else {
         dailySupplySideRevenue.add(USDG, amount, "Keeper Execution Bounties To Keepers");
@@ -161,8 +233,6 @@ const fetch = async (options: FetchOptions) => {
 
 const methodology = {
   Fees: "All user-paid trading fees on Plether Perps: protocol execution fees, realized position carry, net Virtual Price Impact (VPI), frozen-oracle close spreads, liquidation charges, and keeper execution/protection bounties.",
-  UserFees:
-    "All trading fees paid by Plether Perps traders: execution fees, position carry, net VPI, frozen-oracle close spreads, liquidation charges, and execution/protection bounties.",
   Revenue:
     "Protocol execution fees (0.04% of executed notional), any governance-configured protocol share of liquidation charges, and forfeited execution bounties sent to the protocol treasury.",
   ProtocolRevenue:
@@ -181,16 +251,6 @@ const breakdownMethodology = {
     "Liquidation Fees": "Liquidation charges (0.10% of notional, minimum 1 USDG) collected on liquidated positions.",
     "Keeper Execution Bounties":
       "Order execution rewards (0.01% clamped 0.01-0.25 USDG) and TP/SL trigger bounties (0.25 USDG) paid by traders.",
-  },
-  UserFees: {
-    "Execution Fees": "0.04% protocol execution fee paid by traders on executed perpetual orders.",
-    "Position Carry Fees": "Continuous 5.00% APR carry paid by traders on open positions' maximum-profit exposure.",
-    "Virtual Price Impact":
-      "Net quadratic skew impact (positive charges minus skew-reducing rebates) paid by traders.",
-    "Frozen Close Spread": "0.50% spread paid by traders on voluntary closes during frozen-oracle windows.",
-    "Liquidation Fees": "Liquidation charges (0.10% of notional, minimum 1 USDG) paid by liquidated accounts.",
-    "Keeper Execution Bounties":
-      "Order execution rewards and TP/SL trigger bounties paid by traders for keeper execution.",
   },
   Revenue: {
     "Execution Fees To Treasury": "0.04% protocol execution fees credited to the Plether protocol treasury.",
