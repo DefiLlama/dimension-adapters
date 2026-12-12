@@ -18,6 +18,7 @@ const ABI = {
 type IConfig = {
   [s: string | Chain]: {
     treasury: string;
+    otherTreasuries?: Array<string>;
     blacklists?: Array<string>;
     airdropFunders?: Array<string>;
     nonFeeInflows?: Record<string, Array<string>>; // tx hash -> tokens not counted as treasury fees
@@ -126,6 +127,8 @@ const chainConfig: IConfig = {
   },
   [CHAIN.HYPERLIQUID]: {
     treasury: "0xCbcb48e22622a3778b6F14C2f5d258Ba026b05e6",
+    // treasury() of YieldContractFactoryV5 0x523ecb8501c14507bca56d4752da1991c6176758; its YTs still pay their fees here
+    otherTreasuries: ["0x17a191644e750aa24a5ec13a253b9446f4ef178b"],
     airdropFunders: ["0xeea6F790F18563E91b18DF00B89d9f79b2E6761F"],
     usdtAddress: ADDRESSES.corn.USDT0
   },
@@ -206,7 +209,7 @@ const fetch = async (options: FetchOptions) => {
   const nonFeeInflows = new Set(Object.entries(chainConfig[chain].nonFeeInflows ?? {}).flatMap(([hash, tokens]) => tokens.map((token) => `${hash}:${token}`.toLowerCase())))
   const treasuryInflows = await addTokensReceived({
     options,
-    target: chainConfig[chain].treasury,
+    targets: [chainConfig[chain].treasury, ...(chainConfig[chain].otherTreasuries ?? [])],
     tokens: rewardTokens.concat(sys),
     logFilter: (log) => !nonFeeInflows.has(`${log.transactionHash}:${log.token}`.toLowerCase()),
   });
