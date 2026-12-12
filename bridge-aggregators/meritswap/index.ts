@@ -2,50 +2,105 @@ import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { httpGet } from "../../utils/fetchURL";
 
-// MeritSwap (https://meritswap.com) - non-custodial swap interface that asks eight cross-chain routes for a price
-// (THORChain, Maya, NEAR Intents, Chainflip, Relay, BOB Gateway, Layerswap, and Houdini for private swaps), shows them
-// side by side and opens the swap on the route the user picks. MeritSwap adds no fee and has no contracts: the user pays
-// the route's own deposit address or contract, so no single on-chain event covers MeritSwap's volume.
+// MeritSwap (https://meritswap.com) - non-custodial swap interface that asks eight cross-chain routes for a price,
+// shows them side by side and opens the swap on the route the user picks. MeritSwap has no contracts and adds no fee,
+// so only the routes that carry a MeritSwap tag in their own data are counted:
 //
-// Volume is read from MeritSwap's own swap record, the same data as https://meritswap.com/analytics:
-// https://meritswap.com/api/volume?date=YYYY-MM-DD returns one UTC day's completed volume in USD by the chain the user
-// sent from. A swap is counted only once the route's own status API reports it completed, valued at the USD amount
-// the route reported (never a value from the browser), and only once per on-chain swap (records tied to the same order
-// id or input transaction are dropped as duplicates). Private swaps through Houdini are included and appear under the
-// chain they were sent from. The routes are tracked by DefiLlama themselves, so this volume is double counted.
+// - THORChain: MeritSwap adds its THORName "merit" to the swap memo as a zero-fee affiliate (":merit:0"). Read straight
+//   from THORChain's Midgard (swaps with affiliate=merit), valued at the input asset's price at swap time, under the
+//   thorchain chain. The tag is left out when the memo would not fit the source chain's limit; those swaps are not counted.
+// - NEAR Intents: every 1Click swap MeritSwap opens carries the referral "merit", so each one can be checked in the
+//   NEAR Intents explorer (https://explorer.near-intents.org, referral filter). The 1Click API that filters by referral
+//   needs a partner key, so the daily totals come from MeritSwap's record of its own NEAR Intents swaps:
+//   https://meritswap.com/api/volume?date=YYYY-MM-DD&source=near (completed swaps only, at the USD value the route
+//   reported, once per on-chain swap), by the chain the user sent from.
+//
+// Not counted: Relay, BOB Gateway, Layerswap, Chainflip, Maya and Houdini (private) swaps, which carry no MeritSwap tag
+// a third party can check.
 
 const MERITSWAP_API = "https://meritswap.com/api/volume";
+const MIDGARD = "https://gateway.liquify.com/chain/thorchain_midgard/v2";
+const THORNAME = "merit"; // registered on THORChain, owner thor1fe03md8rdmgh5073z75k6fxf0jr7q0jm5ay9z8
 const START = "2026-11-30"; // first completed swap
+const headers = { "x-client-id": "defillama" };
 
-const chains = [
-  CHAIN.BITCOIN, CHAIN.ETHEREUM, CHAIN.BSC, CHAIN.AVAX, CHAIN.BASE, CHAIN.ARBITRUM, CHAIN.SOLANA, CHAIN.TRON,
-  CHAIN.LITECOIN, CHAIN.DOGE, CHAIN.BITCOIN_CASH, CHAIN.ZEC, CHAIN.MONERO, CHAIN.RIPPLE, CHAIN.COSMOS,
-  CHAIN.THORCHAIN, CHAIN.DASH, CHAIN.CARDANO, CHAIN.ROBINHOOD, CHAIN.HYPERLIQUID, CHAIN.MAYA,
-];
+// Chains MeritSwap's NEAR Intents swaps have been sent from so far. A day with volume from a chain not listed here makes
+// the run fail (see prefetch), so a new chain is added instead of being missed.
+const NEAR_CHAINS: string[] = [CHAIN.ETHEREUM, CHAIN.BITCOIN, CHAIN.TRON];
+const chains = [...NEAR_CHAINS, CHAIN.THORCHAIN];
 
 const isUsd = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
 
-// One request per day for every chain. A wrong day or a malformed answer throws, so a bad day is never stored:
-// chains must be a plain object, and every value in it a finite, non-negative USD number. A chain missing from the
-// object had no volume that day.
+// MeritSwap's NEAR Intents total for the day. Anything that doesn't add up throws, so a wrong day is never stored.
 const prefetch = async (options: FetchOptions) => {
   const date = options.dateString;
-  const record = await httpGet(`${MERITSWAP_API}?date=${date}`);
-  const chainVolumes = record?.chains;
-  if (record?.date !== date || !isUsd(record.volumeUsd) || !chainVolumes || typeof chainVolumes !== "object" || Array.isArray(chainVolumes))
+  const record = await httpGet(`${MERITSWAP_API}?date=${date}&source=near`);
+  const byChain = record?.chains;
+  if (record?.date !== date || record.source !== "near" || record.final !== true || !isUsd(record.volumeUsd)
+    || !byChain || typeof byChain !== "object" || Array.isArray(byChain))
     throw new Error(`meritswap: unexpected response for ${date}`);
-  for (const [chain, usd] of Object.entries(chainVolumes))
+  let sum = 0;
+  for (const [chain, usd] of Object.entries(byChain)) {
     if (!isUsd(usd)) throw new Error(`meritswap: invalid volume for ${chain} on ${date}`);
+    if (!NEAR_CHAINS.includes(chain)) throw new Error(`meritswap: volume from unlisted chain ${chain} on ${date}`);
+    sum += usd;
+  }
+  // the source rounds each chain to cents, so allow one cent of rounding per chain
+  if (Math.abs(sum - record.volumeUsd) > 0.01 * Object.keys(byChain).length + 1e-9)
+    throw new Error(`meritswap: chain values ${sum} do not add up to ${record.volumeUsd} on ${date}`);
   return record;
 };
 
+type Coin = { asset: string; amount: string };
+type SwapAction = {
+  date: string; // nanoseconds
+  status: string;
+  in: { coins: Coin[] }[];
+  metadata: { swap: { inPriceUSD: string; streamingSwapMeta?: { inCoin: Coin } } };
+};
+
+// Midgard pages backwards in time: the first page holds the newest swaps before `timestamp`, nextPageToken continues to
+// older ones (it cannot be combined with a time filter).
+async function getThorSwaps(start: number, end: number): Promise<SwapAction[]> {
+  const swaps: SwapAction[] = [];
+  let pageToken = "";
+  while (true) {
+    const query = pageToken ? `nextPageToken=${pageToken}` : `timestamp=${end}`;
+    const { actions, meta } = await httpGet(`${MIDGARD}/actions?type=swap&affiliate=${THORNAME}&limit=50&${query}`, { headers });
+    for (const action of actions as SwapAction[]) {
+      const time = Number(action.date) / 1e9;
+      if (time >= end) continue;
+      if (time < start) return swaps;
+      swaps.push(action);
+    }
+    if (!meta?.nextPageToken || !actions.length) return swaps;
+    pageToken = meta.nextPageToken;
+  }
+}
+
 const fetch = async (options: FetchOptions) => {
   const dailyBridgeVolume = options.createBalances();
-  dailyBridgeVolume.addUSDValue(options.preFetchedResults.chains[options.chain] ?? 0);
+  if (options.chain !== CHAIN.THORCHAIN) {
+    dailyBridgeVolume.addUSDValue(options.preFetchedResults.chains[options.chain] ?? 0);
+    return { dailyBridgeVolume };
+  }
+
+  // a window Midgard has not indexed to the end yet would be stored short, throw so it is retried
+  const { lastCommitted } = await httpGet(`${MIDGARD}/health`, { headers });
+  if (!(lastCommitted?.timestamp >= options.endTimestamp))
+    throw new Error(`meritswap: Midgard indexed up to ${lastCommitted?.timestamp}, window ends ${options.endTimestamp}`);
+  for (const swap of await getThorSwaps(options.startTimestamp, options.endTimestamp)) {
+    const { inPriceUSD, streamingSwapMeta } = swap.metadata.swap;
+    const price = Number(inPriceUSD);
+    if (!Number.isFinite(price)) throw new Error(`meritswap: THORChain swap at ${swap.date} has no inPriceUSD`);
+    // a finished streaming swap can execute less than the deposit (the rest is refunded), inCoin is what was swapped
+    const coins = swap.status === "success" && streamingSwapMeta?.inCoin ? [streamingSwapMeta.inCoin] : swap.in.flatMap((i) => i.coins);
+    for (const coin of coins) dailyBridgeVolume.addUSDValue(Number(coin.amount) / 1e8 * price); // THORChain reports every asset in 1e8 units
+  }
   return { dailyBridgeVolume };
 };
 
-// version 1: the source only returns finished UTC days, one aggregate per day.
+// version 1: the NEAR Intents part comes from an API that answers per UTC day (it marks a day final only once it has ended).
 const adapter: SimpleAdapter = {
   version: 1,
   fetch,
@@ -54,7 +109,7 @@ const adapter: SimpleAdapter = {
   start: START,
   doublecounted: true,
   methodology: {
-    BridgeVolume: "USD value of swaps opened on MeritSwap that the route itself (THORChain, Maya, NEAR Intents, Chainflip, Relay, BOB Gateway, Layerswap or Houdini) reported as completed, valued at the amount the route reported and counted once per on-chain swap, by the chain the user sent from. From MeritSwap's public daily record (https://meritswap.com/api/volume), the same data as https://meritswap.com/analytics. MeritSwap adds no fee.",
+    BridgeVolume: "USD value of MeritSwap swaps that carry a MeritSwap tag on the route itself. THORChain: swaps whose memo names MeritSwap's THORName \"merit\" as affiliate (zero fee), read from Midgard and valued at the input asset's price at swap time. NEAR Intents: 1Click swaps with the referral \"merit\" (checkable in the NEAR Intents explorer), from MeritSwap's daily record of completed swaps at the USD value the route reported, by the chain the user sent from. Swaps through routes without a checkable MeritSwap tag (Relay, BOB Gateway, Layerswap, Chainflip, Maya, Houdini) are not counted. MeritSwap adds no fee.",
   },
 };
 
