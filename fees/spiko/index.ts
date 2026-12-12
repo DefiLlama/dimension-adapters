@@ -5,7 +5,7 @@ import { CHAIN } from "../../helpers/chains";
 import { getBlock } from "../../helpers/getBlock";
 import { METRIC } from "../../helpers/metrics";
 import { getEnv } from "../../helpers/env";
-import { httpPost } from "../../utils/fetchURL";
+import fetchURL, { httpPost } from "../../utils/fetchURL";
 import { queryAllium } from "../../helpers/allium";
 
 const ORACLE_PRICE_ABI =
@@ -21,10 +21,12 @@ const NAV_CHAIN = CHAIN.POLYGON;
 
 // NAV priced to USD via a coingecko stablecoin (`asset`, USD/EUR funds) or an FX feed (`fx`,
 // GBP/CHF funds). `oracleChain` is where the NAV feed lives (defaults to Polygon; SAFO on Arbitrum).
-type Fund = { asset?: string; fx?: string; oracle: string; oracleChain?: string; managementFeeRate: number };
+// Funds without an `oracle` (the SAFO D share classes) take their NAV from Spiko's public API.
+type Fund = { asset?: string; fx?: string; oracle?: string; oracleChain?: string; managementFeeRate: number };
 
 // Management fee: 0.25% for the T-bill funds, 0.10% for the Cash & Carry funds (which also charge a
 // 25% SOFR performance fee not captured here — only net NAV is on-chain). SAFO fee assumed 0.25%.
+// The SAFO D share classes charge 0.35% (managementFees in https://public-api.spiko.io/v0/share-classes).
 const FUNDS: Record<string, Fund> = {
   USTBL: { asset: "usd-coin", oracle: "0x021289588cd81dC1AC87ea91e91607eEF68303F5", managementFeeRate: 0.25 / 100 },
   EUTBL: { asset: "euro-coin", oracle: "0x29503f31B73F0734455942Eb888E13acA1588a4e", managementFeeRate: 0.25 / 100 },
@@ -35,7 +37,14 @@ const FUNDS: Record<string, Fund> = {
   eurSAFO: { asset: "euro-coin", oracle: "0x385D443ffA5b6Fb462b988D023a5DC3b37Ef1644", oracleChain: CHAIN.ARBITRUM, managementFeeRate: 0.25 / 100 },
   gbpSAFO: { fx: "GBP", oracle: "0x835B48E97CBF727e23E7AA3bD40248818d20A2b0", oracleChain: CHAIN.ARBITRUM, managementFeeRate: 0.25 / 100 },
   chfSAFO: { fx: "CHF", oracle: "0xD1F12049cC311DfB177f168046Ed8e2bd341a7AF", oracleChain: CHAIN.ARBITRUM, managementFeeRate: 0.25 / 100 },
+  SAFOd: { asset: "usd-coin", managementFeeRate: 0.35 / 100 },
+  eurSAFOd: { asset: "euro-coin", managementFeeRate: 0.35 / 100 },
+  gbpSAFOd: { fx: "GBP", managementFeeRate: 0.35 / 100 },
 };
+
+// NAVs are published on business days only, so look back far enough to cross weekends and holidays.
+const NAV_API = "https://public-api.spiko.io/v0/net-asset-values";
+const NAV_API_LOOKBACK = 14 * 24 * 60 * 60;
 
 // Chainlink FX feeds (Polygon, 8 decimals) converting GBP/CHF fund NAVs to USD (no stablecoin
 // tracks these currencies). An FX rate is chain-agnostic, so Polygon feeds are fine everywhere.
@@ -46,8 +55,9 @@ const FX_FEEDS: Record<string, string> = {
   CHF: "0xc76f762CedF0F78a439727861628E0fdfE1e70c2", // CHF/USD
 };
 
-// Per-chain token (share) addresses for each fund. Addresses differ per chain.
-const TOKENS: Record<string, Record<string, string>> = {
+// Per-chain token (share) addresses for each fund. Addresses differ per chain. On Arbitrum the SAFO
+// funds have a second token each, listed by Spiko's API as network "ArbitrumUk".
+const TOKENS: Record<string, Record<string, string | string[]>> = {
   [CHAIN.ETHEREUM]: {
     USTBL: "0xe4880249745eAc5F1eD9d8F7DF844792D560e750",
     EUTBL: "0xa0769f7A8fC65e47dE93797b4e21C073c117Fc80",
@@ -76,10 +86,13 @@ const TOKENS: Record<string, Record<string, string>> = {
     UKTBL: "0x903d5990119bC799423e9C25c56518Ba7DD19474",
     SPKCC: "0x99F70A0e1786402a6796c6B0AA997ef340a5c6da",
     eurSPKCC: "0x0e389C83Bc1d16d86412476F6103027555C03265",
-    SAFO: "0x0c709396739b9cfb72bcea6ac691ce0ddf66479c",
-    eurSAFO: "0x1412632f2b89e87bfa20c1318a43ced25f1d7b76",
-    gbpSAFO: "0xbe023308ac2ef7e1c3799f4e6a3003ee6d342635",
-    chfSAFO: "0x97e7962bcd091e7ecfb583fc96289b1e1553ac6e",
+    SAFO: ["0x0c709396739b9cfb72bcea6ac691ce0ddf66479c", "0x6a47a9091f2ca880a9ae291e2232d9302da11745"],
+    eurSAFO: ["0x1412632f2b89e87bfa20c1318a43ced25f1d7b76", "0x59dbe110efbc17e8e9b18d23de2abb2aba1f6665"],
+    gbpSAFO: ["0xbe023308ac2ef7e1c3799f4e6a3003ee6d342635", "0x541b1c34fb941cdee6d400d06e27240d9c4e10d8"],
+    chfSAFO: ["0x97e7962bcd091e7ecfb583fc96289b1e1553ac6e", "0x2f44bfa164df2f8cda61c4f1e7355b77cd0f81f8"],
+    SAFOd: "0xd7d3e185ff6fb01e984a5379d8e4af616c4aa31e",
+    eurSAFOd: "0x72f9e2dfa5eed8a6f1bf4fe1edea896849ff1e9a",
+    gbpSAFOd: "0x8713e9d0703ca1cb01fc452f2b9fef2b9bd29871",
   },
   [CHAIN.BASE]: {
     USTBL: "0xe4880249745eAc5F1eD9d8F7DF844792D560e750",
@@ -283,15 +296,14 @@ async function getSupplies(options: FetchOptions): Promise<Record<string, number
 
   if (chain === CHAIN.SOLANA) return getSolanaSupplies(options.endTimestamp);
 
-  const tokenMap = TOKENS[chain];
-  const fundKeys = Object.keys(tokenMap);
+  const tokens = Object.entries(TOKENS[chain]).flatMap(([fund, t]) => [t].flat().map((target) => ({ fund, target })));
   const totalSupplies = await options.toApi.multiCall({
-    calls: fundKeys.map((f) => tokenMap[f]),
+    calls: tokens.map(({ target }) => target),
     abi: "erc20:totalSupply",
     permitFailure: true,
   });
-  fundKeys.forEach((fund, i) => {
-    if (totalSupplies[i]) out[fund] = Number(totalSupplies[i]) / 10 ** TOKEN_DECIMALS;
+  tokens.forEach(({ fund }, i) => {
+    if (totalSupplies[i]) out[fund] = (out[fund] ?? 0) + Number(totalSupplies[i]) / 10 ** TOKEN_DECIMALS;
   });
   return out;
 }
@@ -308,7 +320,7 @@ async function getNavChanges(options: FetchOptions): Promise<NavResult> {
   const key = `${options.fromTimestamp}-${options.toTimestamp}`;
   if (!navCache[key]) {
     navCache[key] = (async () => {
-      const fundKeys = Object.keys(FUNDS);
+      const fundKeys = Object.keys(FUNDS).filter((f) => FUNDS[f].oracle);
       const nav: Record<string, { before: number; after: number }> = {};
       const afterBlocks: Record<string, number> = {};
 
@@ -327,7 +339,7 @@ async function getNavChanges(options: FetchOptions): Promise<NavResult> {
             throw new Error(`Spiko: failed to resolve ${chain} blocks for NAV lookup`);
           }
           afterBlocks[chain] = blockAfter;
-          const oracles = funds.map((f) => FUNDS[f].oracle);
+          const oracles = funds.map((f) => FUNDS[f].oracle!);
           const apiBefore = new sdk.ChainApi({ chain, block: blockBefore });
           const apiAfter = new sdk.ChainApi({ chain, block: blockAfter });
           const [before, after] = await Promise.all([
@@ -365,6 +377,18 @@ async function getNavChanges(options: FetchOptions): Promise<NavResult> {
   return navCache[key];
 }
 
+// NAV of a fund without an oracle: the last one Spiko had published at each end of the period.
+async function getApiNav(fund: string, { fromTimestamp, toTimestamp }: FetchOptions) {
+  const startDay = new Date((fromTimestamp - NAV_API_LOOKBACK) * 1e3).toISOString().slice(0, 10);
+  const rows = await fetchURL(`${NAV_API}/${fund}?startDay=${startDay}`); // every NAV since startDay, oldest first
+  const navAt = (timestamp: number) => {
+    const row = rows.filter((r: any) => Date.parse(r.updatedAt) <= timestamp * 1e3).pop();
+    if (!row) throw new Error(`Spiko: no ${fund} NAV published before ${new Date(timestamp * 1e3).toISOString()}`);
+    return Number(row.amount.value);
+  };
+  return { before: navAt(fromTimestamp), after: navAt(toTimestamp) };
+}
+
 const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   const { createBalances, fromTimestamp, toTimestamp } = options;
   const dailyFees = createBalances();
@@ -376,10 +400,13 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
     getSupplies(options),
   ]);
 
+  const apiFunds = Object.keys(supplies).filter((fund) => supplies[fund] && !FUNDS[fund].oracle);
+  const apiNavs = await Promise.all(apiFunds.map((fund) => getApiNav(fund, options)));
+
   const periodInYears = (toTimestamp - fromTimestamp) / YEAR_IN_SECONDS;
 
   for (const [fund, supply] of Object.entries(supplies)) {
-    const nav = navChanges[fund];
+    const nav = navChanges[fund] ?? apiNavs[apiFunds.indexOf(fund)];
     if (!nav) continue;
     const { asset, fx: fxKey, managementFeeRate } = FUNDS[fund];
 
@@ -415,22 +442,22 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
 };
 
 const methodology = {
-  Fees: "Net NAV growth from Spiko funds (USTBL/EUTBL/UKTBL/SPKCC/eurSPKCC and the SAFO Amundi Overnight Swap funds) distributed to holders, plus Spiko's annual management fee. The published NAV is already net of fees, so the management fee is added on top to reconstruct gross fees.",
-  Revenue: "Spiko management fees on assets under management: 0.25%/yr for the T-bill funds (USTBL/EUTBL/UKTBL), 0.10%/yr for the Cash & Carry funds (SPKCC/eurSPKCC), and 0.25%/yr for the Amundi Overnight Swap funds (SAFO/eurSAFO/gbpSAFO/chfSAFO). The Cash & Carry funds also charge a 25% performance fee above the risk-free rate (SOFR) that is not captured, since only the net NAV is published on-chain.",
+  Fees: "Net NAV growth from Spiko funds (USTBL/EUTBL/UKTBL/SPKCC/eurSPKCC and the SAFO Amundi Overnight Swap funds, including their D share classes) distributed to holders, plus Spiko's annual management fee. The published NAV is already net of fees, so the management fee is added on top to reconstruct gross fees.",
+  Revenue: "Spiko management fees on assets under management: 0.25%/yr for the T-bill funds (USTBL/EUTBL/UKTBL), 0.10%/yr for the Cash & Carry funds (SPKCC/eurSPKCC), 0.25%/yr for the Amundi Overnight Swap funds (SAFO/eurSAFO/gbpSAFO/chfSAFO), and 0.35%/yr for their D share classes (SAFOd/eurSAFOd/gbpSAFOd). The Cash & Carry funds also charge a 25% performance fee above the risk-free rate (SOFR) that is not captured, since only the net NAV is published on-chain.",
   ProtocolRevenue: "Same as Revenue — all management fees accrue to Spiko.",
   SupplySideRevenue: "Net NAV growth from Spiko fund asset yields, distributed to token holders.",
 };
 
 const breakdownMethodology = {
   Fees: {
-    [METRIC.ASSETS_YIELDS]: "Net fund NAV growth read from Spiko's canonical on-chain oracle (non-USD NAVs converted to USD via Chainlink FX feeds).",
-    [METRIC.MANAGEMENT_FEES]: "Annual management fee on assets under management: 0.25% for the T-bill funds (USTBL/EUTBL/UKTBL) and the SAFO funds, 0.10% for the Cash & Carry funds (SPKCC/eurSPKCC).",
+    [METRIC.ASSETS_YIELDS]: "Net fund NAV growth read from Spiko's canonical on-chain oracle, or from Spiko's public API for the D share classes, which have no oracle (non-USD NAVs converted to USD via Chainlink FX feeds).",
+    [METRIC.MANAGEMENT_FEES]: "Annual management fee on assets under management: 0.25% for the T-bill funds (USTBL/EUTBL/UKTBL) and the SAFO funds, 0.35% for the SAFO D share classes (SAFOd/eurSAFOd/gbpSAFOd), 0.10% for the Cash & Carry funds (SPKCC/eurSPKCC).",
   },
   Revenue: {
-    [METRIC.MANAGEMENT_FEES]: "Annual management fee on assets under management: 0.25% for the T-bill funds (USTBL/EUTBL/UKTBL) and the SAFO funds, 0.10% for the Cash & Carry funds (SPKCC/eurSPKCC).",
+    [METRIC.MANAGEMENT_FEES]: "Annual management fee on assets under management: 0.25% for the T-bill funds (USTBL/EUTBL/UKTBL) and the SAFO funds, 0.35% for the SAFO D share classes (SAFOd/eurSAFOd/gbpSAFOd), 0.10% for the Cash & Carry funds (SPKCC/eurSPKCC).",
   },
   ProtocolRevenue: {
-    [METRIC.MANAGEMENT_FEES]: "Annual management fee on assets under management: 0.25% for the T-bill funds (USTBL/EUTBL/UKTBL) and the SAFO funds, 0.10% for the Cash & Carry funds (SPKCC/eurSPKCC).",
+    [METRIC.MANAGEMENT_FEES]: "Annual management fee on assets under management: 0.25% for the T-bill funds (USTBL/EUTBL/UKTBL) and the SAFO funds, 0.35% for the SAFO D share classes (SAFOd/eurSAFOd/gbpSAFOd), 0.10% for the Cash & Carry funds (SPKCC/eurSPKCC).",
   },
   SupplySideRevenue: {
     [METRIC.ASSETS_YIELDS]: "Net fund NAV growth distributed to token holders.",
