@@ -1,0 +1,230 @@
+import { FetchOptions, SimpleAdapter } from "../adapters/types";
+import { CHAIN } from "../helpers/chains";
+
+// Arbitrum One Core v2.3.0 deployment manifest:
+// https://github.com/Plether-Fi/plether-app/blob/master/config/perps/arbitrum-one-v2.3.0.json
+const CFD_ENGINE = "0x8F21285D61A401aca4DB69e042f991Ac3bAEe602";
+const ORDER_LIFECYCLE_BOOK = "0xE3452be7c1703c3f16fD80fCaEB61732F43bDAA6";
+const SETTLEMENT_SIDECAR = "0xD2153F5Eeb05ba79DaE41fBAB67A8cA72e795BCA";
+const USDG = "0x004B506865409877C9fA29bfb1ebA929984B9bbC"; // Global Dollar (6 decimals)
+
+const LIFECYCLE_STATUS_EXECUTED = 2n; // OrderV3Types.LifecycleStatus.Executed
+const BPS_DENOMINATOR = 10000n;
+
+// Exact deployed event signatures verified against Plether-Fi/plether-core
+const ORDER_FINALIZED_EVENT =
+  "event OrderFinalized(uint64 indexed orderId, address indexed account, bytes32 indexed clientOrderId, bytes32 receiptHash, uint64 terminalBlock, uint64 terminalTime, (uint64 orderId, address account, bytes32 clientOrderId, bytes32 intentHash, bytes32 expectedConfigHash, bytes32 observedConfigHash, uint8 status, uint8 reason, uint8 executionMode, address executor, uint8 priceSource, uint256 executionPrice, uint256 neutralMarkPrice, uint256 poolDepthAssets, uint64 oraclePublishTime, bool priceReachedEngine, uint256 bountyAssets, address bountyRecipient, uint8 bountyDisposition, (bytes4 selector, uint8 category, uint8 code, uint8 constraint, uint256 actual, uint256 limit, bytes32 revertDataHash) failure, (uint256 executionNotionalAssets, int256 realizedPnlAssets, int256 vpiAssets, int256 carryAssets, uint256 executionFeeAssets, uint256 frozenSpreadAssets, uint256 actionChargeAssessedAssets, uint256 actionChargeCollectedAssets, uint256 grossAccountDebitAssets, uint256 preSettlementBalanceAssets, uint256 postSettlementBalanceAssets, uint256 preTraderClaimBalanceAssets, uint256 postTraderClaimBalanceAssets, uint256 postPositionSize, uint256 postPositionMarginAssets, int256 postPositionEquityAssets, uint256 postLeverageBps, (uint256 postFreeSettlementAssets, uint256 safeMarginReleaseAssets, uint256 actionChargeFromReleasedMarginAssets, uint256 netReleasedMarginAssets, uint256 priceLossAssets, uint256 pricePnlClaimConsumedAssets, uint256 pricePnlPledgeConsumedAssets, uint256 priceLossWrittenOffAssets, uint256 actionChargeWithheldAssets, uint256 actionChargeWaivedAssets) close) economics, (uint256 carryCollectedAssets, uint256 carryOutstandingAssets, uint256 bountyFromFreeAssets, uint256 settlementBeforeAssets, uint256 settlementAfterAssets, uint256 freeSettlementAfterAssets) commitment, (uint256 bountyEntitlementAssets, uint256 bountyPaidAssets, uint256 bountyRefundedAssets, uint256 bountyForfeitedAssets, uint8 discrepancy) bounty, (uint64 submitBy, uint32 executionWindowSeconds, uint64 commitTimestamp, uint64 executionDeadline) timing) receipt)";
+
+const CARRY_REALIZED_EVENT =
+  "event CarryRealized(address indexed account, uint256 realizedCarryAssets, uint256 freeSettlementConsumedAssets, uint256 marginConsumedAssets, uint256 remainingUnsettledCarryAssets)";
+
+const FROZEN_CLOSE_SPREAD_EVENT =
+  "event FrozenCloseSpreadSettled(address indexed account, uint256 assessedAssets, uint256 paidAssets, uint256 waivedAssets)";
+
+const POSITION_LIQUIDATED_EVENT =
+  "event PositionLiquidated(address indexed account, uint8 side, uint256 size, uint256 price, uint256 keeperBounty)";
+
+const BOUNTY_CREDITED_EVENT =
+  "event BountyCredited(address indexed sourceAccount, address indexed beneficiary, uint256 amountAssets)";
+
+const RISK_PARAMS_ABI =
+  "function riskParams() view returns (uint256 vpiFactor, uint256 maxSkewRatio, uint256 maintMarginBps, uint256 initMarginBps, uint256 fadMarginBps, uint256 baseCarryBps, uint256 minBountyAssets, uint256 bountyBps, uint256 keeperShareBps, uint256 protocolShareBps)";
+
+const fetch = async (options: FetchOptions) => {
+  const dailyFees = options.createBalances();
+  const dailyRevenue = options.createBalances();
+  const dailySupplySideRevenue = options.createBalances();
+
+  const [orderLogs, carryLogs, frozenSpreadLogs, liquidationLogs, bountyLogs] = await Promise.all([
+    options.getLogs({ target: ORDER_LIFECYCLE_BOOK, eventAbi: ORDER_FINALIZED_EVENT }),
+    options.getLogs({ target: CFD_ENGINE, eventAbi: CARRY_REALIZED_EVENT }),
+    options.getLogs({ target: SETTLEMENT_SIDECAR, eventAbi: FROZEN_CLOSE_SPREAD_EVENT }),
+    options.getLogs({ target: CFD_ENGINE, eventAbi: POSITION_LIQUIDATED_EVENT }),
+    options.getLogs({ target: CFD_ENGINE, eventAbi: BOUNTY_CREDITED_EVENT }),
+  ]);
+
+  // 1. Execution fees (0.04% of notional -> treasury) and Virtual Price Impact (signed -> LPs)
+  for (const log of orderLogs) {
+    const receipt = log.receipt;
+    if (BigInt(receipt.status) !== LIFECYCLE_STATUS_EXECUTED) continue;
+
+    const econ = receipt.economics;
+    const assessedAction = BigInt(econ.actionChargeAssessedAssets);
+    const waivedAction = BigInt(econ.close.actionChargeWaivedAssets);
+    const recoveredAction = assessedAction > waivedAction ? assessedAction - waivedAction : 0n;
+    const assessedExecFee = BigInt(econ.executionFeeAssets);
+    const vpi = BigInt(econ.vpiAssets);
+
+    // When nothing is waived, treasury receives 100% of executionFeeAssets (even if negative VPI
+    // reduces the trader's net debit, since HousePool funds the VPI rebate). On underwater full
+    // closes with waivedAction > 0, collection priority is: execution fee -> carry -> positive VPI -> frozen spread.
+    let collectedExecFee = assessedExecFee;
+    if (waivedAction > 0n) {
+      const availableForExecFee = recoveredAction + (vpi < 0n ? -vpi : 0n);
+      collectedExecFee = assessedExecFee < availableForExecFee ? assessedExecFee : availableForExecFee;
+    }
+    if (collectedExecFee > 0n) {
+      dailyFees.add(USDG, collectedExecFee, "Execution Fees");
+      dailyRevenue.add(USDG, collectedExecFee, "Execution Fees To Treasury");
+    }
+
+    if (vpi > 0n) {
+      let collectedVpi = vpi;
+      if (waivedAction > 0n) {
+        const remainingAfterFee = recoveredAction > collectedExecFee ? recoveredAction - collectedExecFee : 0n;
+        collectedVpi = vpi < remainingAfterFee ? vpi : remainingAfterFee;
+      }
+      if (collectedVpi > 0n) {
+        dailyFees.add(USDG, collectedVpi, "Virtual Price Impact");
+        dailySupplySideRevenue.add(USDG, collectedVpi, "Virtual Price Impact To LPs");
+      }
+    } else if (vpi < 0n) {
+      // Negative VPI is a skew-reducing rebate paid by HousePool LPs to the trader.
+      dailyFees.add(USDG, vpi, "Virtual Price Impact");
+      dailySupplySideRevenue.add(USDG, vpi, "Virtual Price Impact To LPs");
+    }
+  }
+
+  // 2. Realized position carry (flat 5.00% APR on max-profit exposure -> 100% HousePool LPs)
+  for (const log of carryLogs) {
+    const realizedCarry = BigInt(log.realizedCarryAssets);
+    if (realizedCarry > 0n) {
+      dailyFees.add(USDG, realizedCarry, "Position Carry Fees");
+      dailySupplySideRevenue.add(USDG, realizedCarry, "Position Carry Fees To LPs");
+    }
+  }
+
+  // 3. Frozen-oracle voluntary close spread (0.50% during oracleFrozen -> 100% HousePool LPs)
+  for (const log of frozenSpreadLogs) {
+    const paidSpread = BigInt(log.paidAssets);
+    if (paidSpread > 0n) {
+      dailyFees.add(USDG, paidSpread, "Frozen Close Spread");
+      dailySupplySideRevenue.add(USDG, paidSpread, "Frozen Close Spread To LPs");
+    }
+  }
+
+  // 4. Liquidation charges (0.10% min 1 USDG -> keeper + LPs, plus optional treasury share)
+  if (liquidationLogs.length > 0) {
+    const riskParams = await options.toApi.call({ target: CFD_ENGINE, abi: RISK_PARAMS_ABI });
+    const keeperShareBps = BigInt(riskParams.keeperShareBps);
+    const protocolShareBps = BigInt(riskParams.protocolShareBps);
+
+    for (const log of liquidationLogs) {
+      const keeperBounty = BigInt(log.keeperBounty);
+      if (keeperBounty === 0n) continue;
+
+      const totalCharge =
+        keeperShareBps > 0n ? (keeperBounty * BPS_DENOMINATOR) / keeperShareBps : keeperBounty;
+      const protocolShare = (totalCharge * protocolShareBps) / BPS_DENOMINATOR;
+      const supplySideShare = totalCharge - protocolShare;
+
+      dailyFees.add(USDG, totalCharge, "Liquidation Fees");
+      if (supplySideShare > 0n) {
+        dailySupplySideRevenue.add(USDG, supplySideShare, "Liquidation Fees To LPs And Keepers");
+      }
+      if (protocolShare > 0n) {
+        dailyRevenue.add(USDG, protocolShare, "Liquidation Fees To Treasury");
+      }
+    }
+  }
+
+  // 5. Execution & TP/SL trigger bounties (paid to keepers, or forfeited to treasury on liquidation)
+  if (bountyLogs.length > 0) {
+    const treasury = (
+      await options.toApi.call({ target: CFD_ENGINE, abi: "address:protocolTreasury" })
+    ).toLowerCase();
+
+    for (const log of bountyLogs) {
+      const source = String(log.sourceAccount).toLowerCase();
+      const beneficiary = String(log.beneficiary).toLowerCase();
+      const amount = BigInt(log.amountAssets);
+      // Skip self-refunds back to the trader's own clearinghouse account
+      if (amount === 0n || source === beneficiary) continue;
+
+      dailyFees.add(USDG, amount, "Keeper Execution Bounties");
+      if (beneficiary === treasury) {
+        dailyRevenue.add(USDG, amount, "Forfeited Bounties To Treasury");
+      } else {
+        dailySupplySideRevenue.add(USDG, amount, "Keeper Execution Bounties To Keepers");
+      }
+    }
+  }
+
+  return {
+    dailyFees,
+    dailyUserFees: dailyFees.clone(),
+    dailyRevenue,
+    dailyProtocolRevenue: dailyRevenue.clone(),
+    dailySupplySideRevenue,
+  };
+};
+
+const methodology = {
+  Fees: "All user-paid trading fees on Plether Perps: protocol execution fees, realized position carry, net Virtual Price Impact (VPI), frozen-oracle close spreads, liquidation charges, and keeper execution/protection bounties.",
+  UserFees:
+    "All trading fees paid by Plether Perps traders: execution fees, position carry, net VPI, frozen-oracle close spreads, liquidation charges, and execution/protection bounties.",
+  Revenue:
+    "Protocol execution fees (0.04% of executed notional), any governance-configured protocol share of liquidation charges, and forfeited execution bounties sent to the protocol treasury.",
+  ProtocolRevenue:
+    "Protocol execution fees (0.04% of executed notional), any governance-configured protocol share of liquidation charges, and forfeited execution bounties sent to the protocol treasury.",
+  SupplySideRevenue:
+    "LP and keeper share of fees: realized position carry, net VPI, frozen-oracle close spreads, LP and keeper shares of liquidation charges, and keeper execution/protection bounties.",
+};
+
+const breakdownMethodology = {
+  Fees: {
+    "Execution Fees": "0.04% protocol execution fee collected on executed perpetual orders.",
+    "Position Carry Fees": "Continuous 5.00% APR carry realized on open positions' maximum-profit exposure.",
+    "Virtual Price Impact":
+      "Net quadratic skew impact (positive charges minus skew-reducing rebates) settled between traders and the liquidity pool.",
+    "Frozen Close Spread": "0.50% spread paid on voluntary position reductions and closes during frozen-oracle windows.",
+    "Liquidation Fees": "Liquidation charges (0.10% of notional, minimum 1 USDG) collected on liquidated positions.",
+    "Keeper Execution Bounties":
+      "Order execution rewards (0.01% clamped 0.01-0.25 USDG) and TP/SL trigger bounties (0.25 USDG) paid by traders.",
+  },
+  UserFees: {
+    "Execution Fees": "0.04% protocol execution fee paid by traders on executed perpetual orders.",
+    "Position Carry Fees": "Continuous 5.00% APR carry paid by traders on open positions' maximum-profit exposure.",
+    "Virtual Price Impact":
+      "Net quadratic skew impact (positive charges minus skew-reducing rebates) paid by traders.",
+    "Frozen Close Spread": "0.50% spread paid by traders on voluntary closes during frozen-oracle windows.",
+    "Liquidation Fees": "Liquidation charges (0.10% of notional, minimum 1 USDG) paid by liquidated accounts.",
+    "Keeper Execution Bounties":
+      "Order execution rewards and TP/SL trigger bounties paid by traders for keeper execution.",
+  },
+  Revenue: {
+    "Execution Fees To Treasury": "0.04% protocol execution fees credited to the Plether protocol treasury.",
+    "Liquidation Fees To Treasury": "Protocol treasury share of collected liquidation charges (currently 0%).",
+    "Forfeited Bounties To Treasury":
+      "Reserved opening execution bounties forfeited to the protocol treasury when an account is liquidated before execution.",
+  },
+  ProtocolRevenue: {
+    "Execution Fees To Treasury": "0.04% protocol execution fees credited to the Plether protocol treasury.",
+    "Liquidation Fees To Treasury": "Protocol treasury share of collected liquidation charges (currently 0%).",
+    "Forfeited Bounties To Treasury":
+      "Reserved opening execution bounties forfeited to the protocol treasury when an account is liquidated before execution.",
+  },
+  SupplySideRevenue: {
+    "Position Carry Fees To LPs": "100% of realized position carry paid to HousePool Senior/Junior LPs.",
+    "Virtual Price Impact To LPs": "Net VPI charges (minus skew-reducing rebates) accrued to HousePool LPs.",
+    "Frozen Close Spread To LPs": "100% of frozen-oracle voluntary close spreads paid to HousePool LPs.",
+    "Liquidation Fees To LPs And Keepers":
+      "LP pool share (50%) and liquidator keeper share (50%) of collected liquidation charges.",
+    "Keeper Execution Bounties To Keepers":
+      "Order execution and TP/SL trigger bounties paid to permissionless keepers.",
+  },
+};
+
+const adapter: SimpleAdapter = {
+  version: 2,
+  pullHourly: true,
+  fetch,
+  chains: [CHAIN.ARBITRUM],
+  start: "2026-12-09", // First executed trades on Arbitrum One (contracts deployed 2026-12-08)
+  methodology,
+  breakdownMethodology,
+  // Net Virtual Price Impact (VPI) can be negative in periods where traders primarily close/rebalance pool skew and receive VPI rebates from LPs.
+  allowNegativeValue: true,
+};
+
+export default adapter;
