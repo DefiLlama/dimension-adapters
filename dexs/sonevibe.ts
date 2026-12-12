@@ -1,7 +1,7 @@
 import { Balances } from '@defillama/sdk'
 import { FetchOptions, SimpleAdapter } from '../adapters/types'
 import { CHAIN } from '../helpers/chains'
-import { getUniV2LogAdapter } from '../helpers/uniswap'
+import { getUniV2LogAdapter, getUniV3LogAdapter, UniGetRevenueRatioProps } from '../helpers/uniswap'
 
 const feeConfig = {
   fees: 0.0025,
@@ -14,10 +14,18 @@ const feeConfig = {
 // firstPairBlock: getUniV2LogAdapter throws on a factory with no pairs, so windows ending before it skip that factory.
 // startBlock / startTimestamp: skip a factory before it existed (block lookup can land a few minutes early).
 // Factories with startBlock and no firstPairBlock also skip when allPairsLength is 0 at toBlock.
-type Factory = { factory: string, firstPairBlock?: number, startBlock?: number, startTimestamp?: number }
+// retiredAt: unix time the factory was retired. Windows starting at or after it skip the factory; stored history is left untouched.
+type Factory = { factory: string, firstPairBlock?: number, startBlock?: number, startTimestamp?: number, retiredAt?: number }
+
+// SoneVibe V3: unmodified Uniswap V3 factories (https://github.com/SoneVibe/Lending/tree/main/docs/deployments, pool init code hash
+// 0xe34f199b19b2b4f47f68442619d555527d244f78a3297ea89325f843f87b8b54). The pool list comes from the factory PoolCreated cache, the
+// same one the DefiLlama-Adapters TVL adapter (projects/sonevibe) fills, so that adapter must be live first.
+// hasPools: false while the factory has created no pool yet; getUniV3LogAdapter throws on a factory without pools, so those windows are
+// skipped. Flip it to true when the first pool exists.
+type V3Factory = { factory: string, startBlock: number, startTimestamp: number, hasPools: boolean }
 
 // start is the deployment UTC date of the chain's first factory.
-const chainConfig: Record<string, { start: string, factories: Factory[], deadFrom?: string }> = {
+const chainConfig: Record<string, { start: string, factories: Factory[], v3?: V3Factory }> = {
   [CHAIN.SONEIUM]: {
     start: '2025-12-15',
     factories: [
@@ -30,14 +38,16 @@ const chainConfig: Record<string, { start: string, factories: Factory[], deadFro
       // allPairsLength is 0 at block 30575038 and 1 at 30575039.
       { factory: '0x77b141dCFDa726e239efF005E3DE7A47AeBFf948', firstPairBlock: 30575039 },
     ],
+    // V3 factory deployed 2026-12-11 16:28:23 UTC, block 31935876, tx 0x8577d0c746511f88b39dc440568adcf8e502c1329d154686a5f01d26511b1255. No pool yet.
+    v3: { factory: '0x4F93440A790c7356715A99Bfe6482e4c22CDf1bc', startBlock: 31935876, startTimestamp: 1797006503, hasPools: false },
   },
   [CHAIN.ASTAR]: {
     start: '2025-12-17',
     // deploy 2025-12-17 00:53 UTC, tx 0x4b827d33029655df52a66acabb6c404cdf334cfb0086c9f8a2c91110647930d5; first pair after feeTo
-    // Retired 2026-11-23. Keep the factory and start so history stays refillable.
-    // deadFrom skips this chain going forward; stored history is left untouched.
-    factories: [{ factory: '0x1b404A1e41cCe5f98DC9CBF0c1372F8b68e2588c' }],
-    deadFrom: '2026-11-23',
+    // V2 factory retired 2026-11-23 (retiredAt below): windows from that date skip it, stored history is left untouched and stays refillable.
+    factories: [{ factory: '0x1b404A1e41cCe5f98DC9CBF0c1372F8b68e2588c', retiredAt: 1795392000 }],
+    // V3 factory deployed 2026-12-11 16:41:54 UTC, block 15857659, tx 0x478c4d31910818dacc0dd09df64b41e7a4cc863ff8c28a22b058f93f770e4495. No pool yet.
+    v3: { factory: '0xB9bFE0b79c1F4f3D2aca857b47270292Bd827e8E', startBlock: 15857659, startTimestamp: 1797007314, hasPools: false },
   },
   [CHAIN.BSC]: {
     start: '2026-02-18',
@@ -50,13 +60,30 @@ const chainConfig: Record<string, { start: string, factories: Factory[], deadFro
       // is still 0; skip until a pair exists (getUniV2LogAdapter throws on a factory with no pairs).
       { factory: '0x26b13e7e923e964b0514B3167A90901B49DAe205', startBlock: 135015600, startTimestamp: 1795321918 },
     ],
+    // V3 factory deployed 2026-12-03 03:44:25 UTC, block 137120115. Pool 0x4d6D27e419181d384BB56D884E917eda1E5aCD6E (USDT/WBNB 0.05%) and more.
+    v3: { factory: '0xE8F28c9702526A309EF7B74c3B9d7579861b5fe0', startBlock: 137120115, startTimestamp: 1796269465, hasPools: true },
   },
   [CHAIN.ARBITRUM]: {
     start: '2026-11-05',
     // deploy 2026-11-05 05:04 UTC, block 521383212; feeTo set 05:11 UTC, first pair 05:41 UTC
     factories: [{ factory: '0xA95107ebE4e54480bA755061eF3207c3421150f0' }],
   },
+  [CHAIN.BASE]: {
+    // V3 only. Factory deployed 2026-12-09 17:39:12 UTC, block 68237882, tx 0x2f79dde6e45dcec3781709b9b7ab6886d669298819a898cfc6342e8e63e62e8b.
+    start: '2026-12-09',
+    factories: [],
+    v3: { factory: '0xCe4a761e8673928E40F9C573777590b7d7e2212D', startBlock: 68237882, startTimestamp: 1796837952, hasPools: true },
+  },
 }
+
+// V3 protocol share: slot0().feeProtocol per pool (1/N of each token's swap fee, collectable by the factory owner; 0 until the owner sets it).
+// A pool whose slot0 cannot be read fails the run instead of being booked as 0.
+const slot0AverageRevenueRatio = ({ protocolFeeRatioToken0, protocolFeeRatioToken1 }: UniGetRevenueRatioProps) => {
+  if (protocolFeeRatioToken0 === undefined || protocolFeeRatioToken1 === undefined) throw new Error('sonevibe: slot0().feeProtocol unreadable')
+  const rate = (protocolFeeRatioToken0 + protocolFeeRatioToken1) / 2
+  return { _revenueRatio: rate, _protocolRevenueRatio: rate }
+}
+
 
 // Metrics getUniV2LogAdapter returns for feeConfig
 const METRICS = ['dailyVolume', 'dailyFees', 'dailyUserFees', 'dailyRevenue', 'dailyProtocolRevenue', 'dailySupplySideRevenue']
@@ -65,7 +92,9 @@ const fetch = async (options: FetchOptions) => {
   const result: Record<string, Balances> = {}
   for (const metric of METRICS) result[metric] = options.createBalances()
 
-  for (const { factory, firstPairBlock, startBlock, startTimestamp } of chainConfig[options.chain].factories) {
+  const { factories, v3 } = chainConfig[options.chain]
+  for (const { factory, firstPairBlock, startBlock, startTimestamp, retiredAt } of factories) {
+    if (retiredAt && options.startTimestamp >= retiredAt) continue
     // B2: gate on timestamp and the resolved end block (block lookup can land up to 5 minutes early).
     if (startTimestamp && options.endTimestamp < startTimestamp) continue
     if (startBlock && (await options.getToBlock()) < startBlock) continue
@@ -80,16 +109,22 @@ const fetch = async (options: FetchOptions) => {
     for (const metric of METRICS) if (typeof res[metric] === 'object') result[metric].add(res[metric])
   }
 
+  // V3 pools (Uniswap V3 fork). Fee tier read from each PoolCreated log; users pay the whole tier fee.
+  if (v3 && v3.hasPools && options.endTimestamp >= v3.startTimestamp && (await options.getToBlock()) >= v3.startBlock) {
+    const res = await getUniV3LogAdapter({ factory: v3.factory, userFeesRatio: 1, dynamicProtocolFees: true, getRevenueRatio: slot0AverageRevenueRatio })(options)
+    for (const metric of METRICS) if (typeof res[metric] === 'object') result[metric].add(res[metric])
+  }
+
   return result
 }
 
 const methodology = {
-  Volume: 'Volume is calculated from Swap events on VibeSwap pairs created by the VibeSwap factories.',
-  Fees: 'Each swap pays a 0.25% fee.',
-  UserFees: 'Users pay a 0.25% fee on each swap.',
-  Revenue: '1/6 of swap fees (~0.0417%) accrue to the protocol via the factory feeTo LP mint.',
-  ProtocolRevenue: '1/6 of swap fees (~0.0417%) go to the protocol feeTo address.',
-  SupplySideRevenue: '5/6 of swap fees (~0.2083%) go to liquidity providers.',
+  Volume: 'Volume is calculated from Swap events on VibeSwap (V2) pairs created by the VibeSwap factories and on SoneVibe V3 (Uniswap V3 fork) pools created by the SoneVibe V3 factories.',
+  Fees: 'Each V2 swap pays a 0.25% fee. Each V3 swap pays the fee tier of its pool (0.05%, 0.3% or 1%).',
+  UserFees: 'Users pay the whole swap fee: 0.25% on V2 pairs, the pool fee tier on V3 pools.',
+  Revenue: 'V2: 1/6 of swap fees (~0.0417%) accrue to the protocol via the factory feeTo LP mint. V3: the per-pool slot0 feeProtocol share set by the factory owner (0 until set).',
+  ProtocolRevenue: 'V2: 1/6 of swap fees (~0.0417%) go to the protocol feeTo address. V3: the per-pool slot0 feeProtocol share (0 until set).',
+  SupplySideRevenue: 'V2: 5/6 of swap fees (~0.2083%) go to liquidity providers. V3: the swap fee minus the protocol share goes to liquidity providers.',
 }
 
 const breakdownMethodology = {
