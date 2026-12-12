@@ -157,8 +157,8 @@ export function polymarketV2BuilderFeesExports({ builderCode, builderName, start
 // CLOB trades. Builders that want their combo share counted are measured from that payout instead.
 // Before combos, payouts match the day's /builder/trades fees (crotrade: June to October 2026 within 0.3% a month).
 const BUILDER_PAYERS = [
-  '0xd7a0535cd4349145ac47693803988d59c015d4ba', // payouts until 2026-06-16
-  '0xacec560fe65386b66afb95ec3e0c6e559c7e0582', // payouts from 2026-06-17
+  '0xd7a0535cd4349145ac47693803988d59c015d4ba', // payouts until 2026-06-16, e.g. 0xd66261540470b62a9b9eca9b0a00bcc303badfec8c36030436e89c701e54bcee (2026-06-12, 24.91 pUSD to crotrade)
+  '0xacec560fe65386b66afb95ec3e0c6e559c7e0582', // payouts from 2026-06-17, e.g. 0xb4ef8f28f29e577e1b9ac3d11b27ad66d5d4064a3c4b89e3fe53fa808cf2e7ad (2026-12-04, 12.42 pUSD to crotrade)
 ]
 // a day with less than this in builder fees gets no payout: https://docs.polymarket.com/programs/builders/fees
 const MIN_PAYOUT_USD = 0.1
@@ -186,7 +186,8 @@ export function polymarketBuilderPayoutFeesExports({ builderCode, builderName, r
       target: PUSD,
       topics: [TRANSFER_TOPIC, BUILDER_PAYERS.map(topicOf), topicOf(recipient)] as any,
       eventAbi: 'event Transfer(address indexed from, address indexed to, uint256 value)',
-      fromBlock, toBlock,
+      // getLogs bounds are inclusive and the next day's window starts at this toBlock: stop one block short
+      fromBlock, toBlock: toBlock - 1,
     })
     let paid = 0n
     for (const log of logs) paid += BigInt(log.value)
