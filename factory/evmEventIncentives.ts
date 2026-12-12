@@ -10,6 +10,11 @@ import { createFactoryExports } from "./registry";
 
 const padAddress = (address: string) => ethers.zeroPadValue(address.toLowerCase(), 32);
 
+const TOKENLON_TEAM_CLAIMANTS = [
+  "0xcc734cebf6bd685e1d74ac6b09bf2fca867d7791",
+  "0xd3b1617c0fbec30ad3451f113fddc9380815e1a7",
+];
+
 const PENDLE_ETH = "ethereum:0x808507121b80c02388fad14726482e061b8da827";
 const PENDLE_MARKET_CLAIM_ABI = "event MarketClaimReward(address indexed market, uint256 amount)";
 const PENDLE_GAUGE_CONTROLLERS: Array<[string, string, string]> = [
@@ -196,7 +201,7 @@ const configs: Record<string, EvmEventProtocolConfig> = {
   "tokenlon": {
     methodology: "Tracks LON claimed by users through Tokenlon's continuous mining program.",
     breakdownMethodology: {
-      "Continious Mining": "Claimed events from the Tokenlon MerkleRedeem contract on Ethereum.",
+      "Continious Mining": "Claimed events from the Tokenlon MerkleRedeem contract on Ethereum, excluding claims by Tokenlon's own multisig signer and the team wallet that forwards its LON to the team multisig.",
     },
     chains: {
       [CHAIN.ETHEREUM]: {
@@ -207,6 +212,7 @@ const configs: Record<string, EvmEventProtocolConfig> = {
             eventAbi: "event Claimed(address indexed _claimant, uint256 _balance)",
             amountArg: "_balance",
             token: "0x0000000000095413afc295d19edeb1ad7b71c952", // LON
+            filter: (args: any) => !TOKENLON_TEAM_CLAIMANTS.includes(String(args._claimant).toLowerCase()),
             label: "Continious Mining",
           },
         ],

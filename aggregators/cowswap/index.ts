@@ -31,6 +31,7 @@ const adapter: any = {
     [CHAIN.LINEA]: { start: '2025-10-23', },
     [CHAIN.PLASMA]: { start: '2025-12-05', },
     [CHAIN.INK]: { start: '2026-02-06', },
+    [CHAIN.ROBINHOOD]: { start: '2026-11-10', },
   },
 };
 

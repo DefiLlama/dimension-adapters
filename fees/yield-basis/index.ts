@@ -1,243 +1,142 @@
 import { FetchOptions, FetchResult, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
-import { METRIC } from "../../helpers/metrics";
-import coreAssets from "../../helpers/coreAssets.json";
 
-/**
- * Yield Basis Fee Calculation Notes:
- * https://docs.yieldbasis.com/user/advanced-concepts-economics#5-fee-split--adminfee-dynamics
- * 
- * Fee Flow (per docs):
- * 1. Trading fees generated from BTC/crvUSD Curve pools
- * 2. 50% goes to pool rebalancing (Cryptoswap concentrated liquidity rebalancing)
- * 3. 50% available for distribution, minus volatility decay costs (cost of maintaining 2x leverage)
- * 4. Remaining split between unstaked ybBTC holders and veYB holders via dynamic admin fee
- * 
- * Fee Split Formula:
- * - f_a (admin fee) = 1 - (1 - f_min) * sqrt(1 - s/T)
- * - f_min = 10% (minimum admin fee when nobody stakes)
- * - s = staked ybBTC, T = total ybBTC supply
- * - When s=0: f_a = 10% (LPs keep 90%)
- * - When s=T: f_a = 100% (all fees to veYB since LPs chose emissions)
- * 
- * Value Distribution:
- * - Unstaked ybBTC: receives (1 - f_a) of distributable fees as BTC yield
- * - Staked ybBTC: receives YB emissions (no BTC fees)
- * - veYB holders: receives f_a portion (admin fee) as protocol revenue
- * 
- * FeeDistributor (0xD11b416573EbC59b6B2387DA0D2c0D1b3b1F7A90):
- * - Receives tokens from WithdrawAdminFees on LT contracts
- * - Distributes over 4 weeks (OVER_WEEKS = 4) via fill_epochs()
- * - FundEpoch event: emitted per epoch per token with 1/4 of incoming amount
- * - veYB holders claim based on their voting power at each epoch
- */
+// https://docs.yieldbasis.com/user/advanced-concepts-economics
 
 const ABI = {
     marketCount: "uint256:market_count",
     markets: "function markets(uint256 arg0) view returns ((address asset_token, address cryptopool, address amm, address lt, address price_oracle, address virtual_pool, address staker))",
-    is_killed: 'bool:is_killed',
-    tokenExchange: 'event TokenExchange(address indexed buyer, uint256 sold_id, uint256 tokens_sold, uint256 bought_id, uint256 tokens_bought, uint256 fee, uint256 packed_price_scale)',
+    stablecoin: 'address:STABLECOIN',
+    // Cryptopool logs the fee as an amount of the bought coin
+    poolExchange: 'event TokenExchange(address indexed buyer, uint256 sold_id, uint256 tokens_sold, uint256 bought_id, uint256 tokens_bought, uint256 fee, uint256 packed_price_scale)',
+    ammExchange: 'event TokenExchange(address indexed buyer, uint256 sold_id, uint256 tokens_sold, uint256 bought_id, uint256 tokens_bought, uint256 fee, uint256 price_oracle)',
     pricePerShare: 'uint256:pricePerShare',
     totalSupply: 'uint256:totalSupply',
-    updatedBalances: 'function updated_balances() view returns (uint256 supply_tokens, uint256 staked_tokens)',
-    transfer: 'event Transfer(address indexed sender, address indexed receiver, uint256 value)',
     balanceOf: 'function balanceOf(address) view returns(uint256)',
-    withdrawAdminFees: 'event WithdrawAdminFees (address receiver, uint256 amount)',
-    assetToken: 'address:ASSET_TOKEN',
     decimals: 'uint8:decimals',
-    // FeeDistributor events
     fundEpoch: 'event FundEpoch(uint256 indexed epoch, address indexed token, uint256 amount)',
+    transfer: 'event Transfer(address indexed sender, address indexed receiver, uint256 value)',
+    pid: 'address:pid',
 }
+
+const CRYPTOPOOL_SWAP_FEES = 'Cryptopool Swap Fees';
+const LEVERAGE_AMM_SWAP_FEES = 'Leverage AMM Swap Fees';
+const LT_HOLDER_FEES = 'Swap Fees To LT Holders';
+const VEYB_ADMIN_FEES = 'Admin Fees To veYB Holders';
+const RESERVE_ADMIN_FEES = 'Admin Fees To Net Pressure Reserve';
 
 const ADDRESSES = {
     factory: '0x370a449FeBb9411c95bf897021377fe0B7D100c0',
     feeDistributor: '0xD11b416573EbC59b6B2387DA0D2c0D1b3b1F7A90',
+    feeSplitter: '0x4B7782FD52143058E4495686EDf8917021D1c346',
 }
+
+const pad32 = (address: string) => '0x' + address.slice(2).toLowerCase().padStart(64, '0');
 
 async function fetch(options: FetchOptions): Promise<FetchResult> {
     const dailyFees = options.createBalances();
-    const dailySupplySideRevenue = options.createBalances();
     const dailyHoldersRevenue = options.createBalances();
+    const dailyProtocolRevenue = options.createBalances();
 
     const markets = await options.api.fetchList({ lengthAbi: ABI.marketCount, itemAbi: ABI.markets, target: ADDRESSES.factory });
-
     const ltContracts = markets.map((market: any) => market.lt);
+    const amms = markets.map((market: any) => market.amm);
+    const pools: string[] = [...new Set<string>(markets.map((market: any) => market.cryptopool.toLowerCase()))];
 
-    const isKilled = await options.api.multiCall({
-        calls: ltContracts,
-        abi: ABI.is_killed,
-        permitFailure: true,
+    // Factory requires coins(0) == STABLECOIN and sets asset_token = coins(1) on every cryptopool
+    const stablecoin = await options.api.call({ target: ADDRESSES.factory, abi: ABI.stablecoin });
+    // Several markets can share one cryptopool, so each market gets only its AMM's share of the pool fees
+    const ammLpBalances = await options.api.multiCall({
+        abi: ABI.balanceOf,
+        calls: markets.map((market: any) => ({ target: market.cryptopool, params: [market.amm] })),
     });
-
-    const pricesBefore = await options.fromApi.multiCall({
-        calls: ltContracts,
-        abi: ABI.pricePerShare,
-        permitFailure: true,
-    });
-
-    const pricesAfter = await options.toApi.multiCall({
-        calls: ltContracts,
-        abi: ABI.pricePerShare,
-        permitFailure: true,
-    });
-
-    const totalSupplies = await options.api.multiCall({
-        calls: ltContracts,
+    const lpSupplies = await options.api.multiCall({
         abi: ABI.totalSupply,
-        permitFailure: true,
+        calls: markets.map((market: any) => market.cryptopool),
     });
 
-    const totalSuppliesBefore = await options.fromApi.multiCall({
-        calls: ltContracts,
-        abi: ABI.totalSupply,
-        permitFailure: true,
-    });
+    const poolLogs = await options.getLogs({ targets: pools, eventAbi: ABI.poolExchange, flatten: false });
+    const ammLogs = await options.getLogs({ targets: amms, eventAbi: ABI.ammExchange, flatten: false });
 
-    const balancesBefore = await options.fromApi.multiCall({
-        calls: ltContracts,
-        abi: ABI.updatedBalances,
-        permitFailure: true,
-    });
+    markets.forEach((market: any, i: number) => {
+        const share = Number(lpSupplies[i]) > 0 ? Number(ammLpBalances[i]) / Number(lpSupplies[i]) : 0;
 
-    const balancesAfter = await options.api.multiCall({
-        calls: ltContracts,
-        abi: ABI.updatedBalances,
-        permitFailure: true,
-    });
-
-    const transferLogs = await options.getLogs({
-        targets: ltContracts,
-        eventAbi: ABI.transfer,
-        flatten: false,
-    });
-
-    // Track FundEpoch events from FeeDistributor - when admin fees are distributed to veYB holders
-    // Note: FundEpoch splits incoming tokens over 4 weeks (OVER_WEEKS), so each event amount is 1/4 of total
-    const fundEpochLogs = await options.getLogs({
-        target: ADDRESSES.feeDistributor,
-        eventAbi: ABI.fundEpoch,
-    });
-
-    const assetTokens = await options.api.multiCall({
-        calls: ltContracts,
-        abi: ABI.assetToken,
-        permitFailure: true,
-    });
-
-    const assetTokenDecimals = await options.api.multiCall({
-        calls: assetTokens,
-        abi: ABI.decimals,
-        permitFailure: true,
-    });
-
-    const ltDecimals = await options.api.multiCall({
-        calls: ltContracts,
-        abi: ABI.decimals,
-        permitFailure: true,
-    });
-
-    // Build lookup maps for LT token -> asset token conversion
-    const ltToAssetToken: Record<string, string> = {};
-    const ltToPricePerShare: Record<string, number> = {};
-    const ltToDecimals: Record<string, number> = {};
-    const ltToAssetDecimals: Record<string, number> = {};
-
-    for (const [index, _market] of markets.entries()) {
-        if (!pricesBefore[index] || !pricesAfter[index] || !totalSupplies[index]){
-            continue;
+        for (const log of poolLogs[pools.indexOf(market.cryptopool.toLowerCase())]) {
+            dailyFees.add(Number(log.bought_id) === 0 ? stablecoin : market.asset_token, Number(log.fee) * share, CRYPTOPOOL_SWAP_FEES);
         }
-        if (isKilled[index] == true) continue;
+        for (const log of ammLogs[i]) {
+            const r = Number(log.fee) / 1e18;
+            // Fee is r of the gross output. A fee taken in LP tokens is valued at the trade price: r of the stablecoin paid
+            dailyFees.add(stablecoin, Number(log.bought_id) === 0 ? Number(log.tokens_bought) * r / (1 - r) : Number(log.tokens_sold) * r, LEVERAGE_AMM_SWAP_FEES);
+        }
+    });
 
-        const ltAddress = ltContracts[index].toLowerCase();
-        ltToAssetToken[ltAddress] = assetTokens[index];
-        ltToPricePerShare[ltAddress] = pricesAfter[index];
-        ltToDecimals[ltAddress] = ltDecimals[index];
-        ltToAssetDecimals[ltAddress] = assetTokenDecimals[index];
-
-        const ltAndAssetDecimalDifference = ltDecimals[index] - assetTokenDecimals[index];
-
-        const staker = markets[index].staker.toLowerCase();
-        let executedTokenReduction = 0;
-        if (staker !== coreAssets.null) {
-            for (const log of transferLogs[index]) {
-                const sender = log.sender.toLowerCase();
-                const receiver = log.receiver.toLowerCase();
-                if (sender === staker && receiver === coreAssets.null) executedTokenReduction += Number(log.value);
-                if (sender === coreAssets.null && receiver === staker) executedTokenReduction -= Number(log.value);
+    // FundEpoch carries LT tokens or, in the first epochs, the raw asset
+    const fundEpochLogs = await options.getLogs({ target: ADDRESSES.feeDistributor, eventAbi: ABI.fundEpoch });
+    // Since Jul 2026 the factory fee_receiver is a FeeSplitter that sends part of the LT admin fees to the net pressure reserve
+    const splitterLogs = await options.getLogs({ targets: ltContracts, eventAbi: ABI.transfer, flatten: false, ...{ extraTopics: [pad32(ADDRESSES.feeSplitter)] } });
+    if (fundEpochLogs.length || splitterLogs.flat().length) {
+        const pricesPerShare = await options.api.multiCall({ calls: ltContracts, abi: ABI.pricePerShare });
+        const assetDecimals = await options.api.multiCall({ calls: markets.map((market: any) => market.asset_token), abi: ABI.decimals });
+        // LT has 18 decimals and pricePerShare is 1e18-based
+        const toAsset = (i: number, amount: any) => Number(amount) * Number(pricesPerShare[i]) / 10 ** (36 - Number(assetDecimals[i]));
+        const lts = ltContracts.map((lt: string) => lt.toLowerCase());
+        const assets = markets.map((market: any) => market.asset_token.toLowerCase());
+        for (const log of fundEpochLogs) {
+            const token = log.token.toLowerCase();
+            const i = lts.indexOf(token);
+            if (i >= 0) dailyHoldersRevenue.addToken(markets[i].asset_token, toAsset(i, log.amount), VEYB_ADMIN_FEES);
+            else if (assets.includes(token)) dailyHoldersRevenue.addToken(token, log.amount, VEYB_ADMIN_FEES);
+            else throw new Error(`Unknown FundEpoch token ${log.token}`);
+        }
+        const reserve = splitterLogs.flat().length ? (await options.api.call({ target: ADDRESSES.feeSplitter, abi: ABI.pid })).toLowerCase() : '';
+        splitterLogs.forEach((logs: any[], i: number) => {
+            for (const log of logs) {
+                if (log.receiver.toLowerCase() === reserve) dailyProtocolRevenue.addToken(markets[i].asset_token, toAsset(i, log.value), RESERVE_ADMIN_FEES);
             }
-        }
-
-        const supplyBefore = balancesBefore[index] ? Number(balancesBefore[index].supply_tokens) : Number(totalSuppliesBefore[index]);
-        const supplyAfter = balancesAfter[index] ? Number(balancesAfter[index].supply_tokens) : Number(totalSupplies[index]);
-        const pendingTokenReduction = (Number(totalSupplies[index]) - supplyAfter) - (Number(totalSuppliesBefore[index]) - supplyBefore);
-        const tokenReduction = executedTokenReduction + pendingTokenReduction;
-
-        const yieldForPeriod = ((pricesAfter[index] - pricesBefore[index]) * supplyAfter - pricesBefore[index] * tokenReduction) / (10 ** ltDecimals[index]);
-
-        dailyFees.addToken(assetTokens[index], yieldForPeriod / (10 ** ltAndAssetDecimalDifference), METRIC.ASSETS_YIELDS);
-        dailySupplySideRevenue.addToken(assetTokens[index], yieldForPeriod / (10 ** ltAndAssetDecimalDifference), METRIC.ASSETS_YIELDS);
+        });
     }
 
-    // Process FundEpoch logs - these show LT tokens entering the distributor for veYB holders
-    // If token is not in lookup, it's raw asset value, otherwise convert using pricePerShare
-    for (const log of fundEpochLogs) {
-        const ltAddress = log.token.toLowerCase();
-        const assetToken = ltToAssetToken[ltAddress];
-        
-        if (!assetToken) {
-            // Raw asset value - use ltAddress as the token
-            dailyHoldersRevenue.addToken(ltAddress, log.amount, METRIC.PROTOCOL_FEES);
-            continue;
-        }
-
-        const pricePerShare = ltToPricePerShare[ltAddress];
-        const ltDec = ltToDecimals[ltAddress];
-        const assetDec = ltToAssetDecimals[ltAddress];
-
-        if (!pricePerShare || !ltDec || !assetDec){
-            // console.log("Missing data for ltAddress", ltAddress, "pricePerShare", pricePerShare, "ltDec", ltDec, "assetDec", assetDec)
-            continue
-        };
-
-        // Convert LT amount to asset value:
-        // ltAmount (in 1e18) * pricePerShare (in 1e18) / 10^ltDecimals (1e18) = asset amount in 1e18
-        // Then adjust for asset decimals: divide by 10^(ltDec - assetDec) to get asset smallest units
-        const ltAndAssetDecimalDiff = ltDec - assetDec;
-        const assetAmount = Number(log.amount) * pricePerShare / (10 ** ltDec) / (10 ** ltAndAssetDecimalDiff);
-        dailyHoldersRevenue.addToken(assetToken, assetAmount, METRIC.PROTOCOL_FEES);
-    }
-    dailyFees.add(dailyHoldersRevenue);
+    const dailyRevenue = dailyHoldersRevenue.clone();
+    dailyRevenue.addBalances(dailyProtocolRevenue);
+    const dailySupplySideRevenue = dailyFees.clone(1, LT_HOLDER_FEES);
+    dailySupplySideRevenue.subtract(dailyRevenue, LT_HOLDER_FEES);
 
     return {
         dailyFees,
-        dailyRevenue: dailyHoldersRevenue,
+        dailyRevenue,
         dailyHoldersRevenue,
-        dailySupplySideRevenue
+        dailySupplySideRevenue,
+        dailyProtocolRevenue,
     }
 }
 
 const methodology = {
-    Fees: "Net trading fees distributed to users (pricePerShare growth + admin fees to veYB)",
-    Revenue: "Admin fees distributed to veYB holders via FeeDistributor",
+    Fees: "Swap fees paid by traders on the Yield Basis Curve cryptopools (the Yield Basis AMMs' share of LP) and on the Yield Basis leverage AMMs. Cryptopool add and remove liquidity fees are not included.",
+    Revenue: "Admin fees taken from LT earnings: funded to FeeDistributor for veYB holders, plus the share sent to the net pressure reserve since July 2026",
     HoldersRevenue: "Admin fees funded to FeeDistributor epochs for veYB holders",
-    SupplySideRevenue: "Fees accrued to all ybBTC holders via pricePerShare growth",
-    ProtocolRevenue: "None - all fees go to ybBTC holders and veYB stakers"
+    ProtocolRevenue: "Admin fees the FeeSplitter sends to the net pressure reserve instead of FeeDistributor, since July 2026",
+    SupplySideRevenue: "Swap fees minus the admin fees. Negative when a FeeDistributor funding is larger than the swap fees of that period, because one funding covers fees from earlier weeks.",
 };
 
 const breakdownMethodology = {
     Fees: {
-        [METRIC.ASSETS_YIELDS]: "Trading fees accrued to unstaked yb Token holders via pricePerShare growth",
-        [METRIC.PROTOCOL_FEES]: "Admin fees distributed to veYB holders"
+        [CRYPTOPOOL_SWAP_FEES]: "Swap fees on the Yield Basis Curve cryptopools, Yield Basis AMMs' share of LP",
+        [LEVERAGE_AMM_SWAP_FEES]: "Swap fees on the Yield Basis leverage AMMs, paid by traders who rebalance them",
     },
     Revenue: {
-        [METRIC.PROTOCOL_FEES]: "Admin fees distributed to veYB holders"
+        [VEYB_ADMIN_FEES]: "Admin fees distributed to veYB holders",
+        [RESERVE_ADMIN_FEES]: "Admin fees sent to the net pressure reserve",
     },
     HoldersRevenue: {
-        [METRIC.PROTOCOL_FEES]: "Admin fees funded to FeeDistributor for veYB holders"
+        [VEYB_ADMIN_FEES]: "Admin fees funded to FeeDistributor for veYB holders"
+    },
+    ProtocolRevenue: {
+        [RESERVE_ADMIN_FEES]: "Admin fees sent to the net pressure reserve",
     },
     SupplySideRevenue: {
-        [METRIC.ASSETS_YIELDS]: "Trading fees accrued to yb Token holders via pricePerShare growth"
-    }
+        [LT_HOLDER_FEES]: "Swap fees left after the admin fees, for LT holders and pool rebalancing",
+    },
 };
 
 const adapter: SimpleAdapter = {
@@ -248,13 +147,11 @@ const adapter: SimpleAdapter = {
     start: '2025-09-24',
     methodology,
     breakdownMethodology,
-    allowNegativeValue: true,
-    // The yield and admin fees booked here are the downstream share of trading
-    // fees earned in the Yield Basis pools, which are Curve pools. dexs/curve
-    // already reports those trading fees, and reports them gross, so counting
-    // this adapter in the aggregates as well would count the same flow twice.
-    // dexs/yield-basis carries the same flag for the volume side of this overlap.
+    // dexs/curve also reports the cryptopool fees. The flag drops the whole adapter from
+    // aggregates, so the leverage AMM fees are left out of them too.
     doublecounted: true,
+    // SupplySideRevenue only, on FeeDistributor funding days
+    allowNegativeValue: true,
 }
 
 export default adapter;

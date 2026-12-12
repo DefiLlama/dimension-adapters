@@ -71,23 +71,23 @@ const fetch = async (options: FetchOptions) => {
     // The input token is unknown until the transfer is seen, so no token targets can be
     // given. The recipient topic filter runs server-side, returning only transfers into this
     // filler (the same query addTokensReceived's log fallback issues).
+    // Raw logs, decoded here: an ERC-721 Transfer shares the topic but indexes tokenId (4 topics, empty data), and
+    // letting the sdk parse one as ERC-20 throws BUFFER_OVERRUN and fails the whole chain.
     const transfers = await options.getLogs({
       noTarget: true,
       eventAbi: TRANSFER_EVENT,
       topics: [TRANSFER_TOPIC, null, ethers.zeroPadValue(filler, 32)],
       entireLog: true,
-      parseLog: true,
     });
     transfers.forEach((log: any) => {
       const tx = log.transactionHash.toLowerCase();
-      // ERC-721 Transfer shares the topic but indexes tokenId, so it fails to parse
-      if (!fillTxs.has(tx) || !log.parsedLog) return;
+      if (!fillTxs.has(tx) || log.topics?.length !== 3 || !log.data || log.data.length !== 66) return;
       (transfersByTx[tx] ??= []).push({
         token: log.address,
-        from: log.parsedLog.args.from.toLowerCase(),
+        from: ("0x" + log.topics[1].slice(26)).toLowerCase(),
         to: filler,
-        value: log.parsedLog.args.value,
-        logIndex: Number(log.logIndex),
+        value: BigInt(log.data),
+        logIndex: Number(log.logIndex ?? log.index),
         used: false,
       });
     });
