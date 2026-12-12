@@ -7,9 +7,15 @@ import { CHAIN } from "../helpers/chains";
 import { queryDuneSql } from "../helpers/dune";
 import { assertDuneSolanaIndexed } from "../helpers/duneSolanaDex";
 
+const FEE_WALLETS = [
+  '5wkyL2FLEcyUUgc3UeGntHTAfWfzDrVuxMnaMm7792Gk', // service fee wallet until 2026-11-02, still paid by a few trades
+  '8uYm95omnyMFMazDVMvD7sikUnRYUTgMijciJ4macnD6', // service fee wallet since 2026-11-02
+];
+
 const fetch: any = async (options: FetchOptions) => {
   assertDuneSolanaIndexed(options);
   const dailyFees = options.createBalances();
+  const feeWallets = FEE_WALLETS.map((wallet) => `'${wallet}'`).join(', ');
 
   // dex_solana.trades has one row per swap hop, so it is only used as a filter: each fee payment is summed once
   const query = `
@@ -24,7 +30,7 @@ const fetch: any = async (options: FetchOptions) => {
       WHERE
         block_time >= TIMESTAMP '2024-07-08'
         AND TIME_RANGE
-        AND to_owner = '5wkyL2FLEcyUUgc3UeGntHTAfWfzDrVuxMnaMm7792Gk'
+        AND to_owner IN (${feeWallets})
         AND token_mint_address = '${ADDRESSES.solana.USDC}'
 
       UNION ALL
@@ -38,7 +44,7 @@ const fetch: any = async (options: FetchOptions) => {
       WHERE
         TIME_RANGE
         AND block_time >= TIMESTAMP '2024-05-14'
-        AND address = '5wkyL2FLEcyUUgc3UeGntHTAfWfzDrVuxMnaMm7792Gk'
+        AND address IN (${feeWallets})
         AND balance_change > 0 
         AND tx_success
     )
@@ -53,7 +59,7 @@ const fetch: any = async (options: FetchOptions) => {
         FROM dex_solana.trades AS trades
         WHERE
           TIME_RANGE
-          AND trades.trader_id != '5wkyL2FLEcyUUgc3UeGntHTAfWfzDrVuxMnaMm7792Gk'
+          AND trades.trader_id NOT IN (${feeWallets})
       )
     GROUP BY
       feePayments.token_mint_address
