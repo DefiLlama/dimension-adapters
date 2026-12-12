@@ -23,18 +23,25 @@ const chains = [
   CHAIN.THORCHAIN, CHAIN.DASH, CHAIN.CARDANO, CHAIN.ROBINHOOD, CHAIN.HYPERLIQUID, CHAIN.MAYA,
 ];
 
-// One request per day for every chain. A wrong day or a malformed answer throws, so a bad day is never stored.
+const isUsd = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
+
+// One request per day for every chain. A wrong day or a malformed answer throws, so a bad day is never stored:
+// chains must be a plain object, and every value in it a finite, non-negative USD number. A chain missing from the
+// object had no volume that day.
 const prefetch = async (options: FetchOptions) => {
   const date = options.dateString;
   const record = await httpGet(`${MERITSWAP_API}?date=${date}`);
-  if (record?.date !== date || typeof record.volumeUsd !== "number" || !record.chains || typeof record.chains !== "object")
+  const chainVolumes = record?.chains;
+  if (record?.date !== date || !isUsd(record.volumeUsd) || !chainVolumes || typeof chainVolumes !== "object" || Array.isArray(chainVolumes))
     throw new Error(`meritswap: unexpected response for ${date}`);
+  for (const [chain, usd] of Object.entries(chainVolumes))
+    if (!isUsd(usd)) throw new Error(`meritswap: invalid volume for ${chain} on ${date}`);
   return record;
 };
 
 const fetch = async (options: FetchOptions) => {
   const dailyBridgeVolume = options.createBalances();
-  dailyBridgeVolume.addUSDValue(Number(options.preFetchedResults.chains[options.chain] ?? 0));
+  dailyBridgeVolume.addUSDValue(options.preFetchedResults.chains[options.chain] ?? 0);
   return { dailyBridgeVolume };
 };
 
