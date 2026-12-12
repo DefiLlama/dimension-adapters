@@ -19,6 +19,10 @@ const address: TAddress = {
   [CHAIN.BASE]: '0xC49b4D1e6CbbF4cAEf542f297449696d8B47E411'
 }
 
+const PLATFORM_FEES = 'Borrow Interest Platform Fees'
+const TO_TREASURY = 'Borrow Interest Platform Fees To Operation Expenses'
+const TO_LOCKERS = 'Borrow Interest Platform Fees To dLP Lockers'
+
 // A later implementation indexed the address, so the event is read undecoded and the ratio is
 // taken from the last data word, which holds it in both shapes.
 const OPERATION_EXPENSES_UPDATED = 'event OperationExpensesUpdated(address operationExpenses, uint256 operationExpenseRatio)'
@@ -47,6 +51,7 @@ const getOpexShares = async (options: FetchOptions, target: string) => {
 const fetch = async (options: FetchOptions) => {
   const target = address[options.chain]
   const transfers = await getPositionedLogArgs(options, { target, eventAbi: 'event NewTransferAdded (address indexed asset, uint256 lpUsdValue)' })
+  const dailyFees = options.createBalances()
   const dailyHoldersRevenue = options.createBalances()                           // forwarded to dLP lockers
   const dailyProtocolRevenue = options.createBalances()                          // operationExpense treasury
   const opexShares = transfers.length ? await getOpexShares(options, target) : []
@@ -54,28 +59,49 @@ const fetch = async (options: FetchOptions) => {
   for (const log of transfers) {
     const { share } = opexShares.filter((opexShare) => byPosition(opexShare, log) < 0).at(-1)!
     const lockerShare = Number(log.lpUsdValue) / 1e18
-    dailyHoldersRevenue.addUSDValue(lockerShare)
     // lpUsdValue is (1 - share) of the platform fee; gross up to recover the cut taken before the event
-    dailyProtocolRevenue.addUSDValue(lockerShare * share / (1 - share))
+    const treasuryShare = lockerShare * share / (1 - share)
+    dailyFees.addUSDValue(lockerShare + treasuryShare, PLATFORM_FEES)
+    dailyHoldersRevenue.addUSDValue(lockerShare, TO_LOCKERS)
+    dailyProtocolRevenue.addUSDValue(treasuryShare, TO_TREASURY)
   }
 
-  const dailyFees = options.createBalances()
-  dailyFees.addBalances(dailyHoldersRevenue)
-  dailyFees.addBalances(dailyProtocolRevenue)
-  const dailyRevenue = dailyFees.clone(1)                                        // whole platform fee is protocol revenue
+  const dailyRevenue = options.createBalances()                                  // whole platform fee is protocol revenue
+  dailyRevenue.addBalances(dailyProtocolRevenue)
+  dailyRevenue.addBalances(dailyHoldersRevenue)
 
   return { dailyFees, dailyRevenue, dailyProtocolRevenue, dailyHoldersRevenue }
 }
 
+// Governance set the treasury share through OperationExpensesUpdated on each chain; the rest goes to dLP lockers.
+const TREASURY_SHARE_HISTORY = "Radiant governance sets this share and has changed it: on Arbitrum 0% at launch, 15% from 2023-04-22, 20% from 2024-01-25 and 40% from 2025-05-07; on BSC 0% at launch, 20% from 2023-04-25 and 40% from 2025-05-07; on Ethereum 0% at launch, 15% from 2023-11-30, 20% from 2024-01-25 and 40% from 2025-05-13; on Base 20% at launch, 0% from 2024-07-18, 20% from 2024-09-03 and 40% from 2025-05-21."
+const LOCKER_SHARE_HISTORY = "Lockers get whatever is left after the operation expenses share, so 60% on every chain since May 2025 and more before that. " + TREASURY_SHARE_HISTORY
+
 const methodology = {
   Fees: "Platform fees collected by Radiant (reserve-factor cut of borrow interest) and routed through MiddleFeeDistribution.",
   Revenue: "All platform fees are kept by the protocol (split between the operationExpenses treasury and dLP lockers).",
-  ProtocolRevenue: "Share of platform fees sent to the Radiant operationExpenses treasury. Arbitrum: 0% at launch, 15% from April 2023, 20% from January 2024. BSC: 0% at launch, 20% from April 2023. Ethereum: 0% at launch, 15% from November 2023, 20% from January 2024. Base: 20% from June 2024, 0% from July to September 2024, then 20%. All chains: 40% since May 2025.",
+  ProtocolRevenue: "Share of platform fees sent to the Radiant operationExpenses treasury. " + TREASURY_SHARE_HISTORY,
   HoldersRevenue: "Platform fees left after the operationExpenses share, forwarded to MultiFeeDistribution and distributed to dLP lockers.",
 }
 
+const breakdownMethodology = {
+  Fees: {
+    [PLATFORM_FEES]: "The fee Radiant charges on the interest its borrowers pay, before it is split. Interest kept by lenders is not part of this.",
+  },
+  Revenue: {
+    [TO_TREASURY]: "The part of Radiant's fee on borrow interest that pays operation expenses. " + TREASURY_SHARE_HISTORY,
+    [TO_LOCKERS]: "The part of Radiant's fee on borrow interest that is paid to dLP lockers. " + LOCKER_SHARE_HISTORY,
+  },
+  ProtocolRevenue: {
+    [TO_TREASURY]: "Radiant's fee on borrow interest that goes to the operation expenses treasury. " + TREASURY_SHARE_HISTORY,
+  },
+  HoldersRevenue: {
+    [TO_LOCKERS]: "Radiant's fee on borrow interest that is distributed to dLP lockers. " + LOCKER_SHARE_HISTORY,
+  },
+}
+
 const adapter: Adapter = {
-  fetch, methodology,
+  fetch, methodology, breakdownMethodology,
   version: 2,
   pullHourly: true,
   adapter: {
