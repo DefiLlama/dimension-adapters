@@ -15,6 +15,10 @@ const APXUSD_ADDRESS_PRICED_FROM = 1780660800 // 2026-06-05 12:00 UTC
 const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 const transferAbi = "event Transfer(address indexed from, address indexed to, uint256 value)"
 const EARLY_UNLOCK_FEES = "Early Unlock Fees"
+const UNLOCK_FEES_RECYCLED_AS_YIELD = "Unlock Fees Recycled As Yield"
+
+// fee wallet → YieldDistributor → vault vesting, tx 0x7881a83b407a75fbe38a9b100651f38505af0817044676855432e142ecdeda7f, vested over 7 days
+const FEES_RECYCLED_AS_YIELD = [{ amount: 274118.497, vestStart: 1781213603, vestEnd: 1781213603 + 7 * 86400 }]
 
 // apxUSD is not pegged 1:1 to USD, so amounts are booked as the token once it left $1
 const addApxUsd = (options: FetchOptions, balances: ReturnType<FetchOptions["createBalances"]>, amount: number, label: string) => {
@@ -55,6 +59,14 @@ const fetch = async (options: FetchOptions) => {
         addApxUsd(options, dailyRevenue, Number(log.value) / 1e18, label)
     }
 
+    for (const { amount, vestStart, vestEnd } of FEES_RECYCLED_AS_YIELD) {
+        const overlap = Math.min(options.endTimestamp, vestEnd) - Math.max(options.startTimestamp, vestStart)
+        if (overlap <= 0) continue
+        const vestedInWindow = amount * overlap / (vestEnd - vestStart)
+        addApxUsd(options, dailyFees, -vestedInWindow, UNLOCK_FEES_RECYCLED_AS_YIELD)
+        addApxUsd(options, dailyRevenue, -vestedInWindow, UNLOCK_FEES_RECYCLED_AS_YIELD)
+    }
+
     // DefiLlama has hours with no apxUSD price on either key (all of 2026-07-07); throw rather than store $0
     if ((yieldApxUsd !== 0 || feeTransfers.length) && await dailyFees.getUSDValue() === 0)
         throw new Error("Missing apxUSD price")
@@ -68,9 +80,9 @@ const fetch = async (options: FetchOptions) => {
 }
 
 const methodology = {
-    Fees: "Total yield earned on RWA backing assets (share price appreciation) plus withdrawal fees (0.1% unlocking fee on apyUSD redemptions and the early unlock fee on claims made before the full unlock period).",
+    Fees: "Total yield earned on RWA backing assets (share price appreciation) plus withdrawal fees (0.1% unlocking fee on apyUSD redemptions and the early unlock fee on claims made before the full unlock period). Unlock fees the protocol later paid into the vault as yield are counted once.",
     SupplySideRevenue: "Yield distributed to apyUSD vault depositors via share price appreciation.",
-    Revenue: "0.1% unlocking fee on apyUSD redemptions and the early unlock fee on claims made before the full unlock period.",
+    Revenue: "0.1% unlocking fee on apyUSD redemptions and the early unlock fee on claims made before the full unlock period, less unlock fees the protocol paid into the vault as depositor yield.",
     ProtocolRevenue: "All the revenue goes to the protocol",
 }
 
@@ -79,14 +91,17 @@ const breakdownMethodology = {
         [METRIC.ASSETS_YIELDS]: "Total yield earned on RWA backing assets (share price appreciation).",
         [METRIC.MINT_REDEEM_FEES]: "Withdrawal fees (0.1% unlocking fee on apyUSD redemptions).",
         [EARLY_UNLOCK_FEES]: "Fee on redeemed apxUSD claimed before the full unlock period, declining with time since the redemption.",
+        [UNLOCK_FEES_RECYCLED_AS_YIELD]: "Unlock fees the protocol paid into the vault as yield, subtracted as they vest because Assets Yields already includes them.",
     },
     Revenue: {
         [METRIC.MINT_REDEEM_FEES]: "0.1% unlocking fee on apyUSD redemptions.",
         [EARLY_UNLOCK_FEES]: "Fee on redeemed apxUSD claimed before the full unlock period, declining with time since the redemption.",
+        [UNLOCK_FEES_RECYCLED_AS_YIELD]: "Unlock fees the protocol paid into the vault as depositor yield, subtracted as they vest.",
     },
     ProtocolRevenue: {
         [METRIC.MINT_REDEEM_FEES]: "All the revenue goes to the protocol",
         [EARLY_UNLOCK_FEES]: "All the revenue goes to the protocol",
+        [UNLOCK_FEES_RECYCLED_AS_YIELD]: "Unlock fees the protocol paid into the vault as depositor yield, subtracted as they vest.",
     },
     SupplySideRevenue: {
         [METRIC.ASSETS_YIELDS]: "Yield distributed to apyUSD vault depositors via share price appreciation.",
