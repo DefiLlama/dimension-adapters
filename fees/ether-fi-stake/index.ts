@@ -52,7 +52,7 @@ const ORACLE_REPORT_HAS_PROTOCOL_FEES: Record<string, boolean> = {
 // A later upgrade dropped the function (it reverts from block 23089686), so it is only read for
 // reports before the split change, where the staker share is below 1e6 and the gross-up is needed.
 // https://etherscan.io/address/0x8B71140AD2e5d1E7018d2a7f8a288BD3CD38916F#readProxyContract
-// https://github.com/etherfi-protocol/smart-contracts/blob/master/proposals/EFIP-4.md
+// https://github.com/etherfi-protocol/smart-contracts/blob/d43f42ff2a76b672be70f379240d9e8b8bde66bf/proposals/EFIP-4.md
 const LEGACY_NODES_MANAGER = "0x8b71140ad2e5d1e7018d2a7f8a288bd3cd38916f";
 const STAKING_REWARDS_SPLIT_ABI = "function stakingRewardsSplit() view returns (uint64 treasury, uint64 nodeOperator, uint64 tnft, uint64 bnft)";
 const SPLIT_UPGRADE_BLOCK = 20916919;
@@ -235,14 +235,10 @@ const getStakingRewardsSplits = async (options: FetchOptions, blocks: number[]) 
 // LiquidityPool https://etherscan.io/address/0x308861A430be4cce5502d0A12724771Fc6DaF216#code
 // EtherFiAdmin https://etherscan.io/address/0x0ef8fa4760db8f5cd4d993f3e3416f30f942d705#code
 const getEthStakingRewards = async (options: FetchOptions) => {
-  // A report is enumerated from either log, because neither one is emitted by every report. The
-  // reports before block 20918933 paid no protocol fee and so logged no ProtocolFeePaid. A report
-  // with accruedRewards of 0 and a fee would log no Rebase on the EtherFiAdmin implementations whose
-  // _handleAccruedRewards returns before the rebase call on zero accrued rewards while
-  // _handleProtocolFees pays the fee from its own branch. EtherFiAdmin's 20% fee cap rejects such a
-  // report (a positive fee needs positive accrued rewards to stay under it), and no ProtocolFeePaid
-  // log between blocks 19425000 and 26617057 sits in a transaction without a Rebase, so reading both
-  // logs guards against that cap moving rather than fixing a value.
+  // Count each report tx once across both logs: reports before block 20918933 logged no fee. EtherFiAdmin
+  // 0x92c27ba5 (blocks 20916930 to 22131381) skipped the rebase on zero accrued rewards but could still
+  // pay a fee; the 20% fee cap from block 22131382 rules that out. No ProtocolFeePaid log between
+  // blocks 19425000 and 26617057 lacks a Rebase in the same transaction.
   const rebaseLogs = await options.getLogs({
     target: LIQUIDITY_POOL,
     eventAbi: "event Rebase(uint256 totalEthLocked, uint256 totalEEthShares)",
@@ -306,7 +302,7 @@ const getEthStakingRewards = async (options: FetchOptions) => {
     stakerRewards += accruedRewards;
     // the treasury leg of the legacy split, 10% of gross, is the 5% to node operators plus the 5%
     // to treasury that EFIP-4 allocates, so half of it is a validator commission and supply side
-    // https://github.com/etherfi-protocol/smart-contracts/blob/master/proposals/EFIP-4.md
+    // https://github.com/etherfi-protocol/smart-contracts/blob/d43f42ff2a76b672be70f379240d9e8b8bde66bf/proposals/EFIP-4.md
     const legacyProtocolCut = gross * split.treasury / SPLIT_SCALE;
     const legacyOperatorCut = legacyProtocolCut / 2n;
     operatorRewards += legacyOperatorCut;
@@ -532,7 +528,7 @@ const adapter: Adapter = {
     },
     SupplySideRevenue: {
       [MetricLabels.ETH_STAKING_REWARDS_TO_HOLDERS]: 'The core ETH staking rewards each oracle report credits to the eETH exchange rate, which is everything left after the fee for that report. On 2026-12-10 that was 153.369 ETH out of 166.904 ETH.',
-      [MetricLabels.ETH_STAKING_REWARDS_TO_OPERATORS]: 'The node-operator commission on core ETH staking rewards before the 2024-10-07 upgrade. EFIP-4 allocates 5% of gross rewards to node operators, half of the 10% the legacy EtherFiNodesManager reward split kept outside the staker share. On 2024-10-06 that was 8.644 ETH out of 172.880 ETH. Reports from the upgrade on charge a single fee that is not split further, so this is zero from 2024-10-08.',
+      [MetricLabels.ETH_STAKING_REWARDS_TO_OPERATORS]: 'The node-operator commission on core ETH staking rewards before the 2024-10-07 upgrade. EFIP-4 allocates 5% of gross rewards to node operators, half of the 10% the legacy EtherFiNodesManager reward split kept outside the staker share. On 2024-10-06 that was 8.644 ETH out of 172.880 ETH. From the upgrade on, each report charges one fee that varies by report and does not separate the node-operator part, so the whole fee stays revenue and this is zero from 2024-10-08.',
       [MetricLabels.EIGEN_STAKING_REWARDS]: 'The ~89% of EigenLayer restaking rewards distributed to stakers.',
       [MetricLabels.stETH_STAKING_REWARDS]: 'stETH rebasing rewards passed on to stakers (everything above the 2.5% protocol share).',
       [MetricLabels.INSTANT_WITHDRAW_FEES_TO_STAKERS]: 'Part of instant withdrawal fees burned as eETH shares, which raises the rate for the remaining eETH holders.',
