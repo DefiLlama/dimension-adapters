@@ -46,6 +46,15 @@ export interface AaveLendingPoolConfig {
     // reserve address => symbol used in the label, the reserve's aToken and the DAO-owned supplier addresses
     [key: string]: { symbol: string, aToken: string, suppliers: Array<string>, wrapper?: string, start?: number };
   },
+
+  // Reserves partly supplied by accounts whose interest another listing of the same parent already books as
+  // its own fees. Their share of the supplier interest (same formula as daoSupplierAssets) is left out of
+  // Fees and SupplySideRevenue; the reserve factor is booked as usual. `start` (unix seconds) is the first
+  // window to leave out.
+  excludedSupplierAssets?: {
+    // reserve address => the reserve's aToken and the supplier addresses
+    [key: string]: { aToken: string, suppliers: Array<string>, start?: number };
+  },
 }
 
 export interface AaveAdapterExportConfig {
@@ -351,8 +360,12 @@ export async function getPoolFees(pool: AaveLendingPoolConfig, options: FetchOpt
       const daoSupplier = configuredDaoSupplier && options.fromTimestamp >= (configuredDaoSupplier.start ?? 0) ? configuredDaoSupplier : undefined
       const daoInterestAccrued = daoSupplier ? await getDaoSupplierInterest(options, daoSupplier.aToken, daoSupplier.suppliers, supplySideInterestAccrued, daoSupplier.wrapper) : 0n
 
-      balances.dailyFees.add(token, interestAccrued - Number(daoInterestAccrued), METRIC.BORROW_INTEREST)
-      balances.dailySupplySideRevenue.add(token, supplySideInterestAccrued - daoInterestAccrued, METRIC.BORROW_INTEREST)
+      // interest earned by suppliers that another listing already books as its fees is not counted here
+      const excludedSupplier = pool.excludedSupplierAssets?.[token]
+      const excludedInterestAccrued = excludedSupplier && options.fromTimestamp >= (excludedSupplier.start ?? 0) ? await getDaoSupplierInterest(options, excludedSupplier.aToken, excludedSupplier.suppliers, supplySideInterestAccrued) : 0n
+
+      balances.dailyFees.add(token, interestAccrued - Number(daoInterestAccrued) - Number(excludedInterestAccrued), METRIC.BORROW_INTEREST)
+      balances.dailySupplySideRevenue.add(token, supplySideInterestAccrued - daoInterestAccrued - excludedInterestAccrued, METRIC.BORROW_INTEREST)
       balances.dailyProtocolRevenue.add(token, revenueAccrued, METRIC.BORROW_INTEREST)
       if (daoSupplier) {
         balances.dailyFees.add(token, daoInterestAccrued, `${METRIC.BORROW_INTEREST} ${daoSupplier.symbol}`)
