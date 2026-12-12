@@ -208,19 +208,19 @@ const decodeOracleReport = (input: string, hasProtocolFees: boolean) => {
   };
 }
 
-// The split that applied to a report, read from the contract for the reports that predate the change
+// The split that applied to a report, read from the contract for the reports that predate the change.
+// It read (100000, 0, 815625, 84375) at every one of the 775 pre-upgrade report blocks, so one read at
+// the window's first pre-upgrade report block covers the window's other pre-upgrade reports.
 const getStakingRewardsSplits = async (options: FetchOptions, blocks: number[]) => {
   const splits = new Map<number, typeof POST_UPGRADE_SPLIT>();
-  for (const block of blocks) {
-    if (block >= SPLIT_UPGRADE_BLOCK) { splits.set(block, POST_UPGRADE_SPLIT); continue; }
-    const api = new sdk.ChainApi({ chain: options.chain, block });
+  const legacyBlocks = blocks.filter((block) => block < SPLIT_UPGRADE_BLOCK);
+  let legacySplit: typeof POST_UPGRADE_SPLIT | undefined;
+  if (legacyBlocks.length) {
+    const api = new sdk.ChainApi({ chain: options.chain, block: Math.min(...legacyBlocks) });
     const split = await api.call({ target: LEGACY_NODES_MANAGER, abi: STAKING_REWARDS_SPLIT_ABI });
-    splits.set(block, {
-      treasury: BigInt(split.treasury),
-      tnft: BigInt(split.tnft),
-      bnft: BigInt(split.bnft),
-    });
+    legacySplit = { treasury: BigInt(split.treasury), tnft: BigInt(split.tnft), bnft: BigInt(split.bnft) };
   }
+  for (const block of blocks) splits.set(block, block < SPLIT_UPGRADE_BLOCK ? legacySplit! : POST_UPGRADE_SPLIT);
   return splits;
 }
 
