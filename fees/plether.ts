@@ -78,8 +78,10 @@ const fetch = async (options: FetchOptions) => {
     if (vpi > 0n) {
       let collectedVpi = vpi;
       if (waivedAction > 0n) {
-        const remainingAfterFee = recoveredAction > collectedExecFee ? recoveredAction - collectedExecFee : 0n;
-        collectedVpi = vpi < remainingAfterFee ? vpi : remainingAfterFee;
+        const carryAssessed = BigInt(econ.carryAssets) > 0n ? BigInt(econ.carryAssets) : 0n;
+        const priorCharges = collectedExecFee + carryAssessed;
+        const remainingAfterPrior = recoveredAction > priorCharges ? recoveredAction - priorCharges : 0n;
+        collectedVpi = vpi < remainingAfterPrior ? vpi : remainingAfterPrior;
       }
       if (collectedVpi > 0n) {
         dailyFees.add(USDG, collectedVpi, "Virtual Price Impact");
@@ -147,7 +149,11 @@ const fetch = async (options: FetchOptions) => {
         )
         .sort((a: any, b: any) => Number(a.logIndex) - Number(b.logIndex));
 
-      const posUnlock = txUnlocks.find((l: any) => BigInt(l.args.bucket) === MARGIN_BUCKET_POSITION);
+      // _realizeCarryFromSettlement can emit an earlier Position=0 unlock before executeLiquidation;
+      // the liquidation settlement's Position=0 unlock is always the LAST one before PositionLiquidated,
+      // immediately after the LiquidationReserve=3 charge unlock and before any trailing reserve refund.
+      const posUnlocks = txUnlocks.filter((l: any) => BigInt(l.args.bucket) === MARGIN_BUCKET_POSITION);
+      const posUnlock = posUnlocks[posUnlocks.length - 1];
       const chargeCutoff = posUnlock ? Number(posUnlock.logIndex) : liqLogIndex;
 
       let totalCharge = 0n;
