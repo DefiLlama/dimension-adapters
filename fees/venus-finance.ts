@@ -10,6 +10,8 @@ const comptrollerABI = {
   accrueInterest: "event AccrueInterest(uint256 cashPrior,uint256 interestAccumulated,uint256 borrowIndex,uint256 totalBorrows)",
   reserveFactor: "uint256:reserveFactorMantissa",
   reserveFactorUpdated: "event NewReserveFactor(uint256 oldReserveFactorMantissa, uint256 newReserveFactorMantissa)",
+  protocolShareReserve: "address:protocolShareReserve",
+  admin: "address:admin",
 };
 
 export const configs: any = {
@@ -55,21 +57,160 @@ export const configs: any = {
 };
 
 const liquidationIncomeType = 1;
+// ProtocolShareReserve income schemas: PROTOCOL_RESERVES holds the borrow-interest reserves and
+// ADDITIONAL_REVENUE holds the liquidation income.
+// https://github.com/VenusProtocol/protocol-reserve/blob/main/contracts/ProtocolReserve/ProtocolShareReserve.sol
+const protocolReservesSchema = 0;
 const additionalRevenueSchema = 1;
-const liquidationTreasuryShare = 60n;
-const liquidationVaultShare = 20n;
-const liquidationRiskFundShare = 20n;
-const liquidationProtocolShare = liquidationTreasuryShare + liquidationRiskFundShare;
-const liquidationHoldersShare = liquidationVaultShare;
-const percentageDenominator = 100n;
 
-const borrowInterest = async (comptroller: string, options: FetchOptions) => {
+const protocolShareReserveABI = {
+  maxPercent: "uint16:MAX_PERCENT",
+  totalDistributions: "uint256:totalDistributions",
+  distributionTargets: "function distributionTargets(uint256) view returns (uint8 schema, uint16 percentage, address destination)",
+  converterDestination: "address:destinationAddress",
+  buybackDestination: "address:DESTINATION",
+};
+
+// The destinations that pay XVS holders: the XVSVaultTreasury funding the XVS staking vault and the
+// PrimeLiquidityProvider funding the Prime rewards that XVS stakers earn. Everything else the reserve
+// funds, the treasury, the RiskFundV2 shortfall reserve and the WBNB burn governance ran on BNB Chain
+// between June 2025 and January 2026, is revenue the protocol directs, so it counts as protocol
+// revenue. Converters and buyback contracts registered in distributionTargets are resolved on-chain
+// to the address they forward to, so only the ends of those chains need naming.
+// Treasuries and Prime: https://github.com/VenusProtocol/venus-protocol/tree/develop/deployments
+// XVS vault treasuries: https://github.com/VenusProtocol/protocol-reserve/tree/main/deployments
+const holderDestinations = new Set([
+  // XVSVaultTreasury
+  '0x269ff7818db317f60e386d2be0b259e1a324a40a', // bsc
+  '0xae39c38af957338b3cee2b3e5d825ea88df02efe', // ethereum
+  '0xb076d4f15c08d7a7b89466327ba71bc7e1311b58', // arbitrum
+  // PrimeLiquidityProvider
+  '0x23c4f844ffddc6161174eb32c770d4d8c07833f2', // bsc
+  '0x8ba6affd0e7bcd0028d1639225c84ddcf53d8872', // ethereum
+  '0x86bf21db200f29f21253080942be8af61046ec29', // arbitrum
+  '0xcb293eb385deff2cdeda4e7060974bb90ee0b208', // base
+  '0x6412f6cd58d0182ae150b90b5a99e285b91c1a12', // optimism
+  '0x045a45603e1b073f444fe3be7d5c7e0a5035afb7', // unichain
+  '0x0ede6d7fb474614c5d3d5a16581628bb96cb5dff', // era
+]);
+
+type ReserveSplit = { holders: bigint; denominator: bigint };
+type ReserveSplits = Record<number, ReserveSplit>;
+
+// Reserves taken before a market was wired to a ProtocolShareReserve were reduced to the treasury.
+const treasuryOnlySplit: ReserveSplit = { holders: 0n, denominator: 1n };
+
+const fundedAddress = (address: any): string | undefined => {
+  const funded = address ? String(address).toLowerCase() : '';
+  return funded && funded !== ADDRESSES.null ? funded : undefined;
+};
+
+// A distribution target is either a final destination or a converter/buyback that forwards the income
+// on. permitFailure is needed because the forwarding getter a contract does not implement reverts: a
+// target that does not resolve to an XVS holder destination is left on the protocol side rather than
+// stopping the chain, so a new governance destination cannot halt the adapter.
+const resolveHolderTargets = async (destinations: string[], api: sdk.ChainApi) => {
+  const targets = [...new Set(destinations.map((destination: string) => destination.toLowerCase()))];
+  const holders = new Set(targets.filter((target: string) => holderDestinations.has(target)));
+  const forwarders = targets.filter((target: string) => !holderDestinations.has(target));
+  if (forwarders.length) {
+    const [converted, boughtBack] = await Promise.all([
+      api.multiCall({ calls: forwarders, abi: protocolShareReserveABI.converterDestination, permitFailure: true }),
+      api.multiCall({ calls: forwarders, abi: protocolShareReserveABI.buybackDestination, permitFailure: true }),
+    ]);
+    forwarders.forEach((forwarder: string, index: number) => {
+      const forwardedTo = String(converted[index] ?? boughtBack[index] ?? '').toLowerCase();
+      if (holderDestinations.has(forwardedTo)) holders.add(forwarder);
+    });
+  }
+  return holders;
+};
+
+// The share of each schema's income that reaches XVS holders is set per destination in the chain's
+// ProtocolShareReserve and governance has changed it repeatedly. Income already booked but not yet
+// released is split under whatever configuration is in force when releaseFunds runs, so the shares
+// are read at the start of the window rather than replayed against each accrual. A schema left at 0%
+// keeps its income in the reserve, which governance controls, so it stays on the protocol side.
+const readReserveSplits = async (protocolShareReserve: string, api: sdk.ChainApi): Promise<ReserveSplits> => {
+  const denominator = BigInt(await api.call({ target: protocolShareReserve, abi: protocolShareReserveABI.maxPercent }));
+  const count = Number(await api.call({ target: protocolShareReserve, abi: protocolShareReserveABI.totalDistributions }));
+  const targets = count === 0 ? [] : await api.multiCall({
+    target: protocolShareReserve,
+    abi: protocolShareReserveABI.distributionTargets,
+    calls: [...Array(count).keys()].map((index: number) => ({ params: [index] })),
+  });
+  const funded = targets.filter((target: any) => BigInt(target.percentage) > 0n);
+  const holderTargets = await resolveHolderTargets(funded.map((target: any) => target.destination), api);
+
+  const splits: ReserveSplits = {
+    [protocolReservesSchema]: { holders: 0n, denominator },
+    [additionalRevenueSchema]: { holders: 0n, denominator },
+  };
+  funded.forEach((target: any) => {
+    const split = splits[Number(target.schema)];
+    if (split && holderTargets.has(String(target.destination).toLowerCase())) split.holders += BigInt(target.percentage);
+  });
+  return splits;
+};
+
+// Both schemas come out of the same target list, so each reserve is read once per window.
+const reserveSplitLoader = (api: sdk.ChainApi) => {
+  const splits: Record<string, Promise<ReserveSplits>> = {};
+  return (protocolShareReserve: string) => {
+    const reserve = protocolShareReserve.toLowerCase();
+    if (!splits[reserve]) splits[reserve] = readReserveSplits(reserve, api);
+    return splits[reserve];
+  };
+};
+
+type LoadReserveSplits = (protocolShareReserve: string) => Promise<ReserveSplits>;
+
+const borrowInterest = async (comptroller: string, options: FetchOptions, loadReserveSplits: LoadReserveSplits) => {
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
+  const dailyProtocolRevenue = options.createBalances();
+  const dailyHoldersRevenue = options.createBalances();
   const latestApi = new sdk.ChainApi({ chain: options.chain });
   const markets = await latestApi.call({ target: comptroller, abi: comptrollerABI.getAllMarkets });
   const underlyings = await latestApi.multiCall({ calls: markets, abi: comptrollerABI.underlying, permitFailure: true });
   const reserveFactors = await options.api.multiCall({ calls: markets, abi: comptrollerABI.reserveFactor, permitFailure: true });
+  // Each market names the ProtocolShareReserve its reserves are reduced to. permitFailure is needed
+  // because markets older than that integration have no getter: on BNB Chain the core pool only got
+  // it on 2023-11-02, before which reserves were reduced to the treasury.
+  const marketReserves = await options.fromApi.multiCall({ calls: markets, abi: comptrollerABI.protocolShareReserve, permitFailure: true });
+  const marketsMissingReserve = markets
+    .map((_market: string, index: number) => index)
+    .filter((index: number) => !fundedAddress(marketReserves[index]));
+  // vBNB holds native BNB and cannot name a reserve itself: reduceReserves pays its admin, the
+  // VBNBAdmin contract, which wraps the BNB and forwards it to the ProtocolShareReserve. BNB Chain is
+  // the only chain with such a market, so the admin lookup stays there; the legacy vCAN/vUST/vLUNA
+  // markets have neither getter and keep the treasury-only split.
+  if (options.chain === CHAIN.BSC && marketsMissingReserve.length) {
+    const admins = await options.fromApi.multiCall({
+      calls: marketsMissingReserve.map((index: number) => markets[index]),
+      abi: comptrollerABI.admin,
+      permitFailure: true,
+    });
+    const adminTargets = [...new Set(admins.map(fundedAddress).filter((admin): admin is string => Boolean(admin)))];
+    const adminReserves = adminTargets.length ? await options.fromApi.multiCall({
+      calls: adminTargets,
+      abi: comptrollerABI.protocolShareReserve,
+      permitFailure: true,
+    }) : [];
+    const reserveOfAdmin: Record<string, string> = {};
+    adminTargets.forEach((admin: string, index: number) => {
+      const reserve = fundedAddress(adminReserves[index]);
+      if (reserve) reserveOfAdmin[admin] = reserve;
+    });
+    marketsMissingReserve.forEach((marketIndex: number, index: number) => {
+      const admin = fundedAddress(admins[index]);
+      if (admin && reserveOfAdmin[admin]) marketReserves[marketIndex] = reserveOfAdmin[admin];
+    });
+  }
+  const reserveSplits: Record<string, ReserveSplits> = {};
+  for (const reserve of new Set(marketReserves.map(fundedAddress).filter((reserve: any) => reserve))) {
+    reserveSplits[reserve as string] = await loadReserveSplits(reserve as string);
+  }
   const marketIndexes: Record<string, number> = {};
   markets.forEach((market: string, index: number) => {
     marketIndexes[market.toLowerCase()] = index;
@@ -111,14 +252,20 @@ const borrowInterest = async (comptroller: string, options: FetchOptions) => {
     const interest = BigInt(log.args.interestAccumulated);
     // Venus uses a 1e18 reserve-factor scale: https://github.com/VenusProtocol/isolated-pools/blob/main/contracts/VToken.sol
     const revenue = interest * BigInt(reserveFactors[marketIndex]) / 10n ** 18n;
+    const split = reserveSplits[String(marketReserves[marketIndex]).toLowerCase()]?.[protocolReservesSchema] ?? treasuryOnlySplit;
+    const holders = revenue * split.holders / split.denominator;
     dailyFees.add(underlying, interest, METRIC.BORROW_INTEREST);
     dailyRevenue.add(underlying, revenue, METRIC.BORROW_INTEREST);
+    // Whatever the reserve does not route to XVS holders is revenue the protocol directs, so the two
+    // shares always add back up to the reserve share.
+    dailyProtocolRevenue.add(underlying, revenue - holders, METRIC.BORROW_INTEREST);
+    dailyHoldersRevenue.add(underlying, holders, METRIC.BORROW_INTEREST);
   });
 
-  return { dailyFees, dailyRevenue };
+  return { dailyFees, dailyRevenue, dailyProtocolRevenue, dailyHoldersRevenue };
 };
 
-const liquidationIncome = async (protocolShareReserve: string, options: FetchOptions) => {
+const liquidationIncome = async (protocolShareReserve: string, options: FetchOptions, loadReserveSplits: LoadReserveSplits) => {
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
   const dailyProtocolRevenue = options.createBalances();
@@ -134,24 +281,29 @@ const liquidationIncome = async (protocolShareReserve: string, options: FetchOpt
     eventAbi,
   });
 
-  logs
-    .filter((log: any) => Number(log.incomeType) === liquidationIncomeType && Number(log.schema) === additionalRevenueSchema)
-    .forEach((log: any) => {
-      const amount = BigInt(log.amount);
+  const liquidations = logs.filter((log: any) => Number(log.incomeType) === liquidationIncomeType
+    && Number(log.schema) === additionalRevenueSchema);
+  if (!liquidations.length) {
+    return { dailyFees, dailyRevenue, dailyProtocolRevenue, dailyHoldersRevenue };
+  }
 
-      dailyFees.add(log.asset, amount, METRIC.LIQUIDATION_FEES);
-      dailyRevenue.add(log.asset, amount, METRIC.LIQUIDATION_FEES);
-      dailyProtocolRevenue.add(log.asset, amount * liquidationProtocolShare / percentageDenominator, METRIC.LIQUIDATION_FEES);
-      dailyHoldersRevenue.add(log.asset, amount * liquidationHoldersShare / percentageDenominator, METRIC.LIQUIDATION_FEES);
-    });
+  const split = (await loadReserveSplits(protocolShareReserve))[additionalRevenueSchema];
+  liquidations.forEach((log: any) => {
+    const amount = BigInt(log.amount);
+    const holders = amount * split.holders / split.denominator;
+
+    dailyFees.add(log.asset, amount, METRIC.LIQUIDATION_FEES);
+    dailyRevenue.add(log.asset, amount, METRIC.LIQUIDATION_FEES);
+    dailyProtocolRevenue.add(log.asset, amount - holders, METRIC.LIQUIDATION_FEES);
+    dailyHoldersRevenue.add(log.asset, holders, METRIC.LIQUIDATION_FEES);
+  });
 
   return { dailyFees, dailyRevenue, dailyProtocolRevenue, dailyHoldersRevenue };
 };
 
 const fetch = async (options: FetchOptions) => {
-  const { dailyFees, dailyRevenue } = await borrowInterest(configs[options.chain].comptroller, options);
-  const dailyProtocolRevenue = dailyRevenue.clone(0.6);
-  const dailyHoldersRevenue = dailyRevenue.clone(0.4);
+  const loadReserveSplits = reserveSplitLoader(options.fromApi);
+  const { dailyFees, dailyRevenue, dailyProtocolRevenue, dailyHoldersRevenue } = await borrowInterest(configs[options.chain].comptroller, options, loadReserveSplits);
   const dailySupplySideRevenue = options.createBalances();
   
   dailySupplySideRevenue.addBalances(dailyFees);
@@ -159,7 +311,7 @@ const fetch = async (options: FetchOptions) => {
     dailySupplySideRevenue.addTokenVannila(token, -BigInt(balance), METRIC.BORROW_INTEREST);
   });
   
-  const liquidation = await liquidationIncome(configs[options.chain].protocolShareReserves, options);
+  const liquidation = await liquidationIncome(configs[options.chain].protocolShareReserves, options, loadReserveSplits);
   dailyFees.addBalances(liquidation.dailyFees);
   dailyRevenue.addBalances(liquidation.dailyRevenue);
   dailyProtocolRevenue.addBalances(liquidation.dailyProtocolRevenue);
@@ -175,9 +327,9 @@ export default {
   adapter: configs,
   methodology: {
     Fees: "Total interest paid by borrowers and liquidation income received by ProtocolShareReserve.",
-    Revenue: "Protocol and holders share of borrow interest, plus liquidation income received by ProtocolShareReserve.",
-    ProtocolRevenue: "60% of borrow interest revenue, plus the Treasury and Risk Fund shares of ProtocolShareReserve liquidation income.",
-    HoldersRevenue: "40% of borrow interest revenue, plus the XVS Vault rewards share of ProtocolShareReserve liquidation income.",
+    Revenue: "The reserve share of borrow interest that Venus keeps instead of paying to lenders, plus the liquidation income received by ProtocolShareReserve.",
+    ProtocolRevenue: "The reserve share not allocated to XVS holders, including the treasury, risk fund and 2025-06-19 to 2026-01-29 WBNB burn allocations: 60% of the borrow interest reserves and 80% of the liquidation income on BNB Chain since 2024-07-02, and all of it on Base, opBNB, Optimism, Unichain and zkSync Era.",
+    HoldersRevenue: "The reserve share that funds the XVS staking vault and Prime rewards, which only XVS stakers earn, read per destination from each chain's ProtocolShareReserve: nothing on BNB Chain before 2024-02-05, then 20% of the borrow interest reserves and 10% of the liquidation income, and 40% and 20% since 2024-07-02.",
     SupplySideRevenue: "Interest paid to lenders in liquidity pools.",
   },
   breakdownMethodology: {
@@ -186,16 +338,16 @@ export default {
       [METRIC.LIQUIDATION_FEES]: "Liquidation income tracked from ProtocolShareReserve AssetsReservesUpdated events.",
     },
     Revenue: {
-      [METRIC.BORROW_INTEREST]: "Share of borrow interest to Venus protocol and XVS holders.",
+      [METRIC.BORROW_INTEREST]: "The share of borrower interest set aside as Venus reserves before distribution.",
       [METRIC.LIQUIDATION_FEES]: "Liquidation income tracked from ProtocolShareReserve AssetsReservesUpdated events.",
     },
     ProtocolRevenue: {
-      [METRIC.BORROW_INTEREST]: "60% of borrow interest revenue.",
-      [METRIC.LIQUIDATION_FEES]: "80% Treasury and Risk Fund shares of ProtocolShareReserve liquidation income.",
+      [METRIC.BORROW_INTEREST]: "The borrow interest reserves that do not go to XVS holders, 60% on BNB Chain since 2024-07-02 and all of them on chains whose reserve only funds the treasury.",
+      [METRIC.LIQUIDATION_FEES]: "The liquidation income that does not go to XVS holders, 80% on BNB Chain since 2024-07-02.",
     },
     HoldersRevenue: {
-      [METRIC.BORROW_INTEREST]: "40% of borrow interest revenue.",
-      [METRIC.LIQUIDATION_FEES]: "20% XVS Vault rewards share of ProtocolShareReserve liquidation income.",
+      [METRIC.BORROW_INTEREST]: "The borrow interest reserves funding the XVS vault and Prime rewards, 40% on BNB Chain since 2024-07-02 and 0 on Base, opBNB, Optimism, Unichain and zkSync Era.",
+      [METRIC.LIQUIDATION_FEES]: "The liquidation income funding the XVS vault and Prime rewards, 20% on BNB Chain since 2024-07-02.",
     },
     SupplySideRevenue: {
       [METRIC.BORROW_INTEREST]: "Borrow interest distributed to suppliers and lenders.",
