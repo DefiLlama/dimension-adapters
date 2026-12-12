@@ -109,8 +109,8 @@ async function _getBlock(timestamp: number, chain: Chain, chainBlocks = {} as Ch
       block = await getAsterBlock(timestamp)
     else if (chain === CHAIN.WAVES)
       block = await getWavesBlock(timestamp)
-    else
-      block = await sdk.blocks.getBlockNumber(chain, timestamp)
+    else // allowedTimeRange 0 asks for the last block at or before timestamp, not any block near it
+      block = (await sdk.blocks.getBlock(chain, timestamp, { allowedTimeRange: 0 })).block
   } catch (e) {
     console.log('error fetching block', e)
   }
