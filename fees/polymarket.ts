@@ -35,6 +35,9 @@ const POLYMARKET_ADDRESSES = {
     HoldingRewardsDistributors: ['0xC536633Ff12ee52e280b2aF2594031060C5aAf41', '0x607C8c9866Ef3b4665C5a384188706be738d8Bf8'],
     TakerRebatesDistributors: ['0x520BF77D9d34C34a6A9723f50E1Dcb887eD238C5'],
     ReferralRewardsDistributors: ['0x1510565E93c9729410b6e41088E014E312Fd8829', '0x8a80356b6304a08c24da30b0cf0d85b6907824ee'],
+    // https://docs.polymarket.com/programs/builders/fees
+    // the fee recipient sends each day's builder fees to these wallets, which pay them out to builders
+    BuilderFeesDistributors: ['0xd7a0535cd4349145ac47693803988d59c015d4ba', '0xacec560fe65386b66afb95ec3e0c6e559c7e0582'],
   }
 }
 
@@ -104,6 +107,13 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
     logFilter,
   })
 
+  const builderFees = await addTokensReceived({
+    options,
+    fromAdddesses: POLYMARKET_ADDRESSES.common.BuilderFeesDistributors,
+    tokens: [usdc, pusd],
+    logFilter,
+  })
+
   const revenueFromTakerFees = fees.clone();
 
   revenueFromTakerFees.subtract(makerRebates)
@@ -111,6 +121,7 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   revenueFromTakerFees.subtract(netHoldingRewards)
   revenueFromTakerFees.subtract(takerRebates)
   revenueFromTakerFees.subtract(referralRewards)
+  revenueFromTakerFees.subtract(builderFees)
 
   dailyFees.add(fees, 'Taker Fees');
   dailyRevenue.add(revenueFromTakerFees, 'Taker Fees');
@@ -120,6 +131,7 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   dailySupplySideRevenue.add(netHoldingRewards, 'Holding Rewards')
   dailySupplySideRevenue.add(takerRebates, 'Taker Rebates')
   dailySupplySideRevenue.add(referralRewards, 'Referral Rewards')
+  dailySupplySideRevenue.add(builderFees, 'Builder Fees')
 
   return {
     dailyFees,
@@ -134,27 +146,28 @@ const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
   methodology: {
-    Fees: 'Users pay fees when they trade binary options on polymarket',
-    SupplySideRevenue: 'Maker rebates, taker rebates, referral rewards, liquidity and holding rewards',
-    Revenue: 'Fees going to protocol address post maker rebate, taker rebate, referral reward, liquidity and holding rewards distribution',
+    Fees: 'Users pay fees when they trade binary options on polymarket, including builder fees charged on orders placed through third-party builders',
+    SupplySideRevenue: 'Maker rebates, taker rebates, referral rewards, liquidity and holding rewards, and builder fees paid out to third-party builders',
+    Revenue: 'Fees going to protocol address post maker rebate, taker rebate, referral reward, liquidity and holding rewards distribution and builder fee payouts to third-party builders',
     ProtocolRevenue: 'All the revenue goes to protocol',
   },
   breakdownMethodology: {
     Fees: {
-      'Taker Fees': 'Users pay fees when they trade binary options on polymarket.',
+      'Taker Fees': 'Users pay fees when they trade binary options on polymarket, including builder fees charged on orders placed through third-party builders.',
     },
     Revenue: {
-      'Taker Fees': 'Taker fees minus maker rebate, taker rebate, referral reward, liquidity and holding rewards',
+      'Taker Fees': 'Taker fees minus maker rebate, taker rebate, referral reward, liquidity and holding rewards, and builder fees paid out to third-party builders',
     },
     ProtocolRevenue: {
-      'Taker Fees': 'Taker fees minus maker rebate, taker rebate, referral reward, liquidity and holding rewards',
+      'Taker Fees': 'Taker fees minus maker rebate, taker rebate, referral reward, liquidity and holding rewards, and builder fees paid out to third-party builders',
     },
     SupplySideRevenue: {
       'Maker Rebates': 'Part of Fees charged on trades are distributed as maker rebates',
       'Liquidity Rewards': 'Liquidity incentives paid to users who place limit orders that help keep the market active and balanced',
       'Holding Rewards': 'Polymarket pays a 3.25% annualized Holding Reward on certain markets',
       "Taker Rebates": "Rebates paid to takers based on 30 day weighted volume tiers",
-      "Referral Rewards": "Referral rewards paid to users who refer others to trade on polymarket"
+      "Referral Rewards": "Referral rewards paid to users who refer others to trade on polymarket",
+      "Builder Fees": "Builder fees charged on orders placed through third-party builders, paid out daily to the builders' wallets (the share paid back to Polymarket's treasury and protocol fee wallet stays in revenue)"
     }
   },
   adapter: {
