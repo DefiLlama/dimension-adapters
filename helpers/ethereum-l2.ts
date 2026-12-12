@@ -458,8 +458,10 @@ const l2FeeVaultProtocols: Record<string, Adapter> = {};
 for (const [name, { chain, start, ethereumWallets, feeVaults, gasToken, methodology, allowNegativeValue }] of Object.entries(l2FeeVaultConfigs)) {
 	l2FeeVaultProtocols[name] = {
 		version: 2,
+		pullHourly: true,
 		adapter: { [chain]: { fetch: L2FeesFetcher({ ethereumWallets, feeVaults, gasToken }), start } },
 		protocolType: ProtocolType.CHAIN,
+		dependencies: [Dependencies.ALLIUM],
 		...(methodology ? { methodology } : {}),
 		...(allowNegativeValue ? { allowNegativeValue } : {}),
 	};
