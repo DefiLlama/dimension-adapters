@@ -125,9 +125,9 @@ const adapter: Adapter = {
   adapter: config,
   methodology: {
     Fees: "Native token fees paid by users for cross-chain messaging, summed from ExecutorFeePaid and DVNFeePaid events on SendUln302 (V2 default) and SendUln301 (V1-compat through V2 endpoints) across supported chains.",
-    Revenue: "LayerZero takes a 0% protocol take rate on messaging fees. Stargate-funded ZRO buybacks are tracked on fees/stargate-finance-v2.",
+    Revenue: "LayerZero takes a 0% protocol take rate on messaging fees. The ZRO buybacks are funded by Stargate revenue and are counted under Stargate V2.",
     ProtocolRevenue: "LayerZero takes a 0% protocol take rate on messaging fees.",
-    HoldersRevenue: "LayerZero takes a 0% protocol take rate on messaging fees. Monthly ZRO buybacks funded by Stargate revenue are tracked on fees/stargate-finance-v2.",
+    HoldersRevenue: "LayerZero takes a 0% protocol take rate on messaging fees. The monthly ZRO buybacks are funded by Stargate revenue and are counted under Stargate V2.",
     SupplySideRevenue: "Approximately 100% of messaging fees flow to DVNs and Executors that secure and deliver cross-chain messages.",
   },
   breakdownMethodology: {

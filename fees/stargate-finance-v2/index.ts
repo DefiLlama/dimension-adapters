@@ -210,7 +210,7 @@ const adapter: Adapter = {
     Fees: "All bridge fees paid by users while using Stargate V2 pools.",
     Revenue: "Total Stargate V2 bridge fees, owned by LayerZero Foundation since the August 2025 Stargate acquisition.",
     ProtocolRevenue: "Bridge fees collected by Stargate/LayerZero treasury before monthly ZRO buybacks.",
-    HoldersRevenue: "Monthly ZRO buybacks funded by Stargate net revenue into LayerZero Foundation buyback wallet 0x6ac55e73... on Ethereum (50% of net revenue for the first six months post-acquisition, 100% thereafter).",
+    HoldersRevenue: "Monthly ZRO buybacks by the LayerZero Foundation, funded by Stargate revenue net of operating costs and counted when the bought ZRO reaches the Foundation's buyback wallet on Ethereum.",
   },
   breakdownMethodology: {
     Fees: {
