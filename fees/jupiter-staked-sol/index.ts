@@ -19,9 +19,20 @@ const DEPOSIT_WITHDRAW_FEES_TO_SANCTUM = 'JupSOL Deposit/Withdraw Fees To Sanctu
 const STAKER_SHARE = 0.95;
 const SANCTUM_SHARE = 0.025;
 const JUPITER_SHARE = 0.025;
-// Jupiter validator identities (vote account CatzoSMUkTRidT5DwBxAC2pEtnwMBTpkCepHkFgZDiqb): once per epoch they send jupSOL's
-// share of priority fees to the pool reserve, e.g. tx 3AxJjFRrJdmXoarUNL3FKhDRhEF9ZLQ3qkECeH4owJuMAMPuMeZ5TGikPc9fjQvHuN9Bk8q4CXd8b2YUyrXLL3on.
-const JUPITER_VALIDATOR_IDENTITIES = ["JUPiTERrZqgf1jUyR7dSkhMx4Kn2qJyekWsg3LT1h4b", "JUPiTERkf97eKN222JwY7bkpWuJnwqKtT44fsbJfhkr"];
+// Accounts of Jupiter's validator (vote account CatzoSMUkTRidT5DwBxAC2pEtnwMBTpkCepHkFgZDiqb) that send jupSOL's share of
+// priority fees to the pool reserve, e.g. tx 3AxJjFRrJdmXoarUNL3FKhDRhEF9ZLQ3qkECeH4owJuMAMPuMeZ5TGikPc9fjQvHuN9Bk8q4CXd8b2YUyrXLL3on.
+// Every transfer is counted on its UTC day, whatever the cadence: JupRhwjr... from 2025-04-19 (one transfer about every 2 days,
+// then hundreds of small ones on 2025-08-27..29), JupmVLmA... from 2025-08-29 (hourly, then five a day to 2025-09-28, then one
+// about every 2 days) to 2026-06-23, JUPiTERrZ... from 2026-06-25 to 2026-11-02, then EnGeFpoNL9... from 2026-11-05, refilled
+// by withdrawals from the vote account, once per epoch with a memo 'k1:<epoch> <jupSOL stake on the validator>/<validator stake>'
+// (e.g. tx 4vCichtkmbp1bVtu1WYxQJHBF1T6RQur9euCP8gvH7ZDtBJ73dNYoW5wi9uUijbf1nJ2UroGSvLLhLf6oVMtqym6).
+const JUPSOL_PRIORITY_FEE_PAYERS = [
+  "JupRhwjrF5fAcs6dFhLH59r3TJFvbcyLP2NRM8UGH9H",
+  "JupmVLmA8RoyTUbTMMuTtoPWHEiNQobxgTeGTrPNkzT",
+  "JUPiTERrZqgf1jUyR7dSkhMx4Kn2qJyekWsg3LT1h4b",
+  "JUPiTERkf97eKN222JwY7bkpWuJnwqKtT44fsbJfhkr",
+  "EnGeFpoNL9m5rwE9MYTJimwanoouvwggcVfr6Ewdx8K",
+];
 // jupSOL's stake accounts are found by the pool's stake authority, so the JLP pool's stake (counted in jupiter-perpetual) is not included.
 const JUPITER_VOTE_ACCOUNT = "CatzoSMUkTRidT5DwBxAC2pEtnwMBTpkCepHkFgZDiqb";
 // Jupiter's validator takes a commission on inflation rewards (0% on MEV) before they reach the pool: 0% until 2026-05-25,
@@ -70,7 +81,7 @@ WHERE c.call_block_time >= ${start} AND c.call_block_time < ${end}
 UNION ALL
 SELECT 'jupsolPriorityFees' AS metric_type, COALESCE(SUM(lamports), 0) / 1e9 AS amount
 FROM system_program_solana.system_program_call_transfer
-WHERE account_from IN (${JUPITER_VALIDATOR_IDENTITIES.map((a) => `'${a}'`).join(', ')})
+WHERE account_from IN (${JUPSOL_PRIORITY_FEE_PAYERS.map((a) => `'${a}'`).join(', ')})
   AND account_to = '${STAKE_POOL_RESERVE_ACCOUNT}'
   AND call_block_time >= ${start} AND call_block_time < ${end}
 UNION ALL
