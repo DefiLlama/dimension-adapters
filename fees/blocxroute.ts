@@ -2,7 +2,11 @@ import ADDRESSES from '../helpers/coreAssets.json'
 import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { queryDuneSql } from "../helpers/dune";
-import { getETHReceived } from "../helpers/token";
+import { queryAllium } from "../helpers/allium";
+
+const MEV_TIPS = 'MEV Tips'
+const MEV_TIPS_TO_BLOXROUTE = 'MEV Tips To bloXroute'
+const MEV_TIPS_TO_VALIDATORS_AND_BUILDERS = 'MEV Tips To Validators And Builders'
 
 const fetch: any = async (options: FetchOptions) => {
   const query = `
@@ -68,22 +72,61 @@ const fetch: any = async (options: FetchOptions) => {
   `;
   const data = await queryDuneSql(options, query);
   const dailyFees = options.createBalances();
-  dailyFees.addCGToken('solana', data[0].revenue);
-  return { dailyFees, dailyRevenue: dailyFees, dailyProtocolRevenue: dailyFees }
+  dailyFees.addCGToken('solana', data[0].revenue, MEV_TIPS);
+  const dailyRevenue = options.createBalances();
+  dailyRevenue.addCGToken('solana', data[0].revenue, MEV_TIPS_TO_BLOXROUTE);
+  return { dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue }
 }
 
-// https://docs.bloxroute.com/bsc-and-eth/apis/transaction-bundles/bundle-submission/bsc-bundle-submission
-const BSC_TIP_ADDRESS = '0x74c5F8C6ffe41AD4789602BDB9a48E6Cad623520';
-// bloXroute's own wallet: the tip address sends it bloXroute's share and pays the rest to validators and other block builders
-const BSC_BLOXROUTE_WALLET = '0x965Df5Ff6116C395187E288e5C87fb96CfB8141c';
-// split contract that carried part of bloXroute's share from 2024-10 to 2025-03
-const BSC_SPLIT_CONTRACT = '0xd152f549545093347a162dce210e7293f1452150';
+// bloXroute's builder and dynamic fee contracts; 0x6374 is in https://docs.bloxroute.com/bsc/submit-bundles/bundle-mechanics-and-fees, the others share its code and sweep wallet
+const BSC_TIP_RECEIVERS = [
+  '0x74c5f8c6ffe41ad4789602bdb9a48e6cad623520',
+  '0x6374ca2da5646c73eb444ab99780495d61035f9b',
+  '0xdfcfb98c5bef5bc23876b0ef882079f068562ac2',
+  '0x3a9440cd61e7c8399bfba0834056ea0d157a743c',
+]
+// tip receivers plus the sweep wallet and the wallet it funds to pay validators
+const BSC_PAYERS = [
+  ...BSC_TIP_RECEIVERS,
+  '0x1969e0615a47b66488603ecb3b517eb9d6572f25',
+  '0x68743bee14cef850286dc4dd477b49f6e61f0ced',
+]
+// wallets that collect bloXroute's share
+const BSC_BLOXROUTE_WALLETS = [
+  ...BSC_PAYERS,
+  '0x965df5ff6116c395187e288e5c87fb96cfb8141c',
+  '0x20d1d914ab8e9b65be2b611354936f1073559296',
+]
+
+const sqlList = (addresses: string[]) => `(${addresses.map(address => `'${address}'`).join(', ')})`
 
 const fetchBSC: any = async (options: FetchOptions) => {
-  const dailyFees = await getETHReceived({ options, target: BSC_TIP_ADDRESS })
-  const dailyRevenue = await getETHReceived({ options, target: BSC_BLOXROUTE_WALLET, fromSenders: [BSC_TIP_ADDRESS, BSC_SPLIT_CONTRACT] })
-  const dailySupplySideRevenue = dailyFees.clone()
-  dailySupplySideRevenue.subtract(dailyRevenue)
+  const timeFilter = `block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp}) AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})`
+  const [{ tips, paid_out, kept }] = await queryAllium(`
+    WITH transfers AS (
+      SELECT from_address, to_address, raw_amount
+      FROM bsc.assets.native_token_transfers
+      WHERE transfer_type = 'value_transfer' AND ${timeFilter}
+        AND (to_address IN ${sqlList(BSC_TIP_RECEIVERS)} OR from_address IN ${sqlList(BSC_PAYERS)})
+    ),
+    totals AS (
+      SELECT
+        (SELECT COALESCE(SUM(raw_amount), 0) FROM transfers
+          WHERE to_address IN ${sqlList(BSC_TIP_RECEIVERS)} AND from_address NOT IN ${sqlList(BSC_BLOXROUTE_WALLETS)}) AS tips,
+        (SELECT COALESCE(SUM(raw_amount), 0) FROM transfers
+          WHERE from_address IN ${sqlList(BSC_PAYERS)} AND to_address NOT IN ${sqlList(BSC_BLOXROUTE_WALLETS)})
+        + (SELECT COALESCE(SUM(receipt_gas_used * receipt_effective_gas_price), 0) FROM bsc.raw.transactions
+          WHERE from_address IN ${sqlList(BSC_PAYERS)} AND ${timeFilter}) AS paid_out
+    )
+    SELECT tips, paid_out, tips - paid_out AS kept FROM totals
+  `)
+
+  const dailyFees = options.createBalances()
+  const dailyRevenue = options.createBalances()
+  const dailySupplySideRevenue = options.createBalances()
+  dailyFees.add(ADDRESSES.null, tips, MEV_TIPS)
+  dailyRevenue.add(ADDRESSES.null, kept, MEV_TIPS_TO_BLOXROUTE)
+  dailySupplySideRevenue.add(ADDRESSES.null, paid_out, MEV_TIPS_TO_VALIDATORS_AND_BUILDERS)
 
   return { dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue, dailySupplySideRevenue }
 }
@@ -102,10 +145,24 @@ const adapter: SimpleAdapter = {
   isExpensiveAdapter: true,
   dependencies: [Dependencies.DUNE, Dependencies.ALLIUM],
   methodology: {
-    Fees: "mev fees to blocXroute, subtracted routed jito mev fees to prevent double counting",
-    Revenue: "On Solana, all MEV fees are kept by bloXroute. On BSC, the share of bundle tips sent to bloXroute's own wallet.",
-    ProtocolRevenue: "On Solana, all MEV fees are kept by bloXroute. On BSC, the share of bundle tips sent to bloXroute's own wallet.",
-    SupplySideRevenue: "Share of BSC bundle tips paid to validators (including through the gas price of the payout transactions) and to other block builders.",
+    Fees: "On Solana, MEV tips paid to bloXroute minus the tips it forwards to Jito, to avoid double counting. On BSC, bundle tips searchers pay to bloXroute's builder and dynamic fee contracts.",
+    Revenue: "On Solana, all MEV tips are kept by bloXroute. On BSC, tips minus what bloXroute pays validators and other block builders.",
+    ProtocolRevenue: "On Solana, all MEV tips are kept by bloXroute. On BSC, tips minus what bloXroute pays validators and other block builders.",
+    SupplySideRevenue: "BSC tips paid on to validators, by transfer or through the gas price of bloXroute's payout transactions, and to other block builders that landed the bundle.",
+  },
+  breakdownMethodology: {
+    Fees: {
+      [MEV_TIPS]: "MEV tips searchers pay to bloXroute; on Solana net of tips forwarded to Jito.",
+    },
+    Revenue: {
+      [MEV_TIPS_TO_BLOXROUTE]: "Share of MEV tips bloXroute keeps: all of it on Solana, tips minus validator and builder payouts on BSC.",
+    },
+    ProtocolRevenue: {
+      [MEV_TIPS_TO_BLOXROUTE]: "Share of MEV tips bloXroute keeps: all of it on Solana, tips minus validator and builder payouts on BSC.",
+    },
+    SupplySideRevenue: {
+      [MEV_TIPS_TO_VALIDATORS_AND_BUILDERS]: "BSC tips paid to validators (by transfer or through the gas price of payout transactions) and to other block builders.",
+    },
   }
 };
 
