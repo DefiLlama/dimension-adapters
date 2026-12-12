@@ -34,9 +34,12 @@ import { queryAllium } from '../helpers/allium';
 //   * HoldersRevenue is the full buyback as-is. It won't sum exactly with ProtocolRevenue
 //     to give Revenue, and that's intentional: child adapters don't report HoldersRevenue.
 //
-// Mayhem-mode trades zero out the fee columns on TradeEvent, so they're invisible to the
-// primary query. We pick them up in both paths via SOL/WSOL inflows to the Mayhem program
-// fee wallet (GesfTA3X2arioaHp8bbKdjG9vJtskViWACZoYvxp4twS) using getSolanaReceived.
+// Mayhem-mode trades name the Mayhem program fee wallet
+// (GesfTA3X2arioaHp8bbKdjG9vJtskViWACZoYvxp4twS) as fee_recipient on TradeEvent. Most of them
+// carry a zero fee, but the ones that do pay a fee (sell, buy_exact_sol_in, buy_exact_quote_in)
+// send exactly TradeEvent.fee to that wallet. We count Mayhem fees once, in both paths, from
+// SOL/WSOL inflows to the wallet (getSolanaReceived), so the primary query leaves out the fee
+// of events whose fee_recipient is that wallet.
 //
 // Validation (2025-07-14 → 2026-05-15, 305 days):
 //   * Pre-cutoff wallet-inflow path matches fees.pump.fun pumpFeesSol to within +0.76%.
@@ -261,7 +264,7 @@ async function fetchFromTradeEvents(options: FetchOptions) {
     queryDuneSql(options, `
       SELECT
         quote_mint,
-        SUM(fee)         AS pump_fee,
+        SUM(IF(fee_recipient = '${MAYHEM_FEE_WALLET}', 0, fee)) AS pump_fee,
         SUM(creator_fee) AS creator_fee,
         SUM(cashback)    AS cashback
       FROM pumpdotfun_solana.pump_evt_tradeevent
