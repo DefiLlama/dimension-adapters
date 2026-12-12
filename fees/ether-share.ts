@@ -24,8 +24,11 @@ const FEES_TAKEN =
 const LIQUIDITY_FEE_TAKEN = "event LiquidityFeeTaken(bytes32 indexed poolId, address currency, uint256 amount)";
 const SWAP =
   "event Swap(bytes32 indexed id, address indexed sender, int128 amount0, int128 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick, uint24 fee)";
+// keccak256("Swap(bytes32,address,int128,int128,uint160,uint128,int24,uint24)"), to filter the PoolManager's swaps by pool
 const SWAP_TOPIC = "0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f";
-const LAUNCHED_TOPIC = "0xc8fe7d7961e7a171058326d4fe83802bea53474311cb758aa5a6ef019012402f"; // the factories' Launched event, one per token
+// the factories emit one of these per token launched
+const LAUNCHED =
+  "event Launched(uint256 indexed id, address indexed creator, address indexed token, address distributor, address quote, bytes32 poolId, tuple(address currency0, address currency1, uint24 fee, int24 tickSpacing, address hooks) poolKey, string name, string symbol, string metadataURI, uint256 totalSupply, uint160 startSqrtPriceX96, int24 tickLower, int24 tickUpper, uint128 liquidity, uint256 positionTokenId, uint256[9] terms)";
 // What each launch pays, unchanged since the first factory. A change needs a dated switch here.
 const LAUNCH_FEE = 2n * 10n ** 15n; // 0.002 ETH
 
@@ -96,7 +99,7 @@ const fetch = async (options: FetchOptions) => {
   }
   for (const log of liquidity) add(log, BigInt(log.args.amount), LIQUIDITY);
 
-  const launches = await options.getLogs({ targets: FACTORIES, topics: [LAUNCHED_TOPIC] });
+  const launches = await options.getLogs({ targets: FACTORIES, eventAbi: LAUNCHED });
   if (launches.length) {
     const paid = BigInt(launches.length) * LAUNCH_FEE;
     dailyFees.addGasToken(paid, LAUNCH_FEES);
