@@ -32,10 +32,12 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   for (const [vault, vaultInfoOld] of Object.entries(vaultInfosOld)) {
     const vaultInfoNew = vaultInfosNew[vault]
     if (vaultInfoOld && vaultInfoNew) {
-      // a failed share-price read comes back as 0: never treat it as a price move
-      if (!vaultInfoOld.assetsPerShare !== !vaultInfoNew.assetsPerShare) throw new Error(`mellow-lrt: share price missing for ${vault}`)
+      // convertToAssets reverts while a vault's oracle is stale ("Oracle: stale value", e.g. 0xc8e046fe... on BSC,
+      // 2026-12-07 14:00-18:00 UTC) and the helper returns 0 for it. No price move can be measured in such a window,
+      // so the vault is skipped: counting the 0 as a price would book its whole supply as yield.
+      if (!vaultInfoOld.assetsPerShare || !vaultInfoNew.assetsPerShare) continue
       const vaultRateIncrease = vaultInfoNew.assetsPerShare - vaultInfoOld.assetsPerShare
-      if (vaultInfoOld.assetsPerShare > 0n && vaultRateIncrease > 0) {
+      if (vaultRateIncrease > 0) {
         dailyFees.add(vaultInfoOld.asset, vaultInfoOld.totalSupply * vaultRateIncrease / BigInt(1e18),METRIC.ASSETS_YIELDS);
         dailySupplySideRevenue.add(vaultInfoOld.asset, vaultInfoOld.totalSupply * vaultRateIncrease / BigInt(1e18), METRIC.ASSETS_YIELDS);
       }
@@ -45,7 +47,7 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   return {
     dailyFees,
     dailyRevenue,
-    dailyProtocolRevenue: dailyRevenue.clone(),
+    dailyProtocolRevenue: dailyRevenue,
     dailySupplySideRevenue
   }
 }

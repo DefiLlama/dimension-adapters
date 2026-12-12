@@ -30,7 +30,8 @@ const chainConfig: Record<string, { chainId: number, start: string }> = {
 }
 
 const E18 = 10n ** 18n
-// the vault FeeManager's performance fee plus its time-based protocol fee, charged on all shares like a management fee
+// the vault FeeManager's performance fee plus its time-based protocol fee, charged on all shares like a management fee.
+// The recipient is set per fee manager (8 addresses across the 12 Ethereum vaults on 2026-12-12), not one Mellow treasury.
 const VAULT_FEES = 'Performance And Management Fees'
 
 // Shares of a vault held by the subvaults of another Mellow vault. The outer vault's share price
@@ -148,13 +149,13 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
     })
   }
 
-  return { dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue.clone(), dailySupplySideRevenue }
+  return { dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue, dailySupplySideRevenue }
 }
 
 const methodology = {
   Fees: "Yield earned by Mellow Core vault depositors (share price change reported by each vault's oracle, losses included) plus the performance and management fees charged by the vaults. Shares a vault holds in another Mellow vault are counted once, in the outer vault.",
   Revenue: "Performance and management fees charged by Mellow Core vaults.",
-  ProtocolRevenue: "Performance and management fees charged by Mellow Core vaults.",
+  ProtocolRevenue: "Performance and management fees charged by Mellow Core vaults, minted as vault shares to the fee recipient set on each vault.",
   SupplySideRevenue: "Yield distributed to Mellow Core vault depositors, losses included.",
 }
 
@@ -170,10 +171,10 @@ const adapter: SimpleAdapter = {
       [VAULT_FEES]: "Performance fee on new share price highs plus the time-based protocol fee on all shares, minted as vault shares at each oracle report",
     },
     Revenue: {
-      [VAULT_FEES]: "Performance and management fees minted to the fee recipient",
+      [VAULT_FEES]: "Performance and management fees minted as vault shares to the fee recipient set on each vault",
     },
     ProtocolRevenue: {
-      [VAULT_FEES]: "Performance and management fees minted to the fee recipient",
+      [VAULT_FEES]: "Performance and management fees minted as vault shares to the fee recipient set on each vault",
     },
     SupplySideRevenue: {
       [METRIC.ASSETS_YIELDS]: "Yield distributed to depositors, negative when a vault reports a loss",
