@@ -20,7 +20,7 @@ type IConfig = {
     treasury: string;
     blacklists?: Array<string>;
     airdropFunders?: Array<string>;
-    nonFeeInflows?: Record<string, Array<string>>;
+    nonFeeInflows?: Record<string, Array<string>>; // tx hash -> tokens not counted as treasury fees
     usdtAddress?: string;
   };
 };
@@ -75,8 +75,7 @@ const chainConfig: IConfig = {
       "0x096FBee7b8DFb88993A94c6145211163D2616245",
       "0xeea6F790F18563E91b18DF00B89d9f79b2E6761F",
     ],
-    // Transaction -> tokens. 2025-07-23: GHO rewards that reached the treasury through SY-sGHO and that the treasury sent on to
-    // Pendle's externalRewardsDistributor in the same transaction.
+    // 2025-07-23: GHO rewards passed on to Pendle's externalRewardsDistributor in the same tx
     nonFeeInflows: {
       "0xb5d5e0f00547f09865c0dedaa82e3a923975ee8b96ea48fee3e9dff6a17223eb": ["0x40d16fc0246ad3160ccc09b8d0d3a2cd28ae6c2f"], // GHO
     },
@@ -85,11 +84,10 @@ const chainConfig: IConfig = {
   [CHAIN.ARBITRUM]: {
     treasury: "0xcbcb48e22622a3778b6f14c2f5d258ba026b05e6",
     airdropFunders: ["0x096FBee7b8DFb88993A94c6145211163D2616245"],
-    // 2025-04-26: an Aave flash loan routed through an expired YT, which paid it to the treasury as interest; the treasury sent it
-    // back out. The first transaction is Pendle's deployer sending the USDC.e that the treasury deposits at the start of the second.
+    // 2025-04-26: Aave flash loan routed through an expired YT and back out, seeded with the deployer's USDC.e
     nonFeeInflows: {
-      "0xa8386478e9ce1dc4a1ac76cac923d8a79f5edc3e08043c5250bc452dbdc19d90": ["0xff970a61a04b1ca14834a43f5de4533ebddb5cc8"], // USDC.e
-      "0x168a8d7a07b23d02ed41fcb1546460fecd3463ed61ea8b57db1695a0f321c3dc": ["0x60955a190dec0db9a45abe553ad2994126efdfcc", "0xff970a61a04b1ca14834a43f5de4533ebddb5cc8"], // SY-sUSDC-ARBSilo, USDC.e
+      "0xa8386478e9ce1dc4a1ac76cac923d8a79f5edc3e08043c5250bc452dbdc19d90": [ADDRESSES.arbitrum.USDC],
+      "0x168a8d7a07b23d02ed41fcb1546460fecd3463ed61ea8b57db1695a0f321c3dc": ["0x60955a190dec0db9a45abe553ad2994126efdfcc", ADDRESSES.arbitrum.USDC], // SY-sUSDC-ARBSilo
     },
     usdtAddress: ADDRESSES.arbitrum.USDT
   },
@@ -115,11 +113,10 @@ const chainConfig: IConfig = {
   },
   [CHAIN.BERACHAIN]: {
     treasury: "0xCbcb48e22622a3778b6F14C2f5d258Ba026b05e6",
-    // 2025-05-09: 308,862.88 WBERA that the treasury sent on to a merkle distributor on 2025-05-14
-    // (tx 0xbeae939cae295b92f97994f8a3ebcc9a20a608ccbea08f4b05f27f23f3a2e05e).
+    // 2025-05-09: WBERA funding for a merkle reward campaign, sent on to the distributor on 2025-05-14
     nonFeeInflows: {
-      "0xda6f361bf40ea63925fda577619ac16832315db7cee377364701d5b59a82187e": ["0x6969696969696969696969696969696969696969"], // WBERA
-      "0x49273e6e3237623c5e30eedf642527b0f0c9b973e7550b9a92ace25678e7fc99": ["0x6969696969696969696969696969696969696969"], // WBERA
+      "0xda6f361bf40ea63925fda577619ac16832315db7cee377364701d5b59a82187e": [ADDRESSES.berachain.WBERA],
+      "0x49273e6e3237623c5e30eedf642527b0f0c9b973e7550b9a92ace25678e7fc99": [ADDRESSES.berachain.WBERA],
     },
     usdtAddress: ADDRESSES.xlayer.USDT0
   }, 
@@ -206,7 +203,6 @@ const fetch = async (options: FetchOptions) => {
   })
 
 
-  // Transfers into the treasury listed in nonFeeInflows are skipped: selected historical inflows associated with reward distributions and a flash-loan round trip.
   const nonFeeInflows = new Set(Object.entries(chainConfig[chain].nonFeeInflows ?? {}).flatMap(([hash, tokens]) => tokens.map((token) => `${hash}:${token}`.toLowerCase())))
   const treasuryInflows = await addTokensReceived({
     options,
@@ -373,7 +369,7 @@ const breakdownMethodology = {
       [LOOPER_FEES_LABEL]: 'What PT Looper users pay the treasury, gross. Opening or increasing a loop: a dynamic service fee capped at 10 bps, with gas bundled in. Withdrawing or decreasing: gas only.',
     },
     Revenue: {
-      'YT And Swap Fees': 'YT fees, AMM swap fees, and limit order fees collected by the treasury. Excludes selected historical inflows associated with reward distributions and a flash-loan round trip.',
+      'YT And Swap Fees': 'YT fees, AMM swap fees, and limit order fees collected by the treasury. Excludes reward-distribution funding and a flash-loan round trip that passed through the treasury.',
       'Other Fees': 'Non-USDT fees from negotiated points, distributed via airdrop distributor. Excludes sPENDLE, and transfers from the treasury in tracked reward tokens or SYs, so that treasury receipts are not counted again.',
       [EXIT_FEES_LABEL]: 'sPENDLE instant-exit fees received by the Ethereum treasury.',
       [LOOPER_FEES_LABEL]: 'PT Looper service fees and gas charges received by the treasury, before the gas Pendle pays its executors.',
