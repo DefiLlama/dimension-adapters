@@ -7,6 +7,7 @@ const configs: Record<string, any> = {
   [CHAIN.ETHEREUM]: {
     creditVault: '0xe3D41d19564922C9952f692C5Dd0563030f5f2EF',
     routers: [
+      '0x4777A6B3A9A889ABfd4C7666Bdd2a7AB633293be',
       '0x5c0abf0f651613696a5c57efafc6ab59a460b32d',
       '0x8a2ddc0461Fcf96F81a05529Bed540d4f1eb2a00',
       '0xa540ec8C73322200d68E1B86c471A5C850854f22',
@@ -16,6 +17,7 @@ const configs: Record<string, any> = {
   [CHAIN.BSC]: {
     creditVault: '0xBA8dB0CAf781cAc69b6acf6C848aC148264Cc05d',
     routers: [
+      '0x1fDED89D98CBeADd96a109D28689c2638025dad3',
       '0xC6a5cD6C5f56D8BaAa58be5c516Bb889059651a3',
       '0xF064b069Ed18Eb5c61159247C55C5af79B28a968',
       '0x0f9f2366C6157F2aCD3C2bFA45Cd9031c152D2Cf',
@@ -25,6 +27,7 @@ const configs: Record<string, any> = {
   [CHAIN.ARBITRUM]: {
     creditVault: '0xbA1cf8A63227b46575AF823BEB4d83D1025eff09',
     routers: [
+      '0x0183D055c77310aF03dCB397eFAA7E9cfB6dB59b',
       '0x5C0aBf0F651613696A5c57efafC6ab59A460B32d',
       '0x0FC85a171bD0b53BF0bBace74F04B66170Ae3eAb',
       '0x7d1c4889DF6113B3e4581a8c0484374bdeC3341B',
@@ -34,6 +37,7 @@ const configs: Record<string, any> = {
   [CHAIN.BASE]: {
     creditVault: '0x74a4Cd023e5AfB88369E3f22b02440F2614a1367',
     routers: [
+      '0x9706D3fff42571305Fc201F996ADC0e768d72911',
       '0x5C0aBf0F651613696A5c57efafC6ab59A460B32d',
       '0xaEC634d949df14Be76dC317504C7b9a6a8A5f576',
       '0xd547727b926648Af3F31DbB89E3B93E49F78dCb8',
@@ -43,6 +47,7 @@ const configs: Record<string, any> = {
   [CHAIN.XLAYER]: {
     creditVault: '0x4Df7557734B382EB542BEa6c74786D398DF4CC19',
     routers: [
+      '0x149D45C599203E06d727b7D10bb00F7035023932',
       '0x45F4D4AED68A04E9a48EED69E1C8b15d7875d25F',
       '0xFF12771C74A9394477C2ce53F82b67C93d5D7B82',
     ],
@@ -51,16 +56,25 @@ const configs: Record<string, any> = {
   [CHAIN.ROBINHOOD]: {
     creditVault: '0x57B8f68ef57Af2dB70BC9aAc891836661CA4cB51',
     routers: [
+      '0x4Df7557734B382EB542BEa6c74786D398DF4CC19',
       '0xa5ec1f0aC784C3620fFDcdf2A7DbcEF9DA658ea4',
       '0xe7D5083b8cA725258552da45C781ED04eF079C7f',
     ],
     start: '2026-06-16',
   },
+  [CHAIN.MONAD]: {
+    creditVault: '0xcD1D2D602C3e7394515DaAe96e4FFe16DE71e5B4',
+    routers: [
+      '0x0F9ee7f14D90c0b479cbbf368d15eE8023154b3a',
+      '0x332e56e0b91eC3F08553eC7964E19CC041A38672',
+    ],
+    start: '2026-04-24',
+  },
   [CHAIN.MORPH]: {
     creditVault: '0x4Df7557734B382EB542BEa6c74786D398DF4CC19',
     routers: [
-      '0x45F4D4AED68A04E9a48EED69E1C8b15d7875d25F',
       '0xDBb3F5F906fDa25784a8eD1Dd208Cf3772EFE6cB',
+      '0x45F4D4AED68A04E9a48EED69E1C8b15d7875d25F',
     ],
     start: '2026-05-25',
   },
