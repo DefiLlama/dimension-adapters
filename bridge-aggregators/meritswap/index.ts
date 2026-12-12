@@ -28,7 +28,7 @@ const headers = { "x-client-id": "defillama" };
 const chains: string[] = [
   CHAIN.BITCOIN, CHAIN.ETHEREUM, CHAIN.BSC, CHAIN.BITCOIN_CASH, CHAIN.DOGE, CHAIN.RIPPLE, CHAIN.TRON, CHAIN.AVAX,
   CHAIN.LITECOIN, CHAIN.SOLANA, CHAIN.ZEC, CHAIN.COSMOS, CHAIN.BASE, CHAIN.ARBITRUM, CHAIN.ROBINHOOD, CHAIN.HYPERLIQUID,
-  CHAIN.THORCHAIN,
+  CHAIN.DASH, CHAIN.CARDANO, CHAIN.THORCHAIN,
 ];
 
 const isUsd = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
