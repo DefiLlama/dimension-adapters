@@ -50,6 +50,7 @@ const CHAINS: TChain = {
   [CHAIN.OSMOSIS]: 706,
   [CHAIN.TRON]: 195,
   [CHAIN.ELYSIUM]: 99901,
+  [CHAIN.ROBINHOOD]: 4663,
 
   // [CHAIN.OKEXCHAIN]: 66,
   // [CHAIN.FLARE]: 14, // broken
@@ -136,6 +137,13 @@ const SwapRouters: Record<string, ISwapRouter> = {
   //     '0xcF76984119C7f6ae56fAfE680d39C08278b7eCF4',
   //   ],
   // },
+  // the same routers fees/okx-swap.ts reads on Robinhood Chain; 0xe58b3089 was replaced on 2026-08-24
+  [CHAIN.ROBINHOOD]: {
+    addresses: [
+      '0xe58b3089df6667fbf99b75595a1671baf6797d6d',
+      '0x6e2a35a7ad683cf634d91492d73bb7ff774c6919',
+    ],
+  },
 }
 
 async function queryOkxApi(timestamp:string, path:string){
@@ -158,6 +166,7 @@ async function queryOkxApi(timestamp:string, path:string){
 // chains OKX added after 2022-05-17; the API returns `data: null` for earlier timestamps
 const chainStart: Record<string, string> = {
   [CHAIN.ELYSIUM]: '2026-11-09', // Kinetiq Elysium mainnet launch, first timestamp with an API row
+  [CHAIN.ROBINHOOD]: '2026-07-09', // first OrderRecord log of 0xe58b3089
 }
 
 const invalidSpikes = {
@@ -177,6 +186,8 @@ const fetch = async (options: FetchOptions) => {
       flatten: true,
     })
     for (const log of swapLogs) {
+      // a few logs carry fromAmount = type(uint256).max with returnAmount 0 (e.g. Robinhood tx 0x86c8252c on 2026-09-15), not a real amount
+      if (BigInt(log.fromAmount) === 2n ** 256n - 1n) continue
       dailyVolume.add(log.fromToken, log.fromAmount);
     }
     
