@@ -3,9 +3,14 @@ import { CHAIN } from "../helpers/chains";
 import { METRIC } from "../helpers/metrics";
 
 // BELL runs Uniswap v4 code on its own PoolManager on Robinhood Chain, not the canonical deployment.
+// PoolManager: https://github.com/belldex/bell/blob/main/evidence/deploy/mainnet-4663.json
+// https://robinhoodchain.blockscout.com/address/0x8b26FEfa276860592D45114Cb30B335DdDd87B56
 const POOL_MANAGER = "0x8b26FEfa276860592D45114Cb30B335DdDd87B56";
+// USDG on Robinhood Chain, the token the pool creation fee is paid in: https://github.com/belldex/bell/blob/main/evidence/revenue/proof.json ("usdg")
 const USDG = "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168";
+// Block the BELL PoolManager was deployed at (31 October 2026); no BELL pool can be older than it.
 const FROM_BLOCK = 102269278;
+// Every BELL pool factory: https://github.com/belldex/bell/blob/main/evidence/revenue/proof.json ("factories")
 const FACTORIES = [
   "0x242fc7068cfa0616e95471bf7de82fbae84ff7fb",
   "0x2fcd196c50e348fbfe48a9d2a10776eee70d49a2",
@@ -19,6 +24,8 @@ const FACTORIES = [
   "0xf6b38e322ce6d8f9f836921278e13ae55f525569",
   "0x86e770e2f2b7fb9511bc5901dcdec12e0b916a91",
 ];
+// Upstairs settlement v1: https://github.com/belldex/bell/blob/main/evidence/deploy/upstairs-4663.json
+// Upstairs settlement v1.1: https://github.com/belldex/bell/blob/main/evidence/v5/upstairs-v11-4663.json
 const UPSTAIRS = ["0x4896301b7c1977388b4d2bb518ff119c9c10e530", "0x248e8efeb271627ea704e0468d17a6c9e9d53a23"];
 
 const poolCreated = "event PoolCreated(address indexed hook, bytes32 indexed poolId, bytes32 configHash, address indexed creator, address recipient)";
