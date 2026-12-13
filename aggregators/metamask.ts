@@ -234,6 +234,7 @@ export const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
 
     for (const transaction of transactions) routerTxs.add(transaction.hash.toLowerCase())
     for (const transaction of transactions.filter(tx => tx.status === 1)) {
+      if (!transaction.input?.startsWith('0x5f575529') || transaction.input.length < 202) continue;
       const data = transaction.input.replace('0x5f575529', '');
       const address = data.slice(64, 128);
       const amount = Number('0x' + data.slice(128, 192));
