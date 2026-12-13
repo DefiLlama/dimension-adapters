@@ -22,7 +22,8 @@ async function get(slug: string, file: string, { allow404 = false } = {}) {
 }
 
 async function fromHistory(slug: string, startOfDay: number) {
-  const data = await get(slug, 'series/all.json', { allow404: true });
+  // The venue's summary carries its whole daily history
+  const data = (await get(slug, 'summary.json', { allow404: true }))?.history;
   if (!data) return { day: null, coverage: 'no history file' };
 
   const { first_day, last_day, stale } = data.freshness ?? {};
@@ -49,7 +50,7 @@ async function fromHistory(slug: string, startOfDay: number) {
 }
 
 async function fromSnapshot(slug: string) {
-  const data = await get(slug, 'index.json');
+  const data = await get(slug, 'markets.json');
 
   const now = Math.trunc(Date.now() / 1000);
   for (const metric of ['volume', 'depth']) {
