@@ -109,16 +109,23 @@ const fetch = async (options: FetchOptions) => {
     dailyProtocolRevenue.add(USDC, CREATE_FEE_USDC6, "Launch Fees");
   }
 
-  const curves = historicalCreates
-    .map((log: any) => log.curve)
-    .filter(nonzero);
+  const curveSet = new Set(
+    historicalCreates
+      .map((log: any) => log.curve)
+      .filter(nonzero)
+      .map((a: string) => a.toLowerCase())
+  );
 
-  if (curves.length) {
+  if (curveSet.size) {
     const trades = await options.getLogs({
-      targets: curves,
+      noTarget: true,
       eventAbi: TRADE,
+      entireLog: true,
+      parseLog: true,
     });
-    for (const log of trades) {
+    for (const entry of trades) {
+      if (!curveSet.has(entry.address.toLowerCase())) continue;
+      const log = entry.args;
       const usdcAmount = toUsdc6(log.usdcAmount);
       const fee = toUsdc6(log.fee);
       dailyVolume.add(USDC, usdcAmount);
