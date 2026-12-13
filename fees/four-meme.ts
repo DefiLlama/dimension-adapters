@@ -27,9 +27,14 @@ const FEE_SAFES = [
   '0x821cfb3921bae561fbf9527fdc5a4285468740aa',
   '0xb10c5381fc00bc8296016ec21b7e29a852414c48',
 ]
-// Rev-share wallet: receives a share of classic ERC-20 fees and 5% of every OpenFour protocol fee (FeeAssigned kind 6).
-// It is an EOA, so its BNB inflows emit no log and are not counted.
-const REBATE_WALLET = '0x2b6e6e4def77583229299cf386438a227e683b28'
+// Rev-share wallets: receive a share of classic ERC-20 fees and 5% of every OpenFour protocol fee (FeeAssigned kind 6).
+// BNB sent to them emits no log and is not counted.
+const REBATE_WALLETS = [
+  '0x2b6e6e4def77583229299cf386438a227e683b28', // old rev-share contract (owner 0x161dd0..), the TokenManagers' last ERC-20 transfer to it was in block 133324420 (2026-11-13 09:03 UTC)
+  // ERC-1967 proxy created in block 133267312 (2026-11-13) with the same owner 0x161dd0.. as the old wallet and TokenManager2; first
+  // TokenManager2 transfer tx 0xd127f72eca246240850fbbdf39700b8e72afe26ef7d5dcee53aeee69101661df, and FeeRouter.rebate() returns it from block 134296620
+  '0xee5617402708bc9560772f753213ddae852c38ed',
+]
 const SAFE_RECEIVED = 'event SafeReceived(address indexed sender, uint256 value)'
 
 // OpenFour, the launch engine introduced by Four.Meme (https://github.com/four-meme-community/openfour-docs, integration guide §13).
@@ -69,7 +74,7 @@ const fetch = async (options: FetchOptions) => {
   const safeTokens = await addTokensReceived({ options, targets: FEE_SAFES, fromAdddesses: TOKEN_MANAGERS })
   dailyFees.addBalances(safeTokens, { label: METRIC.TRADING_FEES })
   dailyRevenue.addBalances(safeTokens, { label: METRIC.PROTOCOL_FEES })
-  const rebateTokens = await addTokensReceived({ options, target: REBATE_WALLET, fromAdddesses: TOKEN_MANAGERS })
+  const rebateTokens = await addTokensReceived({ options, targets: REBATE_WALLETS, fromAdddesses: TOKEN_MANAGERS })
   dailyFees.addBalances(rebateTokens, { label: METRIC.TRADING_FEES })
   dailySupplySideRevenue.addBalances(rebateTokens, { label: 'Rebates' })
 
@@ -143,7 +148,7 @@ const adapter: SimpleAdapter = {
       [FOUR_MEME_PRESET_DEV_FEES]: "Developer fees on OpenFour presets written by four.meme",
     },
     SupplySideRevenue: {
-      'Rebates': "5% of protocol fees sent to the rev-share wallet",
+      'Rebates': "5% of protocol fees sent to the rev-share wallets",
       'Developer Fees': "Developer fees on OpenFour presets written by third parties",
       'Partner Fees': "Partner share of OpenFour protocol fees",
       [METRIC.CREATOR_FEES]: "Token creator's share of OpenFour migration fees",
