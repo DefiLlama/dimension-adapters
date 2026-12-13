@@ -19,6 +19,10 @@ const MNDE_BUYBACK_SHARES: Record<MarinadePipeline, [string, number][]> = {
   ],
 }
 
+/**
+ * Buyback share for a pipeline on a UTC `YYYY-MM-DD` reporting date (`options.dateString`).
+ * Dates before the first entry return 0.
+ */
 export const getMndeBuybackShare = (pipeline: MarinadePipeline, dateString: string): number =>
   MNDE_BUYBACK_SHARES[pipeline].find(([start]) => dateString >= start)?.[1] ?? 0
 
