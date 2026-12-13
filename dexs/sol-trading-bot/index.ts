@@ -13,6 +13,10 @@ const FEE_WALLETS = [
   'GreGavLfh5sK1BeQ2WYvmk352wbyNNzQdCmqWCV8QSib',
 ];
 
+// Swaps by other wallets that send F34kcg... a flat 101,000 lamports (sometimes 1,000 or 1) whatever the trade size,
+// not the bot's ~1% fee: not trades made through SolTrading Bot.
+const FLAT_TRANSFERS_SQL = '1, 1000, 101000';
+
 const formatAddresses = (addresses: string[]) => addresses.map((a) => `'${a}'`).join(', ');
 
 const fetch = async (options: FetchOptions) => {
@@ -32,6 +36,7 @@ const fetch = async (options: FetchOptions) => {
         AND tx_success
         AND address IN (${feeWalletsSql})
         AND balance_change > 0
+        AND balance_change NOT IN (${FLAT_TRANSFERS_SQL})
     ),
     botTrades AS (
       SELECT
@@ -64,7 +69,7 @@ const adapter: SimpleAdapter = {
   isExpensiveAdapter: true,
   doublecounted: true,
   methodology: {
-    Volume: 'Total USD trading volume of swaps routed through SolTrading Bot.',
+    Volume: 'Total USD trading volume of swaps routed through SolTrading Bot. Swaps that send its fee wallet only a flat 101,000, 1,000 or 1 lamports, whatever their size, are not counted.',
   },
 };
 

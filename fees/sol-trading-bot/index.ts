@@ -4,6 +4,7 @@ import ADDRESSES from '../../helpers/coreAssets.json'
 import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { queryDuneResult, queryDuneSql } from "../../helpers/dune";
+import { assertDuneSolanaIndexed } from "../../helpers/duneSolanaDex";
 import { METRIC } from "../../helpers/metrics";
 
 const FEE_WALLETS = [
@@ -20,6 +21,10 @@ const FEE_WALLETS = [
 // Found via on-chain research; this reward relayer was not provided by the SolTrading Bot team.
 // refsoltradingbot1.sol domain registered and constantly funded by fee wallets.
 const REWARD_RELAYER = '9w92rN19VgFBCR8qLvxRkFpQCbHNYxkCN1VH91DT8Uxq';
+
+// Swaps by other wallets that send F34kcg... a flat 101,000 lamports (sometimes 1,000 or 1) whatever the trade size,
+// not the bot's ~1% fee: not trading fees paid to SolTrading Bot.
+const FLAT_TRANSFERS_SQL = '1, 1000, 101000';
 
 const LABELS = {
   TRADING_FEES_TO_PROTOCOL: 'Trading Fees To Protocol',
@@ -45,6 +50,7 @@ const fetch: any = async (options: FetchOptions) => {
         AND tx_success
         AND address IN (${feeWallets})
         AND balance_change > 0 
+        AND balance_change NOT IN (${FLAT_TRANSFERS_SQL})
     ),
     botTrades AS (
       SELECT
@@ -90,6 +96,7 @@ const fetch: any = async (options: FetchOptions) => {
     totalFees = Number(matched.fees_sol ?? 0) * 1e9;
     rewards = Number(matched.rewards_lamports ?? 0);
   } else {
+    assertDuneSolanaIndexed(options);
     const [row] = await queryDuneSql(options, query);
     totalFees = Number(row?.fees) * 1e9;
     // rewards come from tokens_solana.sol_transfers.amount, which is already in raw lamports - no scaling.
