@@ -75,6 +75,7 @@ const SECONDS_PER_YEAR = 365 * 24 * 60 * 60;
 const MAX_REASONABLE_SUPPLY_APR = 10; // 1000% APR
 const HIGH_RESERVE_FACTOR = 0.99;
 const FULL_UTILIZATION = 0.99;
+const MAX_READ_BLOCK_DRIFT_SECONDS = 60 * 60; // a block lookup can land a few minutes late, more on chains with sparse blocks; a read at the chain head is hours or more later
 
 export { parseStuckReserveSymbols };
 
@@ -198,6 +199,15 @@ export async function getPoolFees(pool: AaveLendingPoolConfig, options: FetchOpt
     calls: reservesList,
     permitFailure: true,
   })
+
+  // a reserve updated after the block it was read at means the rpc answered at the chain head (defillama-sdk#306)
+  const throwIfReadAtHead = (reserveData: Array<any>, readTimestamp: number) => {
+    const lastUpdate = Math.max(...reserveData.map(data => Number(data?.lastUpdateTimestamp ?? 0)))
+    if (lastUpdate > readTimestamp + MAX_READ_BLOCK_DRIFT_SECONDS)
+      throw new Error(`aave: reserve data of ${pool.lendingPoolProxy} on ${options.chain} read for ${readTimestamp} was updated at ${lastUpdate}`)
+  }
+  throwIfReadAtHead(reserveDataBefore, options.fromTimestamp)
+  throwIfReadAtHead(reserveDataAfter, options.toTimestamp)
 
   const highReserveFactorIndexes = pool.version === 1 ? [] : reserveFactors
     .map((reserveFactor, reserveIndex) => ({ reserveFactor: reserveFactor / PercentageMathDecimals, reserveIndex }))
