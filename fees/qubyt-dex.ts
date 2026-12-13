@@ -2,7 +2,7 @@ import * as sdk from "@defillama/sdk";
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { METRIC } from "../helpers/metrics";
-import { getStarknetBlockRange, getStarknetEvents } from "../helpers/starknet";
+import { getStarknetBlockRange, getStarknetEvents, starknetCall } from "../helpers/starknet";
 
 // Qubyt DEX, Qubyt's own exchange on Starknet. Source: https://github.com/Qubytfun/qubyt-contracts/tree/main/dex
 // 1. Coin launch pools (QubytLaunchPool): one x*y=k pool per coin, created by QubytDexLauncher, quote side STRK.
@@ -11,6 +11,9 @@ const LAUNCHER = "0x254a3b61e824c8493275cf7d6520a9e6d0e87efb698cb484e33bef0ed3e3
 const FACTORY = "0x67f3070544f1370c169f8b6979e1d08be12870129a460c3a13c4efc5e1439f6";
 
 const SWAP = "0xe316f0d9d2a3affa97de1d99bb2aac0538e2666d0d8545545ead241ef0ccab"; // selector of Swap (pools and pairs)
+const FEE_SET = "0x2bc389a350a863e21428475046904d09dd72ee393136a8aafadf48672ec6d38"; // selector of a pair's FeeSet
+const FEE = "0x33b9f6abf0b529613680afe2a00fa663cc95cbdc47d726d85a044462eabbf02"; // selector of fee()
+const FEE_TO = "0x845a08a51fd77880cb14b0e33c63bb1b6d98e77c57673f0aa3e31a9fd2ca64"; // selector of fee_to()
 
 const PIPS = 1_000_000n; // pool and pair fees are in millionths
 const BPS = 10_000n;
@@ -48,7 +51,6 @@ const ABIS = {
   pairAt: abi("all_pairs", ["index"], ["pair"]),
   token0: abi("token0", [], ["token"]),
   token1: abi("token1", [], ["token"]),
-  fee: abi("fee", [], ["fee"]),
 };
 
 const hex = (value: string | bigint) => `0x${BigInt(value).toString(16)}`;
@@ -60,7 +62,8 @@ export type QubytDexTrade = {
   volume: bigint; // gross of fees
   fee: bigint;
   protocolBps: bigint; // launch pools: Qubyt's share of the fee
-  graduated: boolean; // launch pools: graduated before this period
+  graduated: boolean; // launch pools: graduated by the end of this period
+  protocolOn: boolean; // pairs: the factory's fee_to is set, so 1/6 of the fee is minted to it
 };
 
 async function getLaunchPools(options: FetchOptions) {
@@ -77,9 +80,17 @@ async function getLaunchPools(options: FetchOptions) {
     pool: hex(info.pool),
     quote: hex(info.quote),
     protocolBps: BigInt(info.protocolBps),
-    graduated: Number(grads[i].graduatedAt) > 0 && options.fromTimestamp >= Number(grads[i].graduatedAt),
+    // fees are split when they are collected, which is after they accrue, and graduation is checked at that
+    // moment: so the status at the end of the period is the closest one to what the contract will apply
+    graduated: Number(grads[i].graduatedAt) > 0 && options.toTimestamp >= Number(grads[i].graduatedAt),
   }));
 }
+
+/** A view call at a past block, so settings the owner may change later are read as they were. */
+const callAt = async (contract: string, selector: string, block: number) =>
+  BigInt((await starknetCall("starknet_call", [
+    { contract_address: contract, entry_point_selector: selector, calldata: [] }, { block_number: block },
+  ]))[0]);
 
 async function getPairs() {
   const { call, multiCall } = sdk.chains.starknet;
@@ -89,10 +100,8 @@ async function getPairs() {
     target: FACTORY, abi: ABIS.pairAt, calls: Array.from({ length: count }, (_, i) => ({ params: [i] })),
   })).map((pair: any) => hex(pair));
   const pairCalls = (abi: any) => multiCall({ abi, calls: pairs.map((target: string) => ({ target })) });
-  const [token0s, token1s, fees] = await Promise.all([pairCalls(ABIS.token0), pairCalls(ABIS.token1), pairCalls(ABIS.fee)]);
-  return pairs.map((pair: string, i: number) => ({
-    pair, token0: hex(token0s[i]), token1: hex(token1s[i]), fee: BigInt(fees[i]),
-  }));
+  const [token0s, token1s] = await Promise.all([pairCalls(ABIS.token0), pairCalls(ABIS.token1)]);
+  return pairs.map((pair: string, i: number) => ({ pair, token0: hex(token0s[i]), token1: hex(token1s[i]) }));
 }
 
 /** Every swap on Qubyt DEX in the period, valued in its quote side. */
@@ -109,14 +118,21 @@ export async function getQubytDexTrades(options: FetchOptions): Promise<QubytDex
       const fee = u256(d, 9);
       // the fee is taken in the quote: part of quote_in on a buy, withheld from quote_out on a sell
       const volume = isBuy ? u256(d, 1) : u256(d, 5) + fee;
-      trades.push({ kind: "launch", quote, volume, fee, protocolBps, graduated });
+      trades.push({ kind: "launch", quote, volume, fee, protocolBps, graduated, protocolOn: false });
     }
   }
 
-  for (const { pair, token0, token1, fee: feePips } of await getPairs()) {
+  const pairs = await getPairs();
+  // the factory owner can turn the protocol fee off by setting fee_to to zero
+  const protocolOn = pairs.length > 0 && await callAt(FACTORY, FEE_TO, fromBlock - 1) !== 0n;
+  for (const { pair, token0, token1 } of pairs) {
     const quoteIs0 = PRICED.has(token0) || !PRICED.has(token1);
-    const events = await getStarknetEvents({ fromBlock, toBlock, keys: [[SWAP]], address: pair });
-    for (const { data: d } of events) {
+    const events = await getStarknetEvents({ fromBlock, toBlock, keys: [[SWAP, FEE_SET]], address: pair });
+    if (!events.some(({ keys }) => BigInt(keys[0]) === BigInt(SWAP))) continue;
+    // the fee as it was when the period started, then every FeeSet in the period, in event order
+    let feePips = await callAt(pair, FEE, fromBlock - 1);
+    for (const { keys, data: d } of events) {
+      if (BigInt(keys[0]) === BigInt(FEE_SET)) { feePips = BigInt(d[0]); continue; }
       // Swap { #[key] sender, amount0_in, amount1_in, amount0_out, amount1_out, #[key] to } (amounts u256)
       if (d.length !== 8) continue;
       const [in0, in1, out0, out1] = [u256(d, 0), u256(d, 2), u256(d, 4), u256(d, 6)];
@@ -126,6 +142,7 @@ export async function getQubytDexTrades(options: FetchOptions): Promise<QubytDex
       const volume = quoteIn > 0n ? quoteIn : quoteOut * PIPS / (PIPS - feePips);
       trades.push({
         kind: "pair", quote: quoteIs0 ? token0 : token1, volume, fee: volume * feePips / PIPS, protocolBps: 0n, graduated: false,
+        protocolOn,
       });
     }
   }
@@ -139,12 +156,12 @@ const fetch = async (options: FetchOptions) => {
   const dailyHoldersRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  for (const { kind, quote, fee, protocolBps, graduated } of await getQubytDexTrades(options)) {
+  for (const { kind, quote, fee, protocolBps, graduated, protocolOn } of await getQubytDexTrades(options)) {
     if (!fee) continue;
     dailyFees.add(quote, fee.toString(), METRIC.SWAP_FEES);
     if (kind === "pair") {
-      // 1/6 of the growth in sqrt(k) is minted to the factory's fee_to (the treasury) as LP tokens
-      const protocol = fee / 6n;
+      // 1/6 of the growth in sqrt(k) is minted to the factory's fee_to (the treasury) as LP tokens, while fee_to is set
+      const protocol = protocolOn ? fee / 6n : 0n;
       dailyRevenue.add(quote, protocol.toString(), TREASURY_SHARE);
       dailyProtocolRevenue.add(quote, protocol.toString(), TREASURY_SHARE);
       dailySupplySideRevenue.add(quote, (fee - protocol).toString(), LP_SHARE);
