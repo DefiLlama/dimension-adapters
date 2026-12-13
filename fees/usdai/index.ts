@@ -53,6 +53,7 @@ const FEE_PAID_EVENT_ABI = 'event FeePaid(bytes32 indexed loanTermsHash, uint8 i
 const TRANSFER_FAILED_EVENT_ABI = 'event TransferFailed(address indexed token, address indexed recipient, address indexed intendedRecipient, uint256 amount)';
 // FeePaid kind enum on the v2 loan router: 0 origination, 1 repayment, 2 exit, 3 liquidation, 4 refinance
 const FEE_KIND_ORIGINATION = 0;
+const FEE_KIND_REPAYMENT = 1;
 const FEE_KIND_EXIT = 2;
 const FEE_KIND_REFINANCE = 4;
 
@@ -109,9 +110,9 @@ const normalizeUsdai = (token: string) =>
 
 // Methodology
 const methodology = {
-  Fees: "Interest earned on USDai's reserves (T-bill-backed wrapped M and PYUSD), on GPU-backed loans and on escrowed deposits, plus origination, exit, refinance and liquidation fees paid by borrowers. PYUSD, loan and escrow interest is counted as it accrues; when a loan repayment pays less interest than had accrued, the difference is subtracted on that day.",
-  Revenue: "The protocol's 10% admin fee on interest from USDai's reserves, GPU-backed loans and escrowed deposits, plus origination, exit and liquidation fees paid by borrowers.",
-  ProtocolRevenue: "The protocol's 10% admin fee on interest from USDai's reserves, GPU-backed loans and escrowed deposits, plus origination, exit and liquidation fees paid by borrowers, all sent to the protocol treasury.",
+  Fees: "Interest earned on USDai's reserves (T-bill-backed wrapped M and PYUSD), on GPU-backed loans and on escrowed deposits, plus origination, repayment, exit, refinance and liquidation fees paid by borrowers. PYUSD, loan and escrow interest is counted as it accrues; when a loan repayment pays less interest than had accrued, the difference is subtracted on that day.",
+  Revenue: "The protocol's 10% admin fee on interest from USDai's reserves, GPU-backed loans and escrowed deposits, plus origination, repayment, exit and liquidation fees paid by borrowers.",
+  ProtocolRevenue: "The protocol's 10% admin fee on interest from USDai's reserves, GPU-backed loans and escrowed deposits, plus origination, exit and liquidation fees paid by borrowers, all sent to the protocol treasury, and loan repayment fees, sent to a wallet of the protocol's loan operations.",
   SupplySideRevenue: "Interest from USDai's reserves, GPU-backed loans and escrowed deposits paid to staked USDai holders after the 10% admin fee, plus refinance fees and interest recovered from liquidated loans."
 };
 
@@ -121,6 +122,7 @@ const breakdownMethodology = {
     [METRICS.ASSET_YIELDS_PYUSD]: 'Asset yields from PYUSD',
     [METRICS.ASSET_YIELDS_GPU_FINANCING]: 'Interest on GPU-backed loans. USDai loans held by staked USDai are counted as interest accrues, and a repayment that pays less interest than had accrued reduces that day; older PYUSD and USDC loans are counted when repaid',
     [METRICS.GPU_FINANCING_ORIGINATION_FEE]: 'GPU-financing origination fee',
+    [METRICS.GPU_FINANCING_REPAYMENT_FEE]: 'Fees charged to borrowers on each GPU-backed loan repayment, on top of principal and interest',
     [METRICS.GPU_FINANCING_REFINANCE_FEE]: 'Fees paid by borrowers when refinancing a GPU-backed loan',
     [METRICS.GPU_FINANCING_EXIT_FEE]: 'GPU-financing exit fee',
     [METRICS.GPU_FINANCING_LIQUIDATION_FEE]: 'GPU-financing liquidation fee',
@@ -132,6 +134,7 @@ const breakdownMethodology = {
     [METRICS.ASSET_YIELDS_PYUSD_TO_PROTOCOL]: 'Asset yields from PYUSD to protocol',
     [METRICS.ASSET_YIELDS_GPU_FINANCING_TO_PROTOCOL]: '10% admin fee on GPU-backed loan interest',
     [METRICS.GPU_FINANCING_ORIGINATION_FEE_TO_PROTOCOL]: 'GPU-financing origination fee to protocol',
+    [METRICS.GPU_FINANCING_REPAYMENT_FEE_TO_PROTOCOL]: 'GPU-financing repayment fee to protocol',
     [METRICS.GPU_FINANCING_EXIT_FEE_TO_PROTOCOL]: 'GPU-financing exit fee to protocol',
     [METRICS.GPU_FINANCING_LIQUIDATION_FEE_TO_PROTOCOL]: 'GPU-financing liquidation fee to protocol',
     [METRICS.ESCROW_TIMELOCK_YIELDS_TO_PROTOCOL]: 'Escrow timelock yields to protocol',
@@ -141,6 +144,7 @@ const breakdownMethodology = {
     [METRICS.ASSET_YIELDS_PYUSD_TO_PROTOCOL]: 'Asset yields from PYUSD to protocol',
     [METRICS.ASSET_YIELDS_GPU_FINANCING_TO_PROTOCOL]: '10% admin fee on GPU-backed loan interest',
     [METRICS.GPU_FINANCING_ORIGINATION_FEE_TO_PROTOCOL]: 'GPU-financing origination fee to protocol',
+    [METRICS.GPU_FINANCING_REPAYMENT_FEE_TO_PROTOCOL]: 'GPU-financing repayment fee to protocol',
     [METRICS.GPU_FINANCING_EXIT_FEE_TO_PROTOCOL]: 'GPU-financing exit fee to protocol',
     [METRICS.GPU_FINANCING_LIQUIDATION_FEE_TO_PROTOCOL]: 'GPU-financing liquidation fee to protocol',
     [METRICS.ESCROW_TIMELOCK_YIELDS_TO_PROTOCOL]: 'Escrow timelock yields to protocol',
@@ -433,7 +437,7 @@ const fetch: any = async (options: FetchOptions) => {
       dailySupplySideRevenue.add(currencyToken, amount, METRICS.GPU_FINANCING_REFINANCE_FEE_TO_SUSDAI);
       continue;
     }
-    if (kind !== FEE_KIND_ORIGINATION && kind !== FEE_KIND_EXIT) continue;
+    if (kind !== FEE_KIND_ORIGINATION && kind !== FEE_KIND_REPAYMENT && kind !== FEE_KIND_EXIT) continue;
 
     // Two origination fees were hijacked to record escrow interest payments. The full amount goes to
     // staked USDai with no admin clip, and the 10% admin fee taken offchain is recorded as amount / 9.
@@ -461,6 +465,10 @@ const fetch: any = async (options: FetchOptions) => {
     if (kind === FEE_KIND_ORIGINATION) {
       dailyFees.add(currencyToken, amount, METRICS.GPU_FINANCING_ORIGINATION_FEE);
       dailyRevenue.add(currencyToken, amount, METRICS.GPU_FINANCING_ORIGINATION_FEE_TO_PROTOCOL);
+    } else if (kind === FEE_KIND_REPAYMENT) {
+      // Charged on top of the principal and interest that LenderRepaid reports, so it is not in the accrual above
+      dailyFees.add(currencyToken, amount, METRICS.GPU_FINANCING_REPAYMENT_FEE);
+      dailyRevenue.add(currencyToken, amount, METRICS.GPU_FINANCING_REPAYMENT_FEE_TO_PROTOCOL);
     } else {
       dailyFees.add(currencyToken, amount, METRICS.GPU_FINANCING_EXIT_FEE);
       dailyRevenue.add(currencyToken, amount, METRICS.GPU_FINANCING_EXIT_FEE_TO_PROTOCOL);
