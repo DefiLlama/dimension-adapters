@@ -38,13 +38,11 @@ Protocol Revenue is Graphite's whole share minus those burns.
 
 import { CHAIN } from '../../helpers/chains'
 import { Dependencies, FetchOptions, SimpleAdapter } from '../../adapters/types'
-import { getSolanaReceived } from '../../helpers/token'
 import { queryAllium } from '../../helpers/allium'
 import { METRIC } from '../../helpers/metrics'
+import { getLetsbonkFees } from '../letsbonk'
 
 const PERCENTAGE_CHANGE_TIMESTAMP = 1749513600;
-
-const PLATFORM_FEE_WALLET = '56XVRVAsgWv6ADaxzoNnbL38LMoWKM5WiSAhrAWUbd2p';
 
 const GP_MINT = '31k88G5Mq7ptbRDf3AM13HAq6wRQHXHikR8hik7wPygk';
 
@@ -55,7 +53,7 @@ const GP_BUYBACK_WALLETS = [
 ];
 
 const fetch = async (options: FetchOptions) => {
-    const platformFees = await getSolanaReceived({ options, target: PLATFORM_FEE_WALLET })
+    const { platformFees } = await getLetsbonkFees(options)
 
     // Determine Graphite's share based on timestamp
     let graphiteTotalPercentage: number;
