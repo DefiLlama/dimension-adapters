@@ -4,7 +4,10 @@ import { queryDuneSql } from "../helpers/dune";
 
 async function fetch(options: FetchOptions) {
   // const data = await fetchURL(`https://kalshi-public-docs.s3.amazonaws.com/reporting/market_data_${options.dateString}.json`)
-  const dateString = new Date((options.startOfDay - (24 * 3600)) * 1000).toISOString().split('T')[0]
+  // Kalshi report days run midnight to midnight US Eastern (04:00 or 05:00
+  // UTC), so report day D is the one that overlaps UTC day D the most. The
+  // throw below handles a day whose rows are not on Dune yet.
+  const dateString = options.dateString
   
   const query = `
   WITH trade_report_agg AS (
