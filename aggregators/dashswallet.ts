@@ -37,7 +37,7 @@ const chainConfig: Record<string, { start: string; okx: string[]; nordstern: str
     nordstern: "0xa575f37e869e6887564f87c07e2885e08d542c4a",
   },
   [CHAIN.BSC]: {
-    start: "2026-06-28",
+    start: "2026-06-23",
     okx: ["0x5994814f2c4040b863a0125a45de152a8c2a4dec"],
     nordstern: "0x1a3304cbef66de00fbe1548cc4c6585ad22fbcff",
   },
@@ -47,12 +47,12 @@ const chainConfig: Record<string, { start: string; okx: string[]; nordstern: str
     nordstern: "0x99ba7d569ea69671b399a7cc488b687515f7ec23",
   },
   [CHAIN.BASE]: {
-    start: "2026-06-28",
+    start: "2026-06-24",
     okx: ["0x67d03631fe51b741c0c00c4e16eb662ac84381df"],
     nordstern: "0xc87de04e2ec1f4282dff2933a2d58199f688fc3d",
   },
   [CHAIN.ARBITRUM]: {
-    start: "2026-07-05",
+    start: "2026-06-23",
     okx: ["0x09f94b5fc68e227c323a6fbae3bd98c97fd8c849"],
     nordstern: "0x57f96440f1b1cad53b40a8924bd540b1279a491c",
   },
