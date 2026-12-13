@@ -2,6 +2,7 @@ import ADDRESSES from '../../helpers/coreAssets.json'
 import fetchURL from "../../utils/fetchURL"
 import { FetchOptions, FetchResult, SimpleAdapter } from "../../adapters/types"
 import { CHAIN } from "../../helpers/chains"
+import { getMndeBuybackShare, MNDE_BUYBACK_METHODOLOGY } from "../../helpers/marinade"
 
 interface MarinadeAmounts {
   dailyFees: string;
@@ -10,9 +11,8 @@ interface MarinadeAmounts {
   dailyProtocolRevenue: string;
   dailySupplySideRevenue: string;
 }
-const buybacksStart = 1757030400; // 2025-09-05
 
-const fetch = async ({ createBalances, fromTimestamp }: FetchOptions) => {
+const fetch = async ({ createBalances, dateString }: FetchOptions) => {
   // Amounts in SOL lamports
   const amounts: MarinadeAmounts = (await fetchURL('https://stats-api.marinade.finance/v1/integrations/defillama/fees')).liquid
   const coin = ADDRESSES.solana.SOL
@@ -27,12 +27,10 @@ const fetch = async ({ createBalances, fromTimestamp }: FetchOptions) => {
   dailyUserFees.add(coin, amounts.dailyUserFees);
   dailyRevenue.add(coin, amounts.dailyRevenue);
   dailySupplySideRevenue.add(coin, amounts.dailySupplySideRevenue);
-  if (fromTimestamp >= buybacksStart) {
-    dailyProtocolRevenue.add(coin, Number(amounts.dailyRevenue) * 0.5);
-    dailyHoldersRevenue.add(coin, Number(amounts.dailyRevenue) * 0.5);
-  } else {
-    dailyProtocolRevenue.add(coin, amounts.dailyProtocolRevenue);
-  }
+  // The stats API books all revenue as protocol revenue, so carve the buyback share out of it
+  const buybacks = Number(amounts.dailyRevenue) * getMndeBuybackShare('sam', dateString);
+  dailyHoldersRevenue.add(coin, buybacks);
+  dailyProtocolRevenue.add(coin, Number(amounts.dailyRevenue) - buybacks);
 
   return {
     dailyFees,
@@ -52,12 +50,12 @@ const adapter: SimpleAdapter = {
   runAtCurrTime: true,
   methodology: {
     // https://docs.llama.fi/list-your-project/other-dashboards/dimensions
-    UserFees: 'Marinade management fee 6% on staking rewards',
+    UserFees: 'Validator auction fees paid by validators bidding for mSOL stake.',
     Fees: 'Staking rewards',
-    Revenue: 'Amount of 6% staking rewards',
-    ProtocolRevenue: '50% of the revenue is collected by Marinade',
-    SupplySideRevenue: 'Amount of 94% staking rewards are distributed to stakers',
-    HoldersRevenue: '50% of the revenue is used on MNDE Buybacks since 2025-09-05.',
+    Revenue: 'Validator auction fees Marinade collects on mSOL stake.',
+    ProtocolRevenue: 'Validator auction fees retained by the DAO after MNDE buybacks.',
+    SupplySideRevenue: 'Staking rewards paid out to mSOL holders.',
+    HoldersRevenue: MNDE_BUYBACK_METHODOLOGY.sam,
   },
 }
 export default adapter
