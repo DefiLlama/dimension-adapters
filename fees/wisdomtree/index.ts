@@ -52,18 +52,25 @@ const headers = {
     "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/90.0.4430.212 Safari/537.36"
 };
 
-//Rows are newest first and the Treasury only publishes on business days, so the first one is the
-//latest available rate. The previous year is the fallback for the first days of January, before
-//that year's file has any rows.
-async function get1MonthTBillYield(year: number): Promise<number> {
+//Rows are newest first, dated MM/DD/YYYY, and the Treasury only publishes on business days, so the
+//rate of a day is the first row dated on or before it. The previous year is the fallback for the
+//first days of January, before that year's first business day.
+async function get1MonthTBillYield(dateString: string): Promise<number> {
+    const year = Number(dateString.slice(0, 4));
     for (const y of [year, year - 1]) {
         const csv = await httpGet(TREASURY_YIELD_CURVE_URL(y), { headers, responseType: "text" });
         const rows = String(csv).split("\n").filter(row => row.trim());
         if (rows.length < 2) continue;
         const column = rows[0].split(",").map(name => name.trim().replace(/"/g, "")).indexOf("1 Mo");
         if (column < 0) continue;
-        const yieldPercent = Number(rows[1].split(",")[column]);
-        if (Number.isFinite(yieldPercent)) return yieldPercent;
+        const row = rows.slice(1).map(row => row.split(",")).find(([date]) => {
+            const [month, day, rowYear] = date.split("/");
+            return `${rowYear}-${month}-${day}` <= dateString;
+        });
+        if (!row) continue;
+        const yieldPercent = Number(row[column]);
+        if (!row[column] || !Number.isFinite(yieldPercent)) break;
+        return yieldPercent;
     }
     throw new Error("Could not read the 1 month yield from the treasury daily yield curve");
 }
@@ -87,8 +94,8 @@ async function prefetch(options: FetchOptions): Promise<any> {
                         fundDetails.expenseRatio = 0;
                     }
                     else {
-                        const yieldSinceInception = 4.7;
-                        fundDetails.netYield = yieldSinceInception
+                        //Money market yields are almost equivalent to tbill yields, so the past days use the same rate as the live ones
+                        fundDetails.netYield = await get1MonthTBillYield(options.dateString);
                     }
                     break;
                 case "SPXUX":
@@ -125,7 +132,7 @@ async function prefetch(options: FetchOptions): Promise<any> {
             }
             if (fundDetails.type === "yield") {
                 //Money market yeilds are almost equivalent to tbill yields
-                fundDetails.netYield = await get1MonthTBillYield(new Date(options.startOfDay * 1000).getUTCFullYear());
+                fundDetails.netYield = await get1MonthTBillYield(options.dateString);
             }
 
             if (fundDetails.type === "crypto") {
