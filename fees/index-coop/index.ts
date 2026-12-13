@@ -76,6 +76,18 @@ const BASE_SET_TOKENS = [
   "0xc8DF827157AdAf693FCb0c6f305610C28De739FD", // wstETH15x
 ];
 
+// Leverage tokens coins.llama.fi has no price for: their fees are valued at what one token holds on chain
+// (getComponents / getTotalComponentRealUnits: the collateral, such as an Aave aToken, minus the debt), at the end of the period
+const LEVERAGE_TOKENS = new Set([
+  "0x65c4C0517025Ec0843C9146aF266A2C5a2D148A2", // ETH2x
+  "0x23C3e5B3d001e17054603269EDFC703603AdeFd8", // ETH3x
+  "0xc7068657FD7eC85Ea8Db928Af980Fc088aff6De5", // BTC3x
+  "0xD2AC55cA3Bbd2Dd1e9936eC640dCb4b745fDe759", // BTC2x
+  "0x1d86FBAd389068E19fa665Eba12A0Ebd4c68BB08", // GOLD3x
+  ...ARBITRUM_SET_TOKENS,
+  ...BASE_SET_TOKENS.filter(t => t !== "0xc8DF827157AdAf693FCb0c6f305610C28De739FD"), // all but wstETH15x, which is priced
+].map(t => t.toLowerCase()));
+
 const INDEX_COOP_SET_TOKENS: { [chain: string]: string[] } = {
   [CHAIN.ETHEREUM]: ETHEREUM_SET_TOKENS,
   [CHAIN.ARBITRUM]: ARBITRUM_SET_TOKENS,
@@ -86,6 +98,8 @@ const ABI = {
   FeeActualized: "event FeeActualized(address indexed _setToken, uint256 _managerFee, uint256 _protocolFee)",
   SetTokenIssued: "event SetTokenIssued(address indexed _setToken, address indexed _issuer, address indexed _to, address _hookContract, uint256 _quantity, uint256 _managerFee, uint256 _protocolFee)",
   SetTokenRedeemed: "event SetTokenRedeemed(address indexed _setToken, address indexed _redeemer, address indexed _to, uint256 _quantity, uint256 _managerFee, uint256 _protocolFee)",
+  getComponents: "address[]:getComponents",
+  getTotalComponentRealUnits: "function getTotalComponentRealUnits(address _component) view returns (int256)",
 };
 
 async function fetch(options: FetchOptions): Promise<FetchResultV2> {
@@ -95,6 +109,7 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
   const tokenSet = new Set(
     (INDEX_COOP_SET_TOKENS[options.chain] || []).map(t => t.toLowerCase())
   );
+  const leverageFees: { [token: string]: { [label: string]: bigint } } = {};
 
   const processFeeEvent = (log: any) => {
     const token = String(log._setToken || "").toLowerCase();
@@ -102,6 +117,13 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
 
     const managerFee = BigInt(log._managerFee || 0);
     const protocolFee = BigInt(log._protocolFee || 0);
+
+    if (LEVERAGE_TOKENS.has(token)) {
+      const fees = leverageFees[token] = leverageFees[token] || { [METRIC.PROTOCOL_FEES]: 0n, [METRIC.MANAGEMENT_FEES]: 0n };
+      fees[METRIC.PROTOCOL_FEES] += protocolFee;
+      fees[METRIC.MANAGEMENT_FEES] += managerFee;
+      return;
+    }
 
     // const totalFee = managerFee + protocolFee;
     dailyFees.add(token, protocolFee, METRIC.PROTOCOL_FEES);
@@ -151,6 +173,21 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
     [...icIssued, ...icRedeemed].forEach(processFeeEvent);
   }
 
+  // leverage tokens: book each fee as the components it is worth (collateral positive, debt negative)
+  const leverageTokens = Object.keys(leverageFees);
+  if (leverageTokens.length) {
+    const components: string[][] = await options.api.multiCall({ abi: ABI.getComponents, calls: leverageTokens });
+    const calls = leverageTokens.flatMap((token, i) => components[i].map(component => ({ target: token, params: [component] })));
+    const realUnits = await options.api.multiCall({ abi: ABI.getTotalComponentRealUnits, calls });
+    calls.forEach(({ target, params: [component] }, i) => {
+      for (const [label, fee] of Object.entries(leverageFees[target])) {
+        const amount = fee * BigInt(realUnits[i]) / 10n ** 18n;
+        dailyFees.add(component, amount, label);
+        dailyProtocolRevenue.add(component, amount, label);
+      }
+    });
+  }
+
   return {
     dailyFees,
     dailyRevenue: dailyProtocolRevenue,
@@ -168,7 +205,7 @@ const adapter: Adapter = {
     [CHAIN.BASE]: { start: "2023-08-22" },
   },
   methodology: {
-    Fees: "Streaming fees and issuance/redemption fees paid by users.",
+    Fees: "Streaming fees and issuance/redemption fees paid by users. Fees in leverage tokens are valued at what each token holds on chain (collateral minus debt).",
     Revenue: "Fees retained by the Index Coop protocol, including manager and protocol portions.",
     ProtocolRevenue: "Fees allocated to Protocol and approved managers.",
   },
