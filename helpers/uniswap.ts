@@ -678,6 +678,7 @@ const defaultFeeChangeEvent = 'event SetFee(uint24 feeOld, uint24 feeNew)'
 const COMMUNITY_FEE_DENOMINATOR = 1e3
 
 const uniV3Slot0Abi = "function slot0() view returns (uint160 sqrtPriceX96, int24 tick, uint16 observationIndex, uint16 observationCardinality, uint16 observationCardinalityNext, uint8 feeProtocol, bool unlocked)"
+const flashEvent = 'event Flash(address indexed sender, address indexed recipient, uint256 amount0, uint256 amount1, uint256 paid0, uint256 paid1)'
 const setFeeProtocolEvent = 'event SetFeeProtocol(uint8 feeProtocol0Old, uint8 feeProtocol1Old, uint8 feeProtocol0New, uint8 feeProtocol1New)'
 // slot0().feeProtocol packs the protocol share denominator of token0 (low 4 bits) and token1 (high 4 bits), 0 = no share
 const feeProtocolShares = (feeProtocol: number) => {
@@ -686,12 +687,14 @@ const feeProtocolShares = (feeProtocol: number) => {
   return { token0: token0Denominator > 0 ? 1 / token0Denominator : 0, token1: token1Denominator > 0 ? 1 / token1Denominator : 0 }
 }
 
-export const getUniV3LogAdapter: any = ({ factory, poolCreatedEvent, swapEvent = defaultV3SwapEvent, customLogic, isAlgebraV3 = false, isAlgebraV2 = false, feeFromSlot0 = false, feeChangeEvent = defaultFeeChangeEvent, userFeesRatio, revenueRatio, protocolRevenueRatio, holdersRevenueRatio, blacklistPools, blacklistTokens, blacklistedAddresses, pools, getRevenueRatio, dynamicProtocolFees = false, algebraCommunityFee = false, noStateReads = false, protocolFeesInSwapEvent = false, protocolFeePerSwap = false }: UniV3Config): FetchV2 => {
+export const getUniV3LogAdapter: any = ({ factory, poolCreatedEvent, swapEvent = defaultV3SwapEvent, customLogic, isAlgebraV3 = false, isAlgebraV2 = false, feeFromSlot0 = false, feeChangeEvent = defaultFeeChangeEvent, userFeesRatio, revenueRatio, protocolRevenueRatio, holdersRevenueRatio, blacklistPools, blacklistTokens, blacklistedAddresses, pools, getRevenueRatio, dynamicProtocolFees = false, algebraCommunityFee = false, noStateReads = false, protocolFeesInSwapEvent = false, protocolFeePerSwap = false, includeFlashFees = false }: UniV3Config): FetchV2 => {
   const blacklistedAddressesSet = blacklistedAddresses ? new Set(blacklistedAddresses.map(i => i.toLowerCase())) : null
   if (noStateReads && (!factory || isAlgebraV3 || isAlgebraV2 || algebraCommunityFee || dynamicProtocolFees || feeFromSlot0))
     throw new Error('noStateReads needs factory pools whose fee tier is in the PoolCreated log, every other option reads pool state')
   if (protocolFeePerSwap && (!dynamicProtocolFees || !getRevenueRatio || protocolFeesInSwapEvent))
     throw new Error('protocolFeePerSwap needs dynamicProtocolFees and getRevenueRatio, and cannot be combined with protocolFeesInSwapEvent')
+  if (includeFlashFees && (!protocolFeePerSwap || customLogic || isAlgebraV3 || isAlgebraV2 || noStateReads || revenueRatio !== undefined))
+    throw new Error('includeFlashFees is for stock uniV3 pools and needs protocolFeePerSwap, a getRevenueRatio and no fixed revenueRatio, customLogic or noStateReads')
   const fetch: FetchV2 = async (fetchOptions) => {
     const { createBalances, getLogs, chain, api } = fetchOptions
     const pairObject: IJSON<string[]> = {}
@@ -999,6 +1002,53 @@ export const getUniV3LogAdapter: any = ({ factory, poolCreatedEvent, swapEvent =
       })
     })
 
+    if (includeFlashFees) {
+      // Flash: a flash loan pays paid0 in token0 and paid1 in token1, all of it a fee (volume is not touched). Stock uniV3 splits it like a swap fee:
+      // feeProtocol0 of paid0 and feeProtocol1 of paid1 go to the protocol, the rest to the LPs, at the shares in force at the event's position.
+      const flashLogs = await getLogs({ targets: pairs, eventAbi: flashEvent, flatten: false, onlyArgs: false })
+      flashLogs.forEach((rawLogs: any, index: number) => {
+        if (!rawLogs?.length) return
+        const pair = pairs[index]
+        if (blacklistPoolsSet && blacklistPoolsSet.has(pair.toLowerCase())) return
+        const [token0, token1] = pairObject[pair]
+        rawLogs.map(toPositionedLogArgs).forEach((log: any) => {
+          if (blacklistedAddressesSet) {
+            if (blacklistedAddressesSet.has(String(log.sender).toLowerCase()) || blacklistedAddressesSet.has(String(log.recipient).toLowerCase())) return
+          }
+          const shares = protocolFeeAt(protocolFeeTimelines[pair], log.blockNumber, log.logIndex)
+          // paidN = balanceNAfter - balanceNBefore, so it also counts tokens sent beyond the fee. The fee the pool requires per side is
+          // ceil(amountN * fee / 1e6) (flash fee0/fee1 in UniswapV3Pool.flash); cap each side there in BigInt so overpayment cannot inflate fees.
+          // A side with amountN 0 has a cap of 0, even if tokens were sent to it.
+          const feeUnits = BigInt(Math.round(fees[pair] * 1e6))
+          const capped = (paid: any, borrowed: any) => {
+            const cap = (BigInt(borrowed) * feeUnits + 999999n) / 1000000n
+            const value = BigInt(paid)
+            return value < cap ? value : cap
+          }
+          const sides = [{ token: token0, paid: capped(log.paid0, log.amount0), share: shares.token0 }, { token: token1, paid: capped(log.paid1, log.amount1), share: shares.token1 }]
+          for (const { token, paid, share } of sides) {
+            const amount = Number(paid)
+            if (!amount) continue
+            const ratios = getRevenueRatio!({ options: fetchOptions, poolFeeTier: fees[pair], protocolFeeRatio: share, protocolFeeRatioToken0: shares.token0, protocolFeeRatioToken1: shares.token1 })
+            swapFees.add(token, amount)
+            if (ratios._revenueRatio || ratios._revenueRatio === 0) {
+              revenueEnabled = true
+              revenue.add(token, amount * ratios._revenueRatio)
+              supplySideRevenue.add(token, amount * (1 - ratios._revenueRatio))
+            }
+            if (ratios._protocolRevenueRatio || ratios._protocolRevenueRatio === 0) {
+              protocolRevenueEnabled = true
+              protocolRevenue.add(token, amount * ratios._protocolRevenueRatio)
+            }
+            if (ratios._holdersRevenueRatio || ratios._holdersRevenueRatio === 0) {
+              holdersRevenueEnabled = true
+              holdersRevenue.add(token, amount * ratios._holdersRevenueRatio)
+            }
+          }
+        })
+      })
+    }
+
     if (customLogic) {
       return customLogic({ pairObject, dailyVolume, dailyFees: swapFees, filteredPairs, fetchOptions })
     }
@@ -1095,6 +1145,10 @@ type UniV3Config = {
   // the swap's input token (feeProtocol0 for token0 in, feeProtocol1 for token1 in) in force at its block, rebuilt from the opening
   // slot0 and the pool's SetFeeProtocol logs, instead of one averaged closing-block rate per pool
   protocolFeePerSwap?: boolean,
+  // stock uniV3 only, needs protocolFeePerSwap: also count Flash events (paid0 in token0, paid1 in token1, each capped at the required
+  // ceil(amountN * fee / 1e6)) as fees, split like swap fees with the
+  // feeProtocol share of each paid token in force at the event; adds no volume. Off by default, other adapters are unchanged
+  includeFlashFees?: boolean,
 
   // support to get custom revenue ratio from given pool fee tier
   getRevenueRatio?: (props: UniGetRevenueRatioProps) => { _revenueRatio: number, _protocolRevenueRatio?: number, _holdersRevenueRatio?: number };
