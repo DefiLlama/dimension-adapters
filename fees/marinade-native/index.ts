@@ -53,7 +53,7 @@ const adapter: SimpleAdapter = {
     Fees: 'Staking rewards',
     Revenue: 'Validator auction fees Marinade collects on native stake.',
     ProtocolRevenue: 'Validator auction fees retained by the DAO after MNDE buybacks.',
-    SupplySideRevenue: 'Stakers revenue = Fees',
+    SupplySideRevenue: 'Staking rewards kept by native stakers after validator auction fees (Fees minus Revenue).',
     HoldersRevenue: MNDE_BUYBACK_METHODOLOGY.sam,
   },
   runAtCurrTime: true,
