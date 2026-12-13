@@ -17,6 +17,7 @@ const fetch = async (_options: FetchOptions): Promise<FetchResultFees> => {
 };
 
 const adapter: SimpleAdapter = {
+  deadFrom: "2026-12-04",
   version: 1,
   fetch,
   chains: [CHAIN.SUI],

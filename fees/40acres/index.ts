@@ -1,3 +1,4 @@
+import { Balances } from "@defillama/sdk";
 import { FetchOptions } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { addTokensReceived } from "../../helpers/token";
@@ -12,6 +13,38 @@ const LOAN_ADDRESS: any = {
   ]
 };
 
+// registry of per-user portfolio accounts, each emits its own fee events (40-Acres/loan-contracts RewardsProcessingFacet)
+const PORTFOLIO_MANAGER = '0x40ac2e40acb7bdd6ec83e468143262fe216529ec';
+// date: day of the first fee event from a portfolio; block: first PortfolioRegistered
+const PORTFOLIO_START: Record<string, { date: string, block: number }> = {
+  [CHAIN.BASE]: { date: '2026-04-09', block: 44186008 },
+  [CHAIN.OPTIMISM]: { date: '2026-05-06', block: 150861691 },
+};
+const portfolioEvent = (name: string) => `event ${name}(uint256 epoch, uint256 indexed tokenId, uint256 amount, address user, address asset)`;
+
+async function addPortfolioFees(options: FetchOptions, dailyRevenue: Balances, dailySupplySideRevenue: Balances) {
+  const start = PORTFOLIO_START[options.chain];
+  if (!start || options.startTimestamp < Date.parse(start.date) / 1000) return;
+
+  const registrations = await options.getLogs({
+    target: PORTFOLIO_MANAGER,
+    eventAbi: 'event PortfolioRegistered(address indexed portfolio, address indexed factory, address indexed owner)',
+    fromBlock: start.block,
+    cacheInCloud: true,
+  });
+  const portfolios = new Set(registrations.map((log: any) => log.portfolio.toLowerCase()));
+
+  // thousands of portfolios: read by topic and keep registered ones (unregistered test contracts emit the same events)
+  const [protocolFees, zeroBalanceFees, lenderPremiums] = await Promise.all(
+    ['ProtocolFeePaid', 'ZeroBalanceFeePaid', 'LenderPremiumPaid'].map(async name => {
+      const logs = await options.getLogs({ noTarget: true, eventAbi: portfolioEvent(name), entireLog: true, parseLog: true });
+      return logs.filter((log: any) => portfolios.has(log.address.toLowerCase())).map((log: any) => log.args);
+    }));
+
+  protocolFees.concat(zeroBalanceFees).forEach((log: any) => dailyRevenue.add(log.asset, log.amount, METRIC.PROTOCOL_FEES));
+  lenderPremiums.forEach((log: any) => dailySupplySideRevenue.add(log.asset, log.amount, METRIC.BORROW_INTEREST));
+}
+
 const fetch = async (options: FetchOptions) => {
   const dailySupplySideRevenue = options.createBalances();
 
@@ -25,11 +58,15 @@ const fetch = async (options: FetchOptions) => {
     dailySupplySideRevenue.addUSDValue(Number(amount), METRIC.BORROW_INTEREST)
   });
 
-  const dailyRevenue = await addTokensReceived({
+  const treasuryTransfers = await addTokensReceived({
     fromAdddesses: LOAN_ADDRESS[options.chain],
     options,
     targets: feeCollector
   });
+  const dailyRevenue = options.createBalances();
+  dailyRevenue.addBalances(treasuryTransfers, METRIC.PROTOCOL_FEES);
+
+  await addPortfolioFees(options, dailyRevenue, dailySupplySideRevenue);
 
   const dailyFees = options.createBalances();
   dailyFees.addBalances(dailyRevenue, METRIC.PROTOCOL_FEES);
@@ -39,7 +76,7 @@ const fetch = async (options: FetchOptions) => {
 }
 
 const methodology = {
-  Fees: 'Includes 0.8% fee charged to open a line of credit, 5% of voting rewards that are directed to the protocol treasury and 1% fee on rewards and 20 % of voting rewards that are directed to lenders',
+  Fees: 'Includes 5% of voting rewards that are directed to the protocol treasury and 1% fee on rewards and 20 % of voting rewards that are directed to lenders. Portfolio accounts pay the same protocol fee and a lender premium set by the loan\'s health, or a fee on the rewards of portfolios without debt.',
   Revenue: 'Amount of fees that go to 40acres treasury.',
   SupplySideRevenue: 'Amount of fees that go to lenders.',
   ProtocolRevenue: 'Amount of fees that go to 40acres treasury.',
@@ -47,14 +84,14 @@ const methodology = {
 
 const breakdownMethodology = {
   Fees: {
-    [METRIC.PROTOCOL_FEES]: '0.8% fee to open a line of credit plus 5% of voting rewards directed to protocol treasury',
-    [METRIC.BORROW_INTEREST]: '1% fee on rewards plus 20% of voting rewards directed to lenders',
+    [METRIC.PROTOCOL_FEES]: '5% of voting rewards directed to protocol treasury, plus the fee on the rewards of portfolio accounts without debt',
+    [METRIC.BORROW_INTEREST]: '1% fee on rewards plus 20% of voting rewards directed to lenders; portfolio accounts pay a share of rewards set by the loan\'s health',
   },
   Revenue: {
-    [METRIC.PROTOCOL_FEES]: '0.8% fee to open a line of credit plus 5% of voting rewards directed to protocol treasury',
+    [METRIC.PROTOCOL_FEES]: '5% of voting rewards directed to protocol treasury, plus the fee on the rewards of portfolio accounts without debt',
   },
   SupplySideRevenue: {
-    [METRIC.BORROW_INTEREST]: '1% fee on rewards plus 20% of voting rewards directed to lenders',
+    [METRIC.BORROW_INTEREST]: '1% fee on rewards plus 20% of voting rewards directed to lenders; portfolio accounts pay a share of rewards set by the loan\'s health',
   },
 }; 
 

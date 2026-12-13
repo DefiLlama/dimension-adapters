@@ -1,9 +1,13 @@
+// Changes to this adapter's revenue methodology require further approval before merging:
+// a Trueo market depends on this data.
+
 import { CHAIN } from "../helpers/chains";
 import { Adapter, FetchOptions, FetchResultV2 } from "../adapters/types";
-import { getUniV2LogAdapter } from "../helpers/uniswap";
+import { getUniBurnRevenue, getUniV2LogAdapter, uniBurnBreakdownMethodology, uniBurnMethodology } from "../helpers/uniswap";
 import { queryClickhouse } from "../helpers/indexer";
-import { getDefaultDexTokensWhitelisted } from "../helpers/lists";
-import { Row } from "@clickhouse/client";
+import { getDefaultDexTokensWhitelisted, getDexTokensBlacklisted } from "../helpers/lists";
+import { METRIC } from "../helpers/metrics";
+import { Row } from "../helpers/indexer";
 
 type Source = 'LOGS' | 'CLICKHOUSE';
 
@@ -99,6 +103,16 @@ const chainConfig: Record<string, {
     source: 'LOGS',
     start: '2026-01-01',
   },
+  [CHAIN.ARC]: {
+    factory: '0x89e5db8b5aa49aa85ac63f691524311aeb649eba',
+    source: 'LOGS',
+    start: '2026-05-28',
+  },
+  [CHAIN.ELYSIUM]: {
+    factory: '0xBbBcC62853a5fA27b93d6Bab3E6F7ce841E25Df2',
+    source: 'LOGS',
+    start: '2026-11-03',
+  },
 }
 
 function getLogAdapterConfig(options: FetchOptions) {
@@ -108,7 +122,7 @@ function getLogAdapterConfig(options: FetchOptions) {
   if (feeSwitchDate && options.dateString >= feeSwitchDate) {
     return {
       userFeesRatio: 1,
-      revenueRatio: 0, // Tracked combined in Uniswap V3 adapter
+      revenueRatio: 0, // the UNI burn share is added by getUniBurnRevenue
       protocolRevenueRatio: 0,
     }
   } else {
@@ -173,8 +187,8 @@ const buildSwapAggSql = (
   chainId: number,
   shortAddresses: string[],
   addresses: string[],
-  fromTs: number,
-  toTs: number,
+  fromBlock: number,
+  toBlock: number,
 ): string => `
   SELECT
     address AS pair,
@@ -186,8 +200,8 @@ const buildSwapAggSql = (
     AND short_topic0 = '${SWAP_SHORT_TOPIC0}'
     AND address IN (${hexListSql(addresses, 40)})
     AND topic0 = '${SWAP_TOPIC0}'
-    AND timestamp >= toDateTime(${fromTs})
-    AND timestamp <  toDateTime(${toTs})
+    AND block_number >= ${fromBlock}
+    AND block_number <= ${toBlock}
   GROUP BY address
 `;
 
@@ -198,15 +212,13 @@ async function fetchClickhouse(options: FetchOptions, config: typeof chainConfig
   const dailyVolume = options.createBalances();
   const feeRates = getLogAdapterConfig(options);
 
-  const emptyResult = (): FetchResultV2 => {
-    const dailyFees = dailyVolume.clone(0.003);
+  const emptyResult = async (): Promise<FetchResultV2> => {
+    const dailyFees = dailyVolume.clone(0.003, METRIC.SWAP_FEES);
     return {
       dailyVolume,
       dailyFees,
       dailyUserFees: dailyFees,
-      dailySupplySideRevenue: dailyFees, // Revenue share subtracted in Uniswap V3 adapter
-      dailyRevenue: 0, // Tracked combined in Uniswap V3 adapter
-      dailyProtocolRevenue: 0,
+      ...(await getUniBurnRevenue(options, 'v2', dailyFees)),
     };
   };
 
@@ -237,7 +249,7 @@ async function fetchClickhouse(options: FetchOptions, config: typeof chainConfig
 
   // Step 2: aggregate per-pair Swap event amount-out for the day
   const swapRows = await queryClickhouse<SwapAggRow>(
-    buildSwapAggSql(chainId, shortAddresses, pairAddresses, options.fromTimestamp, options.toTimestamp),
+    buildSwapAggSql(chainId, shortAddresses, pairAddresses, Number(await options.getFromBlock()), Number(options.toApi.block)),
     undefined,
     chSettings,
   );
@@ -249,14 +261,12 @@ async function fetchClickhouse(options: FetchOptions, config: typeof chainConfig
     dailyVolume.add(tokens.token1, row.amount1_out);
   }
 
-  const dailyFees = dailyVolume.clone(0.003);
+  const dailyFees = dailyVolume.clone(0.003, METRIC.SWAP_FEES);
   return {
     dailyVolume,
     dailyFees,
     dailyUserFees: dailyFees,
-    dailySupplySideRevenue: dailyFees, // Revenue share subtracted in Uniswap V3 adapter
-    dailyRevenue: 0, // Tracked combined in Uniswap V3 adapter
-    dailyProtocolRevenue: 0,
+    ...(await getUniBurnRevenue(options, 'v2', dailyFees)),
   };
 }
 
@@ -267,8 +277,14 @@ const fetch = async (options: FetchOptions) => {
   }
 
   if (config.source === 'LOGS') {
-    const fetchFunction = getUniV2LogAdapter({ factory: config.factory, ...getLogAdapterConfig(options), allowReadPairs: options.chain === CHAIN.ZORA });
-    return await fetchFunction(options);
+    const fetchFunction = getUniV2LogAdapter({ factory: config.factory, ...getLogAdapterConfig(options), allowReadPairs: options.chain === CHAIN.ZORA, blacklistTokens: await getDexTokensBlacklisted(options) });
+    const { dailyVolume, dailyFees } = await fetchFunction(options);
+    return {
+      dailyVolume,
+      dailyFees,
+      dailyUserFees: dailyFees,
+      ...(await getUniBurnRevenue(options, 'v2', dailyFees)),
+    };
   } else if (config.source === 'CLICKHOUSE') {
     return await fetchClickhouse(options, config);
   } else {
@@ -279,18 +295,30 @@ const fetch = async (options: FetchOptions) => {
 const methodology = {
   Fees: "User pays 0.3% fees on each swap.",
   UserFees: "User pays 0.3% fees on each swap.",
-  Revenue: 'From 28 Dec 2025, 17% (0% before) fees on Ethereum, From 8 Mar 2026, 17% (0% before) fees on Optimism, Arbitrum, Base, Zora, XLayer chains shared to buy back and burn UNI. (Tracked combined in Uniswap V3 adapter)',
   ProtocolRevenue: 'Protocol make no revenue.',
-  SupplySideRevenue: '83% (100% before fee switch) of fees are distributed to liquidity providers.',
-  HoldersRevenue: 'From 28 Dec 2025, 17% (0% before) fees on Ethereum shared to buy back and burn UNI, From 8 Mar 2026, 17% (0% before) fees on Optimism, Arbitrum, Base, Zora, XLayer chains shared to buy back and burn UNI (Tracked combined in Uniswap V3 adapter)',
+  ...uniBurnMethodology('v2'),
+}
+
+const breakdownMethodology = {
+  Fees: {
+    [METRIC.SWAP_FEES]: 'User pays 0.3% fees on each swap.',
+  },
+  UserFees: {
+    [METRIC.SWAP_FEES]: 'User pays 0.3% fees on each swap.',
+  },
+  ...uniBurnBreakdownMethodology('v2'),
 }
 
 const adapter: Adapter = {
+  note: "Changes to this adapter's revenue methodology require further approval before merging: a Trueo market depends on this data.",
   version: 2,
   pullHourly: true,
   fetch,
   adapter: chainConfig,
   methodology,
+  breakdownMethodology,
+  // burns land in lumps (2,000-4,000 UNI per release), so the burn share of an hourly window can exceed its swap fees and push supply side negative
+  allowNegativeValue: true,
 }
 
 export default adapter

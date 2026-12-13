@@ -1,3 +1,4 @@
+import ADDRESSES from '../../helpers/coreAssets.json'
 import { CHAIN } from "../../helpers/chains";
 import {
   Dependencies,
@@ -280,7 +281,7 @@ const evmChainConfig: Record<string, { start: string; contract: string }> = {
     start: "2024-06-01",
     contract: "0x36825bf3Fbdf5a29E2d5148bfe7Dcf7B5639e320",
   },
-  [CHAIN.IOTA]: { start: "2024-06-01", contract: "0x8D254a21b3C86D32F7179855531CE99164721933" },
+  [CHAIN.IOTAEVM]: { start: "2024-06-01", contract: "0x8D254a21b3C86D32F7179855531CE99164721933" },
 };
 
 const DEFAULT_FEE = 1n;
@@ -358,7 +359,7 @@ async function fetchSolana(options: FetchOptions): Promise<FetchResult> {
 }
 
 // ============ Sui Fetch Function ============
-const SUI_COIN_TYPE = "0x2::sui::SUI";
+const SUI_COIN_TYPE = ADDRESSES.sui.SUI;
 
 async function fetchSui(options: FetchOptions): Promise<FetchResult> {
   const dailyFees = options.createBalances();
@@ -386,7 +387,7 @@ async function fetchSui(options: FetchOptions): Promise<FetchResult> {
 }
 
 // ============ Aptos Fetch Function ============
-const APTOS_COIN_TYPE = "0x1::aptos_coin::AptosCoin";
+const APTOS_COIN_TYPE = ADDRESSES.aptos.APT;
 
 async function fetchAptos(options: FetchOptions): Promise<FetchResult> {
   const dailyFees = options.createBalances();

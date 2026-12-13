@@ -24,6 +24,16 @@ const isBuy = (a: any) => a.makerAssetId === 0n;
 
 const EXCHANGE_SET = new Set(EXCHANGES.map((a) => a.toLowerCase()));
 
+type OwnerStats = { buy: number; sell: number; fills: number; mintMergeFills: number; counterparties: Map<string, number> };
+
+// Round-trip farming: accounts whose buys and sells roughly cancel over the day.
+const isBalanced = (o: OwnerStats) => o.buy > 0 && o.sell > 0 && Math.max(o.buy, o.sell) <= 2 * Math.min(o.buy, o.sell);
+const isMintMergeFarmer = (o: OwnerStats) => isBalanced(o) && o.buy + o.sell >= 200 && o.mintMergeFills >= 0.9 * o.fills;
+const isBalancedHeavyTrader = (o: OwnerStats) => isBalanced(o) && o.buy + o.sell >= 1000 && o.fills >= 20;
+
+const isMintMerge = (group: any[]) => group.every((l) => isBuy(l.args) === isBuy(group[0].args));
+const ownersOf = (group: any[]): string[] => [...new Set(group.map((l) => l.args.maker.toLowerCase()))];
+
 // USDC.e is $1 but unpriced on ADI, so amounts book as CoinGecko usd-coin.
 // Split the bigint before converting to keep precision past Number.MAX_SAFE_INTEGER.
 const toUnits = (amount: bigint) => Number(amount / 1_000_000n) + Number(amount % 1_000_000n) / 1e6;
@@ -39,6 +49,8 @@ const fetch = async (options: FetchOptions) => {
     flatten: true,
     entireLog: true,
     parseLog: true,
+    // the RPC caps a query at 10,000 logs; the busiest 500 blocks (2026-07-19) hold ~6,200
+    maxBlockRange: 500,
   });
 
   // Every leg of a match shares a batchPosition. The two exchanges number their
@@ -50,7 +62,47 @@ const fetch = async (options: FetchOptions) => {
     matches.get(key).push(log);
   }
 
+  // The order owner is `maker` on every leg, the taker's included.
+  const owners = new Map<string, OwnerStats>();
   for (const group of matches.values()) {
+    const mintMerge = isMintMerge(group);
+    const groupOwners = ownersOf(group);
+    for (const log of group) {
+      const lg = legs(log.args);
+      if (!lg) continue;
+      const owner = log.args.maker.toLowerCase();
+      const usdc = toUnits(lg.usdc);
+      let o = owners.get(owner);
+      if (!o) owners.set(owner, (o = { buy: 0, sell: 0, fills: 0, mintMergeFills: 0, counterparties: new Map() }));
+      if (isBuy(log.args)) o.buy += usdc;
+      else o.sell += usdc;
+      o.fills++;
+      if (mintMerge) o.mintMergeFills++;
+      for (const other of groupOwners) if (other !== owner) o.counterparties.set(other, (o.counterparties.get(other) ?? 0) + usdc);
+    }
+  }
+
+  const flagged = new Set([...owners].filter(([, o]) => isMintMergeFarmer(o) || isBalancedHeavyTrader(o)).map(([owner]) => owner));
+  // Market makers also end the day balanced, but trade mostly with unflagged accounts.
+  const isFarmer = (owner: string) => {
+    if (!flagged.has(owner)) return false;
+    let total = 0, withFlagged = 0;
+    for (const [cp, usd] of owners.get(owner)!.counterparties) {
+      total += usd;
+      if (flagged.has(cp)) withFlagged += usd;
+    }
+    return withFlagged >= 0.3 * total;
+  };
+  const isFarmed = (group: any[]) => {
+    const groupOwners = ownersOf(group);
+    if (!groupOwners.every(isFarmer)) return false;
+    const stats = groupOwners.map((owner) => owners.get(owner)!);
+    return stats.every(isBalancedHeavyTrader) || (isMintMerge(group) && stats.every((o) => isMintMergeFarmer(o) || isBalancedHeavyTrader(o)));
+  };
+
+  for (const group of matches.values()) {
+    if (isFarmed(group)) continue;
+
     // The exchange emits the taker leg with itself as taker.
     const takerLeg = group.find((l) => EXCHANGE_SET.has(l.args.taker.toLowerCase()));
 
@@ -84,31 +136,32 @@ const fetch = async (options: FetchOptions) => {
 
 const adapter: SimpleAdapter = {
   version: 2,
-  pullHourly: true,
+  // the round-trip filter needs each account's fills over the whole day, so the mint and the merge back fall in one window
+  pullHourly: false,
   chains: [CHAIN.ADI],
   start: "2026-05-30",
   fetch,
   methodology: {
     Volume:
-      "USDC.e paid to buy outcome shares and received from selling them. When a buyer trades with a seller the same money is reported by both of them, so it is only counted once. When two buyers are matched a new pair of shares is created, and when two sellers are matched a pair is redeemed — in those trades each side puts up its own money, so both sides are counted.",
+      "USDC.e paid to buy outcome shares and received from selling them. When a buyer trades with a seller the same money is reported by both of them, so it is only counted once. When two buyers are matched a new pair of shares is created, and when two sellers are matched a pair is redeemed — in those trades each side puts up its own money, so both sides are counted. Round-trip trades between accounts that farm volume are not counted.",
     NotionalVolume:
-      "Outcome shares traded, where each share pays $1 if its outcome wins. Counted on the same basis as volume: once for a buyer-versus-seller trade, and on both sides when two buyers or two sellers are matched.",
+      "Outcome shares traded, where each share pays $1 if its outcome wins. Counted on the same basis as volume: once for a buyer-versus-seller trade, and on both sides when two buyers or two sellers are matched. Round-trip trades between accounts that farm volume are not counted.",
     Fees:
-      "Trading fee taken out of each filled order's proceeds. Sellers pay it in USDC.e; buyers pay it in outcome shares, valued at the price they traded at. Both sides of a trade are charged.",
+      "Trading fee taken out of each filled order's proceeds. Sellers pay it in USDC.e; buyers pay it in outcome shares, valued at the price they traded at. Both sides of a trade are charged. Fees on round-trip trades between accounts that farm volume are not counted.",
     Revenue:
-      "All trading fees. predictstreet keeps the full fee — there are no maker or liquidity-provider rebates.",
+      "All trading fees. predictstreet keeps the full fee — there are no maker or liquidity-provider rebates. Fees on round-trip trades between accounts that farm volume are not counted.",
     ProtocolRevenue:
-      "All trading fees. Predictstreet keeps the full fee — there are no maker or liquidity-provider rebates.",
+      "All trading fees. Predictstreet keeps the full fee — there are no maker or liquidity-provider rebates. Fees on round-trip trades between accounts that farm volume are not counted.",
   },
   breakdownMethodology: {
     Fees: {
-      "Trading Fees": "Trading fee taken out of each filled order's proceeds. Sellers pay it in USDC.e; buyers pay it in outcome shares, valued at the price they traded at. Both sides of a trade are charged.",
+      "Trading Fees": "Trading fee taken out of each filled order's proceeds. Sellers pay it in USDC.e; buyers pay it in outcome shares, valued at the price they traded at. Both sides of a trade are charged. Fees on round-trip trades between accounts that farm volume are not counted.",
     },
     Revenue: {
-      "Trading Fees": "All trading fees. Predictstreet keeps the full fee — there are no maker or liquidity-provider rebates.",
+      "Trading Fees": "All trading fees. Predictstreet keeps the full fee — there are no maker or liquidity-provider rebates. Fees on round-trip trades between accounts that farm volume are not counted.",
     },
     ProtocolRevenue: {
-      "Trading Fees": "All trading fees. Predictstreet keeps the full fee — there are no maker or liquidity-provider rebates.",
+      "Trading Fees": "All trading fees. Predictstreet keeps the full fee — there are no maker or liquidity-provider rebates. Fees on round-trip trades between accounts that farm volume are not counted.",
     },
   },
 };

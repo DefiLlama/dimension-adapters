@@ -12,6 +12,36 @@ import { buildStablecoinAdapter } from "../helpers/attestations-stablecoins";
 // https://ripple.com/solutions/stablecoin/transparency/
 const adapter = buildStablecoinAdapter(CHAIN.OFF_CHAIN, '250', 30, [
   {
+    time: '2026-10',
+    circulation: 2.431,
+    allocated: 1.791 + 0.379,
+  },
+  {
+    time: '2026-09',
+    circulation: 2.4,
+    allocated: 1.694 + 0.452,
+  },
+  {
+    time: '2026-08',
+    circulation: 2.326,
+    allocated: 1.557 + 0.468,
+  },
+  {
+    time: '2026-07',
+    circulation: 1.464,
+    allocated: 1.078 + 0.258,
+  },
+  {
+    time: '2026-06',
+    circulation: 1.411,
+    allocated: 1.054 + 0.217,
+  },
+  {
+    time: '2026-05',
+    circulation: 1.69,
+    allocated: 1.162 + 0.345,
+  },
+  {
     time: '2026-04',
     circulation: 1.44,
     allocated: 1.03 + 0.263,

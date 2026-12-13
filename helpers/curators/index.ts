@@ -3,11 +3,19 @@ import { BaseAdapter, FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { ABI, EulerConfigs, MorphoConfigs } from "./configs";
 import { CHAIN } from "../chains";
 import fetchURL from "../../utils/fetchURL";
+import { getConfig } from "../cache";
+import { getExcludedAssets, getExcludedVaults } from "../morphoExclusions";
+import { getEulerExcludedVaults } from "../eulerExclusions";
+import { getSuperVaultCuratorFees, type SuperVaultCurator } from "../superform";
+import { getLagoonVaultFees, type LagoonVault } from "../lagoon";
+import { METRIC } from "../metrics";
+import { getTransactionsWithRetry } from "../getTxReceipts";
 
 const KAMINO_API = 'https://api.kamino.finance';
+const UPSHIFT_API = 'https://api.upshift.finance/v1/tokenized_vaults';
 const YEAR_SECS = 365 * 24 * 60 * 60;
 
-const METRICS = {
+export const METRICS = {
   // use this label for all yield sources if breakdownFees was not set
   AssetYields: 'Assets Yields',
   
@@ -26,11 +34,33 @@ const METRICS = {
   KaminoYieldsToSuppliers: 'Kamino Yields Distributed To Supliers',
   KaminoPerformanceFee: 'Kamino Performance Fees',
   KaminoManagementFee: 'Kamino Management Fees',
+  SuperVaultPerformanceFee: 'SuperVault Performance Fees',
+  SuperVaultFeeToSuperform: 'SuperVault Performance Fees To Superform',
+  AaveV4Yields: 'Aave V4 Yields',
+  AaveV4YieldsToSuppliers: 'Aave V4 Yields Distributed To Suppliers',
+  AaveV4HubFee: 'Aave V4 Hub Fees',
+  AaveV4HubFeeToAave: 'Aave V4 Hub Fees To Aave DAO',
+  UpshiftYields: 'Upshift Yields',
+  UpshiftYieldsToSuppliers: 'Upshift Yields Distributed To Suppliers',
+  UpshiftPerformanceFee: 'Upshift Performance Fees',
+  UpshiftManagementFee: 'Upshift Management Fees',
+  UpshiftRedemptionFee: 'Upshift Redemption Fees',
+  UpshiftFeesToOtherRecipients: 'Upshift Fees To Other Fee Recipients',
+  LagoonProtocolFees: 'Lagoon Protocol Fees',
+  SiloYields: 'Silo Yields',
+  SiloYieldsToSuppliers: 'Silo Yields Distributed To Suppliers',
+  SiloPerformanceFee: 'Silo Performance Fees',
+  SpectraProtocolFees: 'Spectra Protocol Fees',
 }
+
+const MORPHO_LABELS = { yields: METRICS.MorphoYields, fee: METRICS.MorphoPerformanceFee, toSuppliers: METRICS.MorphoYieldsToSuppliers }
+const SILO_LABELS = { yields: METRICS.SiloYields, fee: METRICS.SiloPerformanceFee, toSuppliers: METRICS.SiloYieldsToSuppliers }
 
 export interface CuratorConfig {
   methodology?: any;
   breakdownFees?: boolean;
+  doublecounted?: boolean;
+  pullHourly?: boolean;
   vaults: {
     // chain => 
     [key: string]: {
@@ -49,8 +79,42 @@ export interface CuratorConfig {
       // Kamino kvault addresses (Solana). Curated vaults are attributed by
       // vaultAdminAuthority off-chain; only the confirmed addresses are listed.
       kaminoVaults?: Array<string>;
+      superVaults?: Array<SuperVaultCurator>;
+
+      // Aave V4 hubs curated externally. `share` is the curator's cut of the hub's liquidity fee,
+      // the rest of the fee goes to the Aave DAO (e.g. 0.5 for Sentora's hub, per the ARFC)
+      aaveV4Hubs?: Array<AaveV4Hub>;
+
+      upshiftVaults?: Array<UpshiftVault>;
+      // Upshift vaults valued from the Upshift API NAV snapshots (Stellar vaults have no on-chain fee state)
+      upshiftApiVaults?: Array<string>;
+      lagoonVaults?: Array<LagoonVault>;
+      // Silo V2 vaults, MetaMorpho forks: same fee() and fee-share minting
+      siloVaults?: Array<string>;
+      spectraVaults?: Array<SpectraVault>;
     }
   }
+}
+
+export interface SpectraVault {
+  // the MetaVault's AsyncVault (getInfraVault() of the MetaVault wrapper)
+  infraVault: string;
+  // curator's cut of the performance fee, from the fee recipients the vault treasury redistributes to
+  curatorShareBps: number;
+}
+
+export interface AaveV4Hub {
+  hub: string;
+  share: number;
+}
+
+export interface UpshiftVault {
+  vault: string;
+  start: string;
+  // curator-owned fee recipients, the other recipients' cut is supply side
+  curatorRecipients: Array<string>;
+  // holders whose shares another listed vault already counts in its NAV
+  nestedHolders?: Array<string>;
 }
 
 interface Balances {
@@ -62,10 +126,10 @@ interface Balances {
 interface VaultERC4626Info {
   vault: string;
   asset: string;
-  assetDecimals: number;
+  // totalAssets at the window start
   balance: bigint;
-  rateBefore: bigint;
-  rateAfter: bigint;
+  // assets gained by the window-start share supply over the window
+  yieldEarned: bigint;
 }
 
 const morphoInsolventMarketsCacheKey = `tvl-adapter-cache/cache/insolvent-markets/morpho-blue.json`;
@@ -122,7 +186,8 @@ const blacklistedVaults: Record<string, Array<{ vault: string, from: string }>> 
   }],
 }
 
-async function getBlacklistedVaultsForChain(chain: string, dateString: string): Promise<Set<string>> {
+async function getBlacklistedVaultsForChain(options: FetchOptions): Promise<Set<string>> {
+  const { chain, dateString } = options;
   const blacklistedVaultsForChain = new Set(
     blacklistedVaults[chain]?.filter(item => dateString >= item.from).map(item => item.vault.toLowerCase()) ?? []
   );
@@ -136,6 +201,14 @@ async function getBlacklistedVaultsForChain(chain: string, dateString: string): 
     ...(insolventMarketsDetails.apiFlagged?.vaults?.[chain] ?? {}),
   };
   const firstSeenForChain = insolventMarketsDetails.firstSeen?.vaults?.[chain] ?? {};
+
+  for (const vault of await getExcludedVaults(chain, dateString)) {
+    blacklistedVaultsForChain.add(vault);
+  }
+
+  for (const vault of await getEulerExcludedVaults(options)) {
+    blacklistedVaultsForChain.add(vault);
+  }
 
   for (const vault of Object.keys(cacheVaults)) {
     const vaultLower = vault.toLowerCase();
@@ -246,7 +319,7 @@ async function getEulerVaults(options: FetchOptions, vaults: Array<string> | und
   return eulerVaults
 }
 
-async function getVaultERC4626Info(options: FetchOptions, vaults: Array<string>, decimalAdjustment?: boolean): Promise<Array<VaultERC4626Info>> {
+async function getVaultERC4626Info(options: FetchOptions, vaults: Array<string>): Promise<Array<VaultERC4626Info>> {
   const vaultInfo: Array<VaultERC4626Info> = []
 
   const assets = await options.fromApi.multiCall({
@@ -254,49 +327,35 @@ async function getVaultERC4626Info(options: FetchOptions, vaults: Array<string>,
     calls: vaults,
     permitFailure: true,
   });
-  const decimals = await options.fromApi.multiCall({
-    abi: ABI.ERC4626.decimals,
-    calls: assets.map(item => item ? item : ''),
-    permitFailure: true,
-  });
   const balances = await options.fromApi.multiCall({
     abi: ABI.ERC4626.totalAssets,
     calls: vaults,
     permitFailure: true,
   });
-  const ratesBefore = await options.fromApi.multiCall({
-    abi: ABI.ERC4626.converttoAssets,
-    calls: vaults.map(vault => {
-      return {
-        target: vault,
-        params: ['1000000000000000000'],
-      }
-    }),
+  const supplies = await options.fromApi.multiCall({
+    abi: ABI.ERC4626.totalSupply,
+    calls: vaults,
     permitFailure: true,
   });
-  const ratesAfter = await options.toApi.multiCall({
+  const supplyCalls = vaults.map((vault, i) => ({ target: vault, params: [supplies[i] ? supplies[i] : 0] }))
+  const assetsBefore = await options.fromApi.multiCall({
     abi: ABI.ERC4626.converttoAssets,
-    calls: vaults.map(vault => {
-      return {
-        target: vault,
-        params: ['1000000000000000000'],
-      }
-    }),
+    calls: supplyCalls,
+    permitFailure: true,
+  });
+  const assetsAfter = await options.toApi.multiCall({
+    abi: ABI.ERC4626.converttoAssets,
+    calls: supplyCalls,
     permitFailure: true,
   });
   for (let i = 0; i < vaults.length; i++) {
     const asset = assets[i]
     if (asset) {
-      const assetDecimals = Number(decimals[i]);
-      const denominator = decimalAdjustment ? 10 ** (18 - assetDecimals) : 1;
-      
       vaultInfo.push({
         vault: vaults[i],
         asset,
-        assetDecimals: Number(decimals[i]),
         balance: BigInt(balances[i] ? balances[i] : 0),
-        rateBefore: BigInt(ratesBefore[i] ? ratesBefore[i] : 0) * BigInt(denominator),
-        rateAfter: BigInt(ratesAfter[i] ? ratesAfter[i] : 0) * BigInt(denominator),
+        yieldEarned: assetsBefore[i] && assetsAfter[i] ? BigInt(assetsAfter[i]) - BigInt(assetsBefore[i]) : BigInt(0),
       })
     }
   }
@@ -304,8 +363,8 @@ async function getVaultERC4626Info(options: FetchOptions, vaults: Array<string>,
   return vaultInfo;
 }
 
-async function getMorphoVaultFee(options: FetchOptions, balances: Balances, vaults: Array<string>, breakdownFees?: boolean) {
-  const vaultInfo = await getVaultERC4626Info(options, vaults, true)
+async function getMorphoVaultFee(options: FetchOptions, balances: Balances, vaults: Array<string>, breakdownFees?: boolean, labels = MORPHO_LABELS) {
+  const vaultInfo = await getVaultERC4626Info(options, vaults)
   const vaultFeeRates = await options.api.multiCall({
     abi: ABI.morpho.fee,
     calls: vaultInfo.map(item => item.vault),
@@ -313,23 +372,23 @@ async function getMorphoVaultFee(options: FetchOptions, balances: Balances, vaul
   })
 
   for (let i = 0; i < vaultInfo.length; i++) {
-    const growthRate = vaultInfo[i].rateAfter - vaultInfo[i].rateBefore
-
     const vaultFeeRate = BigInt(vaultFeeRates[i] ? vaultFeeRates[i] : 0)
 
-    // morpho vault include fee directly to vault shares
-    // it mean that vault fees were added from vault token shares
+    // morpho vault mints its fee as new shares on every accrual, and those shares dilute depositors,
+    // so the share price growth in yieldEarned is what depositors keep AFTER the fee
+    const depositorYield = vaultInfo[i].yieldEarned
+
+    // interest earned by vault curator: fee = gross * rate and gross = net / (1 - rate), same as euler below
+    // no performance fee is taken on a loss (the depositors carry all of it)
+    const interestFee = depositorYield > BigInt(0) ? depositorYield * vaultFeeRate / (BigInt(1e18) - vaultFeeRate) : BigInt(0)
 
     // interest earned and distributed to vault deposited including fees
-    const interestEarnedIncludingFees = vaultInfo[i].balance * growthRate / BigInt(10**18)
-    
-    // interest earned by vault curator
-    const interestFee = interestEarnedIncludingFees * vaultFeeRate / BigInt(1e18)
+    const interestEarnedIncludingFees = depositorYield + interestFee
 
     if (breakdownFees) {
-      balances.dailyFees.add(vaultInfo[i].asset, interestEarnedIncludingFees, METRICS.MorphoYields)
-      balances.dailyRevenue.add(vaultInfo[i].asset, interestFee, METRICS.MorphoPerformanceFee)
-      balances.dailySupplySideRevenue.add(vaultInfo[i].asset, interestEarnedIncludingFees- interestFee, METRICS.MorphoYieldsToSuppliers)
+      balances.dailyFees.add(vaultInfo[i].asset, interestEarnedIncludingFees, labels.yields)
+      balances.dailyRevenue.add(vaultInfo[i].asset, interestFee, labels.fee)
+      balances.dailySupplySideRevenue.add(vaultInfo[i].asset, interestEarnedIncludingFees- interestFee, labels.toSuppliers)
     } else {
       balances.dailyFees.add(vaultInfo[i].asset, interestEarnedIncludingFees, METRICS.AssetYields)
       balances.dailyRevenue.add(vaultInfo[i].asset, interestFee, METRICS.AssetYields)
@@ -347,19 +406,18 @@ export async function getEulerVaultFee(options: FetchOptions, balances: Balances
   })
 
   for (let i = 0; i < vaultInfo.length; i++) {
-    const growthRate = vaultInfo[i].rateAfter - vaultInfo[i].rateBefore
-
     const vaultFeeRate = BigInt(vaultFeeRates[i] ? vaultFeeRates[i] : 0)
 
     // euler vault subtract fee directly from interest when collecting
     // it mean that vault fees were remove from vault token shares
 
     // interest earned and distributed to vault deposited after fees
-    const interestEarned = vaultInfo[i].balance * growthRate / BigInt(1e18)
+    const interestEarned = vaultInfo[i].yieldEarned
     
     // interest earned and distributed to vault deposited and vault curator before fees
+    // a loss (bad debt socialized onto depositors) has no fee taken from it, so it is not grossed up
     let interestEarnedBeforeFee = interestEarned
-    if (vaultFeeRate < BigInt(1e4)) {
+    if (vaultFeeRate < BigInt(1e4) && interestEarned > BigInt(0)) {
       interestEarnedBeforeFee = interestEarned * BigInt(1e4) / (BigInt(1e4) - vaultFeeRate)
     }
 
@@ -448,8 +506,67 @@ export async function getKaminoVaultFee(options: FetchOptions, balances: Balance
   }
 }
 
+// Aave V4 hubs. Same accounting as fees/aave-v4.ts: the hub's liquidity fee over the window is the
+// growth of getAssetAccruedFees plus the fees minted to the fee receiver (MintFeeShares), and the
+// borrow interest is that fee grossed up by liquidityFee. The curator keeps `share` of the fee, the
+// Aave DAO the rest; suppliers get the interest net of the fee. Assets with a 0% liquidity fee are
+// skipped, their interest cannot be derived from the fee.
+export async function getAaveV4HubFee(options: FetchOptions, balances: Balances, hubs: Array<AaveV4Hub>, breakdownFees?: boolean) {
+  // permitFailure: hubs revert before they are deployed, those are skipped
+  const assetCounts = await options.fromApi.multiCall({
+    abi: ABI.aaveV4Hub.getAssetCount,
+    calls: hubs.map(item => item.hub),
+    permitFailure: true,
+  })
+  const calls = hubs.flatMap((item, i) => Array.from({ length: Number(assetCounts[i] ?? 0) }, (_, assetId) => ({ target: item.hub, params: [assetId] })))
+  if (!calls.length) return
+
+  const underlyings = await options.fromApi.multiCall({ abi: ABI.aaveV4Hub.getAssetUnderlyingAndDecimals, calls })
+  const assetConfigs = await options.fromApi.multiCall({ abi: ABI.aaveV4Hub.getAssetConfig, calls })
+  const feesBefore = await options.fromApi.multiCall({ abi: ABI.aaveV4Hub.getAssetAccruedFees, calls })
+  const feesAfter = await options.toApi.multiCall({ abi: ABI.aaveV4Hub.getAssetAccruedFees, calls })
+  const mintLogsByHub = await options.getLogs({
+    targets: hubs.map(item => item.hub),
+    eventAbi: ABI.aaveV4Hub.MintFeeShares,
+    flatten: false,
+  })
+
+  const mintedByKey: Record<string, bigint> = {}
+  mintLogsByHub.forEach((logs: Array<any>, i: number) => {
+    for (const log of logs) {
+      const key = `${hubs[i].hub.toLowerCase()}-${Number(log.assetId)}`
+      mintedByKey[key] = (mintedByKey[key] || 0n) + BigInt(log.assets)
+    }
+  })
+  const shareOf = new Map(hubs.map(item => [item.hub.toLowerCase(), item.share]))
+
+  for (let i = 0; i < calls.length; i++) {
+    const liquidityFee = BigInt(assetConfigs[i].liquidityFee)
+    if (liquidityFee === 0n) continue
+
+    const hub = calls[i].target.toLowerCase()
+    const hubFee = BigInt(feesAfter[i]) - BigInt(feesBefore[i]) + (mintedByKey[`${hub}-${calls[i].params[0]}`] || 0n)
+    if (hubFee <= 0n) continue
+
+    const token = underlyings[i][0]
+    const interest = hubFee * 10000n / liquidityFee
+    const curatorFee = hubFee * BigInt(Math.round((shareOf.get(hub) ?? 0) * 1e4)) / 10000n
+
+    if (breakdownFees) {
+      balances.dailyFees.add(token, interest, METRICS.AaveV4Yields)
+      balances.dailyRevenue.add(token, curatorFee, METRICS.AaveV4HubFee)
+      balances.dailySupplySideRevenue.add(token, interest - hubFee, METRICS.AaveV4YieldsToSuppliers)
+      balances.dailySupplySideRevenue.add(token, hubFee - curatorFee, METRICS.AaveV4HubFeeToAave)
+    } else {
+      balances.dailyFees.add(token, interest, METRICS.AssetYields)
+      balances.dailyRevenue.add(token, curatorFee, METRICS.AssetYields)
+      balances.dailySupplySideRevenue.add(token, interest - curatorFee, METRICS.AssetYields)
+    }
+  }
+}
+
 async function getMorphoVaultV2Fee(options: FetchOptions, balances: Balances, vaults: Array<string>, breakdownFees?: boolean) {
-  const vaultInfo = await getVaultERC4626Info(options, vaults, true)
+  const vaultInfo = await getVaultERC4626Info(options, vaults)
   const vaultPerformanceFeeRates = await options.api.multiCall({
     abi: ABI.morpho.performanceFee,
     calls: vaultInfo.map(item => item.vault),
@@ -462,23 +579,25 @@ async function getMorphoVaultV2Fee(options: FetchOptions, balances: Balances, va
   })
   
   for (let i = 0; i < vaultInfo.length; i++) {
-    const growthRate = vaultInfo[i].rateAfter - vaultInfo[i].rateBefore
-
     const vaultPerformanceFeeRate = BigInt(vaultPerformanceFeeRates[i] ? vaultPerformanceFeeRates[i] : 0)
     const vaultManagementFeeRate = BigInt(vaultManagementFeeRates[i] ? vaultManagementFeeRates[i] : 0)
     
-    // morpho vault include fee directly to vault shares
-    // it mean that vault fees were added from vault token shares
+    // morpho vault mints both fees as new shares on every accrual, and those shares dilute depositors,
+    // so the share price growth in yieldEarned is what depositors keep AFTER the fees
+    const depositorYield = vaultInfo[i].yieldEarned
 
-    // interest earned and distributed to vault deposited including fees
-    const interestEarnedIncludingFees = vaultInfo[i].balance * growthRate / BigInt(10**18)
-    
-    // interest earned by vault curator - performance fee
-    const interestPerformanceFee = interestEarnedIncludingFees * vaultPerformanceFeeRate / BigInt(1e18)
-    
     // management fee earned by vault curator on principal
     const timeElapsed = options.toTimestamp - options.fromTimestamp
     const managementFeesEarned = vaultInfo[i].balance * vaultManagementFeeRate * BigInt(timeElapsed) / BigInt(1e18)
+
+    // interest earned by vault curator - performance fee: the contract charges rate * interest, and
+    // depositors keep interest - performance fee - management fee, so interest = (depositorYield + management fee) / (1 - rate)
+    // none is taken on a loss (the depositors carry all of it)
+    const yieldBeforePerformanceFee = depositorYield + managementFeesEarned
+    const interestPerformanceFee = yieldBeforePerformanceFee > BigInt(0) ? yieldBeforePerformanceFee * vaultPerformanceFeeRate / (BigInt(1e18) - vaultPerformanceFeeRate) : BigInt(0)
+
+    // interest earned and distributed to vault deposited including the performance fee
+    const interestEarnedIncludingFees = depositorYield + interestPerformanceFee
 
     if (breakdownFees) {
       balances.dailyFees.add(vaultInfo[i].asset, interestEarnedIncludingFees, METRICS.MorphoYields)
@@ -492,6 +611,243 @@ async function getMorphoVaultV2Fee(options: FetchOptions, balances: Balances, va
       balances.dailyRevenue.add(vaultInfo[i].asset, interestPerformanceFee, METRICS.AssetYields)
       balances.dailyRevenue.add(vaultInfo[i].asset, managementFeesEarned, METRICS.AssetYields)
       balances.dailySupplySideRevenue.add(vaultInfo[i].asset, interestEarnedIncludingFees - interestPerformanceFee, METRICS.AssetYields)
+    }
+  }
+}
+
+const UPSHIFT_SHARE_BASE = 1_000_000n // fee recipient percentage base
+const UPSHIFT_BPS_BASE = 10_000n
+
+interface UpshiftFeeRecipient { collectorAddress: string, percentage: string }
+
+const pad32 = (address: string) => '0x' + address.slice(2).toLowerCase().padStart(64, '0')
+
+const sumField = (logs: Array<any>, field: string): bigint => logs.reduce((total, log) => total + BigInt(log[field]), 0n)
+
+const feeOnNetAmount = (netAmount: bigint, feeBps: bigint) => feeBps > 0n ? netAmount * feeBps / (UPSHIFT_BPS_BASE - feeBps) : 0n
+
+function curatorShareOf(recipients: Array<UpshiftFeeRecipient>, curators: Set<string>): bigint {
+  let share = 0n
+  for (const item of recipients) if (curators.has(String(item.collectorAddress).toLowerCase())) share += BigInt(item.percentage)
+  return share
+}
+
+// same formula the vault charges the management fee with
+function accruedManagementFee(totalAssets: bigint, feeBps: bigint, timestamp: number, feesTimestamp: bigint): bigint {
+  const elapsed = BigInt(timestamp) > feesTimestamp ? BigInt(timestamp) - feesTimestamp : 0n
+  return totalAssets * feeBps * elapsed / BigInt(YEAR_SECS) / UPSHIFT_BPS_BASE
+}
+
+async function readUpshiftState(api: sdk.ChainApi, targets: Array<string>, lpTokens: Array<string>) {
+  const [totalAssets, supplies, watermarks, mgmtFeeBps, feesTimestamps] = await Promise.all([
+    api.multiCall({ abi: ABI.upshift.getTotalAssets, calls: targets }),
+    api.multiCall({ abi: ABI.ERC4626.totalSupply, calls: lpTokens }),
+    api.multiCall({ abi: ABI.upshift.watermarkUpdatedOn, calls: targets }),
+    api.multiCall({ abi: ABI.upshift.managementFeePercent, calls: targets }),
+    api.multiCall({ abi: ABI.upshift.feesTimestamp, calls: targets }),
+  ])
+  return { totalAssets, supplies, watermarks, mgmtFeeBps, feesTimestamps }
+}
+
+// chargePerformanceFees() emits no event, so the fee is its asset transfers to the recipients.
+// Match its selector anywhere in the calldata: owners also call it through a Safe execTransaction or multiSend.
+async function getUpshiftPerformanceFees(options: FetchOptions, vault: string, asset: string, recipients: Array<UpshiftFeeRecipient>): Promise<Array<{ to: string, amount: bigint }>> {
+  const recipientSet = new Set(recipients.map(item => String(item.collectorAddress).toLowerCase()))
+  const transfers = await options.getLogs({ target: asset, eventAbi: ABI.upshift.Transfer, onlyArgs: false, topics: [ABI.upshift.TransferTopic, pad32(vault)] })
+  const candidates = transfers.filter((log: any) => recipientSet.has(String(log.args.to).toLowerCase()))
+  const hashes = [...new Set(candidates.map((log: any) => String(log.transactionHash).toLowerCase()))]
+  const txs = hashes.length ? await getTransactionsWithRetry(options.chain, hashes) : []
+  const chargeTxs = new Set<string>()
+  txs.forEach((tx, i) => {
+    if (!tx) throw new Error(`upshift ${vault}: transaction ${hashes[i]} not found`)
+    if (String(tx.data).includes(ABI.upshift.chargePerformanceFeesSelector.slice(2))) chargeTxs.add(hashes[i])
+  })
+  return candidates
+    .filter((log: any) => chargeTxs.has(String(log.transactionHash).toLowerCase()))
+    .map((log: any) => ({ to: String(log.args.to).toLowerCase(), amount: BigInt(log.args.value) }))
+}
+
+async function readUpshiftWindow(options: FetchOptions, vaults: Array<UpshiftVault>) {
+  const targets = vaults.map(item => item.vault)
+  const lpTokens = await options.toApi.multiCall({ abi: ABI.upshift.lpTokenAddress, calls: targets })
+  const [before, after, assets, feeCollectors, perfRecipients, instantFees, withdrawalFees, keepFeeInVault] = await Promise.all([
+    readUpshiftState(options.fromApi, targets, lpTokens),
+    readUpshiftState(options.toApi, targets, lpTokens),
+    options.toApi.multiCall({ abi: ABI.upshift.asset, calls: targets }),
+    options.toApi.multiCall({ abi: ABI.upshift.getFeeCollectors, calls: targets }),
+    options.toApi.multiCall({ abi: ABI.upshift.getPerformanceFeeRecipients, calls: targets }),
+    options.toApi.multiCall({ abi: ABI.upshift.instantRedemptionFee, calls: targets }),
+    options.toApi.multiCall({ abi: ABI.upshift.withdrawalFee, calls: targets }),
+    options.toApi.multiCall({ abi: ABI.upshift.keepFeeInVault, calls: targets }),
+  ])
+
+  const nestedCalls = vaults.flatMap((item, i) => (item.nestedHolders ?? []).map(holder => ({ target: lpTokens[i], params: [holder] })))
+  const nestedBalances = nestedCalls.length ? await options.fromApi.multiCall({ abi: 'erc20:balanceOf', calls: nestedCalls }) : []
+  const nestedShares = lpTokens.map((lpToken: string) => nestedCalls.reduce((total, call, j) => call.target === lpToken ? total + BigInt(nestedBalances[j]) : total, 0n))
+
+  // a redemption fee kept in the vault is already in NAV
+  const instantTargets = targets.filter((_, i) => !keepFeeInVault[i] && BigInt(instantFees[i]) > 0n)
+  const lagTargets = targets.filter((_, i) => BigInt(withdrawalFees[i]) > 0n)
+  const [mgmtLogs, instantLogs, lagLogs] = await Promise.all([
+    options.getLogs({ targets, eventAbi: ABI.upshift.ManagementFeeCharged, flatten: false }),
+    instantTargets.length ? options.getLogs({ targets: instantTargets, eventAbi: ABI.upshift.Withdraw, flatten: false }) : [],
+    lagTargets.length ? options.getLogs({ targets: lagTargets, eventAbi: ABI.upshift.WithdrawalProcessed, flatten: false }) : [],
+  ])
+  const redemptionFees = targets.map((target, i) => {
+    const instantIndex = instantTargets.indexOf(target)
+    const lagIndex = lagTargets.indexOf(target)
+    const instantFee = instantIndex >= 0 ? feeOnNetAmount(sumField(instantLogs[instantIndex], 'assets'), BigInt(instantFees[i])) : 0n
+    const lagFee = lagIndex >= 0 ? feeOnNetAmount(sumField(lagLogs[lagIndex], 'assetsAmount'), BigInt(withdrawalFees[i])) : 0n
+    return instantFee + lagFee
+  })
+
+  const perfPayments: Array<Array<{ to: string, amount: bigint }>> = []
+  for (let i = 0; i < vaults.length; i++) {
+    if (String(after.watermarks[i]) === String(before.watermarks[i])) {
+      perfPayments.push([])
+      continue
+    }
+    const payments = await getUpshiftPerformanceFees(options, targets[i], assets[i], perfRecipients[i])
+    if (!payments.length) throw new Error(`upshift ${targets[i]}: high watermark updated but no performance fee payment found`)
+    perfPayments.push(payments)
+  }
+
+  return { before, after, assets, feeCollectors, nestedShares, mgmtLogs, redemptionFees, perfPayments }
+}
+
+// depositor yield = NAV growth net of accrued management fee on the window-start supply, already net of every fee
+export async function getUpshiftVaultFee(options: FetchOptions, balances: Balances, configs: Array<UpshiftVault>, breakdownFees?: boolean) {
+  const vaults = configs.filter(item => options.dateString >= item.start)
+  if (!vaults.length) return
+  const { before, after, assets, feeCollectors, nestedShares, mgmtLogs, redemptionFees, perfPayments } = await readUpshiftWindow(options, vaults)
+
+  for (let i = 0; i < vaults.length; i++) {
+    const asset = assets[i]
+    const curators = new Set(vaults[i].curatorRecipients.map(item => item.toLowerCase()))
+    const supplyBefore = BigInt(before.supplies[i])
+    const supplyAfter = BigInt(after.supplies[i])
+
+    const accruedBefore = accruedManagementFee(BigInt(before.totalAssets[i]), BigInt(before.mgmtFeeBps[i]), options.fromTimestamp - 1, BigInt(before.feesTimestamps[i]))
+    const accruedAfter = accruedManagementFee(BigInt(after.totalAssets[i]), BigInt(after.mgmtFeeBps[i]), options.toTimestamp, BigInt(after.feesTimestamps[i]))
+    const valueBefore = BigInt(before.totalAssets[i]) - accruedBefore
+    const valueAfter = BigInt(after.totalAssets[i]) - accruedAfter
+
+    const yieldAllShares = supplyBefore > 0n && supplyAfter > 0n ? valueAfter * supplyBefore / supplyAfter - valueBefore : 0n
+    const depositorYield = supplyBefore > 0n ? yieldAllShares * (supplyBefore - nestedShares[i]) / supplyBefore : 0n
+
+    const mgmtFee = accruedAfter - accruedBefore + sumField(mgmtLogs[i], 'managementFeeAmount')
+    const redemptionFee = redemptionFees[i]
+    const collectorShare = curatorShareOf(feeCollectors[i], curators)
+    const curatorMgmtFee = mgmtFee * collectorShare / UPSHIFT_SHARE_BASE
+    const curatorRedemptionFee = redemptionFee * collectorShare / UPSHIFT_SHARE_BASE
+    let perfFee = 0n
+    let curatorPerfFee = 0n
+    for (const payment of perfPayments[i]) {
+      perfFee += payment.amount
+      if (curators.has(payment.to)) curatorPerfFee += payment.amount
+    }
+    const otherRecipientsFee = (perfFee - curatorPerfFee) + (mgmtFee - curatorMgmtFee) + (redemptionFee - curatorRedemptionFee)
+
+    if (breakdownFees) {
+      balances.dailyFees.add(asset, depositorYield + perfFee, METRICS.UpshiftYields)
+      balances.dailyFees.add(asset, mgmtFee, METRICS.UpshiftManagementFee)
+      balances.dailyFees.add(asset, redemptionFee, METRICS.UpshiftRedemptionFee)
+      balances.dailyRevenue.add(asset, curatorPerfFee, METRICS.UpshiftPerformanceFee)
+      balances.dailyRevenue.add(asset, curatorMgmtFee, METRICS.UpshiftManagementFee)
+      balances.dailyRevenue.add(asset, curatorRedemptionFee, METRICS.UpshiftRedemptionFee)
+      balances.dailySupplySideRevenue.add(asset, depositorYield, METRICS.UpshiftYieldsToSuppliers)
+      balances.dailySupplySideRevenue.add(asset, otherRecipientsFee, METRICS.UpshiftFeesToOtherRecipients)
+    } else {
+      balances.dailyFees.add(asset, depositorYield + perfFee + mgmtFee + redemptionFee, METRICS.AssetYields)
+      balances.dailyRevenue.add(asset, curatorPerfFee + curatorMgmtFee + curatorRedemptionFee, METRICS.AssetYields)
+      balances.dailySupplySideRevenue.add(asset, depositorYield + otherRecipientsFee, METRICS.AssetYields)
+    }
+  }
+}
+
+// depositor yield = value change of the window-start shares, already net of the fee shares minted at settlement
+export async function getLagoonVaultFee(options: FetchOptions, balances: Balances, vaults: Array<LagoonVault>, breakdownFees?: boolean) {
+  for (const { asset, depositorYield, total, curator } of await getLagoonVaultFees(options, vaults)) {
+    const [managementFee, performanceFee, entryFee, exitFee] = total
+    const [curatorManagementFee, curatorPerformanceFee, curatorEntryFee, curatorExitFee] = curator
+    const fees = managementFee + performanceFee + entryFee + exitFee
+    const curatorFees = curatorManagementFee + curatorPerformanceFee + curatorEntryFee + curatorExitFee
+
+    if (breakdownFees) {
+      balances.dailyFees.add(asset, depositorYield + performanceFee, METRICS.AssetYields)
+      balances.dailyFees.add(asset, managementFee, METRIC.MANAGEMENT_FEES)
+      balances.dailyFees.add(asset, entryFee + exitFee, METRIC.DEPOSIT_WITHDRAW_FEES)
+      balances.dailyRevenue.add(asset, curatorPerformanceFee, METRIC.PERFORMANCE_FEES)
+      balances.dailyRevenue.add(asset, curatorManagementFee, METRIC.MANAGEMENT_FEES)
+      balances.dailyRevenue.add(asset, curatorEntryFee + curatorExitFee, METRIC.DEPOSIT_WITHDRAW_FEES)
+      balances.dailySupplySideRevenue.add(asset, depositorYield, METRICS.AssetYields)
+      balances.dailySupplySideRevenue.add(asset, fees - curatorFees, METRICS.LagoonProtocolFees)
+    } else {
+      balances.dailyFees.add(asset, depositorYield + fees, METRICS.AssetYields)
+      balances.dailyRevenue.add(asset, curatorFees, METRICS.AssetYields)
+      balances.dailySupplySideRevenue.add(asset, depositorYield + fees - curatorFees, METRICS.AssetYields)
+    }
+  }
+}
+
+// at each epoch settlement the vault takes feesInBps of the profit (returnedAssets - lastSavedBalance) and sends it to its treasury
+async function getSpectraVaultFee(options: FetchOptions, balances: Balances, vaults: Array<SpectraVault>, breakdownFees?: boolean) {
+  const targets = vaults.map(item => item.infraVault)
+  const assets = await options.api.multiCall({ abi: ABI.ERC4626.asset, calls: targets })
+  const epochLogs = await options.getLogs({ targets, eventAbi: ABI.spectra.EpochEnd, flatten: false })
+
+  for (let i = 0; i < vaults.length; i++) {
+    for (const log of epochLogs[i]) {
+      const profit = BigInt(log.returnedAssets) - BigInt(log.lastSavedBalance)
+      const fee = BigInt(log.fees)
+      const curatorFee = fee * BigInt(vaults[i].curatorShareBps) / 10000n
+
+      if (breakdownFees) {
+        balances.dailyFees.add(assets[i], profit, METRICS.AssetYields)
+        balances.dailyRevenue.add(assets[i], curatorFee, METRIC.PERFORMANCE_FEES)
+        balances.dailySupplySideRevenue.add(assets[i], profit - fee, METRICS.AssetYields)
+        balances.dailySupplySideRevenue.add(assets[i], fee - curatorFee, METRICS.SpectraProtocolFees)
+      } else {
+        balances.dailyFees.add(assets[i], profit, METRICS.AssetYields)
+        balances.dailyRevenue.add(assets[i], curatorFee, METRICS.AssetYields)
+        balances.dailySupplySideRevenue.add(assets[i], profit - curatorFee, METRICS.AssetYields)
+      }
+    }
+  }
+}
+
+interface UpshiftSnapshot { asset_share_ratio: number, total_shares: number, underlying_price: number, snapshot_datetime: string }
+
+function upshiftSnapshotAt(snapshots: Array<UpshiftSnapshot>, timestamp: number): UpshiftSnapshot | undefined {
+  let latest: UpshiftSnapshot | undefined
+  for (const snapshot of snapshots) {
+    if (Date.parse(snapshot.snapshot_datetime + 'Z') / 1000 > timestamp) continue
+    if (!latest || snapshot.snapshot_datetime > latest.snapshot_datetime) latest = snapshot
+  }
+  return latest
+}
+
+// the snapshot NAV per share is net of the performance fee, which goes to Upshift's fee recipients off-chain
+async function getUpshiftApiVaultFee(options: FetchOptions, balances: Balances, vaults: Array<string>, breakdownFees?: boolean) {
+  const apiVaults = await getConfig('upshift-vaults', UPSHIFT_API)
+  for (const address of vaults) {
+    const vault = apiVaults.find((item: any) => item.address === address)
+    if (!vault) throw new Error(`upshift vault ${address} not found in the Upshift API`)
+    const before = upshiftSnapshotAt(vault.historical_snapshots, options.fromTimestamp)
+    const after = upshiftSnapshotAt(vault.historical_snapshots, options.toTimestamp)
+    if (!before || !after || before === after) continue
+
+    const depositorYield = (after.asset_share_ratio - before.asset_share_ratio) * before.total_shares * after.underlying_price
+    const perfFeeRate = vault.weekly_performance_fee_bps / 100
+    const perfFee = depositorYield > 0 ? depositorYield * perfFeeRate / (1 - perfFeeRate) : 0
+
+    if (breakdownFees) {
+      balances.dailyFees.addUSDValue(depositorYield + perfFee, METRICS.UpshiftYields)
+      balances.dailySupplySideRevenue.addUSDValue(depositorYield, METRICS.UpshiftYieldsToSuppliers)
+      balances.dailySupplySideRevenue.addUSDValue(perfFee, METRICS.UpshiftFeesToOtherRecipients)
+    } else {
+      balances.dailyFees.addUSDValue(depositorYield + perfFee, METRICS.AssetYields)
+      balances.dailySupplySideRevenue.addUSDValue(depositorYield + perfFee, METRICS.AssetYields)
     }
   }
 }
@@ -511,6 +867,13 @@ export function getCuratorExport(curatorConfig: CuratorConfig): SimpleAdapter {
       [METRICS.EulerYields]: 'Interest yields generated from deposited assets in Euler',
       [METRICS.KaminoYields]: 'Interest yields generated from deposited assets in Kamino kvaults',
       [METRICS.KaminoManagementFee]: 'Management fees charged on assets deposited in Kamino kvaults',
+      [METRICS.AaveV4Yields]: 'Borrow interest paid on curated Aave V4 hubs',
+      [METRICS.UpshiftYields]: 'Yield generated by curated Upshift vaults, including the performance fee taken above the high watermark',
+      [METRICS.UpshiftManagementFee]: 'Management fees charged on the assets of curated Upshift vaults',
+      [METRICS.UpshiftRedemptionFee]: 'Redemption fees paid by depositors leaving curated Upshift vaults that go to the fee collectors',
+      [METRIC.MANAGEMENT_FEES]: 'Management fees charged on the assets of curated Lagoon vaults, minted as vault shares at settlement',
+      [METRIC.DEPOSIT_WITHDRAW_FEES]: 'Entry and exit fees charged on deposits and redemptions in curated Lagoon vaults, minted as vault shares',
+      [METRICS.SiloYields]: 'Interest yields generated from deposited assets in curated Silo vaults',
     },
     Revenue: {
       [METRICS.AssetYields]: 'Portion of interest yields retained by vault curators as management and performance fees',
@@ -519,12 +882,29 @@ export function getCuratorExport(curatorConfig: CuratorConfig): SimpleAdapter {
       [METRICS.EulerPerformanceFee]: 'Performance fees charged from vaults in Euler',
       [METRICS.KaminoPerformanceFee]: 'Performance fees charged from Kamino kvaults',
       [METRICS.KaminoManagementFee]: 'Management fees charged from Kamino kvaults',
+      [METRICS.SuperVaultPerformanceFee]: 'Curator share of performance fees charged on SuperVaults',
+      [METRICS.AaveV4HubFee]: 'Curator share of the liquidity fee charged on curated Aave V4 hubs',
+      [METRICS.UpshiftPerformanceFee]: 'Curator share of the performance fees paid by curated Upshift vaults',
+      [METRICS.UpshiftManagementFee]: 'Curator share of the management fees charged on curated Upshift vaults',
+      [METRICS.UpshiftRedemptionFee]: 'Curator share of the redemption fees paid to the fee collectors of curated Upshift vaults',
+      [METRIC.PERFORMANCE_FEES]: 'Curator share of the performance fees minted by curated Lagoon vaults or paid out by curated Spectra MetaVaults at epoch settlement',
+      [METRICS.SiloPerformanceFee]: 'Performance fees charged from curated Silo vaults',
+      [METRIC.MANAGEMENT_FEES]: 'Curator share of the management fees minted by curated Lagoon vaults',
+      [METRIC.DEPOSIT_WITHDRAW_FEES]: 'Curator share of the entry and exit fees minted by curated Lagoon vaults',
     },
     SupplySideRevenue: {
       [METRICS.AssetYields]: 'Portion of interest yields distributed to vault depositors/investors after curator fees are deducted',
       [METRICS.MorphoYieldsToSuppliers]: 'Interest yields generated from deposited assets in Morpho distributed to suppliers',
       [METRICS.EulerYieldsToSuppliers]: 'Interest yields generated from deposited assets in Euler distributed to suppliers',
       [METRICS.KaminoYieldsToSuppliers]: 'Interest yields from Kamino kvaults distributed to suppliers',
+      [METRICS.AaveV4YieldsToSuppliers]: 'Borrow interest on curated Aave V4 hubs distributed to suppliers after the liquidity fee',
+      [METRICS.SuperVaultFeeToSuperform]: 'Superform share of performance fees charged on SuperVaults',
+      [METRICS.AaveV4HubFeeToAave]: 'Aave DAO share of the liquidity fee charged on curated Aave V4 hubs',
+      [METRICS.UpshiftYieldsToSuppliers]: 'Yield kept by depositors of curated Upshift vaults after all fees',
+      [METRICS.UpshiftFeesToOtherRecipients]: 'Share of the Upshift vault fees paid to fee recipients other than the curator, such as the Upshift platform',
+      [METRICS.LagoonProtocolFees]: "Lagoon protocol's share of the curated Lagoon vault fees, minted to Lagoon's fee receiver",
+      [METRICS.SiloYieldsToSuppliers]: 'Interest yields from curated Silo vaults distributed to suppliers after the performance fee',
+      [METRICS.SpectraProtocolFees]: "Spectra's share of the performance fees paid by curated Spectra MetaVaults",
     },
   }
   const exportObject: BaseAdapter = {}
@@ -536,34 +916,75 @@ export function getCuratorExport(curatorConfig: CuratorConfig): SimpleAdapter {
         let dailyRevenue = options.createBalances()
         let dailySupplySideRevenue = options.createBalances()
 
-        // vaults blacklisted from this date onwards (corrupted share price / pending write-off)
-        const blacklistedVaultsForChain = await getBlacklistedVaultsForChain(options.chain, options.dateString)
-        const isBlacklistedVault = (vault: string) => blacklistedVaultsForChain.has(vault.toLowerCase())
+        const morpho = await getMorphoVaults(options, vaults.morpho, vaults.morphoVaultOwners)
+        const morphoV2 = await getMorphoVaultsV2(options, vaults.morphoV2, vaults.morphoVaultV2Owners)
+        const euler = await getEulerVaults(options, vaults.euler, vaults.eulerVaultOwners)
+        const excluded = morpho.length || morphoV2.length || euler.length
+          ? await getBlacklistedVaultsForChain(options)
+          : new Set<string>()
+        const isIncluded = (vault: string) => !excluded.has(vault.toLowerCase())
+        const morphoVaults = morpho.filter(isIncluded)
+        const morphoVaultsV2 = morphoV2.filter(isIncluded)
+        const eulerVaults = euler.filter(isIncluded)
 
-        // morpho meta vaults
-        const morphoVaults = (await getMorphoVaults(options, vaults.morpho, vaults.morphoVaultOwners)).filter(vault => !isBlacklistedVault(vault));
-
-        // morpho v2 vaults
-        const morphoVaultsV2 = (await getMorphoVaultsV2(options, vaults.morphoV2, vaults.morphoVaultV2Owners)).filter(vault => !isBlacklistedVault(vault));
-
-        const eulerVaults = (await getEulerVaults(options, vaults.euler, vaults.eulerVaultOwners)).filter(vault => !isBlacklistedVault(vault));
-
-        if (morphoVaults.length > 0) {
-          await getMorphoVaultFee(options, { dailyFees, dailyRevenue, dailySupplySideRevenue }, morphoVaults, curatorConfig.breakdownFees)
+        if (morphoVaults.length || morphoVaultsV2.length) {
+          const morphoBalances = {
+            dailyFees: options.createBalances(),
+            dailyRevenue: options.createBalances(),
+            dailySupplySideRevenue: options.createBalances(),
+          }
+          if (morphoVaults.length > 0) {
+            await getMorphoVaultFee(options, morphoBalances, morphoVaults, curatorConfig.breakdownFees)
+          }
+          if (morphoVaultsV2.length > 0) {
+            await getMorphoVaultV2Fee(options, morphoBalances, morphoVaultsV2, curatorConfig.breakdownFees)
+          }
+          for (const token of await getExcludedAssets(options.chain, options.dateString)) {
+            morphoBalances.dailyFees.removeTokenBalance(token)
+            morphoBalances.dailyRevenue.removeTokenBalance(token)
+            morphoBalances.dailySupplySideRevenue.removeTokenBalance(token)
+          }
+          dailyFees.addBalances(morphoBalances.dailyFees)
+          dailyRevenue.addBalances(morphoBalances.dailyRevenue)
+          dailySupplySideRevenue.addBalances(morphoBalances.dailySupplySideRevenue)
         }
-        if (morphoVaultsV2.length > 0) {
-          await getMorphoVaultV2Fee(options, { dailyFees, dailyRevenue, dailySupplySideRevenue }, morphoVaultsV2, curatorConfig.breakdownFees)
-        }
+
         if (eulerVaults.length > 0) {
           await getEulerVaultFee(options, { dailyFees, dailyRevenue, dailySupplySideRevenue }, eulerVaults, curatorConfig.breakdownFees)
         }
         if (vaults.kaminoVaults && vaults.kaminoVaults.length > 0) {
           await getKaminoVaultFee(options, { dailyFees, dailyRevenue, dailySupplySideRevenue }, vaults.kaminoVaults, curatorConfig.breakdownFees)
         }
+        if (vaults.superVaults) {
+          for (const vault of await getSuperVaultCuratorFees(options, vaults.superVaults)) {
+            dailyFees.add(vault.asset, vault.profit, METRICS.AssetYields)
+            dailyRevenue.add(vault.asset, vault.curatorFee, METRICS.SuperVaultPerformanceFee)
+            dailySupplySideRevenue.add(vault.asset, vault.depositorYield, METRICS.AssetYields)
+            dailySupplySideRevenue.add(vault.asset, vault.superformFee, METRICS.SuperVaultFeeToSuperform)
+          }
+        }
+        if (vaults.aaveV4Hubs && vaults.aaveV4Hubs.length > 0) {
+          await getAaveV4HubFee(options, { dailyFees, dailyRevenue, dailySupplySideRevenue }, vaults.aaveV4Hubs, curatorConfig.breakdownFees)
+        }
+        if (vaults.upshiftVaults && vaults.upshiftVaults.length > 0) {
+          await getUpshiftVaultFee(options, { dailyFees, dailyRevenue, dailySupplySideRevenue }, vaults.upshiftVaults, curatorConfig.breakdownFees)
+        }
+        if (vaults.lagoonVaults && vaults.lagoonVaults.length > 0) {
+          await getLagoonVaultFee(options, { dailyFees, dailyRevenue, dailySupplySideRevenue }, vaults.lagoonVaults, curatorConfig.breakdownFees)
+        }
+        if (vaults.siloVaults && vaults.siloVaults.length > 0) {
+          await getMorphoVaultFee(options, { dailyFees, dailyRevenue, dailySupplySideRevenue }, vaults.siloVaults, curatorConfig.breakdownFees, SILO_LABELS)
+        }
+        if (vaults.spectraVaults && vaults.spectraVaults.length > 0) {
+          await getSpectraVaultFee(options, { dailyFees, dailyRevenue, dailySupplySideRevenue }, vaults.spectraVaults, curatorConfig.breakdownFees)
+        }
+        if (vaults.upshiftApiVaults && vaults.upshiftApiVaults.length > 0) {
+          await getUpshiftApiVaultFee(options, { dailyFees, dailyRevenue, dailySupplySideRevenue }, vaults.upshiftApiVaults, curatorConfig.breakdownFees)
+        }
 
-        const blacklistedTokensForChain = blacklistedTokens[options.chain]?.filter(token => options.dateString >= token.from)?.map(token => token.token)
+        const blacklistedTokensForChain = blacklistedTokens[options.chain]?.filter(token => options.dateString >= token.from)?.map(token => token.token) ?? []
 
-        if (blacklistedTokensForChain && blacklistedTokensForChain.length > 0) {
+        if (blacklistedTokensForChain.length > 0) {
           for (const token of blacklistedTokensForChain) {
             dailyFees.removeTokenBalance(token)
             dailyRevenue.removeTokenBalance(token)
@@ -585,7 +1006,9 @@ export function getCuratorExport(curatorConfig: CuratorConfig): SimpleAdapter {
   return {
     version: 2,
     methodology,
-    breakdownMethodology,
+    breakdownMethodology: { ...breakdownMethodology, ProtocolRevenue: breakdownMethodology.Revenue },
+    ...(curatorConfig.doublecounted ? { doublecounted: true } : {}),
+    ...(curatorConfig.pullHourly ? { pullHourly: true } : {}),
     adapter: exportObject,
     allowNegativeValue: true, // we allow negative fees for vaults because vaults can make yields or make loss too
   }

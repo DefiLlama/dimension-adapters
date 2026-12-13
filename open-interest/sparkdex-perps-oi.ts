@@ -5,18 +5,22 @@ import fetchURL from "../utils/fetchURL";
 const API = "https://api.sparkdex.ai/perps/v2/trading-stats/daily";
 const DAY = 86400;
 
+const LOOKBACK = 30 * DAY;
+
 const fetch = async (options: FetchOptions) => {
   const res = await fetchURL(
-    `${API}?from=${options.startOfDay}&to=${options.endTimestamp + DAY}&format=open_interest&chainId=14&dex=SparkDEX`
+    `${API}?from=${options.startOfDay - LOOKBACK}&to=${options.startOfDay}&format=open_interest&chainId=14&dex=SparkDEX`
   );
 
-  const item = res.data.find((stat: any) => stat.timestamp === options.endTimestamp);
-  if (!item) throw new Error(`No SparkDEX OI data for ${options.endTimestamp}`);
+  // a daily row only exists on days with trades and holds the OI after that day's last trade
+  const item = res.data.filter((stat: any) => stat.timestamp <= options.startOfDay).pop();
+  if (!item) throw new Error(`No SparkDEX OI data for ${options.dateString}`);
 
   return {
-    openInterestAtEnd: item.openInterest,
-    longOpenInterestAtEnd: item.longOpenInterest,
-    shortOpenInterestAtEnd: item.shortOpenInterest,
+    // openInterest is long + short; pool venue with no single-sided field, so average them
+    openInterestAtEnd: item.openInterest / 2,
+    longOpenInterestAtEnd: item.longOpenInterest / 2,
+    shortOpenInterestAtEnd: item.shortOpenInterest / 2,
   };
 };
 

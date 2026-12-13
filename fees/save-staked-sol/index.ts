@@ -1,9 +1,8 @@
-import axios from "axios";
 import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { getSqlFromFile, queryDuneSql } from "../../helpers/dune";
-import { getEnv } from "../../helpers/env";
 import { METRIC } from "../../helpers/metrics";
+import { decodeStakePool, getAccountBuffer } from "../../helpers/solana";
 
 // SPL stake pool SAVEY1fVMBeRVo9V9rgEz8ENTvHreftd3QgpAKBDFV4 (saveSOL), verified on-chain 2026-09-05:
 //   epoch fee 0%, SOL/stake deposit fee 0%, SOL/stake withdrawal fee 0.1%.
@@ -22,18 +21,12 @@ const STAKE_FEE_SHARE = 0;
 // overstate the fee slightly (the rate grows with staking yield, roughly 7% a year). The amounts
 // involved are sub-dollar per withdrawal, so the error is immaterial.
 async function getSaveSolExchangeRate(): Promise<number> {
-  const res = await axios.post(getEnv("SOLANA_RPC"), {
-    jsonrpc: "2.0",
-    id: 1,
-    method: "getAccountInfo",
-    params: [STAKE_POOL, { encoding: "base64" }],
-  });
-  const data = Buffer.from(res.data.result.value.data[0], "base64");
+  const data = await getAccountBuffer({ account: STAKE_POOL });
+  if (!data) throw new Error(`save-staked-sol: stake pool account ${STAKE_POOL} not found`);
   // StakePool layout: total_lamports u64 at offset 258, pool_token_supply u64 at offset 266
-  const totalLamports = Number(data.readBigUInt64LE(258));
-  const poolTokenSupply = Number(data.readBigUInt64LE(266));
-  if (!poolTokenSupply) return 1;
-  return totalLamports / poolTokenSupply;
+  const { totalLamports, poolTokenSupply } = decodeStakePool(data);
+  if (!Number(poolTokenSupply)) return 1;
+  return Number(totalLamports) / Number(poolTokenSupply);
 }
 
 const fetch = async (options: FetchOptions) => {
@@ -64,6 +57,10 @@ const fetch = async (options: FetchOptions) => {
       dailyFees.addCGToken("solana", row.amount || 0, METRIC.STAKING_REWARDS);
       dailyRevenue.addCGToken("solana", (row.amount || 0) * STAKE_FEE_SHARE, METRIC.STAKING_REWARDS);
       dailySupplySideRevenue.addCGToken("solana", (row.amount || 0) * (1 - STAKE_FEE_SHARE), METRIC.STAKING_REWARDS);
+    } else if (row.metric_type === "dailyMevRewards") {
+      // Jito MEV tips claimed by the pool's stake accounts; with the 0% epoch fee they all go to saveSOL holders
+      dailyFees.addCGToken("solana", row.amount || 0, METRIC.MEV_REWARDS);
+      dailySupplySideRevenue.addCGToken("solana", row.amount || 0, METRIC.MEV_REWARDS);
     } else if (row.metric_type === "dailyRevenue") {
       const feesInSol = (row.amount || 0) * exchangeRate;
       dailyFees.addCGToken("solana", feesInSol, METRIC.DEPOSIT_WITHDRAW_FEES);
@@ -80,10 +77,10 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "Staking rewards from staked SOL and withdrawal fees on save staked solana",
+  Fees: "Staking rewards (inflation and Jito MEV tips) from staked SOL and withdrawal fees on save staked solana",
   Revenue: "0.1% withdrawal fee collected by the stake pool fee account. The pool charges no epoch fee.",
   ProtocolRevenue: "All revenue goes to the protocol.",
-  SupplySideRevenue: "All SOL staking rewards go to stakers.",
+  SupplySideRevenue: "All SOL staking rewards and MEV tips go to stakers.",
 };
 
 const adapter: SimpleAdapter = {
@@ -97,6 +94,7 @@ const adapter: SimpleAdapter = {
   breakdownMethodology: {
     Fees: {
       [METRIC.STAKING_REWARDS]: "Staking rewards from staked SOL on Save.",
+      [METRIC.MEV_REWARDS]: "Jito MEV tips claimed by the pool's stake accounts.",
       [METRIC.DEPOSIT_WITHDRAW_FEES]: "0.1% withdrawal fee, paid in saveSOL and converted to SOL at the pool exchange rate.",
     },
     Revenue: {
@@ -107,6 +105,7 @@ const adapter: SimpleAdapter = {
     },
     SupplySideRevenue: {
       [METRIC.STAKING_REWARDS]: "100% of the staking rewards are distributed to saveSOL holders.",
+      [METRIC.MEV_REWARDS]: "100% of the MEV tips are distributed to saveSOL holders.",
     },
   },
 };

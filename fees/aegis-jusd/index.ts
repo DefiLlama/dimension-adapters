@@ -40,10 +40,8 @@ const fetch = async (options: FetchOptions) => {
   const activeVaults = config.vaults.filter(({ start }) => !start || options.dateString >= start)
   const vaultTargets = activeVaults.map(({ target }) => target)
 
-  const [mintLogs, redeemLogs] = await Promise.all([
-    options.getLogs({ targets: mintRedeemTargets, eventAbi: abi.mint }),
-    options.getLogs({ targets: mintRedeemTargets, eventAbi: abi.redeem }),
-  ])
+  const mintLogs = await options.getLogs({ targets: mintRedeemTargets, eventAbi: abi.mint })
+  const redeemLogs = await options.getLogs({ targets: mintRedeemTargets, eventAbi: abi.redeem })
 
   mintLogs.concat(redeemLogs).forEach((log: any) => {
     const feeUsd = Number(log.fee) / 1e18
@@ -53,11 +51,10 @@ const fetch = async (options: FetchOptions) => {
   })
 
   const instantTargets = activeVaults.filter(({ instant }) => instant).map(({ target }) => target)
-  const [vaultYield, instantLogs, vaultAssets] = await Promise.all([
-    getERC4626VaultsYield({ options, vaults: vaultTargets }),
-    options.getLogs({ targets: instantTargets, eventAbi: abi.instantUnstaking }),
-    options.api.multiCall({ abi: "address:asset", calls: vaultTargets, permitFailure: true }),
-  ])
+  // before the sJUSD vault's start (2026-02-06) there is no vault: getLogs throws on an empty target list
+  const vaultYield = vaultTargets.length ? await getERC4626VaultsYield({ options, vaults: vaultTargets }) : options.createBalances()
+  const instantLogs = instantTargets.length ? await options.getLogs({ targets: instantTargets, eventAbi: abi.instantUnstaking }) : []
+  const vaultAssets = await options.api.multiCall({ abi: "address:asset", calls: vaultTargets, permitFailure: true })
   const assetDecimals = await options.api.multiCall({
     abi: "uint8:decimals",
     calls: vaultAssets.filter(Boolean),

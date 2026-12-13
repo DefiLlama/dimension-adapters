@@ -1,8 +1,10 @@
+// Changes to this helper's revenue logic require further approval before merging:
+// Trueo markets depend on the Hyperliquid revenue it feeds (Perps, Spot, Outcomes, HLP) and on
+// the tradeXYZ HIP-3 deployer revenue (exportHIP3DeployerAdapter).
+
 import { Balances } from "@defillama/sdk";
 import axios from "axios";
-import * as fs from "fs";
 import { decompressFrame } from "lz4-napi";
-import * as path from "path";
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { httpGet, httpPost } from "../utils/fetchURL";
 import { formatAddress, sleep } from "../utils/utils";
@@ -29,7 +31,39 @@ export type HyperliquidMarket = "all" | "hip3" | "hip4";
 export const LLAMA_HL_INDEXER_FROM_TIME = 1754006400; // 2025-08-01
 export const LLAMA_HL_INDEXER_SNAPSHOTS_FROM_TIME = '2026-04-15';
 export const LLAMA_HL_INDEXER_META_SNAPSHOTS_FROM_TIME = 1779753600; // from this date, indexer start to store snapshots of meta assets
-export const HYPERLIQUID_HIP3_DEXS = ['xyz', 'vntl', 'flx', 'km', 'hyna', 'cash'];
+// Fallback only. New HIP-3 dexes are permissionless, so a hardcoded list goes stale silently:
+// every dex missing from it is dropped from Hyperliquid's total open interest with no error.
+export const HYPERLIQUID_HIP3_DEXS = ['xyz', 'vntl', 'flx', 'km', 'hyna', 'cash', 'mkts', 'abcd', 'para', 'io'];
+
+// The live set of HIP-3 dexes, from the chain itself. Deployers come and go, so this is queried
+// rather than listed. Dexes that did not yet exist on the day being fetched simply have no
+// snapshot and are skipped by the caller.
+export async function getHyperliquidHip3Dexs(): Promise<string[]> {
+  try {
+    const response = await httpPost("https://api.hyperliquid.xyz/info", { type: "perpDexs" });
+    if (!Array.isArray(response)) throw new Error("perpDexs did not return an array");
+    const dexs: string[] = [];
+    for (const item of response as unknown[]) {
+      // The first entry is null: it is the main perp dex, not a HIP-3 deployment.
+      if (item === null || item === undefined) continue;
+      const name = (item as { name?: unknown }).name;
+      // Dropping just the bad entry would reintroduce the very bug this fixes: a dex missing from
+      // the list with nothing to say so. One malformed entry discards the whole listing.
+      if (typeof name !== "string" || !name.length) throw new Error("perpDexs entry has no usable name");
+      dexs.push(name);
+    }
+    if (!dexs.length) throw new Error("perpDexs returned no dex names");
+    return dexs;
+  } catch (e) {
+    // Deliberately not rethrown. This helper feeds Hyperliquid's total open interest, and
+    // Hyperliquid's own perps are the overwhelming majority of it; failing the whole day over an
+    // auxiliary listing call would lose far more than the stale list does. The fallback is the
+    // previous behaviour exactly, and the failure is logged rather than hidden.
+    console.error("hyperliquid: perpDexs listing failed, using the static HIP-3 dex list", e);
+    return HYPERLIQUID_HIP3_DEXS;
+  }
+}
+
 export const fetchBuilderCodeRevenue = async ({
   options,
   builder_address,
@@ -79,117 +113,82 @@ export const fetchBuilderCodeRevenue = async ({
     };
   }
 
-  const date = new Date(startTimestamp * 1000);
-  const dateStr =
-    date.getFullYear().toString() +
-    (date.getMonth() + 1).toString().padStart(2, "0") +
-    date.getDate().toString().padStart(2, "0");
+  // UTC day, local getters shift it by a day on hosts west of UTC
+  const dateStr = new Date(startTimestamp * 1000).toISOString().split("T")[0].replace(/-/g, "");
 
   const url = `https://stats-data.hyperliquid.xyz/Mainnet/builder_fills/${builder_address}/${dateStr}.csv.lz4`;
 
-  const tempDir = path.join(__dirname, "temp");
-  const lz4FilePath = path.join(tempDir, `${dateStr}.csv.lz4`);
-  const csvFilePath = path.join(tempDir, `${dateStr}.csv`);
-
+  let response;
   try {
-    if (!fs.existsSync(tempDir)) {
-      fs.mkdirSync(tempDir, { recursive: true });
-    }
-
-    let response;
-    try {
-      response = await axios({
-        method: "GET",
-        url: url,
-        responseType: "stream",
-        timeout: 30000, // 30 second timeout
-      });
-    } catch (error: any) {
-      if (error.response?.status === 403) {
-        throw new Error(
-          `Builder fee data is not available for ${dateStr}. Data may not exist for this date or may still be processing.`,
-        );
-      }
-      throw new Error(`Failed to download builder fee data: ${error.message}`);
-    }
-
-    const writer = fs.createWriteStream(lz4FilePath);
-    response.data.pipe(writer);
-
-    await new Promise((resolve, reject) => {
-      writer.on("finish", resolve);
-      writer.on("error", reject);
+    response = await axios({
+      method: "GET",
+      url: url,
+      responseType: "arraybuffer",
+      timeout: 30000, // 30 second timeout
     });
-    const compressedData = fs.readFileSync(lz4FilePath);
-
-    let decompressedBuffer: Buffer = await decompressFrame(compressedData);
-    const csvContent = decompressedBuffer.toString("utf8");
-
-    const lines = csvContent
-      .split("\n")
-      .filter((line) => line.trim().length > 0);
-    const headers = lines[0].split(",").map((h: string) => h.trim());
-    const builderFeeIndex = headers.findIndex((h: string) => h === "builder_fee");
-    const coinIndex = headers.findIndex((h: string) => h === "coin");
-    const pxIndex = headers.findIndex((h: string) => h === "px");
-    const szIndex = headers.findIndex((h: string) => h === "sz");
-    if ((isHIP3Market || isHIP4Market) && coinIndex === -1) throw new Error(`missing coin column for ${market} builder fills`);
-
-    let totalBuilderFees = 0;
-    let totalVolume = 0;
-
-    for (let i = 1; i < lines.length; i++) {
-      const line = lines[i].trim();
-      if (line) {
-        const values = line.split(",");
-
-        if (values.length >= Math.max(builderFeeIndex, pxIndex, szIndex) + 1) {
-          const coin = values[coinIndex]?.trim();
-
-          // Source: asset ID docs; HIP-3 perps use {dex}:{coin}, HIP-4 outcomes use #<encoding>.
-          if (isHIP3Market && !coin?.includes(":")) {
-            continue;
-          }
-          if (hip3DeployerId && !coin?.startsWith(`${hip3DeployerId}:`)) {
-            continue;
-          }
-          if (isHIP4Market && !/^#\d+$/.test(coin)) {
-            continue;
-          }
-
-          const builderFee = parseFloat(values[builderFeeIndex]) || 0;
-          const px = parseFloat(values[pxIndex]) || 0;
-          const sz = parseFloat(values[szIndex]) || 0;
-
-          totalBuilderFees += builderFee;
-          totalVolume += px * sz;
-        }
-      }
+  } catch (error: any) {
+    if (error.response?.status === 403) {
+      throw new Error(
+        `Builder fee data is not available for ${dateStr}. Data may not exist for this date or may still be processing.`,
+      );
     }
+    throw new Error(`Failed to download builder fee data: ${error.message}`);
+  }
 
-    dailyFees.addCGToken("usd-coin", totalBuilderFees);
-    dailyVolume.addCGToken("usd-coin", totalVolume);
+  const decompressedBuffer: Buffer = await decompressFrame(Buffer.from(response.data));
+  const csvContent = decompressedBuffer.toString("utf8");
 
-    return {
-      dailyVolume,
-      dailyFees,
-      dailyRevenue: dailyFees,
-      dailyProtocolRevenue: dailyFees,
-    };
-  } catch (error) {
-    throw error;
-  } finally {
-    try {
-      if (fs.existsSync(lz4FilePath)) {
-        fs.unlinkSync(lz4FilePath);
+  const lines = csvContent
+    .split("\n")
+    .filter((line) => line.trim().length > 0);
+  const headers = lines[0].split(",").map((h: string) => h.trim());
+  const builderFeeIndex = headers.findIndex((h: string) => h === "builder_fee");
+  const coinIndex = headers.findIndex((h: string) => h === "coin");
+  const pxIndex = headers.findIndex((h: string) => h === "px");
+  const szIndex = headers.findIndex((h: string) => h === "sz");
+  if ((isHIP3Market || isHIP4Market) && coinIndex === -1) throw new Error(`missing coin column for ${market} builder fills`);
+
+  let totalBuilderFees = 0;
+  let totalVolume = 0;
+
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (line) {
+      const values = line.split(",");
+
+      if (values.length >= Math.max(builderFeeIndex, pxIndex, szIndex) + 1) {
+        const coin = values[coinIndex]?.trim();
+
+        // Source: asset ID docs; HIP-3 perps use {dex}:{coin}, HIP-4 outcomes use #<encoding>.
+        if (isHIP3Market && !coin?.includes(":")) {
+          continue;
+        }
+        if (hip3DeployerId && !coin?.startsWith(`${hip3DeployerId}:`)) {
+          continue;
+        }
+        if (isHIP4Market && !/^#\d+$/.test(coin)) {
+          continue;
+        }
+
+        const builderFee = parseFloat(values[builderFeeIndex]) || 0;
+        const px = parseFloat(values[pxIndex]) || 0;
+        const sz = parseFloat(values[szIndex]) || 0;
+
+        totalBuilderFees += builderFee;
+        totalVolume += px * sz;
       }
-      if (fs.existsSync(csvFilePath)) {
-        fs.unlinkSync(csvFilePath);
-      }
-    } catch (cleanupError) {
-      // Silently ignore cleanup errors
     }
   }
+
+  dailyFees.addCGToken("usd-coin", totalBuilderFees);
+  dailyVolume.addCGToken("usd-coin", totalVolume);
+
+  return {
+    dailyVolume,
+    dailyFees,
+    dailyRevenue: dailyFees,
+    dailyProtocolRevenue: dailyFees,
+  };
 };
 
 // confirm from hyperliquid team
@@ -233,24 +232,28 @@ export const CoinGeckoMaps: Record<string, string> = {
   UDZ: "doublezero",
   USPYX: "sp500-xstock",
   UMOG: "mog-coin",
+  UMON: "monad",
+  UMEGA: "megaeth",
+  UZEC: "unit-zcash",
+  UVIRT: "virtual-protocol",
+  UAVAX: "unit-avalanche",
+  UANSEM: "the-black-bull",
+  AURA: "aura-on-sol", // Unit AURA, bridged from Solana
   USDH: "usdh-2",
   USDA: "angle-usd",
 };
 
-export async function getUnitDeployedCoins(): Promise<Record<string, string>> {
-  const coins: Record<string, string> = {};
-
-  const response = await httpPost("https://api-ui.hyperliquid.xyz/info", {
-    type: "spotMeta",
-  });
-  const names = response.tokens
-    .filter((item: any) => String(item.fullName).startsWith("Unit "))
-    .map((item: any) => item.name);
-  for (const name of names) {
-    coins[name] = CoinGeckoMaps[name];
+// Spot fees Hyperliquid doesn't keep: fees in tokens deployed by Unit go to Unit, and a HIP-1 deployer takes
+// deployerTradingFeeShare of the fees paid in its token. Today's share applies to every day: a deployer can only lower it
+export async function getSpotFeeTokenOwners() {
+  const response = await httpPost("https://api-ui.hyperliquid.xyz/info", { type: "spotMeta" });
+  const coinsDeployedByUnit: Record<string, string> = {};
+  const deployerFeeShares: Record<string, number> = {};
+  for (const { name, fullName, deployerTradingFeeShare } of response.tokens) {
+    if (String(fullName).startsWith("Unit ")) coinsDeployedByUnit[name] = CoinGeckoMaps[name];
+    else if (CoinGeckoMaps[name] && Number(deployerTradingFeeShare) > 0) deployerFeeShares[name] = Number(deployerTradingFeeShare);
   }
-
-  return coins;
+  return { coinsDeployedByUnit, deployerFeeShares };
 }
 
 interface Hip3DeployerMetrics {
@@ -316,7 +319,7 @@ export async function queryHyperliquidIndexer(
     .replace("-", "");
   const response = await _requestIndexer(endpoint, dateString);
 
-  const coinsDeployedByUnit = await getUnitDeployedCoins();
+  const { coinsDeployedByUnit } = await getSpotFeeTokenOwners();
 
   const dailyPerpVolume = options.createBalances();
   const dailySpotVolume = options.createBalances();
@@ -469,23 +472,27 @@ export async function queryHyperliquidIndexerOpenInterest(options: FetchOptions)
     hip3Deployers: {},
   }
 
+  // Hyperliquid's openInterest counts both sides of each contract (measured at exactly 2x CMC's
+  // one-sided figure), so halve it here to match the one-sided convention used across perp OI.
+  const oneSided = (item: any) => (Number(item.openInterest) * Number(item.markPx)) / 2;
+
   // default perps
   const metaAndAssetCtxs = await getMetaAndAssetCtxs(options);
   if (metaAndAssetCtxs) {
     for (const item of metaAndAssetCtxs[1]) {
-      result.totalOpenInterest += Number(item.openInterest) * Number(item.markPx);
-      result.defaultPerpsOpenInterest += Number(item.openInterest) * Number(item.markPx);
+      result.totalOpenInterest += oneSided(item);
+      result.defaultPerpsOpenInterest += oneSided(item);
     }
   }
 
   // HIP-3 markets
-  for (const dex of HYPERLIQUID_HIP3_DEXS) {
+  for (const dex of await getHyperliquidHip3Dexs()) {
     const metaAndAssetCtxsDex = await getMetaAndAssetCtxs(options, dex);
     if (metaAndAssetCtxsDex) {
       result.hip3Deployers[dex] = 0;
       for (const item of metaAndAssetCtxsDex[1]) {
-        result.totalOpenInterest += Number(item.openInterest) * Number(item.markPx);
-        result.hip3Deployers[dex] += Number(item.openInterest) * Number(item.markPx);
+        result.totalOpenInterest += oneSided(item);
+        result.hip3Deployers[dex] += oneSided(item);
       }
     }
   }
@@ -583,6 +590,41 @@ export async function queryHypurrscanSpotAuctionBurns(
   if (usdcCollected) dailyBurns.addCGToken("usd-coin", usdcCollected);
 
   return dailyBurns;
+}
+
+/** Spot fees denominated in `token`, for the day, straight off the indexer.
+ *
+ * Hyperliquid charges a spot fee in whichever token the filler receives, and a HIP-1 deployer's
+ * `deployerTradingFeeShare` applies only to the fees paid in the token it deployed. So for a token
+ * that trades solely on its deployer's own pairs, the fees denominated in it are exactly the
+ * deployer's take, and the other side of every trade is Hyperliquid's.
+ *
+ * Returned raw rather than as Balances, and deliberately not routed through CoinGeckoMaps: a token
+ * added there is credited to Hyperliquid's own spot revenue, which is the opposite of what a
+ * deployer fee is.
+ */
+export async function fetchHyperliquidSpotFeesByToken({
+  options,
+  token,
+}: {
+  options: FetchOptions;
+  token: string;
+}): Promise<number> {
+  if (options.startOfDay < LLAMA_HL_INDEXER_FROM_TIME) {
+    throw Error("request data too old, unsupported by LLAMA_HL_INDEXER");
+  }
+  const endpoint = getEnv("LLAMA_HL_INDEXER");
+  if (!endpoint) throw Error("missing LLAMA_HL_INDEXER env");
+
+  const dateString = new Date(options.startOfDay * 1000).toISOString().split("T")[0].replace(/-/g, "");
+  const response = await _requestIndexer(endpoint, dateString);
+
+  let total = 0;
+  for (const item of response.data) {
+    const fees = item.spotFeeByTokens?.[token];
+    if (fees !== undefined) total += Number(fees) || 0;
+  }
+  return total;
 }
 
 export const fetchHIP3DeployerData = async ({
@@ -692,8 +734,33 @@ export const exportHIP3DeployerAdapter = (
   return adapter;
 };
 
+/**
+ * A builder address, optionally with the period it carried the code for.
+ * A plain string means "always", which is every existing builder.
+ *
+ * A builder that moved its code from one wallet to another has one address
+ * per period, and HL publishes a builder_fills file only for the address that
+ * was active: asking for the other one answers 403, the same status as a file
+ * that is not written yet. The periods are the configuration's to know, so an
+ * address is simply not queried outside its own. Both bounds are inclusive
+ * and written as YYYY-MM-DD, like `start`.
+ */
+export type BuilderAddressConfig =
+  | string
+  | { address: string; start?: string; end?: string };
+
+const builderAddressActiveOn = (
+  entry: BuilderAddressConfig,
+  dayStr: string,
+): string | undefined => {
+  if (typeof entry === "string") return entry;
+  if (entry.start && dayStr < entry.start) return undefined;
+  if (entry.end && dayStr > entry.end) return undefined;
+  return entry.address;
+};
+
 export const exportBuilderAdapter = (
-  builderAddresses: Array<string>,
+  builderAddresses: Array<BuilderAddressConfig>,
   props: { start?: string; deadFrom?: string; methodology?: any; extraReturnFields?: Record<string, any>, breakdownFees?: boolean, market?: HyperliquidMarket },
 ) => {
   const extraFields = props.extraReturnFields || {};
@@ -711,7 +778,12 @@ export const exportBuilderAdapter = (
           const dailyRevenue = options.createBalances();
           const dailyProtocolRevenue = options.createBalances();
 
-          for (const address of builderAddresses) {
+          const dayStr = options.dateString;
+
+          for (const entry of builderAddresses) {
+            const address = builderAddressActiveOn(entry, dayStr);
+            if (!address) continue;
+
             const result = await fetchBuilderCodeRevenue({
               options,
               builder_address: address,
@@ -862,3 +934,15 @@ export const exportValidatorStakingAdapter = (exportOptions: ExportValidatorStak
 
   return adapter;
 };
+
+// https://hyperliquid.gitbook.io/hyperliquid-docs/hypercore/aligned-quote-assets
+export const HYPERLQIUID_AQAV2_ACTIVE_DATE = 1786838400; // 2026-08-16
+export const queryHyperliquidaqav2InterestUSD = async (options: FetchOptions): Promise<Balances> => {
+  const interest = options.createBalances();
+  const endpoint = getEnv("LLAMA_HL_INDEXER");
+  if (options.startOfDay >= HYPERLQIUID_AQAV2_ACTIVE_DATE && endpoint) {
+    const data = await httpGet(`${endpoint}/v1/data/snapshot/aqav2InterestHistory/${options.startOfDay}`);
+    interest.addCGToken("usd-coin", data.interest);
+  }
+  return interest;
+}

@@ -3,7 +3,7 @@ import { execSync } from 'child_process';
 import * as path from 'path';
 import * as sdk from '@defillama/sdk';
 import { AdapterType, SimpleAdapter, } from '../adapters/types';
-import runAdapter, { isHourlyAdapter, isPlainDateArg } from '../adapters/utils/runAdapter';
+import runAdapter, { isHourlyAdapter, isPlainDateArg, setModuleDefaults } from '../adapters/utils/runAdapter';
 import { getUniqStartOfTodayTimestamp } from '../helpers/getUniSubgraphVolume';
 import { deadChainsSet } from '../helpers/deadChains';
 import { camelCaseToSpaces, checkArguments, ERROR_STRING, printBreakdownFeesByLabel, printVolumes2, timestampLast } from './utils';
@@ -20,6 +20,16 @@ function formatHourLabel(timestamp: number) {
   const day = String(d.getUTCDate()).padStart(2, '0')
   const month = String(d.getUTCMonth() + 1).padStart(2, '0')
   return `${hour} ${ampm} - ${day}/${month}`
+}
+
+// print the adapter note in bold yellow, colors only on a terminal so CI logs/PR comments stay plain text
+function printNote(note: string) {
+  const color = (text: string) => process.stdout.isTTY ? `\x1b[1;33m${text}\x1b[0m` : text
+  const lines = note.trim().split('\n').map((line) => line.trim())
+  console.log('')
+  console.info(color(`!!! PLEASE NOTE: ${lines[0]}`))
+  console.log('')
+  lines.slice(1).forEach((line) => console.info(color(`          ${line}`)))
 }
 
 function checkIfFileExistsInMasterBranch(filePath: any) {
@@ -100,6 +110,8 @@ let usedHelper: string | null | undefined = null;
     process.exit(1);
   }
 
+  if (adapterModule.note) printNote(adapterModule.note)
+
   console.info(`---------------------------------------------------`)
 
   const rawTimeArg = process.argv[4]
@@ -109,6 +121,7 @@ let usedHelper: string | null | undefined = null;
   // console.info(`---------------------------------------------------`)
   // Import module to test
   let module: SimpleAdapter = adapterModule
+  await setModuleDefaults(module)
   const adapterVersion = module.version
   const isHourly = isHourlyAdapter(module)
   const isPlainDate = isPlainDateArg(rawTimeArg)
@@ -213,6 +226,7 @@ let usedHelper: string | null | undefined = null;
   const volumes: any = await runAdapter({
     module: adapterModule,
     endTimestamp,
+    runWindowInSeconds: windowSeconds, // without it an hourly adapter ran 24h here while the header above said 1h
     withMetadata: debugBreakdownFees,
     isTest: true,
     deadChains: deadChainsSet,

@@ -1,8 +1,9 @@
-import { request } from "graphql-request";
 import { FetchOptions, FetchV2, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
+import { httpGet } from "../../utils/fetchURL";
 import { cache } from "@defillama/sdk";
+import { getExcludedMarketIds, getExcludedAssets } from "../../helpers/morphoExclusions";
 
 interface MorphoBlueConfig {
   chainId?: number;
@@ -87,7 +88,7 @@ export const MorphoBlues: Record<string, MorphoBlueConfig> = {
     start: "2025-01-22",
   },
   [CHAIN.WC]: {
-    fromBlock: 12842868,
+    fromBlock: 9025669, // Morpho Blue deployment on World Chain (2025-01-20); first CreateMarket at 9025916
     blue: "0xE741BC7c34758b4caE05062794E8Ae24978AF432",
     start: "2025-01-22",
   },
@@ -158,11 +159,11 @@ export const MorphoBlues: Record<string, MorphoBlueConfig> = {
   },
   // Sei deferred: not in Morpho API, and getLogs is disabled for sei (runAdapter problematicChains).
   // blue 0xc9cDAc20FCeAAF616f7EB0bb6Cd2c69dcfa9094c, block 166036723.
-  [CHAIN.ETHERLINK]: {
-    fromBlock: 21047448,
-    blue: "0xbCE7364E63C3B13C73E9977a83c9704E2aCa876e",
-    start: "2025-07-14",
-  },
+  // [CHAIN.ETHERLINK]: {
+  //   fromBlock: 21047448,
+  //   blue: "0xbCE7364E63C3B13C73E9977a83c9704E2aCa876e",
+  //   start: "2025-07-14",
+  // },
   [CHAIN.TEMPO]: {
     chainId: 4217,
     blue: "0x10EE9AAC980A180dd4DcFc96C746d60B0EA88f97",
@@ -184,11 +185,23 @@ export const MorphoBlues: Record<string, MorphoBlueConfig> = {
     blue: "0x9D53d5E3bd5E8d4Cbfa6DB1ca238AEA02E651010",
     start: "2026-01-01",
   },
+  [CHAIN.ARC]: {
+    chainId: 5042,
+    fromBlock: 1946500,
+    blue: "0x34CD04070dD72b14E241112F6d83812Df5Af7fCD",
+    start: "2026-09-16",
+  },
   [CHAIN.MORPH]: {
     // no chainId: Morph (2818) isn't in the Morpho API, so use log scanning. Adding chainId forces the API path and throws "unsupported chainId".
     blue: "0xAd10d07901Dc3195c3cb5e78E061F4EA8D9B4905",
     fromBlock: 23180020,
     start: "2026-05-22",
+  },
+  [CHAIN.XLAYER]: {
+    chainId: 196,
+    fromBlock: 73110254,
+    blue: "0xeb00C490E888286357dC5B0a35D37D9260D11Ab5",
+    start: "2026-10-13",
   },
   // TAC deferred: not in Morpho API, and its CreateMarket log scan isn't indexed.
   // blue 0x918B9F2E4B44E20c6423105BB6cCEB71473aD35c, block 853025.
@@ -238,24 +251,7 @@ type MorphoBlueLiquidateEvent = {
   seizedAmount: bigint;
 };
 
-const BLUE_API_ENDPOINT = "https://blue-api.morpho.org/graphql";
-
-const query = `
-  query GetMarketsData($chainId: Int!, $first: Int!, $skip: Int!) {
-    markets(where: { chainId_in: [$chainId], listed: true }, first: $first, skip: $skip) {
-      items {
-        marketId
-        lltv
-        loanAsset {
-          address
-        }
-        collateralAsset {
-          address
-        }
-      }
-    }
-  }
-`;
+const MORPHO_MARKETS_API = "https://api.morpho.org/v0/blue/markets";
 
 const MorphoBlueAbis = {
   AccrueInterest: "event AccrueInterest(bytes32 indexed id, uint256 prevBorrowRate, uint256 interest, uint256 feeShares)",
@@ -271,28 +267,26 @@ function _getLIFFromLLTV(lltv: bigint): bigint {
   return LIF > M ? M : LIF
 }
 
-const _fetchMarkets = async (chainId: number, url: string): Promise<Array<MorphoMarket>> => {
-  let allMarkets: Array<MorphoMarket> = [];
-  let skip = 0;
-  const first = 300;
-  let marketsBatch: Array<MorphoMarket> = [];
+const fetchMarketsFromApi = async (chainId: number): Promise<Array<MorphoMarket>> => {
+  const markets: Array<MorphoMarket> = [];
+  let cursor: string | null = null;
   do {
-    const res = await request(url, query, { chainId, first, skip });
-    marketsBatch = res.markets.items
-      .map((item: any) => {
-        return {
-          marketId: item.marketId,
-          loanAsset: item.loanAsset.address,
-          collateralAsset: item.collateralAsset ? item.collateralAsset.address : undefined,
-          lltv: BigInt(item.lltv),
-          lif: _getLIFFromLLTV(BigInt(item.lltv)),
-        };
+    const query = new URLSearchParams({ chain_id: String(chainId), listed: "true", limit: "1000" });
+    if (cursor) query.set("cursor", cursor);
+    const body = await httpGet(`${MORPHO_MARKETS_API}?${query}`, { headers: { accept: "application/json" } });
+    for (const item of body.data) {
+      markets.push({
+        marketId: item.market_id,
+        loanAsset: item.loan_token,
+        collateralAsset: item.collateral_token,
+        lltv: BigInt(item.lltv_wad),
+        lif: _getLIFFromLLTV(BigInt(item.lltv_wad)),
       });
-    allMarkets = allMarkets.concat(marketsBatch);
-    skip += first;
-  } while (marketsBatch.length === first);
+    }
+    cursor = body.cursor;
+  } while (cursor);
 
-  return allMarkets;
+  return markets;
 };
 
 const fetchMarketsFromLogs = async (options: FetchOptions): Promise<Array<MorphoMarket>> => {
@@ -318,25 +312,12 @@ const fetchMarketsFromLogs = async (options: FetchOptions): Promise<Array<Morpho
   return markets;
 }
 
-async function fetchMarketsFromSubgraph(
-  chainId: number,
-  url: string
-): Promise<Array<MorphoMarket>> {
-  // return getConfig("morpho-blue/markets-" + chainId, "", {
-  //   fetcher: async () => _fetchMarkets(chainId, url),
-  // });
-  return _fetchMarkets(chainId, url)
-}
-
 const fetchEvents = async (
   options: FetchOptions
 ): Promise<{ interests: Array<MorphoBlueAccrueInterestEvent>, liquidations: Array<MorphoBlueLiquidateEvent> }> => {
   let markets: Array<MorphoMarket> = []
   if (MorphoBlues[options.chain].chainId) {
-    markets = await fetchMarketsFromSubgraph(
-      Number(MorphoBlues[options.chain].chainId),
-      BLUE_API_ENDPOINT
-    );
+    markets = await fetchMarketsFromApi(Number(MorphoBlues[options.chain].chainId));
   } else if (MorphoBlues[options.chain].fromBlock) {
     markets = await fetchMarketsFromLogs(options);
   }
@@ -346,7 +327,17 @@ const fetchEvents = async (
     marketMap[item.marketId.toLowerCase()] = item;
   });
 
-  const blacklistedIds = blacklistedMarketIds[options.chain]?.filter(item => item.from <= options.dateString).map(item => item.id.toLowerCase()) ?? [];
+  // asset_usage is 'all', so a market is excluded if either leg uses an excluded asset
+  const excludedAssets = new Set(await getExcludedAssets(options.chain, options.dateString));
+  const assetExcludedIds = Object.values(marketMap)
+    .filter(m => excludedAssets.has(m.loanAsset.toLowerCase()) || (!!m.collateralAsset && excludedAssets.has(m.collateralAsset.toLowerCase())))
+    .map(m => m.marketId.toLowerCase());
+
+  const blacklistedIds = [
+    ...assetExcludedIds,
+    ...(blacklistedMarketIds[options.chain]?.filter(item => item.from <= options.dateString).map(item => item.id.toLowerCase()) ?? []),
+    ...(await getExcludedMarketIds(options.chain, options.dateString)), // morpho's own feed, additive
+  ];
 
   const morphoInsolventMarketsCacheKey = `tvl-adapter-cache/cache/insolvent-markets/morpho-blue.json`;
 
@@ -357,6 +348,9 @@ const fetchEvents = async (
     ...((insolventMarketsDetails.apiFlagged?.markets ?? {})?.[options.chain] ?? {}),
   }).map(item => item.toLowerCase());
 
+  // one predicate for both event types: an excluded market must not contribute interest OR liquidation bonus
+  const isExcluded = (id: string) => blacklistedIds.includes(id.toLowerCase()) || cacheBlacklistedMarkets.includes(id.toLowerCase());
+
   const interests: Array<MorphoBlueAccrueInterestEvent> = (
     await options.getLogs({
       eventAbi: MorphoBlueAbis.AccrueInterest,
@@ -364,7 +358,7 @@ const fetchEvents = async (
     })
   ).map((log: any) => {
     let interest = log.interest;
-    if (blacklistedIds.includes(log.id.toLowerCase()) || cacheBlacklistedMarkets.includes(log.id.toLowerCase())) interest = 0;
+    if (isExcluded(log.id)) interest = 0;
     return {
       token: marketMap[String(log.id).toLowerCase()] ? marketMap[String(log.id).toLowerCase()].loanAsset : null,
       interest: BigInt(interest),
@@ -375,7 +369,7 @@ const fetchEvents = async (
       eventAbi: MorphoBlueAbis.Liquidate,
       target: MorphoBlues[options.chain].blue,
     })
-  ).filter(log => marketMap[String(log.id).toLowerCase()]).map((log: any) => {
+  ).filter(log => marketMap[String(log.id).toLowerCase()] && !isExcluded(String(log.id))).map((log: any) => {
     return {
       token: marketMap[String(log.id).toLowerCase()] ? marketMap[String(log.id).toLowerCase()].collateralAsset : null,
       lif: marketMap[String(log.id).toLowerCase()].lif,

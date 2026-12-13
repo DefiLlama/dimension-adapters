@@ -104,6 +104,7 @@ export function getGraphExport(graphEndpoint: string, { revenueRatio = 0 }: { re
 type BalancerFeesChainConfig = {
   vault: string;
   start: string;
+  deadFrom?: string;
   revenueRatio?: number;
   protocolRevenueRatio?: number;
   holderRevenueRatio?: number;
@@ -128,6 +129,7 @@ function balancerFeesExports(config: IJSON<BalancerFeesChainConfig>, overrides?:
         holderRevenueRatio: chainConfig.holderRevenueRatio,
       }),
       start: chainConfig.start,
+      deadFrom: chainConfig.deadFrom,
     }
   })
   return {
@@ -167,7 +169,7 @@ const balancerEntries: Record<string, any> = {
     [CHAIN.AVAX]: { vault: '0xad68ea482860cd7077a5d0684313dd3a9bc70fbb' },
   },
   "gaming-dex": {
-    defiverse: { vault: '0x2FA699664752B34E90A414A42D62D7A8b2702B85' },
+    defiverse: { vault: '0x2FA699664752B34E90A414A42D62D7A8b2702B85', deadFrom: '2025-10-04' },
     [CHAIN.OAS]: { vault: '0xfb6f8FEdE0Cb63674Ab964affB93D65a4a7D55eA' },
   },
   phux: {
@@ -208,7 +210,7 @@ const balancerEntries: Record<string, any> = {
     [CHAIN.ABSTRACT]: { vault: '0x48cD08ad2065e0cD2dcD56434e393D55A59a4F64' },
   },
   "wavelength-dao": {
-    [CHAIN.VELAS]: { vault: '0xa4a48dfcae6490afe9c779bf0f324b48683e488c', revenueRatio: 0.4, holderRevenueRatio: 0.3, protocolRevenueRatio: 0.1, start: '2022-10-20' },
+    [CHAIN.VELAS]: { vault: '0xa4a48dfcae6490afe9c779bf0f324b48683e488c', revenueRatio: 0.4, holderRevenueRatio: 0.3, protocolRevenueRatio: 0.1, start: '2022-10-20', deadFrom: '2024-06-25' },
   },
   'berachain-hub': {
     [CHAIN.BERACHAIN]: { vault: '0x4Be03f781C497A489E3cB0287833452cA9B9E80B', revenueRatio: 0.5, start: '2025-12-01' },

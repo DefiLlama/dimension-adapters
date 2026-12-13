@@ -1,8 +1,6 @@
 import { Adapter, FetchOptions } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
-import { addTokensReceived } from "../../helpers/token";
-
-const FEE_RECIPIENT = "0x6A80f57ac54123cB71e6c79B3935A381b87B4308";
+import { getTradeFees } from "../../fees/allox";
 
 const configs: Record<string, any> = {
   [CHAIN.BSC]: {
@@ -14,13 +12,16 @@ const configs: Record<string, any> = {
   [CHAIN.ETHEREUM]: {
     start: "2026-05-05",
   },
+  [CHAIN.ROBINHOOD]: {
+    start: "2026-09-17",
+  },
+  [CHAIN.ARBITRUM]: {
+    start: "2026-10-13",
+  },
 };
 
 const fetch = async (options: FetchOptions) => {
-  const dailyFees = await addTokensReceived({
-    options,
-    target: FEE_RECIPIENT,
-  });
+  const dailyFees = await getTradeFees(options);
 
   // flat 0.25% fee on trades, volume is scaled by 400
   return { dailyVolume: dailyFees.clone(400) };

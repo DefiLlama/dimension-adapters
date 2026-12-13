@@ -22,6 +22,7 @@ const fetch = async (options: FetchOptions) => {
 const adapter: SimpleAdapter = {
   fetch,
   chains: [CHAIN.SOLANA],
+  deadFrom: '2022-12-30',
 };
 
 export default adapter;

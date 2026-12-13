@@ -6,6 +6,8 @@ import { METRIC } from '../../helpers/metrics';
 import { CHAIN } from '../../helpers/chains';
 import { createFactoryExports } from '../../factory/registry';
 import { cache } from "@defillama/sdk";
+import { collectNamedSymbols, parseStuckReserveSymbols } from '../insolventMarkets';
+import ADDRESSES from '../coreAssets.json';
 
 export interface AaveLendingPoolConfig {
   version: 1 | 2 | 3;
@@ -15,15 +17,40 @@ export interface AaveLendingPoolConfig {
   ignoreLiquidation?: boolean;
   ignoreFlashloan?: boolean;
 
+  // Events from these transactions are not fees. Only for an incident whose logs are not
+  // fees someone paid (AGENTS.md: exploit fees are excluded, not whitelisted). A fixed list
+  // of past transaction hashes, so any day replays the same way. Drops LiquidationCall and
+  // FlashLoan from the listed transactions, and takes the supplier share of those flashloan
+  // premiums back out of the liquidity-index interest, which is where Aave credits it.
+  // Requires identifiable positive LP index jumps after an earlier same-transaction update;
+  // exclusions with a zero LP share or custom repayment callbacks need separate handling.
+  excludeTxHashes?: Array<string>;
+
+  // Reserves stuck at 100% utilization at the max borrow rate with nobody repaying: from `from` (UTC day)
+  // their liquidity index growth is unpaid bad debt, not fees, so their interest is skipped.
+  stuckReserves?: Array<{ reserve: string, from: string, reason: string }>;
+
   // GHO on aave
   selfLoanAssets?: {
     // address => symbol
     [key: string]: string;
   },
+
+  // Reserves partly supplied by Aave DAO accounts (e.g. a GHO facilitator that mints GHO and supplies it
+  // to the pool). Their share of the supplier interest (scaled aToken balance / scaled aToken supply at
+  // the window start) is protocol revenue, not supply side. The rest of the reserve is booked as usual.
+  // With `wrapper`, the suppliers hold shares of that ERC-4626 wrapper of the aToken (e.g. a GHO Stability
+  // Module holding waEthUSDC) and their share is the wrapper's scaled aToken share times their share of the
+  // wrapper supply. `start` (unix seconds) skips windows before the suppliers held anything.
+  daoSupplierAssets?: {
+    // reserve address => symbol used in the label, the reserve's aToken and the DAO-owned supplier addresses
+    [key: string]: { symbol: string, aToken: string, suppliers: Array<string>, wrapper?: string, start?: number };
+  },
 }
 
 export interface AaveAdapterExportConfig {
   start?: string;
+  deadFrom?: string;
   pools: Array<AaveLendingPoolConfig>;
 }
 
@@ -33,30 +60,42 @@ const PercentageMathDecimals = 1e4;
 // https://etherscan.io/address/0x02d84abd89ee9db409572f19b6e1596c301f3c81#code#F16#L16
 const LiquidityIndexDecimals = BigInt(1e27);
 
+function excludedTxSet(pool: AaveLendingPoolConfig): Set<string> | null {
+  if (!pool.excludeTxHashes?.length) return null
+  return new Set(pool.excludeTxHashes.map((txHash) => txHash.toLowerCase()))
+}
+
+function stuckReserveSet(pool: AaveLendingPoolConfig, options: FetchOptions): Set<string> {
+  return new Set((pool.stuckReserves ?? [])
+    .filter(({ from }) => options.startTimestamp >= Date.parse(from) / 1000)
+    .map(({ reserve }) => reserve.toLowerCase()))
+}
+
 const SECONDS_PER_YEAR = 365 * 24 * 60 * 60;
 const MAX_REASONABLE_SUPPLY_APR = 10; // 1000% APR
+const HIGH_RESERVE_FACTOR = 0.99;
+const FULL_UTILIZATION = 0.99;
 
-// The stuck-markets cache records one entry per pool, whose value names the
-// offending reserves in a fixed shape: "SYMBOL: reason", several of them joined
-// by " | ". Every one of the 41 entries in the cache follows it, including
-// awkward ones like "SolvBTC.b", "USDC.e", "oUSDC", "WETH/USDT WLP" and
-// "T-2250_2750-WETH-USDC", none of which contain a colon or a pipe.
-//
-// Returns an empty array for anything it cannot read, which the caller treats as
-// "drop the whole pool", i.e. the behaviour before reserve-level filtering.
-export function parseStuckReserveSymbols(reason: unknown): Array<string> {
-  if (typeof reason !== 'string' || !reason.trim()) return []
-  const symbols = reason
-    .split('|')
-    .map(segment => {
-      const separator = segment.indexOf(':')
-      return separator === -1 ? '' : segment.slice(0, separator).trim()
-    })
-    .filter(Boolean)
-  // A partially parseable reason is not good enough: one unreadable segment
-  // would let its reserve through. Treat the whole thing as unreadable.
-  if (symbols.length !== reason.split('|').length) return []
-  return [...new Set(symbols)]
+export { parseStuckReserveSymbols };
+
+// Share of the supplier interest of a reserve earned by the given suppliers, pro rata to their scaled
+// aToken balance at the window start. Throws when a read fails rather than booking it as supply side.
+async function getDaoSupplierInterest(options: FetchOptions, aTokenAddress: string, suppliers: Array<string>, supplySideInterestAccrued: bigint, wrapper?: string): Promise<bigint> {
+  const scaledTotalSupply = BigInt(await options.fromApi.call({ target: aTokenAddress, abi: 'uint256:scaledTotalSupply' }))
+  if (scaledTotalSupply === 0n) return 0n
+  const scaledBalances: Array<string> = await options.fromApi.multiCall({
+    target: aTokenAddress,
+    abi: 'function scaledBalanceOf(address user) view returns (uint256)',
+    calls: wrapper ? [wrapper] : suppliers,
+  })
+  const daoScaledBalance = scaledBalances.reduce((sum, balance) => sum + BigInt(balance), 0n)
+  if (!wrapper) return supplySideInterestAccrued * daoScaledBalance / scaledTotalSupply
+
+  const wrapperSupply = BigInt(await options.fromApi.call({ target: wrapper, abi: 'erc20:totalSupply' }))
+  if (wrapperSupply === 0n) return 0n
+  const shares: Array<string> = await options.fromApi.multiCall({ target: wrapper, abi: 'erc20:balanceOf', calls: suppliers })
+  const daoShares = shares.reduce((sum, balance) => sum + BigInt(balance), 0n)
+  return supplySideInterestAccrued * daoScaledBalance * daoShares / (scaledTotalSupply * wrapperSupply)
 }
 
 export async function getPoolFees(pool: AaveLendingPoolConfig, options: FetchOptions, balances: {
@@ -100,6 +139,33 @@ export async function getPoolFees(pool: AaveLendingPoolConfig, options: FetchOpt
       }
     })
     if (matched.size !== wanted.size) {
+      // The cache names reserves as they are now. On a past day a named reserve may not be listed
+      // on the pool yet, or may have had another symbol, so look the unmatched symbols up on the
+      // pool as it is now and go by address: a reserve that is in this window's list is dropped,
+      // one that is not in it yet has nothing to drop. A symbol the pool does not have now
+      // either still skips the whole pool.
+      const unmatched = new Set([...wanted].filter(symbol => !matched.has(symbol)))
+      const currentApi = new sdk.ChainApi({ chain: options.chain })
+      const currentReservesList: Array<string> = await currentApi.call({
+        target: pool.lendingPoolProxy,
+        abi: pool.version === 1 ? AaveAbis.getReserves : AaveAbis.getReservesList,
+        permitFailure: true,
+      }) ?? []
+      const currentSymbols: Array<string | null> = await currentApi.multiCall({
+        abi: 'string:symbol',
+        calls: currentReservesList,
+        permitFailure: true,
+      })
+      const reserveIndexes = new Map(reservesList.map((reserve, index) => [reserve.toLowerCase(), index]))
+      currentSymbols.forEach((symbol, index) => {
+        const normalised = typeof symbol === 'string' ? symbol.trim().toLowerCase() : ''
+        if (!normalised || !unmatched.has(normalised)) return
+        matched.add(normalised)
+        const reserveIndex = reserveIndexes.get(currentReservesList[index].toLowerCase())
+        if (reserveIndex !== undefined) skipReserveIndexes.add(reserveIndex)
+      })
+    }
+    if (matched.size !== wanted.size) {
       const unmatched = [...wanted].filter(symbol => !matched.has(symbol))
       sdk.log(`aave: ${options.chain} ${pool.lendingPoolProxy} could not match stuck reserve symbol(s) ${unmatched.join(', ')}, skipping the whole pool`)
       return
@@ -133,9 +199,74 @@ export async function getPoolFees(pool: AaveLendingPoolConfig, options: FetchOpt
     permitFailure: true,
   })
 
+  const highReserveFactorIndexes = pool.version === 1 ? [] : reserveFactors
+    .map((reserveFactor, reserveIndex) => ({ reserveFactor: reserveFactor / PercentageMathDecimals, reserveIndex }))
+    .filter(({ reserveFactor }) => reserveFactor >= HIGH_RESERVE_FACTOR && reserveFactor < 1)
+    .map(({ reserveIndex }) => reserveIndex)
+  const normalizedVariableDebtIndexes = new Map<number, { before: bigint, after: bigint }>()
+  if (highReserveFactorIndexes.length > 0) {
+    const calls = highReserveFactorIndexes.map(reserveIndex => reservesList[reserveIndex])
+    const before = await options.fromApi.multiCall({ abi: AaveAbis.getReserveNormalizedVariableDebt, target: pool.lendingPoolProxy, calls })
+    const after = await options.toApi.multiCall({ abi: AaveAbis.getReserveNormalizedVariableDebt, target: pool.lendingPoolProxy, calls })
+    highReserveFactorIndexes.forEach((reserveIndex, i) => {
+      normalizedVariableDebtIndexes.set(reserveIndex, { before: BigInt(before[i]), after: BigInt(after[i]) })
+    })
+  }
+
+  const excludedTxHashes = excludedTxSet(pool)
+  // Remove premium index jumps on the same opening-supply basis as the interest below.
+  const excludedLiquidityIndexGrowth = new Map<string, bigint>()
+  let includedFlashloanEvents: Array<any> | null = null
+  if (excludedTxHashes && !pool.ignoreFlashloan) {
+    const flashloanLogs: Array<any> = await options.getLogs({
+      target: pool.lendingPoolProxy,
+      eventAbi: AaveAbis.FlashloanEvent,
+      onlyArgs: false,
+    })
+    let excludedFlashloans = flashloanLogs.filter(log => excludedTxHashes.has(String(log.transactionHash).toLowerCase()) && BigInt(log.args.premium) > 0n)
+    includedFlashloanEvents = flashloanLogs.filter(log => !excludedTxHashes.has(String(log.transactionHash).toLowerCase())).map(log => log.args)
+    if (excludedFlashloans.length) {
+      // fromApi reads post-state at the opening block, whose premiums are already in its index.
+      const openingBlock = await options.getFromBlock()
+      excludedFlashloans = excludedFlashloans.filter(log => Number(log.blockNumber) > openingBlock)
+    }
+    if (excludedFlashloans.length) {
+      const reserveUpdates: Array<any> = await options.getLogs({
+        target: pool.lendingPoolProxy,
+        eventAbi: 'event ReserveDataUpdated(address indexed reserve,uint256 liquidityRate,uint256 stableBorrowRate,uint256 variableBorrowRate,uint256 liquidityIndex,uint256 variableBorrowIndex)',
+        onlyArgs: false,
+      })
+      const updates = new Map<string, { previous?: any, current: any, used: boolean }>()
+      const events = [...reserveUpdates, ...excludedFlashloans]
+        .sort((a, b) => Number(a.blockNumber) - Number(b.blockNumber) || Number(a.logIndex ?? a.index) - Number(b.logIndex ?? b.index))
+      for (const event of events) {
+        if (event.args.reserve) {
+          const asset = String(event.args.reserve).toLowerCase()
+          updates.set(asset, { previous: updates.get(asset)?.current, current: event, used: false })
+          continue
+        }
+        const asset = String(event.args.asset).toLowerCase()
+        const pair = updates.get(asset)
+        // FlashLoanLogic updates the reserve before emitting FlashLoan. An earlier update in
+        // the same transaction has already accrued ordinary interest; no time elapses between
+        // those updates, so their index difference is only the repayment premium.
+        // Require that evidence rather than guessing when a configured incident differs.
+        if (!pair || pair.used || pair.previous?.transactionHash !== event.transactionHash || pair.current.transactionHash !== event.transactionHash)
+          throw new Error(`aave: cannot isolate excluded flashloan index growth for ${event.transactionHash} ${asset}`)
+        const growth = BigInt(pair.current.args.liquidityIndex) - BigInt(pair.previous.args.liquidityIndex)
+        if (growth <= 0n) throw new Error(`aave: cannot isolate positive excluded flashloan index growth for ${event.transactionHash} ${asset}`)
+        excludedLiquidityIndexGrowth.set(asset, (excludedLiquidityIndexGrowth.get(asset) ?? 0n) + growth)
+        pair.used = true
+      }
+    }
+  }
+
+  const stuckReserves = stuckReserveSet(pool, options)
+
   // all calculations use BigInt because aave math has 27 decimals
   for (let reserveIndex = 0; reserveIndex < reservesList.length; reserveIndex++) {
     if (skipReserveIndexes.has(reserveIndex)) continue
+    if (stuckReserves.has(reservesList[reserveIndex].toLowerCase())) continue
     if (!reserveDataBefore[reserveIndex] || !reserveDataAfter[reserveIndex]) continue
     if (pool.version !== 1 && !reserveConfigs[reserveIndex]) continue
 
@@ -148,6 +279,7 @@ export async function getPoolFees(pool: AaveLendingPoolConfig, options: FetchOpt
       totalLiquidity = BigInt(reserveDataBefore[reserveIndex].availableLiquidity)
         + BigInt(reserveDataBefore[reserveIndex].totalStableDebt)
         + BigInt(reserveDataBefore[reserveIndex].totalVariableDebt)
+      totalVariableDebt = BigInt(reserveDataBefore[reserveIndex].totalVariableDebt)
     } else {
       totalLiquidity = BigInt(reserveDataBefore[reserveIndex].totalAToken)
       totalVariableDebt = BigInt(reserveDataBefore[reserveIndex].totalVariableDebt)
@@ -167,31 +299,72 @@ export async function getPoolFees(pool: AaveLendingPoolConfig, options: FetchOpt
       balances.dailyFees.add(token, interestAccrued, `${METRIC.BORROW_INTEREST} ${symbol}`)
       balances.dailySupplySideRevenue.add(token, 0, `${METRIC.BORROW_INTEREST} ${symbol}`)
       balances.dailyProtocolRevenue.add(token, interestAccrued, `${METRIC.BORROW_INTEREST} ${symbol}`)
+    } else if (reserveFactor >= 1) {
+      // 100% reserve factor is used to deprecate/freeze reserves (e.g. superlend's insolvent reserves).
+      // The borrow index keeps growing on bad debt that will never be repaid and the treasury aTokens
+      // minted against it are unbacked, so any interest here is phantom. Skip it entirely.
+      continue
+    } else if (pool.version !== 1 && reserveFactor >= HIGH_RESERVE_FACTOR) {
+      // Reserves frozen with a reserve factor just under 100% (aave v2 uses 99.99%) leave suppliers
+      // almost nothing, so backing interest out of the liquidity index divides by (1 - reserveFactor)
+      // and multiplies any liquidity index growth by up to 10,000x. Read the interest off the debt instead.
+
+      const totalDebt = BigInt(reserveDataBefore[reserveIndex].totalStableDebt) + totalVariableDebt
+      if (totalLiquidity === 0n || Number(totalDebt) / Number(totalLiquidity) >= FULL_UTILIZATION) continue
+
+      const { before: reserveVariableBorrowIndexBefore, after: reserveVariableBorrowIndexAfter } = normalizedVariableDebtIndexes.get(reserveIndex)!
+      const growthVariableBorrowIndex = reserveVariableBorrowIndexAfter - reserveVariableBorrowIndexBefore
+      if (growthVariableBorrowIndex <= 0n || reserveVariableBorrowIndexBefore === 0n) continue
+
+      const interestAccrued = Number(totalVariableDebt * growthVariableBorrowIndex / reserveVariableBorrowIndexBefore)
+      const revenueAccrued = interestAccrued * reserveFactor
+
+      balances.dailyFees.add(token, interestAccrued, METRIC.BORROW_INTEREST)
+      balances.dailySupplySideRevenue.add(token, interestAccrued - revenueAccrued, METRIC.BORROW_INTEREST)
+      balances.dailyProtocolRevenue.add(token, revenueAccrued, METRIC.BORROW_INTEREST)
     } else {
       // normal reserves
       const reserveLiquidityIndexBefore = BigInt(reserveDataBefore[reserveIndex].liquidityIndex)
       const reserveLiquidityIndexAfter = BigInt(reserveDataAfter[reserveIndex].liquidityIndex)
-      const growthLiquidityIndex = reserveLiquidityIndexAfter - reserveLiquidityIndexBefore
+      const growthLiquidityIndex = reserveLiquidityIndexAfter - reserveLiquidityIndexBefore - (excludedLiquidityIndexGrowth.get(token) ?? 0n)
+      if (excludedLiquidityIndexGrowth.has(token) && growthLiquidityIndex < 0n) throw new Error(`aave: excluded index growth exceeds window growth for ${token}`)
 
       const windowSeconds = options.toTimestamp - options.fromTimestamp
 
+      // The stored liquidityIndex only moves when the reserve is touched, so the growth we read spans the
+      // time between the two lastUpdateTimestamps, not the run window. Annualize over that span, otherwise
+      // an hourly window in which an idle reserve catches up on days of interest looks like a 1000%+ APR
+      // and the sanity guard below drops real interest (hourly runs undercounted lendle by ~40%).
+      const accrualSeconds = Number(reserveDataAfter[reserveIndex].lastUpdateTimestamp ?? 0) - Number(reserveDataBefore[reserveIndex].lastUpdateTimestamp ?? 0)
+      const annualizeSeconds = accrualSeconds > 0 ? accrualSeconds : windowSeconds
+
       const periodSupplyRate = Number(growthLiquidityIndex) / Number(reserveLiquidityIndexBefore)
-      const annualizedSupplyRate = windowSeconds > 0? periodSupplyRate * SECONDS_PER_YEAR / windowSeconds : periodSupplyRate
+      const annualizedSupplyRate = annualizeSeconds > 0 ? periodSupplyRate * SECONDS_PER_YEAR / annualizeSeconds : periodSupplyRate
       if (annualizedSupplyRate > MAX_REASONABLE_SUPPLY_APR) continue
 
       const supplySideInterestAccrued = totalLiquidity * growthLiquidityIndex / reserveLiquidityIndexBefore
       const interestAccrued = Number(supplySideInterestAccrued) / Number(1 - reserveFactor)
       const revenueAccrued = interestAccrued - Number(supplySideInterestAccrued)
 
-      balances.dailyFees.add(token, interestAccrued, METRIC.BORROW_INTEREST)
-      balances.dailySupplySideRevenue.add(token, supplySideInterestAccrued, METRIC.BORROW_INTEREST)
+      // interest earned by Aave DAO suppliers of this reserve goes to the DAO, not to outside lenders
+      const configuredDaoSupplier = pool.daoSupplierAssets?.[token]
+      const daoSupplier = configuredDaoSupplier && options.fromTimestamp >= (configuredDaoSupplier.start ?? 0) ? configuredDaoSupplier : undefined
+      const daoInterestAccrued = daoSupplier ? await getDaoSupplierInterest(options, daoSupplier.aToken, daoSupplier.suppliers, supplySideInterestAccrued, daoSupplier.wrapper) : 0n
+
+      balances.dailyFees.add(token, interestAccrued - Number(daoInterestAccrued), METRIC.BORROW_INTEREST)
+      balances.dailySupplySideRevenue.add(token, supplySideInterestAccrued - daoInterestAccrued, METRIC.BORROW_INTEREST)
       balances.dailyProtocolRevenue.add(token, revenueAccrued, METRIC.BORROW_INTEREST)
+      if (daoSupplier) {
+        balances.dailyFees.add(token, daoInterestAccrued, `${METRIC.BORROW_INTEREST} ${daoSupplier.symbol}`)
+        balances.dailySupplySideRevenue.add(token, 0, `${METRIC.BORROW_INTEREST} ${daoSupplier.symbol}`)
+        balances.dailyProtocolRevenue.add(token, daoInterestAccrued, `${METRIC.BORROW_INTEREST} ${daoSupplier.symbol}`)
+      }
     }
   }
 
   if (!pool.ignoreFlashloan) {
-    // get flashloan fees
-    const flashloanEvents = await options.getLogs({
+    // get flashloan fees. A pool that excludes transactions already split these logs above.
+    const flashloanEvents = includedFlashloanEvents ?? await options.getLogs({
       target: pool.lendingPoolProxy,
       eventAbi: AaveAbis.FlashloanEvent,
     })
@@ -223,10 +396,15 @@ export async function getPoolFees(pool: AaveLendingPoolConfig, options: FetchOpt
   if (!pool.ignoreLiquidation) {
     // aave v3 has liquidation protocol fees which is a partition from liquidation bonus
     if (pool.version === 3) {
-      const liquidationEvents: Array<any> = await options.getLogs({
+      const liquidationLogs: Array<any> = await options.getLogs({
         target: pool.lendingPoolProxy,
         eventAbi: AaveAbis.LiquidationEvent,
+        // the transaction hash only comes with the raw log, every other pool just needs the args
+        onlyArgs: !excludedTxHashes,
       })
+      const liquidationEvents: Array<any> = !excludedTxHashes
+        ? liquidationLogs
+        : liquidationLogs.filter(log => !excludedTxHashes.has(String(log.transactionHash).toLowerCase())).map(log => log.args)
       if (liquidationEvents.length > 0) {
         const liquidationProtocolFees = (await options.api.multiCall({
           abi: AaveAbis.getConfiguration,
@@ -309,22 +487,21 @@ export function aaveExport(exportConfig: {[key: string]: AaveAdapterExportConfig
         for (const [poolAddress, reason] of Object.entries((insolventMarketsDetails.stuck ?? {})?.[options.chain] ?? {})) {
           stuckReasons[poolAddress.toLowerCase()] = reason;
         }
-        const insolventMarkets = Object.keys((insolventMarketsDetails.insolvent ?? {})?.[options.chain] ?? {}).map(item => item.toLowerCase());
+        const insolventReasons: Record<string, unknown> = {};
+        for (const [poolAddress, reason] of Object.entries((insolventMarketsDetails.insolvent ?? {})?.[options.chain] ?? {})) {
+          insolventReasons[poolAddress.toLowerCase()] = reason;
+        }
 
         for (const pool of config.pools) {
           const poolAddress = pool.lendingPoolProxy.toLowerCase();
 
-          // Insolvency stays pool-level. A backing gap or unrepayable debt is a
-          // statement about the market as a whole, not about one reserve's rate.
-          if (insolventMarkets.includes(poolAddress)) continue;
-
-          let skipReserveSymbols: Array<string> | undefined;
-          if (poolAddress in stuckReasons) {
-            skipReserveSymbols = parseStuckReserveSymbols(stuckReasons[poolAddress]);
-            // No parseable symbols means we cannot tell which reserves are stuck,
-            // so fall back to dropping the pool the way this did before.
-            if (!skipReserveSymbols.length) continue;
-          }
+          // Both lists name their offending reserves in the same "SYMBOL: reason" shape, so drop
+          // those reserves and keep the rest of the pool. A reason we cannot read still drops the
+          // whole pool, which is what both lists did before.
+          const listed = poolAddress in insolventReasons || poolAddress in stuckReasons;
+          const namedSymbols = collectNamedSymbols([insolventReasons[poolAddress], stuckReasons[poolAddress]]);
+          if (listed && !namedSymbols?.length) continue;
+          const skipReserveSymbols = namedSymbols?.length ? namedSymbols : undefined;
 
           await getPoolFees(pool, options, {
             dailyFees,
@@ -341,6 +518,7 @@ export function aaveExport(exportConfig: {[key: string]: AaveAdapterExportConfig
         }
       }),
       start: config.start,
+      ...(config.deadFrom ? { deadFrom: config.deadFrom } : {}),
     }
   })
   return exportObject
@@ -383,10 +561,66 @@ const aaveV1V2BreakdownMethodology = {
 }
 
 function aaveAdapter(config: {[key: string]: AaveAdapterExportConfig}, global?: Partial<SimpleAdapter>): SimpleAdapter {
-  return { version: 2, adapter: aaveExport(config), ...global };
+  return { version: 2, pullHourly: true, adapter: aaveExport(config), ...global };
 }
 
 export const aaveProtocolConfigs: Record<string, { config: {[key: string]: AaveAdapterExportConfig}, global?: Partial<SimpleAdapter> }> = {
+  // Aave V3 pool and data provider: https://kittypunch.gitbook.io/kittypunch-docs/protocols-and-products-abstract/kona-lend
+  // Pool creation: https://abscan.org/tx/0x0b4de9b171e88900a701de525520bf4fb1ed120417c5d3441cd104ee3a6aeed7
+  'kittypunch-kona-lend': {
+    config: {
+      [CHAIN.ABSTRACT]: {
+        start: '2025-12-10',
+        pools: [{
+          version: 3,
+          lendingPoolProxy: '0x8f16B5713F412C5dE4951Aaf678Eb8409101f819',
+          dataProvider: '0xDfc422c8793864ecD12Bc59F2024614034BcB078',
+        }],
+      },
+    },
+  },
+  // Data providers from the dtrinity-dlend TVL adapter (DefiLlama-Adapters registries/aave.js);
+  // pools read from each data provider's ADDRESSES_PROVIDER().getPool(); start = pool creation date
+  'dtrinity-dlend': {
+    config: {
+      [CHAIN.FRAXTAL]: {
+        start: '2024-11-25',
+        pools: [{
+          version: 3,
+          lendingPoolProxy: '0xd76c827ee2ce1e37c37fc2ce91376812d3c9bce2',
+          dataProvider: '0xFB3adf4c845fD6352D24F3F0981eb7954401829c',
+        }],
+      },
+      [CHAIN.SONIC]: {
+        start: '2025-04-17',
+        pools: [{
+          version: 3,
+          lendingPoolProxy: '0xedc3cfb1aa36c570cc1d374876268bdda2d460cc',
+          dataProvider: '0xB245F8321E7A4938DEf8bDb2D5E2E16481268c42',
+        }],
+      },
+      [CHAIN.ETHEREUM]: {
+        start: '2025-12-10',
+        pools: [{
+          version: 3,
+          lendingPoolProxy: '0x6598dad18bda89a0e58a1f427c8cebc0de90f153',
+          dataProvider: '0x7BC6d94344392ac7898Ce197Ae382e21c71347f2',
+        }],
+      },
+    },
+  },
+  'fathom-lending': {
+    config: {
+      [CHAIN.XDC]: {
+        start: "2024-04-03",
+        pools: [{
+          version: 3,
+          lendingPoolProxy: '0x70d8005e3c8c7e383fe35fa40156042f3393449f',
+          dataProvider: '0x7fa488a5C88E9E35B0B86127Ec76B0c1F0933191',
+        }],
+      },
+    },
+  },
   'aave-v1': {
     config: {
       [CHAIN.ETHEREUM]: {
@@ -669,6 +903,11 @@ export const aaveProtocolConfigs: Record<string, { config: {[key: string]: AaveA
             version: 3,
             lendingPoolProxy: '0xea5c99a3cca5f95ef6870a1b989755f67b6b1939',
             dataProvider: '0x5f314b36412765f3e1016632fd1ad528929536ca',
+            stuckReserves: [
+              { reserve: ADDRESSES.merlin.WBTC, from: '2026-06-05', reason: 'WBTC borrowed against M-USDT priced at $1 by the oracle; borrowers underwater, no repayments' },
+              { reserve: ADDRESSES.merlin.WBTC_1, from: '2026-07-28', reason: 'M-BTC borrowed against M-USDT priced at $1 by the oracle; borrowers underwater, no repayments' },
+              { reserve: '0x41D9036454BE47d3745A823C4aaCD0e29cFB0f71', from: '2026-09-22', reason: 'SolvBTC.MERL borrowed against M-USDT priced at $1 by the oracle; borrowers underwater, no repayments' },
+            ],
           },
           {
             version: 3,
@@ -698,11 +937,6 @@ export const aaveProtocolConfigs: Record<string, { config: {[key: string]: AaveA
             version: 3,
             lendingPoolProxy: '0xC486115C7db399F0e080A3713BF01B65CC8A5b64',
             dataProvider: '0x898D0EF6E20B7597728AEB41169c22608Fe4b234',
-          },
-          {
-            version: 3,
-            lendingPoolProxy: '0xeD6d6d18F20f8b419B5442C43D3e48EE568dEc14',
-            dataProvider: '0x4c25c261Fe47bC216113D140BaF72B05E151bcE4',
           },
         ],
       },
@@ -920,6 +1154,9 @@ export const aaveProtocolConfigs: Record<string, { config: {[key: string]: AaveA
             version: 3,
             lendingPoolProxy: '0xCf1af042f2A071DF60a64ed4BdC9c7deE40780Be',
             dataProvider: '0xddD3D480521bc027596e078BCd1b838d50Daa076',
+            stuckReserves: [
+              { reserve: ADDRESSES.klaytn.WKLAY_1, from: '2025-06-20', reason: '99% owed by 0x5577e8b9, left with no collateral after the 2025-06-12 liquidations' },
+            ],
           },
           {
             version: 3,
@@ -980,15 +1217,15 @@ export const aaveProtocolConfigs: Record<string, { config: {[key: string]: AaveA
           },
         ],
       },
-      [CHAIN.SEI]: {
-        pools: [
-          {
-            version: 3,
-            lendingPoolProxy: '0xE5eB6aBbA365A49C8624532acaed54A47cc36D3C',
-            dataProvider: '0x16b9b88B773C1a1aBA6D305e0560171405d45121',
-          },
-        ],
-      },
+      // [CHAIN.SEI]: {
+      //   pools: [
+      //     {
+      //       version: 3,
+      //       lendingPoolProxy: '0xE5eB6aBbA365A49C8624532acaed54A47cc36D3C',
+      //       dataProvider: '0x16b9b88B773C1a1aBA6D305e0560171405d45121',
+      //     },
+      //   ],
+      // },
     },
   },
   'colend-protocol': {
@@ -1134,20 +1371,7 @@ export const aaveProtocolConfigs: Record<string, { config: {[key: string]: AaveA
       },
     },
   },
-  'more-markets': {
-    config: {
-      [CHAIN.FLOW]: {
-        start: '2025-01-14',
-        pools: [
-          {
-            version: 3,
-            lendingPoolProxy: '0xbC92aaC2DBBF42215248B5688eB3D3d2b32F2c8d',
-            dataProvider: '0x79e71e3c0EDF2B88b0aB38E9A1eF0F6a230e56bf',
-          },
-        ],
-      },
-    },
-  },
+  // "more-markets": moved to fees/more-markets.ts: it excludes the 2026-11-16 exploit
   'pac-finance': {
     config: {
       [CHAIN.BLAST]: {
@@ -1227,6 +1451,7 @@ export const aaveProtocolConfigs: Record<string, { config: {[key: string]: AaveA
     config: {
       [CHAIN.ETHERLINK]: {
         start: '2024-10-04',
+        deadFrom: '2026-08-27',
         pools: [
           {
             version: 3,
@@ -1241,6 +1466,8 @@ export const aaveProtocolConfigs: Record<string, { config: {[key: string]: AaveA
     config: {
       [CHAIN.STORY]: {
         start: '2025-02-13',
+        // drained on 2025-12-30 through an unauthorized contract upgrade, operations suspended; last pool event 2025-12-29
+        deadFrom: '2025-12-30',
         pools: [
           {
             version: 3,
@@ -1284,6 +1511,10 @@ export const aaveProtocolConfigs: Record<string, { config: {[key: string]: AaveA
             version: 2,
             lendingPoolProxy: '0x8a619D8E3BfAb54F7C30Ef39Ce16c53429c739C3',
             dataProvider: '0x7b7Cd09465ff2cab67360D5CD24A3Cc3ad0C856a',
+            stuckReserves: [
+              { reserve: ADDRESSES.base.USDC, from: '2026-06-15', reason: 'borrowed by psXDC-collateral wallets linked to the liquidation fee receiver 0xF2e2A496, never repaid' },
+              { reserve: ADDRESSES.base.WETH, from: '2026-07-13', reason: '100% utilized at the max rate since 07-08, $24 repaid since' },
+            ],
           },
         ],
       },
@@ -1294,6 +1525,11 @@ export const aaveProtocolConfigs: Record<string, { config: {[key: string]: AaveA
             version: 2,
             lendingPoolProxy: '0xb339448E13E273f6F46e3390e0932Ab7fF9F113F',
             dataProvider: '0x3Bc108Ca0202739FC65bf453A255E5c49Ba6544a',
+            stuckReserves: [
+              { reserve: ADDRESSES.hyperliquid.USDC, from: '2026-09-04', reason: 'borrowed by psXDC-collateral wallets linked to the liquidation fee receiver 0xF2e2A496, never repaid' },
+              { reserve: ADDRESSES.hyperliquid.USDT0, from: '2026-09-04', reason: '92% owed by the liquidation fee receiver 0xF2e2A496, never repaid' },
+              { reserve: ADDRESSES.hyperliquid.WHYPE, from: '2026-09-27', reason: 'borrowers below HF 1 and not liquidated since 09-26' },
+            ],
           },
         ],
       },
@@ -1304,6 +1540,11 @@ export const aaveProtocolConfigs: Record<string, { config: {[key: string]: AaveA
             version: 2,
             lendingPoolProxy: '0x8a619D8E3BfAb54F7C30Ef39Ce16c53429c739C3',
             dataProvider: '0x2E6bA568aaebadb4db3E018313ee34baD0328988',
+            stuckReserves: [
+              { reserve: '0xfA2958CB79b0491CC627c1557F441eF849Ca8eb1', from: '2026-04-22', reason: 'USDC 97% borrowed by psXDC-collateral wallets linked to the liquidation fee receiver 0xF2e2A496, never repaid' },
+              { reserve: ADDRESSES.xdc.WXDC, from: '2026-06-30', reason: '69% of the debt never repaid' },
+              { reserve: '0xcdA5b77E2E2268D9E09c874c1b9A4c3F07b37555', from: '2026-03-18', reason: 'USDT 67% borrowed by wallet 0x24bD, $41 repaid since' },
+            ],
           },
         ],
       },
@@ -1428,6 +1669,83 @@ export const aaveProtocolConfigs: Record<string, { config: {[key: string]: AaveA
             dataProvider: '0xD95D42BAd744821af78da755C6fC012f10ad1824',
           },
         ],
+      },
+    },
+  },
+  // RNT Lend: Reental's Aave V3 fork, borrow USDT0/USDC against Reental property tokens
+  'rnt-lend': {
+    config: {
+      [CHAIN.POLYGON]: {
+        start: '2024-10-30', // pool proxy created in block 63679510, tx 0x30a6c77d72229baf4a26a575d5d2c1f66ea2494cb065c847d2067dd1f9b29f58
+        pools: [
+          {
+            version: 3,
+            lendingPoolProxy: '0x67dC8037Db6309Dd5571D82c65F5f593F7da1505', // returned by PoolAddressesProvider 0x717c2a6fa0820b04b9d4793daca33a229aec85ca getPool()
+            // Source: https://github.com/DefiLlama/DefiLlama-Adapters/blob/main/projects/rnt-lend/index.js
+            dataProvider: '0x5542ac41138f6a52a13c644f1db56bada71a4021',
+          },
+        ],
+      },
+    },
+    global: {
+      pullHourly: true,
+      methodology: {
+        Fees: 'Estimated borrowing fees, including supplier flashloan earnings, plus liquidation bonuses and the separately recorded protocol share of flashloan premiums; unpriced collateral bonuses are excluded from USD totals.',
+        Revenue: 'Estimated reserve-factor share of borrowing fees, plus the protocol shares of liquidation bonuses and flashloan premiums; unpriced collateral bonuses are excluded from USD totals.',
+        SupplySideRevenue: 'Liquidity-index earnings for suppliers, including their flashloan premiums, and liquidation bonuses retained by liquidators; unpriced collateral bonuses are excluded from USD totals.',
+        ProtocolRevenue: 'Estimated reserve-factor share of borrowing fees and the protocol shares of liquidation bonuses and flashloan premiums; unpriced collateral bonuses are excluded from USD totals.',
+      },
+      breakdownMethodology: {
+        Fees: {
+          [METRIC.BORROW_INTEREST]: 'Opening aToken supply multiplied by relative liquidity-index growth, grossed up by the opening reserve factor; includes supplier flashloan earnings.',
+          [METRIC.LIQUIDATION_FEES]: 'Liquidation bonuses, paid in the seized collateral. Reental property tokens have no market price, so bonuses paid in them are not valued.',
+          [METRIC.FLASHLOAN_FEES]: 'Protocol share of flashloan premiums. The suppliers\' share accrues to the liquidity index and is already counted in borrow interest.',
+        },
+        Revenue: {
+          [METRIC.BORROW_INTEREST]: 'Estimated interest less supplier index earnings, using the reserve factor at the start of the window.',
+          [METRIC.LIQUIDATION_FEES]: 'Liquidation protocol fee share of liquidation bonuses.',
+          [METRIC.FLASHLOAN_FEES]: 'Protocol share of flashloan premiums.',
+        },
+        SupplySideRevenue: {
+          [METRIC.BORROW_INTEREST]: 'Opening aToken supply multiplied by relative liquidity-index growth, including supplier flashloan earnings.',
+          [METRIC.LIQUIDATION_FEES]: 'Liquidation bonuses kept by liquidators.',
+        },
+        ProtocolRevenue: {
+          [METRIC.BORROW_INTEREST]: 'Reserve factor share of borrow interest kept by the RNT Lend treasury.',
+          [METRIC.LIQUIDATION_FEES]: 'Liquidation protocol fee share kept by the RNT Lend treasury.',
+          [METRIC.FLASHLOAN_FEES]: 'Protocol share of flashloan premiums kept by the RNT Lend treasury.',
+        },
+      },
+    },
+  },
+  // SiO2 Finance: Aave V2 fork on Astar. Addresses provider registry 0x9D8bB85b1c728f69672923dD4A0209EC8b75EFda from the sio2
+  // TVL adapter (DefiLlama-Adapters registries/aave.js); pool is its provider's getLendingPool(), data provider its getAddress(0x01).
+  // Pool proxy deployed in block 1585582 (2022-08-06)
+  'sio2': {
+    config: {
+      [CHAIN.ASTAR]: {
+        start: '2022-08-06',
+        pools: [{
+          version: 2,
+          lendingPoolProxy: '0x4df48B292C026f0340B60C582f58aa41E09fF0de',
+          dataProvider: '0x0Ba94b054424BADCbb18f049e19aA90Ef2b274b8',
+        }],
+      },
+    },
+  },
+  // Aave Arc: permissioned Aave V2 market on Ethereum. Data provider from the aave-arc TVL adapter (DefiLlama-Adapters registries/aave.js);
+  // pool is its ADDRESSES_PROVIDER().getLendingPool(), deployed in block 13431462 (2021-10-16).
+  // deadFrom: no reserve has had any debt or been touched since the last WETH update on 2024-02-06
+  'aave-arc': {
+    config: {
+      [CHAIN.ETHEREUM]: {
+        start: '2021-10-16',
+        deadFrom: '2024-02-07',
+        pools: [{
+          version: 2,
+          lendingPoolProxy: '0x37D7306019a38Af123e4b245Eb6C28AF552e0bB0',
+          dataProvider: '0x71B53fC437cCD988b1b89B1D4605c3c3d0C810ea',
+        }],
       },
     },
   },

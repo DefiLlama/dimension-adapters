@@ -2,6 +2,8 @@ import { Adapter, Dependencies, FetchOptions } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { getSqlFromFile, queryDuneSql } from "../helpers/dune";
 
+const TRADE_EVENT = "event Trade(address indexed owner, address sellToken, address buyToken, uint256 sellAmount, uint256 buyAmount, uint256 feeAmount, bytes orderUid)"
+
 const prefetch = async (options: FetchOptions) => {
   const now = new Date();
   if (now.getUTCHours() === 0 && now.getUTCMinutes() < 59) {
@@ -63,6 +65,11 @@ const fetch = async (options: FetchOptions) => {
     dailyRevenue.addCGToken('ethereum', partnerFeeCow, 'Partner Fees for CoW');
   } else {
     if (options.chain === CHAIN.LENS) return {}
+    // Linea, Plasma and Ink have days with no trade, so no fee row; a day with Trade events but no row is missing data
+    if ([CHAIN.LINEA, CHAIN.PLASMA, CHAIN.INK].includes(options.chain as CHAIN)) {
+      const trades = await options.getLogs({ target: '0x9008d19f58aabd9ed0d60971565aa8510560ab41', eventAbi: TRADE_EVENT })
+      if (!trades.length) return {}
+    }
     throw new Error(`No data found for chain ${options.chain} on ${options.startOfDay}`);
   }
 
@@ -127,6 +134,9 @@ const chainConfig = {
   [CHAIN.POLYGON]: { start: '2025-06-30' },
   [CHAIN.BSC]: { start: '2025-09-04' },
   [CHAIN.LENS]: { start: '2025-06-16', },
+  [CHAIN.LINEA]: { start: '2025-10-23' },
+  [CHAIN.PLASMA]: { start: '2025-12-05' },
+  [CHAIN.INK]: { start: '2026-02-06' },
 }
 
 const adapter: Adapter = {

@@ -6,6 +6,7 @@ const API_ENDPOINT = "https://api.atmos.ag/stats/defillama/stats";
 
 const invalidSpikes = [
   "2026-07-27", // solido protocol exploit
+  "2026-11-30", // API reports $4.7M routed while the Atmos DEX did $10K and all Supra DEXes hold ~$125K TVL
 ]
 
 const fetch = async (options: FetchOptions) => {

@@ -11,7 +11,7 @@ const EXTENDED_BUILDER_NAMES = ["Tread.fi"];
 // 2bps builder fee on Tread-routed Extended volume
 // https://docs.tread.fi/account-creation-and-api-key-connection/connecting-to-exchanges/extended
 const EXTENDED_BUILDER_FEE_RATE = 0.0002;
-const TREADTOOLS_API_URL = "https://treadtools.vercel.app/api/defillama-volume";
+const TREADTOOLS_API_URL = "https://tools.tread.fi/api/defillama-volume";
 
 interface TreadToolsApiResponse {
   status: string;
@@ -37,6 +37,18 @@ const VOLUME_LABEL = "Tread.fi OMS Fills";
 const FEES_LABEL = "Builder Code Fees";
 const REVENUE_LABEL = "Builder Code Fees To Tread.fi";
 
+// TreadTools API needs time to finalize daily fill buckets after UTC midnight.
+const DATA_DELAY_HOURS = 8;
+
+const assertDataAvailable = (options: FetchOptions) => {
+  const delayCutoff = Date.now() - DATA_DELAY_HOURS * 60 * 60 * 1000;
+  if (options.toTimestamp * 1000 > delayCutoff) {
+    throw new Error(
+      `End timestamp is less than ${DATA_DELAY_HOURS} hours ago, skipping due to TreadTools API indexing delay`,
+    );
+  }
+};
+
 const getHeaders = () => {
   const apiKey = getEnv("TREADTOOLS_API_KEY");
   if (!apiKey) {
@@ -48,6 +60,7 @@ const getHeaders = () => {
 };
 
 const prefetch = async (options: FetchOptions): Promise<any> => {
+  assertDataAvailable(options);
   const url = `${TREADTOOLS_API_URL}?timestamp=${options.startOfDay}`;
   const response: TreadToolsApiResponse = await httpGet(url, {
     headers: getHeaders(),
@@ -99,6 +112,7 @@ const volumeOnly = (...keys: string[]) => async (options: FetchOptions) => {
 };
 
 const fetchHyperliquid = async (options: FetchOptions) => {
+  assertDataAvailable(options);
   // Volume from TreadTools (Tread.fi OMS fills)
   const dailyVolume = options.createBalances();
   const treadToolsData = options.preFetchedResults;
@@ -123,6 +137,7 @@ const fetchHyperliquid = async (options: FetchOptions) => {
 };
 
 const fetchExtended = async (options: FetchOptions) => {
+  assertDataAvailable(options);
   // Volume from TreadTools (Tread.fi OMS fills)
   const dailyVolume = options.createBalances();
   const treadToolsData = options.preFetchedResults;
@@ -153,7 +168,7 @@ const fetchExtended = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Volume: "Notional volume of all orders executed through Tread.fi's OMS across connected venues, self-reported from Tread.fi's own fill records; includes both maker and taker executions. Flow routed to centralized exchanges (Bybit, Binance) is reported off-chain.",
+  Volume: "Notional volume of all orders executed through Tread.fi's OMS across connected venues, self-reported from Tread.fi's own fill records; includes both maker and taker executions. Flow routed to centralized exchanges (Binance, Bybit, OKX, Gate, Deribit, Bitget) is reported off-chain.",
   Fees: "Builder fees paid by Tread.fi users on venues where Tread attaches a builder code (Hyperliquid builder rewards, Extended at 2bps of routed volume).",
   Revenue: "Builder fees collected by Tread.fi (Hyperliquid and Extended builder programs).",
   ProtocolRevenue: "Builder fees collected by Tread.fi (Hyperliquid and Extended builder programs).",
@@ -220,10 +235,10 @@ const adapter: SimpleAdapter = {
       start: "2026-02-12",
     },
     // Ondo Global Markets (stock perps, like the native ondo-perps adapter) plus
-    // CEX flow routed by Tread (Bybit, Binance) - executed on centralized books,
-    // so booked off-chain rather than under an L1
+    // CEX flow routed by Tread (Binance, Bybit, OKX, Gate, Deribit, Bitget) - executed
+    // on centralized books, so booked off-chain rather than under an L1
     [CHAIN.OFF_CHAIN]: {
-      fetch: volumeOnly("ondo", "bybit", "binance"),
+      fetch: volumeOnly("ondo", "binance", "bybit", "okx", "gate", "deribit", "bitget"),
       start: "2024-08-09",
     },
     // Arcus is a perps exchange on Robinhood Chain (matches the native arcus-perps adapter)
@@ -231,11 +246,23 @@ const adapter: SimpleAdapter = {
       fetch: volumeOnly("arcus"),
       start: "2026-07-01",
     },
+    // Aftermath is a perps exchange on Sui (matches the native aftermath-fi-perp adapter)
+    [CHAIN.SUI]: {
+      fetch: volumeOnly("aftermath"),
+      start: "2026-04-16",
+    },
+    // TxFlow is a perps exchange on its own chain (matches the native txflow-perps adapter);
+    // Tread added TxFlow order routing on 2026-10-23, no Tread fills exist before that
+    [CHAIN.TXFLOW]: {
+      fetch: volumeOnly("txflow"),
+      start: "2026-10-23",
+    },
   },
   methodology,
   breakdownMethodology,
   // Same fills are counted by the native venue adapters (hyperliquid, extended,
-  // paradex, nado, pacifica, perpl, risex-perps, ondo-perps, arcus-perps, orderly)
+  // paradex, nado, pacifica, perpl, risex-perps, ondo-perps, arcus-perps, orderly,
+  // aftermath-fi-perp, txflow-perps)
   doublecounted: true,
 };
 

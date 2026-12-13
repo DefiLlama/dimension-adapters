@@ -32,7 +32,8 @@ const breakdownMethodology = {
   },
 }
 
-const vaultListApi = (chainId: number) => `https://ydaemon.yearn.fi/vaults/all?chainids=${chainId}&limit=100000`
+// ydaemon.yearn.fi no longer resolves, kong is the vault list yearn.fi and the tvl adapter use now
+const vaultListApi = (chainId: number) => `https://kong.yearn.fi/api/rest/list/vaults/${chainId}?origin=yearn`
 
 const YearnVaultsV1: Array<string> = [
   '0x597aD1e0c13Bfe8025993D9e79C69E1c0233522e',
@@ -71,6 +72,7 @@ const BlacklistVaults = [
 
 const ContractAbis = {
   token: 'address:token',
+  asset: 'address:asset',
   totalSupply: 'uint256:totalSupply',
   totalAssets: 'uint256:totalAssets',
   getPricePerFullShare: 'uint256:getPricePerFullShare',
@@ -167,6 +169,18 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
 
   // get v2, v3 vaults data
   const configs = await getConfig(`yearn/vaults-${options.chain}`, vaultListApi(chainConfig[options.chain].chainId))
+  // underlying token is read on-chain: from 2026-11-09 yDaemon returned token.address = 0x0 for every Ethereum, Optimism and Arbitrum vault, which priced all yield as ETH
+  // v2 vaults (0.x) expose token(), v3 vaults (3.x) expose asset()
+  const vaultTokens = await options.api.multiCall({
+    abi: ContractAbis.token,
+    calls: configs.map((config: any) => config.address),
+    permitFailure: true,
+  })
+  const vaultAssets = await options.api.multiCall({
+    abi: ContractAbis.asset,
+    calls: configs.map((config: any) => config.address),
+    permitFailure: true,
+  })
   const vaultTotalSupply = await options.api.multiCall({
     abi: ContractAbis.totalSupply,
     calls: configs.map((config: any) => config.address),
@@ -199,7 +213,9 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
   })
   if (vaultTotalSupply) {
     for (let idx = 0; idx < configs.length; idx++) {
-      const token = configs[idx].token.address
+      const token = vaultAssets[idx] || vaultTokens[idx]
+      // neither call answers when the vault is not deployed yet at the window end block (refills), it has no yield then
+      if (!token) continue
       const totalSupply = vaultTotalSupply[idx]
       const priceShareBefore = vaultPriceShareBefore[idx]
       const priceShareAfter = vaultPriceShareAfter[idx]
@@ -261,6 +277,8 @@ const adapter: Adapter = {
   fetch,
   version: 2,
   adapter: chainConfig,
+  allowNegativeValue: true,
+  pullHourly: true,
 };
 
 export default adapter;

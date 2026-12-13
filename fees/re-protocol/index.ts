@@ -1,25 +1,28 @@
-import { Chain, FetchOptions, SimpleAdapter } from "../../adapters/types"
+import * as sdk from "@defillama/sdk"
+import ADDRESSES from '../../helpers/coreAssets.json'
+import { Chain, Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types"
 import { CHAIN } from "../../helpers/chains"
 import { METRIC } from "../../helpers/metrics"
+import { queryAllium } from "../../helpers/allium"
 
 interface chainContractsInterface {
     reUsd: string,
-    reUsdPriceCalculator: string,
+    reUsdPriceCalculator?: string,
     reUsde?: string,
     reUsdePriceCalculator?: string
-    feeVault: string
+    feeVault?: string
 }
 
 const contracts: Record<Chain,chainContractsInterface>  = {
     [CHAIN.ETHEREUM]: {
-        reUsd: "0x5086bf358635B81D8C47C66d1C8b9E567Db70c72",
+        reUsd: ADDRESSES.ethereum.reUSD,
         reUsdPriceCalculator: "0xd1D104a7515989ac82F1AFDa15a23650411b05B8",
         reUsde: "0xdDC0f880ff6e4e22E4B74632fBb43Ce4DF6cCC5a",
         reUsdePriceCalculator: "0x1262A408DE54DB9ae3Fb3BB0e429C319fbEE9915",
         feeVault: "0x2DF87810fCF9b8e6a42adC5923Bc2EE0ca0467CA"
     },
     [CHAIN.AVAX]: {
-        reUsd: "0x180aF87b47Bf272B2df59dccf2D76a6eaFa625Bf",
+        reUsd: ADDRESSES.avax.reUSD,
         reUsdPriceCalculator: "0xdC481e538125a8542D3eC262d40415328f1b16C0",
         feeVault: "0xa7087c87028E8ecE44d867d8b822a3Ed21eD4ef7"
     },
@@ -33,11 +36,32 @@ const contracts: Record<Chain,chainContractsInterface>  = {
         reUsdPriceCalculator: "0xcE53791EbFC01c68feFABe4fA6c257Bfb550CFAb",
         feeVault: "0x6D70D88BF47F26e9F3426Fb4ACaB663d1aAF6901"
 
-    }
+    },
+    // reUSD bridged by CCIP burn-and-mint (docs.re.xyz/products/smart-contracts), priced with the Ethereum calculator
+    [CHAIN.MONAD]: {
+        reUsd: "0xD25f563e12FF616262F8c947feC108db934F8059",
+    },
 }
 const feeRecordedEvent = "event FeeRecorded(address indexed token, uint256 amount)"
+const SOLANA_REUSD_MINT = "2uxaYT1fVrp6Fg2BrxQcyKSW91hefM6dG9krpbeDiirT" // 9 decimals
 
-async function getFees(options: FetchOptions, token: string, priceCalculator: string) {
+async function getEthereumSharePriceChange(options: FetchOptions) {
+    const calculator = contracts[CHAIN.ETHEREUM].reUsdPriceCalculator!
+    const [blockFrom, blockTo] = await Promise.all([options.fromTimestamp - 1, options.toTimestamp].map(t => options.getBlock(t, CHAIN.ETHEREUM, {})))
+    if (!blockFrom || !blockTo) throw new Error(`re-protocol: no Ethereum block for ${options.dateString}`)
+    const [rateFrom, rateTo] = await Promise.all([blockFrom, blockTo].map(block =>
+        new sdk.ChainApi({ chain: CHAIN.ETHEREUM, block }).call({ abi: 'uint256:getSharePrice', target: calculator })))
+    return (Number(rateTo) - Number(rateFrom)) / 1e18
+}
+
+async function getFees(options: FetchOptions, token: string, priceCalculator?: string) {
+    if (!priceCalculator) {
+        const [rate, totalSupply] = await Promise.all([
+            getEthereumSharePriceChange(options),
+            options.toApi.call({ abi: 'uint256:totalSupply', target: token })
+        ])
+        return rate * totalSupply / 1e18
+    }
     const [rateFrom, rateTo, totalSupply] = await Promise.all([
         options.fromApi.call({ abi: 'uint256:getSharePrice', target: priceCalculator}),
         options.toApi.call({ abi: 'uint256:getSharePrice', target: priceCalculator}),
@@ -48,11 +72,42 @@ async function getFees(options: FetchOptions, token: string, priceCalculator: st
     return fees
 }
 
+async function getSolanaFees(options: FetchOptions) {
+    const { endTimestamp } = options
+    const rows = await queryAllium(`
+        WITH checks AS (
+            SELECT EXISTS (SELECT 1 FROM solana.assets.balances
+                WHERE block_timestamp >= TO_TIMESTAMP_NTZ(${endTimestamp})
+                  AND block_timestamp < TO_TIMESTAMP_NTZ(${endTimestamp + 900})) AS indexed
+        ),
+        latest AS (
+            SELECT raw_balance_str
+            FROM solana.assets.balances
+            WHERE mint = '${SOLANA_REUSD_MINT}'
+              AND block_timestamp >= '2026-06-01'
+              AND block_timestamp < TO_TIMESTAMP_NTZ(${endTimestamp})
+            QUALIFY ROW_NUMBER() OVER (PARTITION BY token_account ORDER BY block_slot DESC, txn_index DESC) = 1
+        )
+        SELECT c.indexed, (SELECT COALESCE(SUM(raw_balance_str::NUMBER(38, 0)), 0)::VARCHAR FROM latest) AS supply_raw
+        FROM checks c
+    `)
+    if (!rows[0]?.indexed)
+        throw new Error(`re-protocol: Allium has not indexed Solana balances past ${new Date(endTimestamp * 1e3).toISOString()} yet`)
+    return await getEthereumSharePriceChange(options) * Number(rows[0].supply_raw) / 1e9
+}
+
 async function fetch(options: FetchOptions) {
     const dailyFees = options.createBalances()
     const dailyRevenue = options.createBalances()
     const dailySupplySideRevenue = options.createBalances()
     const dailyUserFees = options.createBalances()
+
+    if (options.chain === CHAIN.SOLANA) {
+        const solanaFees = await getSolanaFees(options)
+        dailyFees.addUSDValue(solanaFees, METRIC.ASSETS_YIELDS)
+        dailySupplySideRevenue.addUSDValue(solanaFees, METRIC.ASSETS_YIELDS)
+        return { dailyFees, dailyRevenue, dailySupplySideRevenue, dailyUserFees }
+    }
 
     const { reUsd, reUsde, reUsdPriceCalculator, reUsdePriceCalculator, feeVault } = contracts[options.chain]
     const reUsdFees = await getFees(options, reUsd, reUsdPriceCalculator)
@@ -63,8 +118,10 @@ async function fetch(options: FetchOptions) {
         dailyFees.addUSDValue(reUsdeFees, METRIC.ASSETS_YIELDS)
         dailySupplySideRevenue.addUSDValue(reUsdeFees, METRIC.ASSETS_YIELDS)
     }
-    const feesRecorded = await options.getLogs({ target: feeVault, eventAbi: feeRecordedEvent })
-    feesRecorded.forEach(log => dailyUserFees.add(log.token, log.amount, METRIC.MINT_REDEEM_FEES))
+    if (feeVault) {
+        const feesRecorded = await options.getLogs({ target: feeVault, eventAbi: feeRecordedEvent })
+        feesRecorded.forEach(log => dailyUserFees.add(log.token, log.amount, METRIC.MINT_REDEEM_FEES))
+    }
     dailyFees.addBalances(dailyUserFees)
     dailyRevenue.addBalances(dailyUserFees)
 
@@ -77,16 +134,31 @@ async function fetch(options: FetchOptions) {
 }
 
 const adapter : SimpleAdapter = {
-    version: 2,
-    pullHourly: true,
+    version: 1, // Allium Solana balances lag 10-40 min, so hourly v2 runs would throw most hours
     fetch,
-    chains: [CHAIN.ETHEREUM, CHAIN.AVAX, CHAIN.ARBITRUM, CHAIN.BASE],
-    allowNegativeValue: true,
+    chains: [CHAIN.ETHEREUM, CHAIN.AVAX, CHAIN.ARBITRUM, CHAIN.BASE, [CHAIN.MONAD, { start: '2026-08-21' }], [CHAIN.SOLANA, { start: '2026-06-10' }]],
+    dependencies: [Dependencies.ALLIUM],
+    allowNegativeValue: true, // getSharePrice can decrease, which books a negative yield
     methodology: {
-        Fees: "The yield generated from deposited assets",
-        Revenue: "The redemption fees. The protocol charges a management and performance fee, but the actual percentages are not disclosed",
-        SupplySideRevenue: "The yield generated from deposited assets are distributed to reUsd and reUSDe",
-        UserFees: "There's a 18 bps fee on redemptions",
+        Fees: "Yield accrued by reUSD and reUSDe, plus fees recorded in the fee vault",
+        Revenue: "Fees recorded in the fee vault",
+        SupplySideRevenue: "Yield accrued by reUSD and reUSDe, distributed to token holders",
+        UserFees: "Fees recorded in the fee vault",
+    },
+    breakdownMethodology: {
+        Fees: {
+            [METRIC.ASSETS_YIELDS]: "Yield accrued by reUSD and reUSDe from deposited assets",
+            [METRIC.MINT_REDEEM_FEES]: "Mint and redemption fees recorded in the fee vault",
+        },
+        Revenue: {
+            [METRIC.MINT_REDEEM_FEES]: "Fees recorded in the fee vault",
+        },
+        SupplySideRevenue: {
+            [METRIC.ASSETS_YIELDS]: "Yield accrued by reUSD and reUSDe, distributed to token holders",
+        },
+        UserFees: {
+            [METRIC.MINT_REDEEM_FEES]: "Fees recorded in the fee vault",
+        },
     }
 }
 

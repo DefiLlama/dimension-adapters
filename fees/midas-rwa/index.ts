@@ -1,3 +1,4 @@
+import { Balances } from "@defillama/sdk";
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
@@ -25,6 +26,14 @@ const ABI = {
 const denominationCGId: Record<string, string> = {
 	BTC: "bitcoin",
 	ETH: "ethereum",
+	SOL: "solana",
+	XRP: "ripple",
+};
+
+// Midas oracles quote an mToken in its denomination (USD when none is set), so a value priced by one is in that unit
+const addInDenomination = (balances: Balances, denomination: string | undefined, amount: number, metric: string) => {
+	if (denomination) balances.addCGToken(denominationCGId[denomination], amount, metric);
+	else balances.addUSDValue(amount, metric);
 };
 
 interface TokenConfig {
@@ -57,6 +66,7 @@ const config: Record<string, Record<string, TokenConfig>> = {
 		mBTC: {
 			address: "0x007115416AB6c266329a03B09a8aa39aC2eF7d9d",
 			oracle: "0xA537EF0343e83761ED42B8E017a1e495c9a189Ee",
+			denomination: "BTC",
 			vaults: [
 				"0x10cC8dbcA90Db7606013d8CD2E77eb024dF693bD",
 				"0x30d9D1e76869516AEa980390494AaEd45C3EfC1a",
@@ -113,6 +123,7 @@ const config: Record<string, Record<string, TokenConfig>> = {
 		mRe7BTC: {
 			address: "0x9FB442d6B612a6dcD2acC67bb53771eF1D9F661A",
 			oracle: "0x9de073685AEb382B7c6Dd0FB93fa0AEF80eB8967",
+			denomination: "BTC",
 			vaults: [
 				"0x5E154946561AEA4E750AAc6DeaD23D37e00E47f6",
 				"0x4Fd4DD7171D14e5bD93025ec35374d2b9b4321b0",
@@ -171,6 +182,7 @@ const config: Record<string, Record<string, TokenConfig>> = {
 		mevBTC: {
 			address: "0xb64C014307622eB15046C66fF71D04258F5963DC",
 			oracle: "0xffd462e0602Dd9FF3F038fd4e77a533f8c474b65",
+			denomination: "BTC",
 			vaults: [
 				"0xA6d60A71844bc134f4303F5E40169D817b491E37",
 				"0x2d7d5b1706653796602617350571B3F8999B950c",
@@ -199,6 +211,15 @@ const config: Record<string, Record<string, TokenConfig>> = {
 				"0xCe29c36c6D4556f2d01d79414C1354B968dDDEf1",
 				"0x1e0fd66753198c7b8bA64edEe8d41D8628Bf20D7",
 				"0xA0Fc8BDFb1E6a705C1375810989B1d70a982b01B",
+			],
+		},
+		mGLO: {
+			address: "0x1DD91a111606382B77A917633ED90feAf25E0F76",
+			oracle: "0x59313b6ae481e39B8E7710C8C26dC0ada3C532Ca",
+			vaults: [
+				"0xe6522C0B034Eb725BB03D5cf957abEC1D2566E91",
+				"0x55f3Ab43E49FFb6b1FFf5E2B310C21278bDAf0f5",
+				"0x027838c5f105490cadc36340Ff2Fe6c697690Adb",
 			],
 		},
 	},
@@ -327,6 +348,7 @@ const config: Record<string, Record<string, TokenConfig>> = {
 		mBTC: {
 			address: "0xEF85254Aa4a8490bcC9C02Ae38513Cae8303FB53",
 			oracle: "0xa167BFbeEB48815EfB3E3393d91EC586c2421821",
+			denomination: "BTC",
 			vaults: [
 				"0x79A15707E2766d486681569Bd1041821f5e32998",
 				"0xe7a1A676D0CCA2e20A69adD500985C7271a40205",
@@ -380,6 +402,14 @@ const config: Record<string, Record<string, TokenConfig>> = {
 			oracle: "0x165d2E3C0A368988F497F649B6fe2134bE20FD8c",
 			denomination: "BTC",
 		},
+		mROX: {
+			address: "0x6CF55183eA297ba200Cf88419Bba156EBA2Ed206",
+			oracle: "0x47b301D6Fe113F97376B82D41E5CD1Ea79a8F6C4",
+			vaults: [
+				"0xDcd123ba4E0833380ce66A5BaD3a11de4CeD452B",
+				"0x3359F3ADB4a8844DfB4416f56A454b144332Dacb",
+			],
+		},
 	},
 	[CHAIN.PLASMA]: {
 		mHYPER: {
@@ -395,6 +425,7 @@ const config: Record<string, Record<string, TokenConfig>> = {
 		mRe7SOL: {
 			address: "0xC6135d59F8D10c9C035963ce9037B3635170D716",
 			oracle: "0x3E4b4b3Aed4c51a6652cdB96732AC98c37b9837B",
+			denomination: "SOL",
 			vaults: [
 				"0x175A9b122bf22ac2b193a0A775D7370D5A75268E",
 				"0xE93E6Cf151588d63bB669138277D20f28C2E7cdA",
@@ -419,6 +450,7 @@ const config: Record<string, Record<string, TokenConfig>> = {
 		mXRP: {
 			address: "0x06e0B0F1A644Bb9881f675Ef266CeC15a63a3d47",
 			oracle: "0xFF64785Ee22D764F8E79812102d3Fa7f2d3437Af",
+			denomination: "XRP",
 			vaults: [
 				"0x30FBc82A72CA674AA250cd6c27BCca1Fe602f1Bb",
 				"0xDaC1b058cE42b67Ba33DbfDBA972d76C83C085D6",
@@ -429,6 +461,7 @@ const config: Record<string, Record<string, TokenConfig>> = {
 		mXRP: {
 			address: "0xc8739fbBd54C587a2ad43b50CbcC30ae34FE9e34",
 			oracle: "0x3BdE0b7B59769Ec00c44C77090D88feB4516E731",
+			denomination: "XRP",
 			vaults: [
 				"0x30B59844eC16ABA3ec4ca0BD97557CcB670D924E",
 				"0x73685BD72dF34B92Bc81D43ef35CFf4300DE8625",
@@ -442,6 +475,16 @@ const config: Record<string, Record<string, TokenConfig>> = {
 			vaults: [
 				"0x2A3b139EA78CC54290C672162e2b6A8c486f4791",
 				"0x89db0aA579F0b136A295C427e8C0D35A3dcD0a2e",
+			],
+		},
+	},
+	[CHAIN.XLAYER]: {
+		mGLO: {
+			address: "0x45EC1A004142e1874Ceb8f022ee4Bb14eDF37b4A",
+			oracle: "0x09E9558636874200574C0933E74b448c0362267a",
+			vaults: [
+				"0x22dAa3A757CcFAD937c0eA0190Bc72B9F12E9430",
+				"0x2fB165667377869bC28c44aa1FC6335c11b09F8f",
 			],
 		},
 	},
@@ -479,13 +522,8 @@ const fetch = async (options: FetchOptions) => {
 		const priceChange = Number(priceAfter) - Number(priceBefore);
 
 		const dailyYield = (Number(supply) / 10 ** tDecimals) * (priceChange / 10 ** oDecimals);
-		if (token.denomination) {
-			dailyFees.addCGToken(denominationCGId[token.denomination], dailyYield, METRIC.ASSETS_YIELDS);
-			dailySupplySideRevenue.addCGToken(denominationCGId[token.denomination], dailyYield, METRIC.ASSETS_YIELDS);
-		} else {
-			dailyFees.addUSDValue(dailyYield, METRIC.ASSETS_YIELDS);
-			dailySupplySideRevenue.addUSDValue(dailyYield, METRIC.ASSETS_YIELDS);
-		}
+		addInDenomination(dailyFees, token.denomination, dailyYield, METRIC.ASSETS_YIELDS);
+		addInDenomination(dailySupplySideRevenue, token.denomination, dailyYield, METRIC.ASSETS_YIELDS);
 	});
 
 	// Instant & request-based redemption/deposit fees (protocol revenue)
@@ -539,9 +577,9 @@ const fetch = async (options: FetchOptions) => {
 			const dec = mTokenDecMap[info.address];
 			if (!price || dec == null) continue;
 
-			const feeUsd = (feeAmount / 10 ** dec) * price;
-			dailyFees.addUSDValue(feeUsd, METRIC.MINT_REDEEM_FEES);
-			dailyRevenue.addUSDValue(feeUsd, METRIC.MINT_REDEEM_FEES);
+			const fee = (feeAmount / 10 ** dec) * price;
+			addInDenomination(dailyFees, info.denomination, fee, METRIC.MINT_REDEEM_FEES);
+			addInDenomination(dailyRevenue, info.denomination, fee, METRIC.MINT_REDEEM_FEES);
 		}
 
 		const combinedDepositLogs = [...depositLogs, ...depositCustomLogs, ...depositRequestLogs, ...depositRequestCustomLogs];
@@ -596,6 +634,7 @@ const adapter: SimpleAdapter = {
 		// [CHAIN.ROOTSTOCK]: { fetch, start: "2025-03-01" },
 		// [CHAIN.OG]: { fetch, start: "2025-09-16" },
 		[CHAIN.ROBINHOOD]: { fetch, start: "2026-06-30" },
+		[CHAIN.XLAYER]: { fetch, start: "2026-11-13" },
 	},
 	allowNegativeValue: true,
 	methodology: {

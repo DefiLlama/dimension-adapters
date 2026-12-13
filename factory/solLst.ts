@@ -18,6 +18,7 @@
  *   - crypto-com-lst (multi-chain with EVM logic on Cronos)
  *   - hylo-lst (queries two separate stake pools)
  *   - bonk-staked-sol (custom metrics)
+ *   - doublezero-staked-sol (dzSOL valued at the stake pool exchange rate from 2026-10-19)
  */
 
 import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
@@ -61,6 +62,11 @@ interface RevenueFeedbackConfig {
   userFeesMetric?: string; // deposit/withdrawal fees users pay during respective actions
 }
 
+interface ReserveTransfersConfig {
+  senders: string[];
+  metric: string;
+}
+
 interface SolLstConfig {
   stakePoolReserveAccount: string;
   stakePoolWithdrawAuthority: string;
@@ -92,6 +98,12 @@ interface SolLstConfig {
 
   // Exclude mint transfers when computing revenue (fee account receives minted LST)
   excludeMintsForRevenue?: boolean;
+
+  // Count only the epoch fee mints: drops withdrawal fees from both fees and revenue
+  excludeWithdrawalFees?: boolean;
+
+  // validator identities whose SOL transfers to the reserve count as rewards
+  reserveTransfers?: ReserveTransfersConfig;
 
   // Methodology
   methodology?: Record<string, string>;
@@ -167,6 +179,57 @@ function getBreakdownMethodology(config: SolLstConfig): Record<string, Record<st
   return Object.keys(breakdown).length > 0 ? breakdown : undefined;
 }
 
+// --- Jito MEV tips (the dailyMevRewards row of sol-lst.sql) ---
+// Tips claimed by the pool's stake accounts raise SOL per LST like inflation rewards, and the stake pool program charges its
+// epoch fee on every lamport the pool gains, so they are split like staking rewards. Where a config labels its staking
+// rewards, the tips are booked under METRIC.MEV_REWARDS.
+
+const MEV_TIPS = "Jito MEV tips claimed by the pool's stake accounts";
+const pct = (ratio: number) => +(ratio * 100).toFixed(1);
+
+function withMevMethodology(methodology: Record<string, string>): Record<string, string> {
+  return { ...methodology, Fees: `${methodology.Fees.replace(/\.$/, "")}. Also counts the ${MEV_TIPS}` };
+}
+
+function withMevBreakdown(config: SolLstConfig, breakdown?: Record<string, Record<string, string>>) {
+  if (!breakdown) return undefined;
+  const out: Record<string, Record<string, string>> = {};
+  for (const [dimension, labels] of Object.entries(breakdown)) out[dimension] = { ...labels };
+  if (config.fees.metric)
+    out.Fees = { ...out.Fees, [METRIC.MEV_REWARDS]: MEV_TIPS };
+  if (config.supplySide.enabled && config.supplySide.metric)
+    out.SupplySideRevenue = { ...out.SupplySideRevenue, [METRIC.MEV_REWARDS]: `${pct(config.supplySide.ratio)}% of the ${MEV_TIPS} go to stakers` };
+  if (config.stakingRevenue.enabled && config.stakingRevenue.metric) {
+    const share = `${pct(config.stakingRevenue.ratio)}% of the ${MEV_TIPS} are collected as fees`;
+    out.Revenue = { ...out.Revenue, [METRIC.MEV_REWARDS]: share };
+    if (config.returnDailyProtocolRevenue !== false)
+      out.ProtocolRevenue = { ...out.ProtocolRevenue, [METRIC.MEV_REWARDS]: share };
+  }
+  return out;
+}
+
+function revenueActionFilter(config: SolLstConfig): string {
+  if (config.excludeMintsForRevenue) return "AND action!='mint'";
+  if (config.excludeWithdrawalFees) return "AND action='mint'";
+  return "";
+}
+
+// --- validator transfers to the reserve, appended like the priority fee row of fees/jupiter-staked-sol ---
+
+function reserveTransfersSql(config: SolLstConfig, options: FetchOptions): string {
+  if (!config.reserveTransfers) return "";
+  const senders = config.reserveTransfers.senders.map((sender) => `'${sender}'`).join(", ");
+  return `
+UNION ALL
+SELECT 'dailyReserveTransfers' AS metric_type, COALESCE(SUM(lamports), 0) / 1e9 AS amount
+FROM system_program_solana.system_program_call_transfer
+WHERE account_from IN (${senders})
+  AND account_to = '${config.stakePoolReserveAccount}'
+  AND call_block_time >= from_unixtime(${options.startTimestamp})
+  AND call_block_time < from_unixtime(${options.endTimestamp})
+`;
+}
+
 function createSolLstAdapter(config: SolLstConfig): SimpleAdapter {
   const fetch = async (options: FetchOptions) => {
     const lstFeeTokenAccount = config.lstFeeTokenAccountSwitcher
@@ -180,8 +243,8 @@ function createSolLstAdapter(config: SolLstConfig): SimpleAdapter {
       stake_pool_withdraw_authority: config.stakePoolWithdrawAuthority,
       lst_fee_token_account: lstFeeTokenAccount,
       lst_mint: config.lstMint,
-      exclude_mints_filter: config.excludeMintsForRevenue ? "AND action!='mint'" : "",
-    });
+      exclude_mints_filter: revenueActionFilter(config),
+    }) + reserveTransfersSql(config, options);
 
     const results = await queryDuneSql(options, query);
 
@@ -190,10 +253,15 @@ function createSolLstAdapter(config: SolLstConfig): SimpleAdapter {
     const dailySupplySideRevenue = config.supplySide.enabled ? options.createBalances() : undefined;
 
     results.forEach((row: any) => {
-      if (row.metric_type === "dailyFees") {
-        // Staking rewards always go to dailyFees as SOL
+      if (row.metric_type === "dailyFees" || row.metric_type === "dailyMevRewards" || row.metric_type === "dailyReserveTransfers") {
+        // staking rewards, Jito tips and validator transfers to the reserve split the same way, each under its own label
+        const label = (metric: string) => {
+          if (row.metric_type === "dailyMevRewards") return METRIC.MEV_REWARDS;
+          if (row.metric_type === "dailyReserveTransfers") return config.reserveTransfers!.metric;
+          return metric;
+        };
         if (config.fees.metric) {
-          dailyFees.addCGToken("solana", row.amount || 0, config.fees.metric);
+          dailyFees.addCGToken("solana", row.amount || 0, label(config.fees.metric));
         } else {
           dailyFees.addCGToken("solana", row.amount || 0);
         }
@@ -202,7 +270,7 @@ function createSolLstAdapter(config: SolLstConfig): SimpleAdapter {
         if (config.supplySide.enabled && dailySupplySideRevenue) {
           const supplySideAmount = Number(row.amount) * config.supplySide.ratio || 0;
           if (config.supplySide.metric) {
-            dailySupplySideRevenue.addCGToken("solana", supplySideAmount, config.supplySide.metric);
+            dailySupplySideRevenue.addCGToken("solana", supplySideAmount, label(config.supplySide.metric));
           } else {
             dailySupplySideRevenue.addCGToken("solana", supplySideAmount);
           }
@@ -212,7 +280,7 @@ function createSolLstAdapter(config: SolLstConfig): SimpleAdapter {
         if (config.stakingRevenue.enabled) {
           const stakingRevenueAmount = Number(row.amount) * config.stakingRevenue.ratio || 0;
           if (config.stakingRevenue.metric) {
-            dailyRevenue.addCGToken("solana", stakingRevenueAmount, config.stakingRevenue.metric);
+            dailyRevenue.addCGToken("solana", stakingRevenueAmount, label(config.stakingRevenue.metric));
           } else {
             dailyRevenue.addCGToken("solana", stakingRevenueAmount);
           }
@@ -255,7 +323,7 @@ function createSolLstAdapter(config: SolLstConfig): SimpleAdapter {
             dailyFees.addToken(rev.mint, Number(row.amount) * 1e9 || 0);
           }
         }
-      } else if (row.metric_type === "dailyUserFees" && !config.revenueFeedback.addToFees) {
+      } else if (row.metric_type === "dailyUserFees" && !config.revenueFeedback.addToFees && !config.excludeWithdrawalFees) {
           const rev = config.revenue;
           const metric = config.revenueFeedback.userFeesMetric;
           if (rev.type === "addCGToken") {
@@ -288,8 +356,8 @@ function createSolLstAdapter(config: SolLstConfig): SimpleAdapter {
     return result;
   };
 
-  const methodology = getMethodology(config);
-  const breakdownMethodology = getBreakdownMethodology(config);
+  const methodology = withMevMethodology(getMethodology(config));
+  const breakdownMethodology = withMevBreakdown(config, getBreakdownMethodology(config));
 
   const adapter: SimpleAdapter = {
     version: 1,
@@ -311,7 +379,7 @@ function createSolLstAdapter(config: SolLstConfig): SimpleAdapter {
 
 function simpleConfig(overrides: Partial<SolLstConfig> & Pick<SolLstConfig, "stakePoolReserveAccount" | "stakePoolWithdrawAuthority" | "lstFeeTokenAccount" | "lstMint" | "start">): SolLstConfig {
   return {
-    fees: {},
+    fees: { metric: METRIC.STAKING_REWARDS },
     supplySide: { enabled: false, ratio: 0 },
     stakingRevenue: { enabled: false, ratio: 0 },
     revenue: { type: "add", mint: overrides.lstMint },
@@ -321,6 +389,8 @@ function simpleConfig(overrides: Partial<SolLstConfig> & Pick<SolLstConfig, "sta
 }
 
 // --- All adapter configs ---
+
+const JAPAN_VALIDATOR_TRANSFERS = "Validator Rewards Share";
 
 const configs: Record<string, SolLstConfig> = {
   "adrastea-lst": simpleConfig({
@@ -533,24 +603,6 @@ const configs: Record<string, SolLstConfig> = {
     },
   }),
 
-  "doublezero-staked-sol": simpleConfig({
-    stakePoolReserveAccount: "FFtERWBSCkScg8spA2mNB9zN5SdH16NqQywXw3bbB1aJ",
-    stakePoolWithdrawAuthority: "4cpnpiwgBfUgELVwNYiecwGti45YHSH3R72CPkFTiwJt",
-    lstFeeTokenAccount: "GhN6PpyP6Ln4ycWcyvqsNcowLfYjpUcA9uWKAcFBjj2D",
-    lstMint: "Gekfj7SL2fVpTDxJZmeC46cTYxinjB6gkAnb6EGT6mnn",
-    start: "2025-07-25",
-    // doublezero uses addCGToken with a conditional cgId based on timestamp
-    revenue: { type: "addCGToken", cgId: "doublezero-staked-sol" },
-    revenueFeedback: { addToFees: false },
-    returnDailyHoldersRevenue: 0,
-    methodology: {
-      Fees: "Staking rewards from staked SOL on doublezero staked solana, plus the withdrawal fees users pay on their principal",
-      Revenue: "Includes withdrawal fees and management fees collected by fee collector",
-      ProtocolRevenue: "Revenue going to treasury/team",
-      HoldersRevenue: "No revenue share to 2Z token holders.",
-    },
-  }),
-
   "drift-staked-sol": {
     stakePoolReserveAccount: "4RjzgujRmdadbLjyh2L1Qn5ECsQ1qfjaapTfeWKYtsC3",
     stakePoolWithdrawAuthority: "6727ZvQ2YEz8jky1Z9fqDFG5mYuAvC9G34o2MxwzmrUK",
@@ -614,10 +666,11 @@ const configs: Record<string, SolLstConfig> = {
     lstFeeTokenAccount: "65Yk58ozpXDEgywHewvP1Z7KWhW4w7aSftwiDrsj48V8",
     lstMint: "cPQPBN7WubB3zyQDpzTK2ormx1BMdAym9xkrYUJsctm",
     start: "2025-11-11",
+    excludeWithdrawalFees: true, // ~99.6% of withdrawal fees were paid by Forward's own treasury wallets (Aromgh1T…, Gft3xmzn…, 6Zb5xoEh…) unstaking
     methodology: {
       Fees: "Staking rewards from staked SOL on forward industries staked solana",
-      Revenue: "Includes withdrawal fees and management fees collected by fee collector",
-      ProtocolRevenue: "Revenue going to treasury/team",
+      Revenue: "2.5% epoch fee on staking rewards, minted as fwdSOL to the pool manager. The 0.1% withdrawal fee is excluded because Forward Industries' own treasury paid nearly all of it",
+      ProtocolRevenue: "2.5% epoch fee on staking rewards, minted as fwdSOL to the pool manager",
     },
   }),
 
@@ -700,6 +753,53 @@ const configs: Record<string, SolLstConfig> = {
       ProtocolRevenue: "Revenue going to treasury/team",
     },
   }),
+
+  // epoch fee was 10% until 2026-08-24, while the pool held only its 1 SOL seed
+  "japan-staked-sol": {
+    stakePoolReserveAccount: "kyUDiwfnS7xsGN4XDF9oFKgcsS8hY7WXHnGbQTcAdEH",
+    stakePoolWithdrawAuthority: "9YRhD7Nz5hcr1aFJ361HNeh5EFEUUEtz2xTHMvRLW71Z",
+    lstFeeTokenAccount: "8vf4CiW6gJwerxstrPTpGyUVz3x2UxmWqmpqPi8sSCSB",
+    lstMint: "JApan7h6JoKBXwSGzaNmTanfY3sBWDiirWp2gqZkMGtH",
+    start: "2026-08-25",
+    fees: { metric: METRIC.STAKING_REWARDS },
+    revenue: { type: "addCGToken", cgId: "solana", metric: METRIC.DEPOSIT_WITHDRAW_FEES },
+    revenueFeedback: { addToFees: true, feesMetric: METRIC.DEPOSIT_WITHDRAW_FEES },
+    supplySide: { enabled: true, ratio: 0.95, metric: METRIC.STAKING_REWARDS },
+    stakingRevenue: { enabled: true, ratio: 0.05, metric: METRIC.STAKING_REWARDS },
+    excludeMintsForRevenue: true,
+    // identities of the pool's two validators
+    reserveTransfers: {
+      senders: ["CQdLgwkmmHF8DE6t4sguXMTXWDxq3oLh3xfekDTmow12", "5zm9g3zgAPWzX3wmUB2JtTkcwCqe74NWsTmt5wLFwCKK"],
+      metric: JAPAN_VALIDATOR_TRANSFERS,
+    },
+    methodology: {
+      Fees: "Staking rewards from SOL staked in the Japan Staked SOL (JapanSOL) stake pool, SOL the pool's validators send to the pool reserve, plus the 0.1% withdrawal fees users pay",
+      Revenue: "5% epoch fee on staking rewards and on the validators' transfers, plus 0.1% withdrawal fees, paid in JapanSOL to the pool's manager fee account",
+      ProtocolRevenue: "5% epoch fee on staking rewards and on the validators' transfers, plus 0.1% withdrawal fees, paid in JapanSOL to the pool's manager fee account",
+      SupplySideRevenue: "95% of the staking rewards and of the validators' transfers stay in the pool and accrue to JapanSOL holders",
+    },
+    breakdownMethodology: {
+      Fees: {
+        [METRIC.STAKING_REWARDS]: "Staking rewards from SOL staked in the Japan Staked SOL pool",
+        [JAPAN_VALIDATOR_TRANSFERS]: "SOL the pool's two validators send to the pool reserve from their identity accounts, hourly from one and daily from the other",
+        [METRIC.DEPOSIT_WITHDRAW_FEES]: "0.1% fee on SOL and stake withdrawals",
+      },
+      Revenue: {
+        [METRIC.STAKING_REWARDS]: "5% epoch fee on staking rewards",
+        [JAPAN_VALIDATOR_TRANSFERS]: "5% epoch fee on the SOL the pool's validators send to the reserve",
+        [METRIC.DEPOSIT_WITHDRAW_FEES]: "0.1% fee on SOL and stake withdrawals",
+      },
+      ProtocolRevenue: {
+        [METRIC.STAKING_REWARDS]: "5% epoch fee on staking rewards",
+        [JAPAN_VALIDATOR_TRANSFERS]: "5% epoch fee on the SOL the pool's validators send to the reserve",
+        [METRIC.DEPOSIT_WITHDRAW_FEES]: "0.1% fee on SOL and stake withdrawals",
+      },
+      SupplySideRevenue: {
+        [METRIC.STAKING_REWARDS]: "95% of the staking rewards are distributed to JapanSOL",
+        [JAPAN_VALIDATOR_TRANSFERS]: "95% of the SOL the pool's validators send to the reserve is distributed to JapanSOL",
+      },
+    },
+  },
 
 /*   "jito-staked-sol": {  // still using adapter file for this
     stakePoolReserveAccount: "BgKUXdS29YcHCFrPm5M8oLHiTzZaMDjsebggjoaQ6KFL",
@@ -849,6 +949,43 @@ const configs: Record<string, SolLstConfig> = {
     },
   }),
 
+  "raiku-staked-sol": {
+    stakePoolReserveAccount: "9BannfeCfdp8c9TMAAaoN3w66NsbpyZEi393QBsPB4W6",
+    stakePoolWithdrawAuthority: "F6LLwairYCMHoAZqRUbCD8HgXmPag1D6YVVKAkS5L4Jb",
+    lstFeeTokenAccount: "6Wpp5nrd3GFBJRwWZEeT2Cohy19aww6wWQi8LZLkssk1",
+    lstMint: "rkubjTrZYioRSeXwDnhwGQzvW3qkcin72JSxUt3WMVp",
+    start: "2026-05-13",
+    fees: { metric: METRIC.STAKING_REWARDS },
+    revenue: { type: "addCGToken", cgId: "solana", metric: METRIC.DEPOSIT_WITHDRAW_FEES },
+    revenueFeedback: { addToFees: true, feesMetric: METRIC.DEPOSIT_WITHDRAW_FEES },
+    supplySide: { enabled: true, ratio: 0.975, metric: METRIC.STAKING_REWARDS },
+    stakingRevenue: { enabled: true, ratio: 0.025, metric: METRIC.STAKING_REWARDS },
+    excludeMintsForRevenue: true,
+    methodology: {
+      Fees: "Staking rewards from SOL staked in the Raiku Staked SOL (rkuSOL) stake pool, plus the 0.1% withdrawal fees users pay",
+      Revenue: "2.5% epoch fee on staking rewards plus 0.1% withdrawal fees, paid in rkuSOL to the pool's manager fee account",
+      ProtocolRevenue: "2.5% epoch fee on staking rewards plus 0.1% withdrawal fees, paid in rkuSOL to the pool's manager fee account",
+      SupplySideRevenue: "97.5% of the staking rewards stay in the pool and accrue to rkuSOL holders",
+    },
+    breakdownMethodology: {
+      Fees: {
+        [METRIC.STAKING_REWARDS]: "Staking rewards from SOL staked in the Raiku Staked SOL pool",
+        [METRIC.DEPOSIT_WITHDRAW_FEES]: "0.1% fee on SOL and stake withdrawals",
+      },
+      Revenue: {
+        [METRIC.STAKING_REWARDS]: "2.5% epoch fee on staking rewards",
+        [METRIC.DEPOSIT_WITHDRAW_FEES]: "0.1% fee on SOL and stake withdrawals",
+      },
+      ProtocolRevenue: {
+        [METRIC.STAKING_REWARDS]: "2.5% epoch fee on staking rewards",
+        [METRIC.DEPOSIT_WITHDRAW_FEES]: "0.1% fee on SOL and stake withdrawals",
+      },
+      SupplySideRevenue: {
+        [METRIC.STAKING_REWARDS]: "97.5% of the staking rewards are distributed to rkuSOL",
+      },
+    },
+  },
+
   // moved to fees/save-staked-sol/index.ts, the pool has a 0% epoch fee and saveSOL has no price feed,
   // so withdrawal fees need to be converted to SOL at the pool exchange rate
   // "save-staked-sol": simpleConfig({
@@ -933,62 +1070,7 @@ const configs: Record<string, SolLstConfig> = {
   }),
 };
 
-// --- Special handling for doublezero and jito ---
-
-// doublezero-staked-sol: has a conditional revenue cgId based on timestamp
-// We need to override the generated fetch to handle this
-const doublezeroOriginalConfig = configs["doublezero-staked-sol"];
-const doublezeroAdapter = (() => {
-  const baseCfg = { ...doublezeroOriginalConfig };
-
-  const fetch = async (options: FetchOptions) => {
-    const revenueToken = options.startTimestamp > 1759735276 ? "doublezero-staked-sol" : "solana";
-
-    const query = getSqlFromFile("helpers/queries/sol-lst.sql", {
-      start: options.startTimestamp,
-      end: options.endTimestamp,
-      stake_pool_reserve_account: baseCfg.stakePoolReserveAccount,
-      stake_pool_withdraw_authority: baseCfg.stakePoolWithdrawAuthority,
-      lst_fee_token_account: baseCfg.lstFeeTokenAccount,
-      lst_mint: baseCfg.lstMint,
-      exclude_mints_filter: baseCfg.excludeMintsForRevenue ? "AND action!='mint'" : "",
-    });
-
-    const results = await queryDuneSql(options, query);
-
-    const dailyFees = options.createBalances();
-    const dailyRevenue = options.createBalances();
-
-    results.forEach((row: any) => {
-      if (row.metric_type === "dailyFees") {
-        dailyFees.addCGToken("solana", row.amount || 0);
-      } else if (row.metric_type === "dailyRevenue") {
-        dailyRevenue.addCGToken(revenueToken, row.amount || 0);
-      } else if (row.metric_type === "dailyUserFees") {
-        dailyFees.addCGToken(revenueToken, row.amount || 0);
-      }
-    });
-
-    return {
-      dailyFees,
-      dailyRevenue,
-      dailyProtocolRevenue: dailyRevenue,
-      dailyHoldersRevenue: 0,
-    };
-  };
-
-  const adapter: SimpleAdapter = {
-    version: 1,
-    methodology: baseCfg.methodology,
-    fetch,
-    dependencies: [Dependencies.DUNE],
-    chains: [CHAIN.SOLANA],
-    start: baseCfg.start,
-    isExpensiveAdapter: true,
-  };
-
-  return adapter;
-})();
+// --- Special handling for jito ---
 
 // jito-staked-sol: has commented-out revenue logic, only returns dailyFees + dailySupplySideRevenue
 /* const jitoAdapter = (() => {
@@ -1049,12 +1131,11 @@ const protocols: Record<string, SimpleAdapter> = {};
 
 for (const [name, config] of Object.entries(configs)) {
   // Skip adapters with custom implementations
-  if (name === "doublezero-staked-sol" || name === "jito-staked-sol") continue;
+  if (name === "jito-staked-sol") continue;
   protocols[name] = createSolLstAdapter(config);
 }
 
 // Add custom adapters
-protocols["doublezero-staked-sol"] = doublezeroAdapter;
 // protocols["jito-staked-sol"] = jitoAdapter;
 
 // Export factory interface

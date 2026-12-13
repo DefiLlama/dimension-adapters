@@ -1,4 +1,6 @@
-import ADDRESSES from '../../helpers/coreAssets.json'
+// Changes to this adapter's revenue methodology require further approval before merging:
+// a Trueo market depends on this data.
+
 import { Dependencies, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { queryDuneSql } from "../../helpers/dune";
@@ -22,15 +24,8 @@ const fetch = async (options: FetchOptions) => {
                 quote_mint AS quoteMint
             FROM
                 pumpdotfun_solana.pump_amm_evt_createpoolevent
-            WHERE
-                quote_mint IN (
-                    '${ADDRESSES.solana.SOL}',
-                    'mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So',
-                    '${ADDRESSES.solana.USDC}',
-                    '${ADDRESSES.solana.USDT}',
-                    '${ADDRESSES.solana.PUMP}',
-                    'DEkqHyPN7GMRJ5cArtQFAWefqbZb33Hyf6s5iCwjEonT'
-                )
+            -- no quote filter: Custom Pairs (https://pump.fun/docs/custom-pairs) allow many quote assets; fees are
+            -- summed per quote mint and priced by DefiLlama, so a quote we cannot price adds nothing
         ),
         sells AS (
             SELECT
@@ -79,6 +74,10 @@ const fetch = async (options: FetchOptions) => {
             pumpswap_trades
         GROUP BY
             quoteMint
+        -- most-traded quote mints only: spam pools can add 1M junk quote mints in a day, more than the runner's result size limit allows
+        ORDER BY
+            COUNT(*) DESC
+        LIMIT 10000
     `)
     const dailySupplySideRevenue = options.createBalances()
     const dailyProtocolRevenue = options.createBalances()
@@ -121,6 +120,7 @@ const breakdownMethodology = {
 }
 
 const adapter: SimpleAdapter = {
+    note: "Changes to this adapter's revenue methodology require further approval before merging: a Trueo market depends on this data.",
     version: 1,
     fetch,
     chains: [CHAIN.SOLANA],

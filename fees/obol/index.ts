@@ -17,17 +17,19 @@ const breakdownMethodology = {
   SupplySideRevenue: { 'Fees to Node Operators': "Share of the fees generated to node operators" },
 };
 
-const correctedTotalRevenues: Record<string, number> = {
-  '2026-06-04': 114.49, //api wrongly returns 0 vs 114.49 (previous day) and 113 (next day)
-}
-
 const fetchCumulativeData = async (dateStr: string) => {
   const url = `${ENDPOINT_BASE}?limit=1&page=0&timestamp=${encodeURIComponent(dateStr)}`;
   const data = await httpGet(url);
   if (data?.total_fees_eth_denominated == null) {
     throw new Error(`Obol API returned no fee data for ${dateStr}`);
   }
-  return { totalFees: Number(data.total_fees_eth_denominated), totalRevenue: correctedTotalRevenues[dateStr] ?? Number(data.total_revenue ?? 0) };
+  return { totalFees: Number(data.total_fees_eth_denominated), totalRevenue: Number(data.total_revenue ?? 0) };
+};
+
+// The API often returns corrupt cumulative totals (zeros, double-counted transfers, blown-up rows); real daily changes stay far below 5% of the total
+const dailyChange = (current: number, previous: number) => {
+  const change = current - previous;
+  return Math.abs(change) > previous * 0.05 ? 0 : change;
 };
 
 const getPreviousDay = (dateStr: string) => {
@@ -42,17 +44,8 @@ const fetch = async (options: FetchOptions) => {
     fetchCumulativeData(getPreviousDay(options.dateString)),
   ]);
 
-  const dailyFeesETH = current.totalFees - previous.totalFees;
-  let dailyRevenueETH = current.totalRevenue - previous.totalRevenue;
-
-  // The Obol API's total_revenue field intermittently returns 0 (the correctedTotalRevenues map
-  // above patches individual known dates one at a time). When total_revenue is 0 on either the
-  // current or the previous day, this day-over-day delta becomes a phantom ~118 ETH (~$200k) swing
-  // (positive on the day it recovers to ~118, negative on the day it drops to 0) while real daily
-  // revenue is ~0.1-0.2 ETH, which surfaces on the protocol page as Revenue several times larger
-  // than Fees on some days and deeply negative on others. Revenue is a share of the fees, so treat
-  // a 0 on either side as missing data and book no revenue for that day.
-  if (current.totalRevenue === 0 || previous.totalRevenue === 0) dailyRevenueETH = 0;
+  const dailyFeesETH = dailyChange(current.totalFees, previous.totalFees);
+  const dailyRevenueETH = dailyChange(current.totalRevenue, previous.totalRevenue);
 
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();

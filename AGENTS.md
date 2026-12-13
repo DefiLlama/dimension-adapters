@@ -146,7 +146,7 @@ const adapter: SimpleAdapter = {
 | `dailyNotionalVolume` | YES | Notional volume of options contracts |
 | `dailyPremiumVolume` | YES | Premium volume collected/paid |
 
-Open interest is currently exported for perps and futures only. Options adapters do not export it yet: raw notional OI is not comparable across expiries and strikes, and a measure normalized for time to expiry and distance from the current price is still to be defined.
+Options venues may export one-sided USD notional OI from `open-interest/`, separately from perps and futures (see `open-interest/AGENTS.md`). Label it notional OI: it does not account for expiry, moneyness, or premium paid, so do not describe it as capital at risk.
 
 ### Fees (Income Statement Model)
 
@@ -199,6 +199,7 @@ Open interest is currently exported for perps and futures only. Options adapters
 - `dailyRevenue`/`dailySupplySideRevenue`/`dailyHoldersRevenue`: Use detailed destination labels (e.g., 'Swap Fees To LPs', 'Borrow Interest To Treasury')
 
 **Every label used in `.add()` calls MUST appear in `breakdownMethodology`**, and every label in `breakdownMethodology` must have corresponding data in code.
+- Never emit a negative breakdown label. When a flow is deducted from a metric (holders revenue funded out of protocol revenue, a rebate netted from fees), subtract it under the SAME label the metric already uses (`balances.subtract(x, METRIC.PROTOCOL_FEES)`) so the label nets; a separate 'Minus X' row looks wrong on the income statement.
 
 ## Deprecated Fields
 
@@ -271,7 +272,8 @@ The wrong vehicle is a blocker, decide this first:
 - `factory/registry.ts` is not edited, factories auto-expose their configs.
 - Fee ratios in factory entries come from the protocol's documented split only; omit the ratio fields rather than guess (volume still works without them).
 - New chain: add a `CHAIN` enum member in `helpers/chains.ts` (string value = the DefiLlama chain slug, match neighbours' casing/order); a dedicated RPC goes in `DEFAULTS` in `helpers/env.ts`. Add chain support together with the protocol that needs it; config no live adapter consumes is rejected.
-- Fully off-chain venues get their own chain key (or `off_chain`), never the host EVM chain.
+- Off-chain matching engine venues: `off_chain` when the chain only hosts the deposit/withdrawal contract (state roots or snapshots backing withdrawals included); keep the chain key when the venue's contracts record positions, fills or validity proofs; use the venue's own chain key when balances and positions live on its public chain.
+- Back the choice with the doc sentence plus a contract address or sample tx; a perp venue with no findable bridge/custody contract is not listed.
 - Pool/yield additions belong in `DefiLlama/yield-server`; token emission schedules belong in `DefiLlama/emissions-adapters`, not here.
 
 ## Naming, identity and listings
@@ -346,6 +348,7 @@ The wrong vehicle is a blocker, decide this first:
 ## Writing `methodology` and `breakdownMethodology` text
 
 - `methodology`: one plain-English sentence per metric key, written for an end user with zero context. Name where the money comes from, not the mechanism. State known exclusions explicitly ("excludes the HLP vault and HyperEVM fees"). Human-readable names, not `CONSTANT_CASE`.
+- Every `methodology` entry must stand on its own. Never write "Same as revenue", "Same as fees" or "Same as above": each metric has its own page (Revenue, Protocol Revenue, Holders Revenue, ...) where the text is shown without the other metrics, so a cross-reference tells the reader nothing. When two metrics have identical values, restate the source anyway (`Fees: "Trading fees paid by users."`, `Revenue: "All trading fees paid by users, kept by the protocol."`, `ProtocolRevenue: "All trading fees paid by users, sent to the protocol treasury."`).
 - Name fee types precisely: a percentage taken on yield earned is a performance fee, not a management fee.
 - State split changes with their date in one sentence ("15% to treasury since September 2025, 0% before"). Numbers and percentages come from the code or the protocol's docs, never from memory.
 - The label check is bidirectional: every `.add()`/`.addUSDValue()` label appears in `breakdownMethodology` under each metric it flows into (same spelling), and every entry there has code emitting it.

@@ -1,6 +1,7 @@
 import { FetchOptions, SimpleAdapter } from '../../adapters/types'
 import { CHAIN } from '../../helpers/chains'
 import { EulerChainConfigs } from '../../fees/euler/config'
+import { getEulerExcludedVaults } from '../../helpers/eulerExclusions'
 
 // stalls on this chain
 const SKIP_CHAINS = new Set<string>([CHAIN.TAC])
@@ -21,45 +22,37 @@ const fetch = async (options: FetchOptions) => {
     abi: 'function getProxyListSlice(uint256 start, uint256 end) view returns (address[] list)',
     params: [0, UINT256_MAX],
   })
+  if (!vaults.length) return { dailyCollateralLiquidated }
 
-  // Get underlying asset for each vault
-  const assets = await options.api.multiCall({
-    calls: vaults,
-    abi: 'address:asset',
-    permitFailure: true,
+  const vaultSet = new Set(vaults.map(v => v.toLowerCase()))
+
+  // Fetch Liquidate events in a single topic-filtered query instead of one getLogs per vault
+  const rawEvents: any[] = await options.getLogs({
+    noTarget: true,
+    eventAbi: Liquidate,
+    entireLog: true,
+    parseLog: true,
   })
 
-  const vaultAssetMap: Record<string, string> = {}
-  for (let i = 0; i < vaults.length; i++) {
-    if (assets[i]) vaultAssetMap[vaults[i].toLowerCase()] = assets[i]
-  }
-
-  // Fetch Liquidate events from all vaults
-  const allEvents = await Promise.all(
-    vaults.map(vault => options.getLogs({ target: vault, eventAbi: Liquidate }))
-  )
-
   const liquidationData: { vault: string; event: any }[] = []
-  for (let i = 0; i < vaults.length; i++) {
-    for (const event of allEvents[i]) {
-      liquidationData.push({ vault: vaults[i], event })
-    }
+  for (const log of rawEvents) {
+    const vault = String(log.address ?? log.source ?? '').toLowerCase()
+    if (!vaultSet.has(vault)) continue
+    liquidationData.push({ vault, event: log.args ?? log })
   }
 
   if (liquidationData.length === 0) return { dailyCollateralLiquidated }
 
-  // Resolve underlying assets for collateral vaults not in the factory list
+  // Resolve underlying assets only for collateral vaults that actually had liquidations
   const uniqueCollateralVaults = Array.from(new Set(liquidationData.map(d => d.event.collateral.toLowerCase())))
-  const missingVaults = uniqueCollateralVaults.filter(v => !vaultAssetMap[v])
-  if (missingVaults.length > 0) {
-    const missingAssets = await options.api.multiCall({
-      calls: missingVaults,
-      abi: 'address:asset',
-      permitFailure: true,
-    })
-    for (let i = 0; i < missingVaults.length; i++) {
-      if (missingAssets[i]) vaultAssetMap[missingVaults[i]] = missingAssets[i]
-    }
+  const vaultAssetMap: Record<string, string> = {}
+  const collateralAssets = await options.api.multiCall({
+    calls: uniqueCollateralVaults,
+    abi: 'address:asset',
+    permitFailure: true,
+  })
+  for (let i = 0; i < uniqueCollateralVaults.length; i++) {
+    if (collateralAssets[i]) vaultAssetMap[uniqueCollateralVaults[i]] = collateralAssets[i]
   }
 
   // Convert collateral vault shares to underlying assets
@@ -76,8 +69,11 @@ const fetch = async (options: FetchOptions) => {
     }
   }
 
+  const excludedVaults = await getEulerExcludedVaults(options)
+
   for (const { vault, event } of liquidationData) {
     const collateralVault = event.collateral.toLowerCase()
+    if (excludedVaults.has(collateralVault)) continue
     const collateralAsset = vaultAssetMap[collateralVault]
     if (collateralAsset) {
       const conversion = conversionMap[collateralVault]
@@ -100,7 +96,7 @@ const adapter: SimpleAdapter = {
       .map(([chain, { start }]) => [chain, { fetch, start }])
   ),
   methodology: {
-    CollateralLiquidated: 'Total USD value of collateral seized in Euler v2 eVault Liquidate events.',
+    CollateralLiquidated: 'Total USD value of collateral seized in Euler v2 eVault Liquidate events. Excludes seized shares of vaults whose loans have gone bad, since those shares cannot be withdrawn.',
   },
 }
 

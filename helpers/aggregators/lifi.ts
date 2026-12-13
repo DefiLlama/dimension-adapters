@@ -1,6 +1,6 @@
 import { CHAIN } from "../../helpers/chains";
 import { Chain } from "../../adapters/types";
-import { fetchURLAutoHandleRateLimit } from "../../utils/fetchURL";
+import { httpGet } from "../../utils/fetchURL";
 import { sleep } from "../../utils/utils";
 
 type IContract = {
@@ -14,10 +14,29 @@ type IContract = {
   }
 }
 
-interface LifiTransfer {
+export interface LifiFeeCost {
+  name: string;
+  amount: string;
+  feeSplit?: {
+    integratorFee: string;
+    lifiFee: string;
+  };
+  token: {
+    address: string;
+    chainId: number;
+  };
+}
+
+export interface LifiTransfer {
   transactionId: string;
   status: string;
+  substatus?: string;
   sending: {
+    txHash: string;
+    amount: string;
+    token: {
+      address: string;
+    };
     amountUSD: string;
     chainId: number;
     timestamp: number;
@@ -28,6 +47,7 @@ interface LifiTransfer {
   metadata: {
     integrator: string;
   };
+  feeCosts?: LifiFeeCost[];
 }
 
 interface LifiResponse {
@@ -51,14 +71,21 @@ export const LifiDiamonds: IContract = {
     id: '9270000000000000',
     start: '2025-07-01'
   },
+  // Tron is fetched via the LI.FI analytics API; id is the LI.FI chainId
+  [CHAIN.TRON]: {
+    id: '728126428',
+    start: '2026-04-17'
+  },
   [CHAIN.MOONBEAM]: {
     id: '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE',
     chainId: '1284',
-    start: '2022-10-18'
+    start: '2022-10-18',
+    deadFrom: '2026-10-14',
   },
   [CHAIN.MOONRIVER]: {
     id: '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE',
-    start: '2023-10-18'
+    start: '2023-10-18',
+    deadFrom: '2026-01-06', // LI.FI dropped the chain (not in li.quest/v1/chains); last transfer on this day
   },
   [CHAIN.FRAXTAL]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
@@ -73,7 +100,8 @@ export const LifiDiamonds: IContract = {
   [CHAIN.LISK]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
     chainId: '1135',
-    start: '2024-12-09'
+    start: '2024-12-09',
+    deadFrom: '2026-11-08', // LI.FI dropped the chain (not in li.quest/v1/chains); last transfer on this day
   },
   [CHAIN.ABSTRACT]: {
     id: '0x4f8C9056bb8A3616693a76922FA35d53C056E5b3',
@@ -101,13 +129,15 @@ export const LifiDiamonds: IContract = {
     start: '2025-02-12'
   },
   [CHAIN.INK]: {
-    id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
+    // deployments/ink.json (0x1231deb6... has no code on Ink)
+    id: '0x864b314D4C5a0399368609581d3E8933a63b9232',
     chainId: '57073',
     start: '2025-01-22'
   },
   [CHAIN.OP_BNB]: {
     id: '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE',
-    start: '2023-10-24'
+    start: '2023-10-24',
+    deadFrom: '2026-10-14', // LI.FI dropped the chain (not in li.quest/v1/chains); last transfer on this day
   },
   [CHAIN.SONEIUM]: {
     id: '0x864b314D4C5a0399368609581d3E8933a63b9232',
@@ -115,7 +145,8 @@ export const LifiDiamonds: IContract = {
   },
   [CHAIN.AURORA]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
-    start: '2022-10-21'
+    start: '2022-10-21',
+    deadFrom: '2026-01-07', // LI.FI dropped the chain (not in li.quest/v1/chains); last transfer on this day
   },
   [CHAIN.ARBITRUM]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
@@ -156,11 +187,13 @@ export const LifiDiamonds: IContract = {
   },
   [CHAIN.POLYGON_ZKEVM]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
-    start: '2023-06-01'
+    start: '2023-06-01',
+    deadFrom: '2026-01-07', // LI.FI dropped the chain (not in li.quest/v1/chains); last transfer on this day
   },
   [CHAIN.FANTOM]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
-    start: '2022-10-18'
+    start: '2022-10-18',
+    deadFrom: '2025-11-11', // LI.FI dropped the chain (not in li.quest/v1/chains); last transfer on this day
   },
   [CHAIN.MODE]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
@@ -190,13 +223,14 @@ export const LifiDiamonds: IContract = {
   },
   [CHAIN.BLAST]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
-    start: '2024-05-17'
+    start: '2024-05-17',
+    deadFrom: '2026-10-14', // LI.FI dropped the chain (not in li.quest/v1/chains); last transfer on this day
   },
-  [CHAIN.BOBA]: {
-    id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
-    chainId: '288',
-    start: '2022-10-21'
-  },
+  // [CHAIN.BOBA]: {
+  //   id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
+  //   chainId: '288',
+  //   start: '2022-10-21',
+  // },
   [CHAIN.FUSE]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
     chainId: '122',
@@ -210,7 +244,8 @@ export const LifiDiamonds: IContract = {
   [CHAIN.GRAVITY]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
     chainId: '1625',
-    start: '2024-07-30'
+    start: '2024-07-30',
+    deadFrom: '2026-11-03', // LI.FI dropped the chain (not in li.quest/v1/chains); last transfer on this day
   },
   [CHAIN.KATANA]: {
     id: '0xC59fe32C9549e3E8B5dCcdAbC45BD287Bd5bA2bc',
@@ -238,6 +273,14 @@ export const LifiDiamonds: IContract = {
   [CHAIN.MONAD]: {
     id: '0x026F252016A7C47CDEf1F05a3Fc9E20C92a49C37',
     start: '2025-10-02'
+  },
+  // deployments/arc.json; start is Arc's public launch, the first day of sustained swaps.
+  // Fetched via the LI.FI analytics API: most Arc swaps pair USDC with tokens that have no
+  // DefiLlama price yet, so the getLogs path valued them at $0 (~13% of swap volume counted)
+  [CHAIN.ARC]: {
+    id: '0xA4072583658Fae592A3506A42431cb6316a8d40b',
+    chainId: '5042',
+    start: '2026-09-16'
   },
   // Sei is fetched via the LI.FI analytics API (getLogs unreliable here); id is the LI.FI chainId
   [CHAIN.SEI]: {
@@ -279,21 +322,21 @@ export const LifiDiamonds: IContract = {
     chainId: '55244',
     start: '2025-04-16'
   },
-  [CHAIN.LENS]: {
-    id: '0xF3B20515d9B193531c48E47c18aF16d1e5d28f9a',
-    chainId: '232',
-    start: '2025-04-21'
-  },
+  // [CHAIN.LENS]: {
+  //   id: '0xF3B20515d9B193531c48E47c18aF16d1e5d28f9a',
+  //   chainId: '232',
+  //   start: '2025-04-21',
+  // },
   [CHAIN.XDC]: {
     id: '0x055d4612Ec74aD799C6cB4dF72C0Ab8dbDBCBAfa',
     chainId: '50',
     start: '2025-05-19'
   },
-  [CHAIN.BOB]: {
-    id: '0x452Cf1B8597E6319Cd21abd847312bF17E26d8d1',
-    chainId: '60808',
-    start: '2025-05-21'
-  },
+  // [CHAIN.BOB]: {
+  //   id: '0x452Cf1B8597E6319Cd21abd847312bF17E26d8d1',
+  //   chainId: '60808',
+  //   start: '2025-05-21',
+  // },
   [CHAIN.FLARE]: {
     id: '0x198FC70Dfe05E755C81e54bd67Bff3F729344B9b',
     chainId: '14',
@@ -334,6 +377,40 @@ export const LifiDiamonds: IContract = {
     id: '0x026F252016A7C47CDEf1F05a3Fc9E20C92a49C37',
     chainId: '988',
     start: '2025-11-11'
+  },
+  // Chains below are fetched via the LI.FI analytics API; id is the LI.FI chainId
+  // (https://li.quest/v1/chains). start = first DONE LI.FI transfer sent from the chain.
+  [CHAIN.MEGAETH]: {
+    id: '4326',
+    start: '2026-01-08'
+  },
+  [CHAIN.MORPH]: {
+    id: '2818',
+    start: '2026-03-10'
+  },
+  [CHAIN.TEMPO]: {
+    id: '4217',
+    start: '2026-03-30'
+  },
+  [CHAIN.PHAROS]: {
+    id: '1672',
+    start: '2026-04-28'
+  },
+  [CHAIN.SOMNIA]: {
+    id: '5031',
+    start: '2026-05-14'
+  },
+  [CHAIN.OG]: {
+    id: '16661',
+    start: '2026-06-12'
+  },
+  [CHAIN.INJECTIVE]: {
+    id: '1776',
+    start: '2026-07-17'
+  },
+  [CHAIN.ELYSIUM]: {
+    id: '99901',
+    start: '2026-11-06'
   }
 }
 
@@ -343,16 +420,20 @@ export const LifiDiamonds: IContract = {
 // param comes from LifiDiamonds[chain].chainId ?? id, so set a numeric chainId (or make id itself
 // the numeric LI.FI chainId), else the API returns 400.
 export const LIFI_API_CHAINS = [
-  CHAIN.BITCOIN, CHAIN.SOLANA, CHAIN.SUI, CHAIN.SEI, CHAIN.ROOTSTOCK,
+  CHAIN.BITCOIN, CHAIN.SOLANA, CHAIN.SUI, CHAIN.TRON, CHAIN.SEI, CHAIN.ROOTSTOCK,
   CHAIN.TAIKO, CHAIN.FLARE, CHAIN.XDC,
+  // EVM chain whose tokens DefiLlama mostly cannot price yet (see its LifiDiamonds entry)
+  CHAIN.ARC,
   // low-volume chains not on the DefiLlama logs indexer: routed via API to avoid flaky RPC getLogs
-  CHAIN.MOONBEAM, CHAIN.FRAXTAL, CHAIN.CELO, CHAIN.LISK, CHAIN.APECHAIN, CHAIN.INK, CHAIN.MANTLE, CHAIN.METIS, CHAIN.BOBA, CHAIN.FUSE, CHAIN.CRONOS, CHAIN.GRAVITY, CHAIN.KLAYTN, CHAIN.PLUME, CHAIN.IMX, CHAIN.WC, CHAIN.SWELLCHAIN, CHAIN.ETHERLINK, CHAIN.SUPERPOSITION, CHAIN.LENS, CHAIN.BOB, CHAIN.RONIN, CHAIN.VANA, CHAIN.SOPHON, CHAIN.PLASMA, CHAIN.FLOW, CHAIN.HEMI, CHAIN.STABLE,
+  // CHAIN.BOBA, CHAIN.LENS, CHAIN.BOB: commented out like their LifiDiamonds entries
+  CHAIN.MOONBEAM, CHAIN.FRAXTAL, CHAIN.CELO, CHAIN.LISK, CHAIN.APECHAIN, CHAIN.INK, CHAIN.MANTLE, CHAIN.METIS, CHAIN.FUSE, CHAIN.CRONOS, CHAIN.GRAVITY, CHAIN.KLAYTN, CHAIN.PLUME, CHAIN.IMX, CHAIN.WC, CHAIN.SWELLCHAIN, CHAIN.ETHERLINK, CHAIN.SUPERPOSITION, CHAIN.RONIN, CHAIN.VANA, CHAIN.SOPHON, CHAIN.PLASMA, CHAIN.FLOW, CHAIN.HEMI, CHAIN.STABLE,
+  CHAIN.MEGAETH, CHAIN.MORPH, CHAIN.TEMPO, CHAIN.PHAROS, CHAIN.SOMNIA, CHAIN.OG, CHAIN.INJECTIVE, CHAIN.ELYSIUM,
 ]
 
 // LI.FI dropped support for these chains: they are absent from li.quest/v1/chains and the analytics
 // API answers 400, which burned 3 retries per chain on every run. They stay in LifiDiamonds and
 // LIFI_API_CHAINS so their history is preserved and getLogs (unreliable on all four) is not used.
-const LIFI_UNSUPPORTED_CHAINS: string[] = [
+export const LIFI_UNSUPPORTED_CHAINS: string[] = [
   CHAIN.TAIKO, CHAIN.SWELLCHAIN, CHAIN.SUPERPOSITION, CHAIN.SOPHON,
 ]
 
@@ -555,7 +636,49 @@ export const LifiFeeCollectors: IContract = {
   [CHAIN.MONAD]: {
     id: '0x954d55105CDF5371224268691FAf6178be5f62F5',
     start: '2025-10-02'
-  }
+  },
+  // HyperEVM, deployments/hyperevm.json
+  [CHAIN.HYPERLIQUID]: {
+    id: '0x7CaC679Cc2dF9c602590eA4965091F54EC32F2Fc',
+    start: '2025-05-19'
+  },
+  // deployments/arc.json; start matches the Arc LifiDiamonds entry (public launch)
+  [CHAIN.ARC]: {
+    id: '0x0604811F11863AA7904CF07c27875c80134744c7',
+    start: '2026-09-16'
+  },
+  // deployments/<chain>.json FeeCollector; start matches the chain's LifiDiamonds entry, except X Layer.
+  // World Chain and Etherlink have volume in LifiDiamonds but no fee leg here yet.
+  // X Layer: no FeesCollected from this collector between its deployment (2024-09-20) and block 18460000 (2025-06-17),
+  // and the shared FeeForwarders had no code at that block
+  [CHAIN.XLAYER]: {
+    id: '0xC69994fd72824ca98F8a0B1E2ABc954E65a91cf4',
+    start: '2025-06-17'
+  },
+  [CHAIN.FLARE]: {
+    id: '0xa0acea90a4755E3C9647a2d8889bfEEb1D6C7960',
+    start: '2025-06-04'
+  },
+  [CHAIN.RONIN]: {
+    id: '0xFEd2370437dF9c1302Fe4f0840A91fc0091DA1F2',
+    start: '2025-06-20'
+  },
+  [CHAIN.KLAYTN]: {
+    id: '0x5e6525c873D6FD3D6BE0D9845018F6298583981d',
+    start: '2025-08-01'
+  },
+  [CHAIN.PLASMA]: {
+    id: '0x954d55105CDF5371224268691FAf6178be5f62F5',
+    start: '2025-09-09'
+  },
+  [CHAIN.FLOW]: {
+    id: '0x954d55105CDF5371224268691FAf6178be5f62F5',
+    start: '2025-09-12'
+  },
+  [CHAIN.STABLE]: {
+    id: '0xF061930bc5154b72Bf90bA22840a6bEf20F4c83F',
+    start: '2025-11-11'
+  },
 }
 
 // LI.FI's analytics API occasionally reports a wildly wrong amountUSD: e.g. on 2026-06-29 a
@@ -572,8 +695,23 @@ const MAX_TRANSFER_USD = 50_000_000;
 const REQUEST_GAP_MS = 300;
 let requestQueue: Promise<any> = Promise.resolve();
 
+const MAX_RETRIES = 5;
+
+const fetchLifi = async (url: string): Promise<any> => {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await httpGet(url);
+    } catch (error: any) {
+      const status = Number(String(error?.message).match(/status code (\d+)/)?.[1]);
+      if ((status >= 400 && status < 500 && status !== 429) || attempt >= MAX_RETRIES) throw error;
+      const retryInSeconds = Number(String(error?.axiosError).match(/retry in (\d+) second/)?.[1]);
+      await sleep(status === 429 ? ((retryInSeconds || 60) + 1) * 1000 : 5000);
+    }
+  }
+};
+
 const queuedFetch = (url: string): Promise<any> => {
-  const result = requestQueue.then(() => fetchURLAutoHandleRateLimit(url));
+  const result = requestQueue.then(() => fetchLifi(url));
   requestQueue = result.catch(() => undefined).then(() => sleep(REQUEST_GAP_MS));
   return result;
 };
@@ -631,4 +769,32 @@ export const fetchVolumeFromLIFIAPI = async (chain: Chain, start: number, endTim
   }
 
   return totalValue;
+};
+
+// DONE transfers sent in [start, endTime) by `integrators` (empty = all), from `chain` or all chains
+export const fetchTransfersFromLIFIAPI = async (start: number, endTime: number, integrators: string[], chain?: Chain): Promise<LifiTransfer[]> => {
+  if (chain && LIFI_UNSUPPORTED_CHAINS.includes(chain)) return [];
+
+  const transfers: LifiTransfer[] = [];
+  let nextCursor: string | undefined;
+
+  do {
+    const params = new URLSearchParams({
+      fromTimestamp: start.toString(),
+      toTimestamp: endTime.toString(),
+      status: 'DONE',
+      limit: '1000'
+    });
+    if (integrators.length) params.append('integrator', integrators.join(','));
+    if (chain) params.append('fromChain', LifiDiamonds[chain].chainId ?? LifiDiamonds[chain].id);
+    if (nextCursor) params.append('next', nextCursor);
+
+    const response = await queuedFetch(`https://li.quest/v2/analytics/transfers?${params}`) as LifiResponse;
+    if (!Array.isArray(response?.data)) throw new Error(`LI.FI analytics API returned no transfers for ${chain ?? 'all chains'}`);
+
+    transfers.push(...response.data.filter((tx) => tx.status === 'DONE' && tx.sending.timestamp >= start && tx.sending.timestamp < endTime));
+    nextCursor = response.hasNext ? response.next : undefined;
+  } while (nextCursor);
+
+  return transfers;
 };

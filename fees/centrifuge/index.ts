@@ -2,7 +2,7 @@ import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
 
-const chainConfig = {
+const chainConfig : any = {
     [CHAIN.ETHEREUM]: {
         start: "2025-07-24",
         vaults: [
@@ -16,6 +16,11 @@ const chainConfig = {
                 vault: "0x4880799ee5200fc58da299e965df644fbf46780b",
                 name: "JAAA",
                 badDataDays: ["2025-07-28"]
+            },
+            {
+                token: "0x9477724bb54ad5417de8baff29e59df3fb4da74f",
+                vault: "0x74a739ea1dc67c5a0179ebad665d1d3c4b80b712",
+                name: "ACRDX",
             },
         ]
     },
@@ -37,6 +42,11 @@ const chainConfig = {
                 vault: "0x354a9222571259457b2e98b2285b62e6a9bf4ed3",
                 name: "ACRDX",
             },
+            {
+                token: "0xa5d465251fbcc907f5dd6bb2145488dfc6a2627b",
+                vault: "0x818a3593340622c1d6a51b039e191f2f8c99a1f2",
+                name: "JTRSY",
+            },
         ]
     },
     [CHAIN.BASE]: {
@@ -46,6 +56,11 @@ const chainConfig = {
                 token: "0x5a0f93d040de44e78f251b03c43be9cf317dcf64",
                 vault: "0x2aef271f00a9d1b0da8065d396f4e601dbd0ef0b",
                 name: "JAAA",
+            },
+            {
+                token: "0x8c213ee79581ff4984583c6a801e5263418c4b86",
+                vault: "0x1adc510c58b0ee383034b0a42421f516d0baf283",
+                name: "JTRSY",
             },
         ]
     },
@@ -83,10 +98,42 @@ const chainConfig = {
                 name: "JAAA",
             },
         ]
+    },
+    [CHAIN.ARBITRUM]: {
+        start: "2025-08-27",
+        vaults: [
+            {
+                token: "0x8c213ee79581ff4984583c6a801e5263418c4b86",
+                vault: "0x04ffdbd63626942d5cabf12120805465b7a17547",
+                name: "JTRSY",
+            },
+            {
+                token: "0x58f93d6b1ef2f44ec379cb975657c132cbed3b6b",
+                vault: "0xbcdef6f4465b5a3e9122946a352d164da7612354",
+                name: "JAAA",
+            },
+        ]
+    },
+    [CHAIN.BSC]: {
+        start: "2026-01-05",
+        vaults: [
+            {
+                token: "0x58f93d6b1ef2f44ec379cb975657c132cbed3b6b",
+                vault: "0x9effaa5614c689fa12892379e097b3acad239961",
+                name: "JAAA",
+                assetDecimals: 18,
+            },
+            {
+                token: "0xa5d465251fbcc907f5dd6bb2145488dfc6a2627b",
+                vault: "0x5aa84705a2cb2054ed303565336f188e6bffbaf5",
+                name: "JTRSY",
+                assetDecimals: 18,
+            },
+        ]
     }
 }
 
-const expenseRatio = {
+const expenseRatio : any = {
     "JTRSY": 0.25,
     "JAAA": 0.5,
     "ACRDX": 0.5,
@@ -105,6 +152,7 @@ async function fetch(options: FetchOptions) {
     const tokenAddresses = chainConfig[options.chain].vaults.map((v: any) => v.token);
     const vaultAddresses = chainConfig[options.chain].vaults.map((v: any) => v.vault);
     const tokenNames = chainConfig[options.chain].vaults.map((v: any) => v.name);
+    const assetDecimals = chainConfig[options.chain].vaults.map((v: any) => v.assetDecimals ?? USDC_DECIMALS);
 
     const totalSupplies = await options.api.multiCall({
         abi: "uint256:totalSupply",
@@ -131,7 +179,8 @@ async function fetch(options: FetchOptions) {
     })
 
     for (let i = 0; i < tokenAddresses.length; i++) {
-        if (!totalSupplies[i] || !pricePerShareBefore[i] || !pricePerShareAfter[i] || !decimals[i] || badDataDays[i]?.includes(options.dateString)) {
+        // pricePerShare is read as a string and is "0" until the vault's first price, so compare it as a number
+        if (!totalSupplies[i] || !Number(pricePerShareBefore[i]) || !Number(pricePerShareAfter[i]) || !decimals[i] || badDataDays[i]?.includes(options.dateString)) {
             continue;
         }
 
@@ -139,8 +188,8 @@ async function fetch(options: FetchOptions) {
         if (currentExpenseRatio === undefined)
             throw new Error(`Expense ratio not found for token ${tokenNames[i]}`);
 
-        const priceBefore = pricePerShareBefore[i] / (10 ** USDC_DECIMALS);
-        const priceAfter = pricePerShareAfter[i] / (10 ** USDC_DECIMALS);
+        const priceBefore = pricePerShareBefore[i] / (10 ** assetDecimals[i]);
+        const priceAfter = pricePerShareAfter[i] / (10 ** assetDecimals[i]);
         const tokenDecimals = decimals[i];
         const tokenSupply = totalSupplies[i] / (10 ** tokenDecimals);
 

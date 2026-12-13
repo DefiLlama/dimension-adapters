@@ -1,3 +1,6 @@
+// Changes to this adapter's revenue methodology require further approval before merging:
+// a Trueo market depends on this data.
+
 import { BaseAdapter, FetchOptions, FetchV2, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import fetchURL from "../utils/fetchURL";
@@ -91,8 +94,9 @@ const fetch = async (options: FetchOptions) => {
 
 // https://resources.curve.finance/pools/overview/#pool-fees
 const adapter: SimpleAdapter = {
+  note: "Changes to this adapter's revenue methodology require further approval before merging: a Trueo market depends on this data.",
   version: 2,
-  // pullHourly: true, // curve api doesn't support hourly pull
+  pullHourly: false, // bribes come from a once-a-day cumulative stats JSON
   adapter: Object.keys(baseDexAdapter).reduce((all, chain) => {
     all[chain] = {
       fetch,
@@ -104,8 +108,8 @@ const adapter: SimpleAdapter = {
     Fees: "Swap and liquidity fees charged by Curve pools, plus bribes paid to veCRV voters. Fee rates are set per pool - around 0.01%-0.04% on stable pools and up to a few percent on volatile pools.",
     UserFees: "Swap and liquidity fees paid by traders. Excludes bribes, which are paid by third parties bidding for gauge votes, not by users.",
     Revenue: "The share of pool fees kept by the protocol rather than paid to liquidity providers - usually half of the fee - plus bribes.",
-    ProtocolRevenue: "10% of the protocol's share of pool fees, sent to the Curve DAO treasury.",
-    HoldersRevenue: "90% of the protocol's share of pool fees, distributed to veCRV holders, plus all bribes.",
+    ProtocolRevenue: "The protocol's share of pool fees sent to the Curve DAO treasury: on chains in Curve's API (from 2024-01-01) the amount Curve reports; elsewhere 10% since 2025-06-27 and nothing before.",
+    HoldersRevenue: "The protocol's share of pool fees distributed to veCRV holders: on chains in Curve's API (from 2024-01-01) the amount Curve reports; elsewhere 90% since 2025-06-27 and all of it before, plus all bribes.",
     SupplySideRevenue: "The share of pool fees paid to liquidity providers - usually half of the fee."
   },
   breakdownMethodology: {

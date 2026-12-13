@@ -2,6 +2,7 @@ import request from "graphql-request";
 import { Dependencies, type FetchOptions, type SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import ADDRESSES from "../helpers/coreAssets.json";
+import { queryDuneSql } from "../helpers/dune";
 import { addTokensReceived, getSolanaReceived } from "../helpers/token";
 
 const graphUrl = "https://indexer.beezie.io/";
@@ -197,31 +198,103 @@ const fetchBase = async (options: FetchOptions) => {
 // BidRouter hop to read. Volume comes from two places:
 //
 // 1. Claw plays — every play transfers USDC to the claw factory's
-//    `centralized_pool_wallet`, which receives nothing else. Verified against
-//    mainnet: 10 inflow transfers totalling 75.00 USDC against 10 recorded
-//    plays worth $75.00, and 4 transfers totalling 25.00 against 4 plays worth
-//    $25.00 — inflow count matches play count exactly.
+//    `centralized_pool_wallet`. Verified against mainnet: 10 inflow transfers
+//    totalling 75.00 USDC against 10 recorded plays worth $75.00, and 4
+//    transfers totalling 25.00 against 4 plays worth $25.00 — inflow count
+//    matches play count exactly. The buyback fee stays in the pool as a
+//    pool-to-pool transfer, so transfers sent by the pool itself are excluded.
 //
-// 2. Swaps and marketplace sales — these have NO fixed recipient to read. A
-//    buyback pays the user directly from the pool wallet, and a sale pays the
-//    seller directly, both arbitrary wallets. But each charges a known 600bps
-//    fee to a dedicated wallet, so the traded value is recovered from the fee.
-//    Exact arithmetic rather than an estimate, though it does assume the rate
-//    stays 600bps — if the claw's `Machine.fee_bps` or the Core royalty
-//    percentage is ever retuned, this must be retuned with it.
+// 2. Swaps — a buyback pays the user directly from the pool wallet, so there is
+//    no recipient to read. Each buyback's BuybackExecuted event (emit_cpi)
+//    carries the gross swap value, read straight from the event.
+//
+// 3. Marketplace sales — a sale pays the seller directly, an arbitrary wallet,
+//    but charges a known 600bps royalty to dedicated wallets, so the traded
+//    value is recovered from it. Exact arithmetic rather than an estimate,
+//    though it assumes the rate stays 600bps — if the Core royalty percentage is
+//    ever retuned, this must be retuned with it.
 
-const SOLANA_USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+const SOLANA_USDC = ADDRESSES.solana.USDC;
 
-const SOLANA_CLAW_POOL_WALLET = "3K3MmyppnUDhd2o7qSYL8fmcw44f9gm4MdweFr1kF1xY";
+// Every pool wallet the claw factory has pointed at, newest first. Old ones
+// stay so history keeps counting, and pool-to-pool moves between them are
+// excluded like any other transfer the pool sends itself.
+const SOLANA_CLAW_POOL_WALLETS = [
+  "5JBxgSMDiuzFviPvmhScxo8FbJgTkWS6PDy77qsDNmeQ",
+  "HxC3wwuMLgb44g8H2g2hYDDNdrWxtyuFiT9TNqUwHR82",
+  "3K3MmyppnUDhd2o7qSYL8fmcw44f9gm4MdweFr1kF1xY",
+];
+// USDC accounts of the pool wallets above, same order.
+const SOLANA_CLAW_POOL_USDC_ACCOUNTS = [
+  "7WNczFwEYSrQSG7nWfDyJnVTSy3wB8PG8Ky99f4DReva",
+  "4GwfrCbTqFq6fGGbunX5jcxTdb2M2EoPYBcU5HZYuJ6Z",
+  "6a8h8nwXrvsJMPFbHqaQEQqZ18FzvsJzBiXj2SdTzB4C",
+];
+// Wallets that top up the pools, each followed by the USDC account(s) it sent
+// from. They only send plain transfers, never pay inside a claw-program tx, so
+// excluding them drops no plays. Snapshot from a scan of every pool tx since
+// 2026-06-28, taken 2026-11-24 (see PR #11312).
+const SOLANA_CLAW_POOL_FUNDERS = [
+  "2PjQx7qUUYnNPqmyXtP1ScauG3eYbq65rMkju5FEc3gW", // treasury multisig vault (Squads)
+  "CPT6zgzC9nQvAXccJJCBfhPotbqXA2Yf9qNU97unFrCU",
+  "HPBSt5k8Lrm7zp3SJ7GECDocKn6TDxSP3bygWAKrU4Q5", // treasury
+  "AMA8rDnujbnDCe9m7UrS6CrcZGVRH7itJxyFwzadNU2m",
+  "6LY1JzAFVZsP2a2xKrtU6znQMQ5h4i7tocWdgrkZzkzF", // exchange hot wallet: withdrawals straight into the pool
+  "8g1gYt8tFYP8Yo4Wvz1VpUsfouH1kL79wxeiRvyB4hND",
+  "4XgV4PgJsLEL1TrbTvKDxg1njoZuKouFHur4WAcWTt3o",
+  "EXj5URFQ1kWrWEbHJpK4kURvzrtA1dtCgCFrUG6Sx8ty", // swap-fee wallet sweeping fees into the pool
+  "DCNrRnjXMjyMbdPHaEXfDik8LXZ3UCdvkzQRY6KvSu5E",
+  "RNXDmNbPCaSxmsft6My1U5HKj91ZagztxWALq24KMLL", // swap-fee wallet sweeping fees into the pool
+  "HEcN54bX5HH2H6V5sQP6TX8ZbFJ7Aa1xr7krB6XTqWuf",
+  "ppUYoqfCmntA9MBtH5PjD1HS3WQQUw58PmpzbNA4e4p", // marketplace platform-fee wallet
+  "37N2ww3itDNgQBNWzuDCYyv7ssX9uriKC868ibPFwm6S",
+  "DVNnFArZavoagFdyHyEYH9gmRRoma2vLW5dsy8Y2q9WR", // marketplace creator-fee wallet
+  "GjCxW9PdP5AAa4gR6Gsfb4gA4Jk64Aza4ZqYgKyo3B2t",
+  "9DervLqafe1AJSgBiLxzf2S88eeYNnJurb8FZUcM919d", // drop program vault (drop sale proceeds)
+  "6tRZbWA2j5SwZFPTiKH6oPPj4pqZzMShzbFKg9dY9Ued",
+  "485uyGQxqU9FbV4hLmHLJswp8GbfukrgtxmijM4gPhmy", // custody wallet
+  "12pdcBF9rzQV6aJ7k3eRo28MTDnw9fU1XjCZVdfwWC6L",
+  "BvXzfF1K9VnkopbC2mK3i4X8mNUhdHyUbpbJAUTCMmxz", // moved the HxC3… balance to 5JBx… on 2026-11-16
+  "GLkMggn8Vr6dCc1E58ro4kjY1VoYpkRPeC9JgVCDkbZM",
+  "E1bQJ8eMMn3zmeSewW3HQ8zmJr7KR75JonbwAtWx2bux", // CCTP: USDC bridged in from Base
+  "6xTBTqJMBr5m7BKqVxmW2x11DfqUwtD3TJsqpxELx72L",
+];
 
-// 600 bps total on both paths: the claw's buyback fee, and the Core royalties
-// plugin's platform + creator split on a marketplace sale.
-const SOLANA_FEE_BPS = 600;
-const SOLANA_FEE_WALLETS = [
-  "EXj5URFQ1kWrWEbHJpK4kURvzrtA1dtCgCFrUG6Sx8ty", // claw buyback fee
+// BuybackExecuted borsh layout after the 8-byte Anchor event tag and 8-byte
+// discriminator: buyback_id u64, machine_id u64, user (32), nft_mints
+// Vec<Pubkey> (u32 length at byte 65, then 32 each), collection (32),
+// manager_wallet (32), gross u64, net u64, total_fee u64, payment_mint (32).
+const SOLANA_CLAW_PROGRAM = "BZCjgSRmWWGijSDrSBEzx47Yx9WTvqrhWCff5kVA7VsM";
+const BUYBACK_EXECUTED_EVENT = "0xe445a52e51cb9a1d966d9d0a7c1826bd";
+
+// The Core royalties plugin's platform + creator split on a marketplace sale.
+const SOLANA_MARKETPLACE_FEE_BPS = 600;
+const SOLANA_MARKETPLACE_FEE_WALLETS = [
   "ppUYoqfCmntA9MBtH5PjD1HS3WQQUw58PmpzbNA4e4p", // marketplace platform fee
   "DVNnFArZavoagFdyHyEYH9gmRRoma2vLW5dsy8Y2q9WR", // marketplace creator fee
 ];
+
+const fetchSolanaSwapVolume = async (options: FetchOptions) => {
+  const rows = await queryDuneSql(
+    options,
+    `
+    WITH buybacks AS (
+      SELECT
+        data,
+        CAST(bytearray_to_uint256(bytearray_reverse(bytearray_substring(data, 65, 4))) AS BIGINT) * 32 AS mints_len
+      FROM solana.instruction_calls
+      WHERE executing_account = '${SOLANA_CLAW_PROGRAM}'
+        AND tx_success
+        AND bytearray_substring(data, 1, 16) = ${BUYBACK_EXECUTED_EVENT}
+        AND TIME_RANGE
+    )
+    SELECT COALESCE(SUM(CAST(bytearray_to_uint256(bytearray_reverse(bytearray_substring(data, 133 + mints_len, 8))) AS DOUBLE)), 0) AS gross
+    FROM buybacks
+    WHERE bytearray_substring(data, 157 + mints_len, 32) = from_base58('${SOLANA_USDC}')
+  `
+  );
+  return rows[0]?.gross ?? 0;
+};
 
 const fetchSolana = async (options: FetchOptions) => {
   const dailyVolume = options.createBalances();
@@ -231,25 +304,33 @@ const fetchSolana = async (options: FetchOptions) => {
   await getSolanaReceived({
     options,
     balances: dailyVolume,
-    targets: [SOLANA_CLAW_POOL_WALLET],
+    targets: SOLANA_CLAW_POOL_WALLETS,
     mints: [SOLANA_USDC],
+    blacklists: [
+      ...SOLANA_CLAW_POOL_WALLETS,
+      ...SOLANA_CLAW_POOL_USDC_ACCOUNTS,
+      ...SOLANA_CLAW_POOL_FUNDERS,
+    ],
   });
 
-  const fees = options.createBalances();
+  dailyVolume.add(SOLANA_USDC, await fetchSolanaSwapVolume(options));
+
+  const marketplaceFees = options.createBalances();
   await getSolanaReceived({
     options,
-    balances: fees,
-    targets: SOLANA_FEE_WALLETS,
+    balances: marketplaceFees,
+    targets: SOLANA_MARKETPLACE_FEE_WALLETS,
     mints: [SOLANA_USDC],
   });
-  dailyVolume.addBalances(fees.clone(10_000 / SOLANA_FEE_BPS));
+  dailyVolume.addBalances(
+    marketplaceFees.clone(10_000 / SOLANA_MARKETPLACE_FEE_BPS)
+  );
 
   return { dailyVolume };
 };
 
 const adapter: SimpleAdapter = {
-  version: 2,
-  pullHourly: true,
+  version: 1,
   adapter: {
     // [CHAIN.FLOW]: {
     // 	start: '2025-01-04',
@@ -265,7 +346,7 @@ const adapter: SimpleAdapter = {
     },
   },
   isExpensiveAdapter: true,
-  dependencies: [Dependencies.ALLIUM],
+  dependencies: [Dependencies.ALLIUM, Dependencies.DUNE],
 };
 
 export default adapter;

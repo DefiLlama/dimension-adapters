@@ -7,6 +7,7 @@ export const ABI = {
     decimals: 'uint8:decimals',
     converttoAssets: 'function convertToAssets(uint256 shares) view returns (uint256 assets)',
     totalAssets: 'uint256:totalAssets',
+    totalSupply: 'uint256:totalSupply',
   },
   morpho: {
     fee: 'uint256:fee',
@@ -20,6 +21,35 @@ export const ABI = {
     getProxyListLength: 'uint256:getProxyListLength',
     proxyList: 'function proxyList(uint256) view returns (address)',
     creator: 'address:creator',
+  },
+  upshift: {
+    asset: 'address:asset',
+    lpTokenAddress: 'address:lpTokenAddress',
+    getTotalAssets: 'uint256:getTotalAssets',
+    watermarkUpdatedOn: 'uint256:watermarkUpdatedOn',
+    managementFeePercent: 'uint256:managementFeePercent',
+    feesTimestamp: 'uint256:feesTimestamp',
+    instantRedemptionFee: 'uint256:instantRedemptionFee',
+    withdrawalFee: 'uint256:withdrawalFee',
+    keepFeeInVault: 'bool:keepFeeInVault',
+    getFeeCollectors: 'function getFeeCollectors() view returns (tuple(address collectorAddress, uint256 percentage)[])',
+    getPerformanceFeeRecipients: 'function getPerformanceFeeRecipients() view returns (tuple(address collectorAddress, uint256 percentage)[])',
+    ManagementFeeCharged: 'event ManagementFeeCharged(uint256 managementFeeAmount)',
+    Withdraw: 'event Withdraw(address indexed sender, address indexed receiver, address indexed owner, uint256 assets, uint256 shares)',
+    WithdrawalProcessed: 'event WithdrawalProcessed(uint256 assetsAmount, address indexed receiverAddr)',
+    Transfer: 'event Transfer(address indexed from, address indexed to, uint256 value)',
+    TransferTopic: '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef',
+    chargePerformanceFeesSelector: '0x5486679d',
+  },
+  aaveV4Hub: {
+    getAssetCount: 'uint256:getAssetCount',
+    getAssetUnderlyingAndDecimals: 'function getAssetUnderlyingAndDecimals(uint256) view returns (address, uint8)',
+    getAssetConfig: 'function getAssetConfig(uint256) view returns (tuple(address feeReceiver, uint16 liquidityFee, address irStrategy, address reinvestmentController))',
+    getAssetAccruedFees: 'function getAssetAccruedFees(uint256) view returns (uint256)',
+    MintFeeShares: 'event MintFeeShares(uint256 indexed assetId, address indexed feeReceiver, uint256 shares, uint256 assets)',
+  },
+  spectra: {
+    EpochEnd: 'event EpochEnd(uint256 indexed timestamp, uint256 lastSavedBalance, uint256 returnedAssets, uint256 fees, uint256 totalShares)',
   },
 }
 

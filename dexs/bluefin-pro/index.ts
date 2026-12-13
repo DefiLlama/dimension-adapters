@@ -8,26 +8,27 @@ const fetch = async () => {
   const activeMarkets = new Set(exchangeInfo.markets.filter((market: any) => market.status === "ACTIVE").map((market: any) => market.symbol));
   let volume = 0;
   let openInterest = 0;
-  for(const { symbol, quoteVolume24hrE9, openInterestE9 } of tickers){
-    if(!activeMarkets.has(symbol)) continue;
+  for (const { symbol, quoteVolume24hrE9, openInterestE9 } of tickers) {
+    if (!activeMarkets.has(symbol)) continue;
     volume += Number(quoteVolume24hrE9)
     openInterest += Number(openInterestE9)
   }
 
   return {
-    dailyVolume: volume/1e9,
+    dailyVolume: volume / 1e9,
     openInterestAtEnd: openInterest / 1e9,
   };
 };
 
 
 const adapter: SimpleAdapter = {
-    adapter:{
-        [CHAIN.SUI]:{
-            fetch: fetch,
-            runAtCurrTime: true
-        }
+  deadFrom: "2026-12-04",
+  adapter: {
+    [CHAIN.SUI]: {
+      fetch: fetch,
+      runAtCurrTime: true
     }
+  }
 };
 
 export default adapter;

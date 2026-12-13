@@ -1,85 +1,48 @@
-import { Chain } from "../../adapters/types";
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
-import { getTimestampAtStartOfDayUTC } from "../../utils/date";
-import { httpGet } from "../../utils/fetchURL";
 
-// every chain reads from the woofi stat api. the subgraphs behind the old
-// per-chain endpoints are unreliable and they all shared one Promise.all, so a
-// single failing one blanked the whole adapter. #8920 already moved mantle,
-// hyperevm and solana here for the same reason.
-const apiNetworks: Record<Chain, string> = {
-  [CHAIN.AVAX]: "avax",
-  [CHAIN.BSC]: "bsc",
-  [CHAIN.FANTOM]: "fantom",
-  [CHAIN.POLYGON]: "polygon",
-  [CHAIN.ARBITRUM]: "arbitrum",
-  [CHAIN.OPTIMISM]: "optimism",
-  [CHAIN.ERA]: "zksync",
-  [CHAIN.POLYGON_ZKEVM]: "polygon_zkevm",
-  [CHAIN.LINEA]: "linea",
-  [CHAIN.BASE]: "base",
-  [CHAIN.MANTLE]: "mantle",
-  [CHAIN.SONIC]: "sonic",
-  [CHAIN.BERACHAIN]: "berachain",
-  [CHAIN.SOLANA]: "solana",
-  [CHAIN.HYPERLIQUID]: "hyperevm",
-  [CHAIN.MONAD]: "monad",
+// WooPPV2 pools: 0x5520… is the current WooRouterV2 (0x4c4AF8DBc524681930a27b2F1Af5bcC8062E6fB7) wooPool(), 0xEd9e… the one before it
+const pools = ['0xEd9e3f98bBed560e66B89AaC922E29D4596A9642', '0x5520385bFcf07Ec87C4c53A7d8d65595Dff69FA4'];
+const wooSwapEvent = 'event WooSwap(address indexed fromToken, address indexed toToken, uint256 fromAmount, uint256 toAmount, address from, address indexed to, address rebateTo, uint256 swapVol, uint256 swapFee)';
+
+const fetch = async (options: FetchOptions) => {
+  const dailyVolume = options.createBalances();
+  const quoteTokens = await options.api.multiCall({ abi: 'address:quoteToken', calls: pools, permitFailure: true });
+  const logsByPool = await options.getLogs({ targets: pools, eventAbi: wooSwapEvent, flatten: false });
+  logsByPool.forEach((logs: any[], i: number) => {
+    logs.forEach((log) => dailyVolume.add(quoteTokens[i], log.swapVol));
+  });
+  return { dailyVolume };
 };
-
-type TStartTime = {
-  [l: string | Chain]: number;
-}
-const startTime: TStartTime = {
-  [CHAIN.AVAX]: 1645228800,
-  [CHAIN.BSC]: 1635206400,
-  [CHAIN.FANTOM]: 1649808000,
-  [CHAIN.POLYGON]: 1656028800,
-  [CHAIN.ARBITRUM]: 1667520000,
-  [CHAIN.OPTIMISM]: 1669161600,
-  [CHAIN.ERA]: 1680652800,
-  [CHAIN.POLYGON_ZKEVM]: 1688515200,
-  [CHAIN.LINEA]: 1691625600,
-  [CHAIN.BASE]: 1692057600,
-  [CHAIN.MANTLE]: 1706659200,
-  [CHAIN.SONIC]: 1734480000,
-  [CHAIN.BERACHAIN]: 1742256000,
-  [CHAIN.SOLANA]: 1740528000,
-  [CHAIN.HYPERLIQUID]: 1751328000,
-  [CHAIN.MONAD]: 1764201600,
-};
-
-const fetchApiVolume = async (options: FetchOptions) => {
-  const apiURL = `https://api.woofi.com/stat?period=all&network=${apiNetworks[options.chain]}`;
-  const response = await httpGet(apiURL);
-
-  const startOfDayUTC = getTimestampAtStartOfDayUTC(options.toTimestamp);
-
-  const result = response?.data?.find((item) => item.timestamp === startOfDayUTC.toString());
-
-  // a row carrying zero is a real quiet day and several chains have had those
-  // for months. a missing row means the api has nothing for that day, so throw
-  // rather than publish a zero that is not one.
-  if (!result) throw new Error(`woofi: no stat row for ${apiNetworks[options.chain]} at ${startOfDayUTC}`);
-
-  return {
-    dailyVolume: Number(result.volume_usd) / 1e18,
-  }
-}
-
-const volume = Object.keys(apiNetworks).reduce(
-  (acc, chain) => ({
-    ...acc,
-    [chain]: {
-      fetch: fetchApiVolume,
-      start: startTime[chain],
-    },
-  }),
-  {}
-);
 
 const adapter: SimpleAdapter = {
-  version: 1,
-  adapter: volume,
+  version: 2,
+  pullHourly: true,
+  fetch,
+  adapter: {
+    [CHAIN.AVAX]: { start: '2022-02-19' },
+    [CHAIN.BSC]: { start: '2021-10-26' },
+    [CHAIN.POLYGON]: { start: '2022-06-24' },
+    [CHAIN.ARBITRUM]: { start: '2022-11-04' },
+    [CHAIN.OPTIMISM]: { start: '2022-11-23' },
+    [CHAIN.BASE]: { start: '2023-08-15' },
+    [CHAIN.HYPERLIQUID]: { start: '2025-07-01' },
+    [CHAIN.MONAD]: { start: '2025-11-27' },
+    [CHAIN.ROBINHOOD]: { start: '2026-08-17' },
+    [CHAIN.XLAYER]: { start: '2026-11-19' },
+    // Discontinued chains commented out in place to preserve history:
+    // [CHAIN.SOLANA]: { start: '2025-02-26' }, // no volume on api.woofi.com/stat since 2026-04-20, and that daily api can't run in this hourly adapter
+    // [CHAIN.FANTOM]: { start: '2022-03-24' }, // Discontinued support
+    // [CHAIN.ERA]: { start: '2023-04-27' }, // Discontinued support
+    // [CHAIN.POLYGON_ZKEVM]: { start: '2023-06-28' }, // Discontinued support
+    // [CHAIN.LINEA]: { start: '2023-08-23' }, // Discontinued support
+    // [CHAIN.MANTLE]: { start: '2023-10-05' }, // Discontinued support
+    // [CHAIN.SONIC]: { start: '2024-12-25' }, // Discontinued support
+    // [CHAIN.BERACHAIN]: { start: '2025-02-06' }, // Discontinued support
+  },
+  methodology: {
+    Volume: 'Sum of swapVol from WooSwap events on the WOOFi WooPPV2 pools, valued in each pool\'s quote stablecoin.',
+  },
 };
+
 export default adapter;

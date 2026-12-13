@@ -1,6 +1,7 @@
+import ADDRESSES from '../../helpers/coreAssets.json'
 import { CHAIN } from "../../helpers/chains";
 
-export const ZERO = "0x0000000000000000000000000000000000000000";
+export const ZERO = ADDRESSES.null;
 export type Market = "Crypto" | "Stocks";
 export type Suite = {
   factory: string;
@@ -8,13 +9,21 @@ export type Suite = {
   escrow: string;
   firstBlock: number;
   minimal: boolean;
+  feeLayout?: "inclusive-tax";
   route: "standard" | "rwa" | "dual";
   launchFee: "none" | "quote" | "native";
 };
 
-// Immutable deployment history, including the Base pre-atomic suite omitted by the app registry:
-// https://github.com/o1exchange/o1-launch/blob/756a75cef544369ac57f0092898a64300b168ab9/analytics/dune/sql/01_launches.sql
-export const chainConfig: Record<string, { start: string; suites: Suite[]; cryptoQuotes: string[] }> = {
+// Immutable deployment history, including the Base pre-atomic suite omitted by the app registry.
+/**
+ * Largest block span to request in one `eth_getLogs`, per chain. Providers cap this differently
+ * and an over-large request is reduced by the SDK only after a failure, a path that has been
+ * observed returning a truncated set without raising. Keeping every request inside the known
+ * cap avoids that path entirely. Measured against production endpoints on 2026-09-23.
+ */
+export const DEFAULT_MAX_BLOCK_RANGE = 5000;
+
+export const chainConfig: Record<string, { start: string; suites: Suite[]; cryptoQuotes: string[]; maxBlockRange?: number }> = {
   [CHAIN.BASE]: {
     start: "2026-07-01",
     suites: [
@@ -54,13 +63,18 @@ export const chainConfig: Record<string, { start: string; suites: Suite[]; crypt
         escrow: "0x8790086a9b5c1b1f48309e98702d2f778f5e8f81",
         firstBlock: 50505676, minimal: true, route: "dual", launchFee: "native",
       },
+      { // base-mainnet-tax-token-v2: https://docs.o1.exchange/launchpad/tax/overview
+        factory: "0x53c59d8d335681d58f564cf62073fa3c57cf81ee",
+        hook: "0x9c7155d7216454d9d894f792c8b5c564f2c66acc",
+        escrow: "0xfae34bd1311b37d315bf412cc1a4e441f07f4517",
+        firstBlock: 51776790, minimal: true, feeLayout: "inclusive-tax", route: "dual", launchFee: "native",
+      },
     ],
-    // Standard-route quotes, including the September 2026 Base crypto-major registrations:
-    // https://github.com/o1exchange/o1-launch/blob/756a75cef544369ac57f0092898a64300b168ab9/shared/quotes.ts
+    // Base Standard-route quote assets. Identify assets by address because some share stock tickers.
     cryptoQuotes: [
       ZERO,
-      "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", // USDC
-      "0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf", // CBBTC
+      ADDRESSES.base.USDC, // USDC
+      ADDRESSES.ethereum.cbBTC, // CBBTC
       "0xcbd06e5a2b0c65597161de254aa074e489deb510", // CBDOGE
       "0xcb585250f852c6c6bf90434ab21a00f02833a4af", // CBXRP
       "0xcb17c9db87b595717c857a08468793f5bab6445f", // CBLTC
@@ -68,6 +82,14 @@ export const chainConfig: Record<string, { start: string; suites: Suite[]; crypt
       "0xcb111e6a2a3bde90856d299d61341ac302167d23", // CBMEGA
       "0xb2000000000000000000008501b13360000cb2ec", // CBZEC
       "0xb200000000000000000000451d033a5000cb479e", // CBHYPE
+      "0xacfe6019ed1a7dc6f7b508c02d1b04ec88cc21bf", // Venice Token (VVV)
+      "0x940181a94a35a4569e4529a3cdfb74e38fd98631", // AERO
+      "0xbaa5cc21fd487b8fcc2f632f3f4e8d37262a0842", // MORPHO
+      "0xb2000000000000000000004c27f6523082f41d01", // Basecat
+      "0xb200000000000000000000cfbdf64a8706a94a01", // BLUECHIP
+      "0xb200000000000000000000585fd80c20af698f01", // worth
+      "0x22af33fe49fd1fa80c7149773dde5890d3c76f3b", // BNKR
+      "0x1bc0c42215582d5a085795f4badbac3ff36d1bcb", // CLANKER
     ],
   },
   [CHAIN.ROBINHOOD]: {
@@ -103,30 +125,138 @@ export const chainConfig: Record<string, { start: string; suites: Suite[]; crypt
         escrow: "0xc5444b417a04a7e1b9c1e327c7d499803c14e5ef",
         firstBlock: 48880218, minimal: true, route: "dual", launchFee: "native",
       },
+      { // robinhood-mainnet-tax-token-v2
+        factory: "0x29cad997f3cf1aa9ca51e12be29c09e3e00f119a",
+        hook: "0xe05521566199a3ba8d8721c0e44e96018eb1eacc",
+        escrow: "0x1dede99a17e1c7775541d73b675470ba4bee0318",
+        firstBlock: 73128178, minimal: true, feeLayout: "inclusive-tax", route: "dual", launchFee: "native",
+      },
     ],
-    // Robinhood Standard-route quotes:
-    // https://github.com/o1exchange/o1-launch/blob/756a75cef544369ac57f0092898a64300b168ab9/shared/quotes.ts
-    cryptoQuotes: [ZERO, "0x5fc5360d0400a0fd4f2af552add042d716f1d168"], // ETH, USDG
+    // Robinhood Standard-route quotes.
+    cryptoQuotes: [ZERO, ADDRESSES.robinhood.USDG], // ETH, USDG
+  },
+  [CHAIN.BSC]: {
+    // Minimal V4 and Tax v2 both serve Standard and RWA creation routes.
+    start: "2026-09-16",
+    suites: [
+      { // bsc-mainnet-launchpad-v4-minimal
+        factory: "0xee3e862efde6dcd6df5648af0e2731b9d1df4605",
+        hook: "0xf0117680ce319b8af64580002052eca29cc62acc",
+        escrow: "0x1d8c991a9019df7d72adcd8dea6f12d600c9d02f",
+        firstBlock: 122026636, minimal: true, route: "dual", launchFee: "native",
+      },
+      { // bsc-mainnet-tax-token-v2
+        factory: "0x29cad997f3cf1aa9ca51e12be29c09e3e00f119a",
+        hook: "0x993ffbbcc174763fc1b1041d3ae73d71a1632acc",
+        escrow: "0x1dede99a17e1c7775541d73b675470ba4bee0318",
+        firstBlock: 124192180, minimal: true, feeLayout: "inclusive-tax", route: "dual", launchFee: "native",
+      },
+    ],
+    // Registered Standard-route quotes, confirmed against the factory's quoteConfig.
+    cryptoQuotes: [
+      ZERO, // Native BNB
+      ADDRESSES.bsc.USDC, // USDC
+    ],
+  },
+  [CHAIN.ARC]: {
+    // Both suites use the standard creation route. Swaps quote ERC20 USDC or cirBTC;
+    // creation fees are paid in native USDC.
+    start: "2026-09-11",
+    suites: [
+      { // arc-mainnet-launchpad-v4-minimal
+        factory: "0xee3e862efde6dcd6df5648af0e2731b9d1df4605",
+        hook: "0x20eead6db6b3d0a4491e9073119dd0ebff166acc",
+        escrow: "0x1d8c991a9019df7d72adcd8dea6f12d600c9d02f",
+        firstBlock: 20147782, minimal: true, route: "standard", launchFee: "native",
+      },
+      { // arc-mainnet-tax-token-v2
+        factory: "0x29cad997f3cf1aa9ca51e12be29c09e3e00f119a",
+        hook: "0x7a3d518f9278f32e5d11d931c3b726831e6d6acc",
+        escrow: "0x1dede99a17e1c7775541d73b675470ba4bee0318",
+        firstBlock: 23152966, minimal: true, feeLayout: "inclusive-tax", route: "standard", launchFee: "native",
+      },
+    ],
+    cryptoQuotes: [
+      ADDRESSES.arc.USDC, // USDC, the chain's gas asset
+      ADDRESSES.arc.cirBTC, // cirBTC
+    ],
+  },
+  [CHAIN.XLAYER]: {
+    start: "2026-09-17",
+    suites: [
+      { // xlayer-mainnet-launchpad-v4-minimal
+        factory: "0x17d9218f0ad1baa187cdfa50677ff3196bbf9c36",
+        hook: "0x5cd79b9c231cca5d26f2494d3466cb7495df2acc",
+        escrow: "0x30f53e4fd6581fced90a910159fb075dd502636b",
+        firstBlock: 70827259, minimal: true, route: "dual", launchFee: "native",
+      },
+      { // xlayer-mainnet-tax-token-v2
+        factory: "0x29cad997f3cf1aa9ca51e12be29c09e3e00f119a",
+        hook: "0xb15927f5605b232cdc57b97fd221bc584032aacc",
+        escrow: "0x1dede99a17e1c7775541d73b675470ba4bee0318",
+        firstBlock: 71792691, minimal: true, feeLayout: "inclusive-tax", route: "dual", launchFee: "native",
+      },
+    ],
+    // X Layer carries several USDC deployments; this is the one registered by the Launchpad factories,
+    // so it is pinned here rather than taken from the shared asset list.
+    cryptoQuotes: [
+      ZERO, // Native OKB
+      "0xb6ceceab302e2e4948951ee7843fc24e92933061", // USDC
+      "0xe7b000003a45145decf8a28fc755ad5ec5ea025a", // xETH
+    ],
   },
   [CHAIN.MONAD]: {
-    // The new Minimal V4 suite was deployed on September 5, 2026 (UTC).
-    // Addresses and earliest deployment block (including constructor configuration events):
-    // https://github.com/o1exchange/o1-launch/blob/d85fda18291e05f26fe0556e8ca99d8341106d7b/docs/MONAD_DEPLOYMENT_TRACKER.md
-    start: "2026-09-05",
+    // This endpoint family rejects spans above 1,000 blocks with HTTP 413, even when the
+    // request carries a topic filter, so Monad needs a smaller span than the other chains.
+    maxBlockRange: 1000,
+    // Addresses and earliest deployment blocks (including constructor configuration events).
+    start: "2026-08-07",
     suites: [
+      { // monad-mainnet-timestamp-v1; version managed-standard-v3, retired for creation but
+        // still holding historical pools. Its factory family is RWA while its only supported
+        // creation route is Standard, so swap fees stay Crypto and launch fees are native.
+        factory: "0x54668d06c538c44fa08558283497a1b6685af596",
+        hook: "0xf281561d2f667f9277d3b4d8553effee81206acc",
+        escrow: "0xd1f7fac02b2a6af030cf7e9b23b7e9b7ffe31595",
+        firstBlock: 94019515, minimal: false, route: "standard", launchFee: "native",
+      },
       { // monad-mainnet-launchpad-v4-minimal; Standard crypto route only.
         factory: "0x99c09a90feed8d5e57a19a8c1f103ae29ba5b5b7",
         hook: "0x8aea397f75d046feaf43d2897548f3a18fd92acc",
         escrow: "0x27bc99240f2c3895cb91663932d97a29ddd99a93",
         firstBlock: 102181199, minimal: true, route: "standard", launchFee: "native",
       },
+      { // monad-mainnet-tax-token-v2
+        factory: "0x29cad997f3cf1aa9ca51e12be29c09e3e00f119a",
+        hook: "0x2ac294ffa4a1f3ca188dfbc60f19d8c16a10eacc",
+        escrow: "0x1dede99a17e1c7775541d73b675470ba4bee0318",
+        firstBlock: 108602560, minimal: true, feeLayout: "inclusive-tax", route: "dual", launchFee: "native",
+      },
     ],
     // Registered Standard-route quotes; WMON is routing infrastructure, not a launch quote.
-    // https://github.com/o1exchange/o1-launch/blob/d85fda18291e05f26fe0556e8ca99d8341106d7b/shared/quotes.ts
     cryptoQuotes: [
       ZERO, // Native MON
-      "0x754704bc059f8c67012fed69bc8a327a5aafb603", // USDC
-      "0xee8c0e9f1bffb4eb878d8f15f368a02a35481242", // WETH
+      ADDRESSES.monad.USDC, // USDC
+      ADDRESSES.monad.WETH, // WETH
     ],
+  },
+  // Kinetiq Elysium (chain ID 99901). Deployments follow the Launchpad suite registry.
+  [CHAIN.ELYSIUM]: {
+    start: "2026-11-04",
+    suites: [
+      { // elysium-mainnet-launchpad-v4-minimal
+        factory: "0x2d74d090d28d9005487afaeeef42a5abe774e978",
+        hook: "0xab2633ba55ac4ce33730ecd38b6fccabf2fe2acc",
+        escrow: "0x1120a682eba66fc115cfc4934eb5c28c94a5c292",
+        firstBlock: 307804, minimal: true, route: "standard", launchFee: "native",
+      },
+      { // elysium-mainnet-tax-token-v2
+        factory: "0xa09b943b1b23a1d07e3634c82b8a18fdb0cba5c7",
+        hook: "0x6d4315ad54819454daf9f65ebe6cd58b062b6acc",
+        escrow: "0xd118c6a4e579bce0991bc544fbb9f375c975ed95",
+        firstBlock: 330297, minimal: true, feeLayout: "inclusive-tax", route: "standard", launchFee: "native",
+      },
+    ],
+    cryptoQuotes: [ZERO, ADDRESSES.elysium.USDC], // HYPE, USDC
   },
 };
