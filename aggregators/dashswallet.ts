@@ -16,6 +16,9 @@ import { getTransactionsWithRetry, getTxReceiptsWithRetry } from "../helpers/get
 const FEE_WALLET = "0xdf15613ffadc73713418e13dc2f07babaa4b2201";
 // DashsWallet treasury, fee recipient of the lending adapters
 const TREASURY = "0x9827f031dd8cb06153e11745610ae93070bef38a";
+// DashsWallet team wallet, which also trades through the app
+const TEAM_WALLET = "0x1526e75fdb53cfc0bfe392423ed3aed87b347487";
+const OWN_WALLETS = new Set([FEE_WALLET, TREASURY, TEAM_WALLET]);
 
 // Same address on every chain below
 const VELORA = "0x6a000f20005980200259b80c5102003040001068"; // Augustus v6.2
@@ -95,8 +98,8 @@ const fetch = async (options: FetchOptions) => {
     if (!tx) throw new Error(`dashswallet: transaction ${hash} not found on ${options.chain}`);
     const label = routers[tx.to?.toLowerCase()];
     const user = tx.from.toLowerCase();
-    // Swaps sent by the protocol's own wallets are not user volume
-    if (label && user !== FEE_WALLET && user !== TREASURY) swaps.push({ hash, user, value: BigInt(tx.value ?? 0), label });
+    // Swaps sent by the protocol's or the team's own wallets are not user volume
+    if (label && !OWN_WALLETS.has(user)) swaps.push({ hash, user, value: BigInt(tx.value ?? 0), label });
   });
   if (!swaps.length) return { dailyVolume };
 
@@ -127,7 +130,7 @@ const adapter: SimpleAdapter = {
   adapter: chainConfig,
   doublecounted: true, // every swap is executed by Velora, OpenOcean, KyberSwap, OKX or Nordstern, already listed
   methodology: {
-    Volume: "Value of the token sold in each swap made on the DashsWallet swap page through Velora, OpenOcean, KyberSwap, OKX or Nordstern, identified by the DashsWallet fee paid in the same transaction. Excludes swaps that buy the chain's native coin, except on OpenOcean (their fee is paid in the native coin and leaves no token transfer to track), swaps through 1inch, CoW Swap and Bitget (no DashsWallet fee is paid in the swap transaction), limit orders, bridges, Solana, and the lending position swaps, which are listed separately.",
+    Volume: "Value of the token sold in each swap made on the DashsWallet swap page through Velora, OpenOcean, KyberSwap, OKX or Nordstern, identified by the DashsWallet fee paid in the same transaction. Excludes swaps that buy the chain's native coin, except on OpenOcean (their fee is paid in the native coin and leaves no token transfer to track), swaps through 1inch, CoW Swap and Bitget (no DashsWallet fee is paid in the swap transaction), limit orders, bridges, Solana, swaps made by the DashsWallet treasury, fee and main team wallets, and the lending position swaps, which are listed separately.",
   },
   breakdownMethodology: {
     Volume: {
