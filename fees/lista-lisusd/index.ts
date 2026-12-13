@@ -53,9 +53,9 @@ const HayJoin = "0x4C798F81de7736620Cd8e6510158b1fE758e22F7";
 
 // Auto Launchpool income (native BNB). The clisBNB launchpool reward distributors forward the DAO's
 // share of each launchpool round to the DAO collection wallet (SafeReceived). Only these two senders
-// are counted: the same Safe also receives the validator revenue forwarded from the ListaDAOCredit
-// Safe (0x0D92…), which is already booked as Validator Rewards on 0x0D92's own SafeReceived, so it
-// must not be counted a second time here.
+// are counted as launchpool income: the same Safe also receives the validator revenue forwarded from
+// the ListaDAOCredit Safe (0x0D92…), which is already booked as Validator Rewards on 0x0D92's own
+// SafeReceived, so it must not be counted a second time here.
 const launchpoolDistributors = new Set([
   "0x81a62b329cc8939494d8613f614171a9955a46e8", // ClisBNBLaunchPoolDistributor
   "0x8b7d334d243b74d63c4b963893267a0f5240f990", // ClisBNBLaunchPoolDistributorPendle
@@ -93,10 +93,17 @@ const RATE_SCALE = 10n ** 27n;
 // undelegated and claimed monthly and forwarded to the ops multisig (0x1d60…8f66); the ops multisig
 // then deposits the DAO's share into this ListaDAOCredit Safe, which forwards it to the DAO
 // collection wallet (0x0970…) a few days later. The Safe receipt (SafeReceived) is therefore the
-// amount the DAO actually books as validator revenue, and it is counted once here. The previous
+// amount the DAO actually books as validator revenue, and it is counted once here. From 2026-12 the
+// ops multisig may also skip ListaDAOCredit and deposit the DAO's share straight into the DAO
+// collection wallet, so BNB that wallet receives from the ops multisig is Validator Rewards too (the
+// ListaDAOCredit -> collection wallet forward has a different sender and is not counted twice). The previous
 // extra leg (daily stListaDAO share mints to 0x7766…) covered only one of the validators, valued
 // shares 1:1 as BNB, and double-counted the commission already contained in the Safe deposit.
 const listaDAOCredit = "0x0D92Ac7a4590874a493eB62b37D3Ea3390966B13";
+const opsMultisig = "0x1d60bbbef79fb9540d271dbb01925380323a8f66";
+// The direct route is only counted from 2026-12-01; earlier ops multisig deposits into the
+// collection wallet are not booked as validator revenue.
+const opsMultisigDirectStart = 1796083200; // 2026-12-01 00:00 UTC
 
 // Liquidation profit: Moolah / broker liquidations settle their USDT profit to this receiver
 const liquidatorProfitReceiver =
@@ -230,13 +237,20 @@ const fetch = async (options: FetchOptions) => {
     eventAbi: "event SafeReceived(address indexed sender, uint256 value)",
   });
 
-  // Auto Launchpool income: native BNB from the launchpool distributors into the DAO collection wallet
-  const launchpoolIncome = (
-    await options.getLogs({
-      target: daoCollectionWallet,
-      eventAbi: "event SafeReceived(address indexed sender, uint256 value)",
-    })
-  ).filter((log: any) => launchpoolDistributors.has(String(log.sender).toLowerCase()));
+  // Native BNB received by the DAO collection wallet, split by sender
+  const daoCollectionReceipts = await options.getLogs({
+    target: daoCollectionWallet,
+    eventAbi: "event SafeReceived(address indexed sender, uint256 value)",
+  });
+  // Auto Launchpool income: from the launchpool distributors
+  const launchpoolIncome = daoCollectionReceipts.filter((log: any) =>
+    launchpoolDistributors.has(String(log.sender).toLowerCase())
+  );
+  // Validator revenue the ops multisig deposits straight into the collection wallet
+  const validatorRewardsOpsMultisig =
+    options.startTimestamp >= opsMultisigDirectStart
+      ? daoCollectionReceipts.filter((log: any) => String(log.sender).toLowerCase() === opsMultisig)
+      : [];
 
   // Voting rewards: USDT forwarded by the buyback contract to the DAO collection wallet
   const votingRewards = await options.getLogs({
@@ -310,7 +324,7 @@ const fetch = async (options: FetchOptions) => {
   [...usdtStakingProfit].forEach((log) => {
     dailyFees.add(usdt, log.amount, USDT_STAKING_PROFIT);
   });
-  [...validatorRewardsListaDAOCredit].forEach((log) => {
+  [...validatorRewardsListaDAOCredit, ...validatorRewardsOpsMultisig].forEach((log) => {
     dailyFees.add(bnb, Number(log.value), VALIDATOR_REWARDS);
   });
   [...launchpoolIncome].forEach((log) => {
@@ -374,7 +388,7 @@ const LISUSD_BREAKDOWN = {
   [PSM_CONVERT_FEE]: 'PSM (USDT) conversion fee',
   [USDT_STAKING_PROFIT]: 'Profit from USDT staking via VenusAdapter',
   [VALIDATOR_REWARDS]:
-    'BNB validator commission, booked once when it is deposited into the ListaDAOCredit Safe (SafeReceived)',
+    'BNB validator commission, booked once when the ops multisig deposits it into the ListaDAOCredit Safe or, from 2026-12, straight into the DAO collection wallet (SafeReceived)',
   [LP_STAKING_REWARDS]: 'CAKE / LISTA rewards from PancakeSwap LP staking',
   [LAUNCHPOOL_INCOME]:
     'BNB share of clisBNB launchpool rewards forwarded by the launchpool distributors to the DAO collection wallet (SafeReceived)',
