@@ -8,24 +8,22 @@ import fetchURL from '../../utils/fetchURL'
 import PromisePool from '@supercharge/promise-pool'
 
 const TREASURY_ACCOUNT_INDEX = 0
-const MAX_LOGS_PER_REQUEST = 100
+const MAX_TRADES_PER_REQUEST = 100
 const BUYBACK_MARKET_INDEX = 2049
-const MAX_LOG_OFFSET = 60000
+const MAX_TRADE_PAGES = 600
 const API_BASE = 'https://mainnet.zklighter.elliot.ai/api/v1'
 const RATE_LIMIT_PER_MINUTE = 200
 
-interface LogEntry {
-  time: string
-  pubdata: {
-    trade_pubdata?: {
-      market_index: number
-      is_taker_ask: number
-      price: string
-      size: string
-      maker_account_index: string
-      taker_account_index: string
-    }
-  }
+interface MarketTrade {
+  timestamp: number
+  usd_amount: string
+  bid_account_id: number
+}
+
+interface TradesResponse {
+  code: number
+  next_cursor?: string
+  trades?: MarketTrade[]
 }
 
 interface ExchangeMetricResponse {
@@ -49,61 +47,33 @@ interface OrderBookDetailsResponse {
 }
 
 /** Fetches LIT buyback USD value from treasury account trades within a time range.
- * https://apidocs.lighter.xyz/reference/get_accounts-param-logs
- * Buybacks occur on market_index 2049 (LIT/USDC). The treasury may act as
- * taker (is_taker_ask=0, pre-Feb 2026) or maker (is_taker_ask=1, post-Feb 2026).
+ * Buybacks occur on market_index 2049 (LIT/USDC), where the treasury is the bidder.
  */
-async function fetchBuybacks(startTimestamp: number, endTimestamp: number): Promise<number> {
-  const startMs = startTimestamp * 1000
-  const endMs = endTimestamp * 1000
-
+async function fetchBuybacks({ startTimestamp, endTimestamp, dateString }: FetchOptions): Promise<number> {
+  const query = `market_id=${BUYBACK_MARKET_INDEX}&account_index=${TREASURY_ACCOUNT_INDEX}&sort_by=timestamp&limit=${MAX_TRADES_PER_REQUEST}`
+  let url = `${API_BASE}/trades?${query}&from=${endTimestamp}`
   let totalBuybackUsd = 0
 
-  for (let offset = 0; offset <= MAX_LOG_OFFSET; offset += MAX_LOGS_PER_REQUEST) {
-    const url = `https://explorer.elliot.ai/api/accounts/${TREASURY_ACCOUNT_INDEX}/logs?pub_data_type=Trade&limit=${MAX_LOGS_PER_REQUEST}&offset=${offset}`
-    const logs: LogEntry[] = await fetchURL(url)
+  for (let page = 0; page < MAX_TRADE_PAGES; page++) {
+    const res: TradesResponse = await fetchURL(url)
+    const trades = res?.trades
+    if (!Array.isArray(trades)) throw new Error(`Lighter buybacks: no trades in the response for ${dateString}`)
 
-    if (!logs || !Array.isArray(logs) || logs.length === 0) {
-      break
+    for (const trade of trades) {
+      const tradeTime = Math.floor(Number(trade.timestamp) / 1000)
+      if (!Number.isFinite(tradeTime) || tradeTime >= endTimestamp) continue
+      if (tradeTime < startTimestamp) return totalBuybackUsd
+      if (Number(trade.bid_account_id) !== TREASURY_ACCOUNT_INDEX) continue
+      const usdAmount = Number(trade.usd_amount)
+      if (!Number.isFinite(usdAmount)) throw new Error(`Lighter buybacks: trade without a usd_amount on ${dateString}`)
+      totalBuybackUsd += usdAmount
     }
 
-    for (const log of logs) {
-      const logTimeMs = Date.parse(log.time)
-      if (!Number.isFinite(logTimeMs)) {
-        continue
-      }
-
-      // Skip if after our time range (logs are newest-first)
-      if (logTimeMs > endMs) {
-        continue
-      }
-
-      // Logs are newest-first, so stop once before the range
-      if (logTimeMs < startMs) {
-        return totalBuybackUsd
-      }
-
-      const trade = log.pubdata?.trade_pubdata
-      if (!trade) continue
-
-      if (Number(trade.market_index) !== BUYBACK_MARKET_INDEX) continue
-
-      const treasuryId = String(TREASURY_ACCOUNT_INDEX)
-      const treasuryIsBuying =
-        (Number(trade.is_taker_ask) === 0 && trade.taker_account_index === treasuryId) ||
-        (Number(trade.is_taker_ask) === 1 && trade.maker_account_index === treasuryId)
-      if (!treasuryIsBuying) continue
-
-      const price = Number(trade.price)
-      const size = Number(trade.size)
-      if (!Number.isFinite(price) || !Number.isFinite(size)) continue
-      totalBuybackUsd += price * size
-    }
-
-    if (logs.length < MAX_LOGS_PER_REQUEST) break
+    if (!trades.length || !res.next_cursor) return totalBuybackUsd
+    url = `${API_BASE}/trades?${query}&cursor=${encodeURIComponent(res.next_cursor)}`
   }
 
-  return totalBuybackUsd
+  throw new Error(`Lighter buybacks: market ${BUYBACK_MARKET_INDEX} trades for account ${TREASURY_ACCOUNT_INDEX} do not reach ${dateString} in ${MAX_TRADE_PAGES} pages`)
 }
 
 async function fetchExchangeMetricByMarket(kind: string, symbol: string, startOfDay: number): Promise<number> {
@@ -197,7 +167,7 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
   const tradingFees = totalMakerFee + totalTakerFee
 
   // Fetch buybacks from explorer API
-  const dailyBuybackUsd = await fetchBuybacks(options.startTimestamp, options.endTimestamp)
+  const dailyBuybackUsd = await fetchBuybacks(options)
 
   // Create balances
   const dailyFees = options.createBalances()

@@ -249,8 +249,12 @@ const configs: Record<string, Record<string, any>> = {
   },
   "bdex-v3": {
     // stock uniV3 fork on BOT Chain. Factory: https://dev-docs.botchain.ai/docs/DEX/contract-addresses/
-    // fee tiers 500/3000/10000; slot0().feeProtocol = 0 on every pool (https://scan.botchain.ai/address/0x1C51c173323ec11BB4e3C4fD2314c225Dc4b5419, checked 2026-09-22) => 100% of swap fees to LPs
-    [CHAIN.BOT_CHAIN]: { factory: '0x1C51c173323ec11BB4e3C4fD2314c225Dc4b5419', start: '2026-02-26', userFeesRatio: 1, revenueRatio: 0, protocolRevenueRatio: 0 },
+    // fee tiers 500/2500/3000/10000; slot0().feeProtocol = 0 on every pool (https://scan.botchain.ai/address/0x1C51c173323ec11BB4e3C4fD2314c225Dc4b5419, checked 2026-09-22) => 100% of swap fees to LPs
+    // blacklisted 78%/79% USDT/WBOT pools are traded only by bots funded from the pools' own LP wallet 0xf28c35BB0695138F426eeb47E151A7Fe84E74A46
+    [CHAIN.BOT_CHAIN]: {
+      factory: '0x1C51c173323ec11BB4e3C4fD2314c225Dc4b5419', start: '2026-02-26', userFeesRatio: 1, revenueRatio: 0, protocolRevenueRatio: 0,
+      blacklistPools: ['0xA7F845e602A87b400aDB3E9e332aE255ED690B94', '0x26266D805b5C995b5be16A1472aA5e5ba681d87D'],
+    },
   },
   "vectaswap": {
     // stock uniV3 fork (byte-identical pools, standard PoolCreated and Swap events)
@@ -649,6 +653,10 @@ const configs: Record<string, Record<string, any>> = {
     // protocolFees() accrues, so the protocol share is read per pool
     [CHAIN.DOMA]: { factory: '0x2e50b586d5bcD04cb6125E028A6a669f7f3cF1C2', start: '2025-10-19', userFeesRatio: 1, dynamicProtocolFees: true, getRevenueRatio: slot0AverageRevenueRatio },
   },
+  'etcswap-v3': {
+    // ETCswapV3Pool.initialize hardcodes feeProtocol 68 (1/4 of each token's fee); no pool has emitted SetFeeProtocol since
+    [CHAIN.ETHEREUM_CLASSIC]: { factory: '0x2624E907BcC04f93C8f29d7C7149a8700Ceb8cDC', start: '2024-06-04', noStateReads: true, userFeesRatio: 1, revenueRatio: 0.25, protocolRevenueRatio: 0.25 },
+  },
   "virtus-protocol-cl": {
     [CHAIN.BASE]: {
       factory: '0x0e5Ab24beBdA7e5Bb3961f7E9b3532a83aE86B48',
@@ -931,8 +939,8 @@ const methodologyMap: Record<string, any> = {
     Fees: "Swap fees estimated from each pool's configured fee tier and one token side of each swap. Excludes V2.5 pools.",
   },
   "bdex-v3": {
-    Volume: "Swap volume from all BDEX V3 pools deployed via the V3 factory on BOT Chain.",
-    Fees: "Users pay each pool's configured fee tier (0.05%, 0.3% or 1%) on every swap.",
+    Volume: "Swap volume from BDEX V3 pools deployed via the V3 factory on BOT Chain, excluding two 78%/79% fee pools traded only by bots funded from their own liquidity provider.",
+    Fees: "Users pay each pool's configured fee tier (0.05%, 0.25%, 0.3% or 1%) on every swap.",
     Revenue: "No protocol fee is taken (feeProtocol is 0 on every pool), all swap fees go to liquidity providers.",
     ProtocolRevenue: "No protocol fee is taken.",
     SupplySideRevenue: "100% of swap fees are distributed to liquidity providers.",
@@ -992,6 +1000,13 @@ const methodologyMap: Record<string, any> = {
     Revenue: "The protocol's per-pool share of swap fees: 10% on all pools since 2026-11-06, 0% before.",
     ProtocolRevenue: "The protocol's per-pool share of swap fees (10% on all pools since 2026-11-06, 0% before), collectable by the factory owner.",
     SupplySideRevenue: "Swap fees earned by liquidity providers: 90% of swap fees since 2026-11-06, all of them before.",
+  },
+  "etcswap-v3": {
+    Fees: "Swap fees paid by traders at each pool's fee tier (0.01%, 0.05%, 0.3% or 1%).",
+    UserFees: "Swap fees paid by traders at each pool's fee tier (0.01%, 0.05%, 0.3% or 1%).",
+    Revenue: "25% of swap fees, set as the protocol share on every pool at creation.",
+    ProtocolRevenue: "25% of swap fees, collected by the ETCswap factory owner.",
+    SupplySideRevenue: "75% of swap fees, earned by liquidity providers.",
   },
   "tradegpt": {
     Fees: "Swap fees paid by traders at each pool's fee tier.",
@@ -1468,6 +1483,15 @@ protocols['doma-dex-v3'].breakdownMethodology = {
   ProtocolRevenue: { 'Protocol fees': 'The protocol share of swap fees (slot0().feeProtocol per pool), collectable by the factory owner.' },
   SupplySideRevenue: { 'LP fees': 'The part of swap fees earned by liquidity providers.' },
 }
+
+protocols['etcswap-v3'].breakdownMethodology = {
+  Fees: { 'Token Swap Fees': "Swap fees paid by traders in ETCswap V3 pools, at the pool fee tier." },
+  UserFees: { 'Trading fees': "Swap fees paid by traders in ETCswap V3 pools, at the pool fee tier." },
+  Revenue: { 'Protocol fees': '25% of swap fees, set as the protocol share on every pool at creation.' },
+  ProtocolRevenue: { 'Protocol fees': '25% of swap fees, collected by the ETCswap factory owner.' },
+  SupplySideRevenue: { 'LP fees': '75% of swap fees, earned by liquidity providers.' },
+}
+protocols['etcswap-v3'].skipBreakdownValidation = false
 
 protocols['tradegpt'].breakdownMethodology = {
   Fees: { 'Token Swap Fees': "Swap fees paid by traders in Zia pools, at the pool fee tier." },

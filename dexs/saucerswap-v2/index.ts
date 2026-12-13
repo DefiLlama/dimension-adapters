@@ -105,7 +105,7 @@ const fetch = async (options: FetchOptions) => {
     })
   })
 
-  const { dailyProtocolRevenue, dailyHoldersRevenue } = splitRevenue(options, await dailyRevenue.getUSDValue())
+  const { dailyProtocolRevenue, dailyHoldersRevenue } = await splitRevenue(options, dailyRevenue)
 
   return {
     dailyVolume,

@@ -136,11 +136,11 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  dailyVolume: "All swaps through Everdex V2 pairs and stable swap pools.",
-  dailyFees: "Total swap fees paid by traders.",
-  dailyRevenue: "Protocol share of swap fees.",
-  dailyProtocolRevenue: "Protocol share of swap fees.",
-  dailySupplySideRevenue: "Swap fees earned by liquidity providers.",
+  Volume: "All swaps through Everdex V2 pairs and stable swap pools.",
+  Fees: "Total swap fees paid by traders.",
+  Revenue: "Protocol share of swap fees.",
+  ProtocolRevenue: "Protocol share of swap fees.",
+  SupplySideRevenue: "Swap fees earned by liquidity providers.",
 };
 
 const breakdownMethodology = {

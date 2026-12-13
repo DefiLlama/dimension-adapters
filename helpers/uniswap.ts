@@ -545,7 +545,7 @@ const defaultV2SwapEvent = 'event Swap(address indexed sender, uint amount0In, u
 const notifyRewardEvent = 'event NotifyReward(address indexed from,address indexed reward,uint256 indexed epoch,uint256 amount)';
 
 export const getUniV2LogAdapter: any = (v2Config: UniV2Config): FetchV2 => {
-  let { factory, fees = 0.003, swapEvent = defaultV2SwapEvent, stableFees = 1 / 10000, voter, maxPairSize, customLogic, blacklistedAddresses, userFeesRatio, revenueRatio, protocolRevenueRatio, holdersRevenueRatio, blacklistPools, blacklistTokens, allowReadPairs, enforceBalanceFailureRatio, useSyncReserves, scanLogsByTopic, noStablePairs } = v2Config
+  let { factory, fees = 0.003, swapEvent = defaultV2SwapEvent, stableFees = 1 / 10000, voter, maxPairSize, minUSDValue, customLogic, blacklistedAddresses, userFeesRatio, revenueRatio, protocolRevenueRatio, holdersRevenueRatio, blacklistPools, blacklistTokens, allowReadPairs, enforceBalanceFailureRatio, useSyncReserves, scanLogsByTopic, noStablePairs, pairFee } = v2Config
   const fetch: FetchV2 = async (fetchOptions) => {
     const { createBalances, getLogs, chain, api } = fetchOptions
     let blacklistedAddressesSet: any
@@ -565,6 +565,10 @@ export const getUniV2LogAdapter: any = (v2Config: UniV2Config): FetchV2 => {
         throw new Error('No pairs found, is there TVL adapter for this already?')
       } else {
         const pairLength = await fetchOptions.api.call({ target: factory, abi: 'uint256:allPairsLength' })
+        // a factory that has not created a pair yet reports zero volume and fees
+        pairs = []
+        token0s = []
+        token1s = []
         if (pairLength && Number(pairLength) > 0) {
           const calls = []
           for (let i = 0; i < Number(pairLength); i++) {
@@ -586,11 +590,15 @@ export const getUniV2LogAdapter: any = (v2Config: UniV2Config): FetchV2 => {
     const blacklistPoolsSet = blacklistPools ? new Set(blacklistPools.map(i => i.toLowerCase())) : null
     const pairsToFilter = filterBlacklistedPools(filterBlacklistedTokens(pairObject, blacklistTokens), blacklistPools)
     const filteredPairs = useSyncReserves
-      ? await filterPoolsBySyncReserves({ fetchOptions, pairs: pairsToFilter, maxPairSize, scanLogsByTopic })
-      : await filterPools({ api, pairs: pairsToFilter, createBalances, maxPairSize, enforceBalanceFailureRatio })
+      ? await filterPoolsBySyncReserves({ fetchOptions, pairs: pairsToFilter, maxPairSize, minUSDValue, scanLogsByTopic })
+      : await filterPools({ api, pairs: pairsToFilter, createBalances, maxPairSize, minUSDValue, enforceBalanceFailureRatio })
     const pairIds = Object.keys(filteredPairs)
     api.log(`uniV2RunLog: Filtered to ${pairIds.length}/${pairs.length} pairs Factory: ${factory} Chain: ${chain}`)
-    const isStablePair = noStablePairs ? [] : await api.multiCall({ abi: 'bool:stable', calls: pairIds, permitFailure: true })
+    // useSyncReserves marks a chain whose RPCs cannot serve state at the window's block, and an RPC failure fails
+    // the multiCall even with permitFailure. A pair's stable flag never changes, so read it at the head there.
+    const stableApi = useSyncReserves ? new ChainApi({ chain }) : api
+    const isStablePair = noStablePairs ? [] : await stableApi.multiCall({ abi: 'bool:stable', calls: pairIds, permitFailure: true })
+    const pairFeeRates: number[] | undefined = pairFee && (await api.multiCall({ abi: pairFee.abi, calls: pairIds })).map((fee: string) => Number(fee) / pairFee.denominator)
 
     if (!pairIds.length) return {
       dailyVolume,
@@ -607,7 +615,7 @@ export const getUniV2LogAdapter: any = (v2Config: UniV2Config): FetchV2 => {
       if (!logs.length) return;
       const pair = pairIds[index]
       if (blacklistPoolsSet && blacklistPoolsSet.has(pair.toLowerCase())) return;
-      let _fees = isStablePair[index] ? stableFees : fees
+      let _fees = pairFeeRates ? pairFeeRates[index] : isStablePair[index] ? stableFees : fees
       const [token0, token1] = pairObject[pair]
       logs.forEach((log: any) => {
         if (blacklistedAddressesSet) {
@@ -629,7 +637,7 @@ export const getUniV2LogAdapter: any = (v2Config: UniV2Config): FetchV2 => {
     const dailyFees = swapFees.clone(1, 'Token Swap Fees');
 
     if (voter) {
-      const dailyBribesRevenue = createBalances()
+      const forwardedSwapFees = createBalances()
       const bribeContracts: string[] = await api.multiCall({ abi: 'function gauges(address) view returns (address)', calls: pairIds, target: voter })
       let feesVotingReward: string[] = await api.multiCall({ abi: 'address:feesVotingReward', calls: bribeContracts, permitFailure: true })
       if (feesVotingReward.filter((e: any) => e).length === 0) {
@@ -641,12 +649,10 @@ export const getUniV2LogAdapter: any = (v2Config: UniV2Config): FetchV2 => {
       const logs = await getLogs({ targets: feesVotingReward.filter(i => i !== ZERO_ADDRESS), eventAbi: notifyRewardEvent, })
 
       logs.map((e: any) => {
-        dailyBribesRevenue.add(e.reward, e.amount)
+        forwardedSwapFees.add(e.reward, e.amount, 'Token Swap Fees')
       })
 
-      dailyFees.add(dailyBribesRevenue, 'Bribes Rewards')
-
-      return { dailyVolume, dailyFees, dailyRevenue: dailyFees, dailyHoldersRevenue: dailyFees }
+      return { dailyVolume, dailyFees, dailyRevenue: forwardedSwapFees, dailyHoldersRevenue: forwardedSwapFees }
     }
 
     const response: any = { dailyVolume, dailyFees }
@@ -958,6 +964,8 @@ type UniV2Config = {
   stableFees?: number,
   voter?: string,
   maxPairSize?: number,
+  // pairs pooling less than this USD value are skipped (default 200)
+  minUSDValue?: number,
   customLogic?: any,
   start?: string,
   blacklistedAddresses?: string[],
@@ -976,6 +984,8 @@ type UniV2Config = {
   scanLogsByTopic?: boolean;
   // plain UniV2 fork: skip the stable() probe, for chains whose RPC reports its reverts in a form the sdk treats as an RPC failure
   noStablePairs?: boolean;
+  // read each pair's own fee at the window end, for forks whose pairs can override the factory's stable/volatile fee
+  pairFee?: { abi: string, denominator: number };
 }
 
 export interface UniGetRevenueRatioProps {

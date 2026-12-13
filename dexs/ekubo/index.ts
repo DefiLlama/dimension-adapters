@@ -8,6 +8,9 @@ const chainConfig: Record<string, { start: string, chainId: String }> = {
   [CHAIN.STARKNET]: { start: '2023-09-19', chainId: "23448594291968334" },
   [CHAIN.ETHEREUM]: { start: '2025-01-31', chainId: "1" },
   [CHAIN.ROBINHOOD]: { start: '2026-07-21', chainId: "4663" },
+  [CHAIN.BASE]: { start: '2025-12-31', chainId: "8453" },
+  [CHAIN.ARBITRUM]: { start: '2025-12-31', chainId: "42161" },
+  [CHAIN.BSC]: { start: '2026-01-06', chainId: "56" },
 }
 
 const DELAY_SECONDS = 2 * 60 * 60

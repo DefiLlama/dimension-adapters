@@ -37,19 +37,8 @@ const chainConfig: Record<Chain, { chainId: number, start: string }> = {
   [CHAIN.ROBINHOOD]: { chainId: 4663, start: '2026-07-13' }
 }
 
-function pad(s: number) {
-  return s < 10 ? "0" + s : s;
-}
-
-function formatTimestampAsDate(timestamp: number) {
-  const date = new Date(timestamp * 1000);
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(
-    date.getDate()
-  )}`;
-}
-
 const prefetch = async (options: FetchOptions) => {
-  const dateFrom = formatTimestampAsDate(options.startOfDay);
+  const dateFrom = options.dateString;
   const data = await fetchURL(`https://stats-api.dln.trade/api/Satistics/getDaily?dateFrom=${dateFrom}&dateTo=${dateFrom}`);
   return data.dailyData;
 }
@@ -58,7 +47,7 @@ const fetchHoldersRevenue = async (options: FetchOptions) => {
   if (options.chain !== CHAIN.SOLANA) {
     return '0'
   }
-  const dateFrom = formatTimestampAsDate(options.startOfDay);
+  const dateFrom = options.dateString;
   const url = `https://treasury-api.debridge.foundation/reserves/accumulation?aggregationType=incremental&startDate=2024-01-01&endDate=${dateFrom}`;
   const data = await fetchURL(url);
   const holderRevenue = data.reduce((acc: number, item: any) => {

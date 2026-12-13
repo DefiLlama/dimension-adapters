@@ -33,6 +33,7 @@ const methodology = {
 
 const adapter: SimpleAdapter = {
     version: 1, // daily stats keyed by day
+    deadFrom: '2023-12-21',
     methodology,
     adapter: Object.keys(v1ChainIDs).reduce((acc, chain) => {
         return {

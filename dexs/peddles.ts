@@ -1,3 +1,4 @@
+import { Interface } from "ethers";
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { PEDDLES, POOL_REGISTERED, PeddlesPool, SWAP_EVENTS } from "../helpers/peddles";
 
@@ -11,7 +12,11 @@ import { PEDDLES, POOL_REGISTERED, PeddlesPool, SWAP_EVENTS } from "../helpers/p
 //
 // Pools are identified by the hook's own PoolRegistered event, never by their quote token. All
 // PoolManager swaps are pulled from the indexer and filtered to the registered pool ids client
-// side (the indexer does not support an OR list in topic1).
+// side (the indexer does not support an OR list in topic1). On Elysium, read over RPC, the
+// PoolManager emits too many swaps to pull them all, so the RPC is asked for the registered pool
+// ids only, in batches.
+
+const POOLS_PER_CALL = 100;
 
 const fetch = async (options: FetchOptions) => {
   const deployment = PEDDLES[options.chain];
@@ -34,7 +39,16 @@ const fetch = async (options: FetchOptions) => {
   }
   if (!pools.size) return { dailyVolume };
 
-  const swaps = await options.getLogs({ target: deployment.poolManager, eventAbi: SWAP_EVENTS[deployment.venue ?? "uniswap-v4"] });
+  const swapAbi = SWAP_EVENTS[deployment.venue ?? "uniswap-v4"];
+  const swaps: any[] = [];
+  if (deployment.swapsByPoolId) {
+    const swapTopic = new Interface([swapAbi]).getEvent("Swap")!.topicHash;
+    const ids = [...pools.keys()];
+    for (let i = 0; i < ids.length; i += POOLS_PER_CALL)
+      swaps.push(...(await options.getLogs({ target: deployment.poolManager, eventAbi: swapAbi, topics: [swapTopic, ids.slice(i, i + POOLS_PER_CALL)] as any })));
+  } else {
+    swaps.push(...(await options.getLogs({ target: deployment.poolManager, eventAbi: swapAbi })));
+  }
   for (const log of swaps) {
     const pool = pools.get(String(log.id).toLowerCase());
     if (!pool) continue;

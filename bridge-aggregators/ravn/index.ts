@@ -35,6 +35,11 @@ const chainConfig: Record<string, { chainId: number; start: string }> = {
   [CHAIN.OPTIMISM]: { chainId: 10, start: "2026-11-09" },
   [CHAIN.ELYSIUM]: { chainId: 99901, start: "2026-11-09" },
   [CHAIN.INK]: { chainId: 57073, start: "2026-11-20" },
+  // Chains RAVN routes on with no counted volume yet: listed so their volume is picked up from their first swap.
+  [CHAIN.UNICHAIN]: { chainId: 130, start: "2026-11-30" },
+  [CHAIN.WC]: { chainId: 480, start: "2026-11-30" },
+  [CHAIN.LINEA]: { chainId: 59144, start: "2026-11-30" },
+  [CHAIN.ARC]: { chainId: 5042, start: "2026-11-30" },
 }
 
 // One request per window for every chain. Non-200 (database down, window not closed yet) throws, so a

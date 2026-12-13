@@ -4,6 +4,7 @@ import { getDailyFees } from "./fees";
 import { getDailyRevenue, getDailyHoldersRevenue } from "./revenue";
 import { CHAIN } from "../../helpers/chains";
 import { getJupLendRevenueSplit, queryJupLendRows } from "../jupiter-lend";
+import { fetchSui } from "./sui";
 
 const fetch: FetchV2 = async (options: FetchOptions) => {
   const [dailyFees, dailyRevenue, dailyHoldersRevenue] = await Promise.all([
@@ -54,7 +55,11 @@ const adapter: SimpleAdapter = {
     [CHAIN.SOLANA]: {
       fetch: fetchSolana,
       start: '2025-08-05',
-    }
+    },
+    [CHAIN.SUI]: {
+      fetch: fetchSui,
+      start: '2026-11-05', // Liquidity layer TokenReserve objects exist from this day (Sui GraphQL, checkpoint 342000000)
+    },
   },
   methodology: {
     Fees: "Interest paid by borrowers on Fluid + revenue share from JupLend",

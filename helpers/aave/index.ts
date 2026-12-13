@@ -139,6 +139,33 @@ export async function getPoolFees(pool: AaveLendingPoolConfig, options: FetchOpt
       }
     })
     if (matched.size !== wanted.size) {
+      // The cache names reserves as they are now. On a past day a named reserve may not be listed
+      // on the pool yet, or may have had another symbol, so look the unmatched symbols up on the
+      // pool as it is now and go by address: a reserve that is in this window's list is dropped,
+      // one that is not in it yet has nothing to drop. A symbol the pool does not have now
+      // either still skips the whole pool.
+      const unmatched = new Set([...wanted].filter(symbol => !matched.has(symbol)))
+      const currentApi = new sdk.ChainApi({ chain: options.chain })
+      const currentReservesList: Array<string> = await currentApi.call({
+        target: pool.lendingPoolProxy,
+        abi: pool.version === 1 ? AaveAbis.getReserves : AaveAbis.getReservesList,
+        permitFailure: true,
+      }) ?? []
+      const currentSymbols: Array<string | null> = await currentApi.multiCall({
+        abi: 'string:symbol',
+        calls: currentReservesList,
+        permitFailure: true,
+      })
+      const reserveIndexes = new Map(reservesList.map((reserve, index) => [reserve.toLowerCase(), index]))
+      currentSymbols.forEach((symbol, index) => {
+        const normalised = typeof symbol === 'string' ? symbol.trim().toLowerCase() : ''
+        if (!normalised || !unmatched.has(normalised)) return
+        matched.add(normalised)
+        const reserveIndex = reserveIndexes.get(currentReservesList[index].toLowerCase())
+        if (reserveIndex !== undefined) skipReserveIndexes.add(reserveIndex)
+      })
+    }
+    if (matched.size !== wanted.size) {
       const unmatched = [...wanted].filter(symbol => !matched.has(symbol))
       sdk.log(`aave: ${options.chain} ${pool.lendingPoolProxy} could not match stuck reserve symbol(s) ${unmatched.join(', ')}, skipping the whole pool`)
       return

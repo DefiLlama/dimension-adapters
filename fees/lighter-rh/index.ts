@@ -9,6 +9,11 @@ import PromisePool from '@supercharge/promise-pool'
 
 const API_BASE = 'https://api.rh.lighter.xyz/api/v1'
 
+// Lighter shares the Robinhood deployment's trading-fee revenue 50/50 with Robinhood
+// (Vlad Novakovski on Unchained, 2026-07-10). The treasury pays the two sides equal
+// USDG amounts on Robinhood Chain, e.g. 4,981.06 for July, half of July's maker + taker fees.
+const ROBINHOOD_TRADING_FEE_SHARE = 0.5
+
 interface ExchangeMetricResponse {
   code: number
   metrics: Array<{ timestamp: number; data: number }>
@@ -47,16 +52,16 @@ async function fetchMetricGlobal(kind: string, startOfDay: number): Promise<numb
 
 /** Perp markets only. Lighter's Robinhood spot markets (e.g. NVDA/USDG) are a
  * separate protocol (dexs/lighter-spot), and the unfiltered exchangeMetrics
- * value is the perp+spot total — so fees are scoped to the active perp markets,
- * exactly like mainnet Lighter (fees/lighterv2). */
-async function getActivePerpMarkets(): Promise<OrderBookDetail[]> {
+ * value is the perp+spot total — so fees are scoped to the perp markets.
+ * Inactive (delisted) perp markets are kept so past days still count their fees. */
+async function getPerpMarkets(): Promise<OrderBookDetail[]> {
   const res: { order_book_details?: OrderBookDetail[] } = await fetchURL(`${API_BASE}/orderBookDetails`)
-  return (res?.order_book_details || []).filter((m) => m.market_type === 'perp' && m.status === 'active')
+  return (res?.order_book_details || []).filter((m) => m.market_type === 'perp')
 }
 
 async function fetch(options: FetchOptions): Promise<FetchResultV2> {
-  const markets = await getActivePerpMarkets()
-  options.api.log('Lighter Robinhood active perp markets #', markets.length)
+  const markets = await getPerpMarkets()
+  options.api.log('Lighter Robinhood perp markets #', markets.length)
 
   // Build every request up-front and run them through one bounded pool so
   // concurrency and upstream rate-limiting stay explicit: per-market maker /
@@ -85,23 +90,26 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
     })
 
   const tradingFees = totals.maker_fee + totals.taker_fee
+  const robinhoodShare = tradingFees * ROBINHOOD_TRADING_FEE_SHARE
 
   const dailyFees = options.createBalances()
   const dailyRevenue = options.createBalances()
   const dailySupplySideRevenue = options.createBalances()
 
-  // Protocol revenue: maker, taker, transfer and withdrawal fees.
-  dailyRevenue.addUSDValue(tradingFees, METRIC.TRADING_FEES)
+  dailyFees.addUSDValue(tradingFees, METRIC.TRADING_FEES)
+  dailyFees.addUSDValue(totals.transfer_fee, 'Transfer Fees')
+  dailyFees.addUSDValue(totals.withdraw_fee, METRIC.DEPOSIT_WITHDRAW_FEES)
+  dailyFees.addUSDValue(totals.liquidation_fee, METRIC.LIQUIDATION_FEES)
+
+  // Protocol revenue: Lighter's half of maker and taker fees, transfer and withdrawal fees.
+  dailyRevenue.addUSDValue(tradingFees - robinhoodShare, METRIC.TRADING_FEES)
   dailyRevenue.addUSDValue(totals.transfer_fee, 'Transfer Fees')
   dailyRevenue.addUSDValue(totals.withdraw_fee, METRIC.DEPOSIT_WITHDRAW_FEES)
 
-  // Liquidation fees go to the Lighter Liquidity Pool (LLP) — the supply side
-  // (liquidity providers), not the protocol. Booking them here keeps
-  // dailyFees = dailyRevenue + dailySupplySideRevenue.
+  // Robinhood's half of maker and taker fees, and liquidation fees, which go to the
+  // Lighter Liquidity Pool (LLP), are supply side, not protocol revenue.
+  dailySupplySideRevenue.addUSDValue(robinhoodShare, 'Trading Fees To Robinhood')
   dailySupplySideRevenue.addUSDValue(totals.liquidation_fee, METRIC.LIQUIDATION_FEES)
-
-  dailyFees.addBalances(dailyRevenue)
-  dailyFees.addBalances(dailySupplySideRevenue)
 
   return {
     dailyFees,
@@ -113,29 +121,30 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
 
 const methodology = {
   Fees: 'All fees paid by traders on the Lighter Robinhood perpetuals deployment: maker, taker, transfer, withdrawal and liquidation fees. Scoped to perp markets (spot is tracked separately as lighter-spot).',
-  Revenue: 'Protocol revenue from maker, taker, transfer and withdrawal fees. Liquidation fees are excluded — they go to the LLP (see SupplySideRevenue).',
-  ProtocolRevenue: 'Same as Revenue: maker, taker, transfer and withdrawal fees retained by the protocol.',
-  SupplySideRevenue: 'Liquidation fees, which are paid to the Lighter Liquidity Pool (LLP) — i.e. to liquidity providers, not the protocol.',
+  Revenue: 'Protocol revenue: Lighter\'s 50% of maker and taker fees (the other 50% goes to Robinhood under their revenue split), plus transfer and withdrawal fees. Liquidation fees are excluded — they go to the LLP (see SupplySideRevenue).',
+  ProtocolRevenue: 'Same as Revenue: Lighter\'s 50% of maker and taker fees, plus transfer and withdrawal fees retained by the protocol.',
+  SupplySideRevenue: 'Robinhood\'s 50% of maker and taker fees, and liquidation fees, which are paid to the Lighter Liquidity Pool (LLP) — i.e. to liquidity providers, not the protocol.',
 }
 
 const breakdownMethodology = {
   Fees: {
-    [METRIC.TRADING_FEES]: 'Maker and taker fees from perpetual trading (summed across active perp markets).',
+    [METRIC.TRADING_FEES]: 'Maker and taker fees from perpetual trading (summed across all perp markets, including delisted ones).',
     'Transfer Fees': 'Transfer fees paid by traders on Lighter.',
     [METRIC.DEPOSIT_WITHDRAW_FEES]: 'Withdrawal fees paid by traders on Lighter.',
     [METRIC.LIQUIDATION_FEES]: 'Liquidation fees paid by traders, routed to the LLP.',
   },
   Revenue: {
-    [METRIC.TRADING_FEES]: 'Maker and taker fees retained by the protocol.',
+    [METRIC.TRADING_FEES]: 'Lighter\'s 50% of maker and taker fees.',
     'Transfer Fees': 'Transfer fees retained by the protocol.',
     [METRIC.DEPOSIT_WITHDRAW_FEES]: 'Withdrawal fees retained by the protocol.',
   },
   ProtocolRevenue: {
-    [METRIC.TRADING_FEES]: 'Maker and taker fees retained by the protocol.',
+    [METRIC.TRADING_FEES]: 'Lighter\'s 50% of maker and taker fees.',
     'Transfer Fees': 'Transfer fees retained by the protocol.',
     [METRIC.DEPOSIT_WITHDRAW_FEES]: 'Withdrawal fees retained by the protocol.',
   },
   SupplySideRevenue: {
+    'Trading Fees To Robinhood': 'Robinhood\'s 50% of maker and taker fees under its revenue split with Lighter.',
     [METRIC.LIQUIDATION_FEES]: 'Liquidation fees paid to the Lighter Liquidity Pool (LLP).',
   },
 }

@@ -47,8 +47,9 @@ const FEE_ASSIGNED = 'event FeeAssigned(address indexed token, address indexed q
 const TRADE_EXECUTED = 'event TradeExecuted(address indexed token, address indexed trader, uint256 indexed presetId, bool isBuy, address quoteAsset, address vault, uint256 requestedTokenAmount, uint256 tokenAmount, uint256 curveQuoteAmount, uint256 traderQuoteAmount, uint256 lastPrice, uint256 slippageLimit, uint256 protocolFee, uint256 taxFee, uint256 devFee, uint256 antiSniperFee, uint256 totalRaised, uint256 remainingForSale)'
 // Presets authored by four.meme itself, per the template API (POST https://four.meme/meme-api/v1/public/token_template/search,
 // userAddress 0xc91de6.. and 0x582df7..): OPEN_FOUR_TOKEN, Likwid Dex, RWA, ListaYield, 4STOCK ("introduced by Four.Meme"),
-// Binance Agent ID Exclusive. Their developer fee accrues to four.meme, so it is revenue; other presets pay third-party developers.
-const FOUR_MEME_PRESETS = new Set(['1778027615722', '1778027615725', '1778027615726', '1778027615732', '1778027615733', '1778027615735'])
+// Binance Agent ID Exclusive, 4Gacha. Their developer fee accrues to four.meme, so it is revenue; other presets pay third-party
+// developers. 4Gacha (...738) has no author in the on-chain registry, and the FeeRouter credits its fee to the OpenFour treasury.
+const FOUR_MEME_PRESETS = new Set(['1778027615722', '1778027615725', '1778027615726', '1778027615732', '1778027615733', '1778027615735', '1778027615738'])
 const FOUR_MEME_PRESET_DEV_FEES = 'Four.meme Preset Developer Fees'
 
 const fetch = async (options: FetchOptions) => {

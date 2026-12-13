@@ -479,11 +479,12 @@ const RP11_ADDRESS: any = {
 }
 
 // Route processor (source unverified, so named after the RedSnwapper 0xac4c6e212a361c968f1725b4d055b47e63f80b75
-// that calls it) the Sushi swap API uses on Ethereum since 2026-10-24; same Route event as RP9-RP11.
+// that calls it) the Sushi swap API uses on Ethereum since 2026-10-24 and on every other chain since 2026-11-25;
+// same address on every chain and same Route event as RP9-RP11.
 // https://eth.blockscout.com/address/0xb36599414542f6630d411485d968f25592ca9091
-const RP_REDSNWAPPER_ADDRESS: any = {
-  [CHAIN.ETHEREUM]: '0xb36599414542f6630d411485d968f25592ca9091',
-}
+const RP_REDSNWAPPER_ADDRESS: any = Object.fromEntries(
+  Object.keys(RP11_ADDRESS).map((chain) => [chain, '0xb36599414542f6630d411485d968f25592ca9091'])
+)
 
 const WNATIVE_ADDRESS: any = {
   [CHAIN.ETHEREUM]: ADDRESSES.ethereum.WETH,

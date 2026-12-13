@@ -9,6 +9,7 @@ export type Suite = {
   escrow: string;
   firstBlock: number;
   minimal: boolean;
+  feeLayout?: "inclusive-tax";
   route: "standard" | "rwa" | "dual";
   launchFee: "none" | "quote" | "native";
 };
@@ -62,8 +63,14 @@ export const chainConfig: Record<string, { start: string; suites: Suite[]; crypt
         escrow: "0x8790086a9b5c1b1f48309e98702d2f778f5e8f81",
         firstBlock: 50505676, minimal: true, route: "dual", launchFee: "native",
       },
+      { // base-mainnet-tax-token-v2: https://docs.o1.exchange/launchpad/tax/overview
+        factory: "0x53c59d8d335681d58f564cf62073fa3c57cf81ee",
+        hook: "0x9c7155d7216454d9d894f792c8b5c564f2c66acc",
+        escrow: "0xfae34bd1311b37d315bf412cc1a4e441f07f4517",
+        firstBlock: 51776790, minimal: true, feeLayout: "inclusive-tax", route: "dual", launchFee: "native",
+      },
     ],
-    // Standard-route quotes, including the September 2026 Base crypto-major registrations.
+    // Base Standard-route quote assets. Identify assets by address because some share stock tickers.
     cryptoQuotes: [
       ZERO,
       ADDRESSES.base.USDC, // USDC
@@ -75,6 +82,14 @@ export const chainConfig: Record<string, { start: string; suites: Suite[]; crypt
       "0xcb111e6a2a3bde90856d299d61341ac302167d23", // CBMEGA
       "0xb2000000000000000000008501b13360000cb2ec", // CBZEC
       "0xb200000000000000000000451d033a5000cb479e", // CBHYPE
+      "0xacfe6019ed1a7dc6f7b508c02d1b04ec88cc21bf", // Venice Token (VVV)
+      "0x940181a94a35a4569e4529a3cdfb74e38fd98631", // AERO
+      "0xbaa5cc21fd487b8fcc2f632f3f4e8d37262a0842", // MORPHO
+      "0xb2000000000000000000004c27f6523082f41d01", // Basecat
+      "0xb200000000000000000000cfbdf64a8706a94a01", // BLUECHIP
+      "0xb200000000000000000000585fd80c20af698f01", // worth
+      "0x22af33fe49fd1fa80c7149773dde5890d3c76f3b", // BNKR
+      "0x1bc0c42215582d5a085795f4badbac3ff36d1bcb", // CLANKER
     ],
   },
   [CHAIN.ROBINHOOD]: {
@@ -110,12 +125,18 @@ export const chainConfig: Record<string, { start: string; suites: Suite[]; crypt
         escrow: "0xc5444b417a04a7e1b9c1e327c7d499803c14e5ef",
         firstBlock: 48880218, minimal: true, route: "dual", launchFee: "native",
       },
+      { // robinhood-mainnet-tax-token-v2
+        factory: "0x29cad997f3cf1aa9ca51e12be29c09e3e00f119a",
+        hook: "0xe05521566199a3ba8d8721c0e44e96018eb1eacc",
+        escrow: "0x1dede99a17e1c7775541d73b675470ba4bee0318",
+        firstBlock: 73128178, minimal: true, feeLayout: "inclusive-tax", route: "dual", launchFee: "native",
+      },
     ],
     // Robinhood Standard-route quotes.
     cryptoQuotes: [ZERO, ADDRESSES.robinhood.USDG], // ETH, USDG
   },
   [CHAIN.BSC]: {
-    // Single Minimal V4 deployment serving both Standard and RWA creation routes.
+    // Minimal V4 and Tax v2 both serve Standard and RWA creation routes.
     start: "2026-09-16",
     suites: [
       { // bsc-mainnet-launchpad-v4-minimal
@@ -123,6 +144,12 @@ export const chainConfig: Record<string, { start: string; suites: Suite[]; crypt
         hook: "0xf0117680ce319b8af64580002052eca29cc62acc",
         escrow: "0x1d8c991a9019df7d72adcd8dea6f12d600c9d02f",
         firstBlock: 122026636, minimal: true, route: "dual", launchFee: "native",
+      },
+      { // bsc-mainnet-tax-token-v2
+        factory: "0x29cad997f3cf1aa9ca51e12be29c09e3e00f119a",
+        hook: "0x993ffbbcc174763fc1b1041d3ae73d71a1632acc",
+        escrow: "0x1dede99a17e1c7775541d73b675470ba4bee0318",
+        firstBlock: 124192180, minimal: true, feeLayout: "inclusive-tax", route: "dual", launchFee: "native",
       },
     ],
     // Registered Standard-route quotes, confirmed against the factory's quoteConfig.
@@ -132,8 +159,8 @@ export const chainConfig: Record<string, { start: string; suites: Suite[]; crypt
     ],
   },
   [CHAIN.ARC]: {
-    // Standard creation route only; the chain's gas asset is USDC, and the factory registers
-    // it as an ERC20 quote rather than the zero address.
+    // Both suites use the standard creation route. Swaps quote ERC20 USDC or cirBTC;
+    // creation fees are paid in native USDC.
     start: "2026-09-11",
     suites: [
       { // arc-mainnet-launchpad-v4-minimal
@@ -141,6 +168,12 @@ export const chainConfig: Record<string, { start: string; suites: Suite[]; crypt
         hook: "0x20eead6db6b3d0a4491e9073119dd0ebff166acc",
         escrow: "0x1d8c991a9019df7d72adcd8dea6f12d600c9d02f",
         firstBlock: 20147782, minimal: true, route: "standard", launchFee: "native",
+      },
+      { // arc-mainnet-tax-token-v2
+        factory: "0x29cad997f3cf1aa9ca51e12be29c09e3e00f119a",
+        hook: "0x7a3d518f9278f32e5d11d931c3b726831e6d6acc",
+        escrow: "0x1dede99a17e1c7775541d73b675470ba4bee0318",
+        firstBlock: 23152966, minimal: true, feeLayout: "inclusive-tax", route: "standard", launchFee: "native",
       },
     ],
     cryptoQuotes: [
@@ -157,8 +190,14 @@ export const chainConfig: Record<string, { start: string; suites: Suite[]; crypt
         escrow: "0x30f53e4fd6581fced90a910159fb075dd502636b",
         firstBlock: 70827259, minimal: true, route: "dual", launchFee: "native",
       },
+      { // xlayer-mainnet-tax-token-v2
+        factory: "0x29cad997f3cf1aa9ca51e12be29c09e3e00f119a",
+        hook: "0xb15927f5605b232cdc57b97fd221bc584032aacc",
+        escrow: "0x1dede99a17e1c7775541d73b675470ba4bee0318",
+        firstBlock: 71792691, minimal: true, feeLayout: "inclusive-tax", route: "dual", launchFee: "native",
+      },
     ],
-    // X Layer carries several USDC deployments; only this one is registered by the factory,
+    // X Layer carries several USDC deployments; this is the one registered by the Launchpad factories,
     // so it is pinned here rather than taken from the shared asset list.
     cryptoQuotes: [
       ZERO, // Native OKB
@@ -170,8 +209,6 @@ export const chainConfig: Record<string, { start: string; suites: Suite[]; crypt
     // This endpoint family rejects spans above 1,000 blocks with HTTP 413, even when the
     // request carries a topic filter, so Monad needs a smaller span than the other chains.
     maxBlockRange: 1000,
-    // Two retained deployments: the managed-standard suite from August 7, 2026 (UTC) and the
-    // Minimal V4 suite from September 5, 2026 (UTC). Both are covered by the o1 Dune package.
     // Addresses and earliest deployment blocks (including constructor configuration events).
     start: "2026-08-07",
     suites: [
@@ -189,6 +226,12 @@ export const chainConfig: Record<string, { start: string; suites: Suite[]; crypt
         escrow: "0x27bc99240f2c3895cb91663932d97a29ddd99a93",
         firstBlock: 102181199, minimal: true, route: "standard", launchFee: "native",
       },
+      { // monad-mainnet-tax-token-v2
+        factory: "0x29cad997f3cf1aa9ca51e12be29c09e3e00f119a",
+        hook: "0x2ac294ffa4a1f3ca188dfbc60f19d8c16a10eacc",
+        escrow: "0x1dede99a17e1c7775541d73b675470ba4bee0318",
+        firstBlock: 108602560, minimal: true, feeLayout: "inclusive-tax", route: "dual", launchFee: "native",
+      },
     ],
     // Registered Standard-route quotes; WMON is routing infrastructure, not a launch quote.
     cryptoQuotes: [
@@ -196,5 +239,24 @@ export const chainConfig: Record<string, { start: string; suites: Suite[]; crypt
       ADDRESSES.monad.USDC, // USDC
       ADDRESSES.monad.WETH, // WETH
     ],
+  },
+  // Kinetiq Elysium (chain ID 99901). Deployments follow the Launchpad suite registry.
+  [CHAIN.ELYSIUM]: {
+    start: "2026-11-04",
+    suites: [
+      { // elysium-mainnet-launchpad-v4-minimal
+        factory: "0x2d74d090d28d9005487afaeeef42a5abe774e978",
+        hook: "0xab2633ba55ac4ce33730ecd38b6fccabf2fe2acc",
+        escrow: "0x1120a682eba66fc115cfc4934eb5c28c94a5c292",
+        firstBlock: 307804, minimal: true, route: "standard", launchFee: "native",
+      },
+      { // elysium-mainnet-tax-token-v2
+        factory: "0xa09b943b1b23a1d07e3634c82b8a18fdb0cba5c7",
+        hook: "0x6d4315ad54819454daf9f65ebe6cd58b062b6acc",
+        escrow: "0xd118c6a4e579bce0991bc544fbb9f375c975ed95",
+        firstBlock: 330297, minimal: true, feeLayout: "inclusive-tax", route: "standard", launchFee: "native",
+      },
+    ],
+    cryptoQuotes: [ZERO, ADDRESSES.elysium.USDC], // HYPE, USDC
   },
 };

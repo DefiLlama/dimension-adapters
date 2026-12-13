@@ -22,6 +22,9 @@ export type PeddlesDeployment = {
   feeForwarder?: string; // PeddlesFeeForwarder: the Terminal's and the trade bot's fee, taken with the swap (absent where not deployed)
   // Where the launch fee is pulled as an ERC-20 rather than paid in native currency (Anubis: DAI).
   launchFeeToken?: string;
+  // Ask the pool manager for the registered pools' swaps only, instead of pulling all of its swaps and filtering
+  // here. For a chain read over RPC whose pool manager emits more swaps than a log query may return (Elysium).
+  swapsByPoolId?: boolean;
   // Where the chain's native currency is not priced as a gas token: the ERC-20 that represents it and the
   // factor between the native amount and that token's units. Arc's gas is USDC (18 decimals natively, 6 as ERC-20).
   nativeAs?: { token: string; divisor: bigint };
@@ -108,6 +111,21 @@ export const PEDDLES: Record<string, PeddlesDeployment> = {
       "0xD01C35110Ed7d608da332620C041627E859Da4DA", // PeddlesGullyLaunchpad
     ],
     launchFeeToken: ADDRESSES.anubi.DAI,
+  },
+  [CHAIN.ELYSIUM]: {
+    start: "2026-11-09",
+    fromBlock: 3432748,
+    poolManager: "0xE2e105d3F7209A9DA11f83cCf3E7398a753823F1", // Uniswap v4 PoolManager on Elysium
+    feeHook: "0x0B210fE5024D01f63f5C159B27A74196e66a40cc",
+    launchFeeCollectors: [
+      "0x7A173460eCd36AaA3FFa68a7c9409b403Cdd1978", // PeddlesStockLaunchpad
+      "0xa8748D6A08d5Ab4b72B017cEcdB39889B9f01978", // PeddlesLaunchOrchestratorV20
+      "0x054632397BEF2F206bCD7F334B620F92D0AE1978", // PeddlesNFTFactory
+      "0xAD6830c323c860Ab050707C45aC51958146d1978", // PeddlesNFTBondingGraduationOrchestratorV20
+    ],
+    feeForwarder: "0xeb4151af845A51a8d14917fA9dC47cAd208bEf8D",
+    // The PoolManager emitted 917 swaps in 2,000 blocks (about 3.5 minutes) on 2026-12-03: an hour is past the RPC's 10,000-log answer.
+    swapsByPoolId: true,
   },
 };
 

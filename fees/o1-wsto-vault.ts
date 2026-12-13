@@ -38,11 +38,8 @@ const LABEL_STAKERS = "wstO Swap Burn Fees To Stakers";
 const fetch = async (options: FetchOptions) => {
   const { wsto, hook } = chainConfig[options.chain];
   const dailyFees = options.createBalances();
-  const dailySupplySideRevenue = options.createBalances();
-  // Burns benefit vault stakers through the redemption rate. Public documentation does not
-  // establish O-token voting rights, so classify this non-governance staking income as supply side.
-  // https://docs.o1.exchange/token/whitepaper
-  // https://docs.o1.exchange/launchpad/wsto/overview
+  const dailyRevenue = options.createBalances();
+  const dailyHoldersRevenue = options.createBalances();
 
   const trades = await options.getLogs({ target: hook, eventAbi: TradeEvent });
   // The hook can serve other registered quote tokens; only wstO burns accrue to O stakers.
@@ -60,15 +57,16 @@ const fetch = async (options: FetchOptions) => {
     // SDK CoinGecko balances require a Number for fractional token units; scale before converting.
     const amount = new BigNumber(burnedO).shiftedBy(-O_DECIMALS).toNumber();
     dailyFees.addCGToken(O_COINGECKO_ID, amount, LABEL_FEES);
-    dailySupplySideRevenue.addCGToken(O_COINGECKO_ID, amount, LABEL_STAKERS);
+    dailyRevenue.addCGToken(O_COINGECKO_ID, amount, LABEL_STAKERS);
+    dailyHoldersRevenue.addCGToken(O_COINGECKO_ID, amount, LABEL_STAKERS);
   }
 
   return {
     dailyFees,
-    dailyRevenue: 0,
-    dailyHoldersRevenue: 0,
+    dailyRevenue,
+    dailyHoldersRevenue,
     dailyProtocolRevenue: 0,
-    dailySupplySideRevenue,
+    dailySupplySideRevenue: 0,
   };
 };
 
@@ -77,19 +75,26 @@ const adapter: SimpleAdapter = {
   pullHourly: true,
   fetch,
   adapter: chainConfig,
+  // This classification follows the trader-funded burn and its value accrual to wstO holders.
+  // O-token voting rights remain unverified in public documentation.
+  // https://docs.o1.exchange/launchpad/wsto/overview
+  // https://docs.o1.exchange/token/whitepaper
   methodology: {
     Fees: "wstO taken from every swap in wstO/launch-token pairs and burned, valued as the O it redeems for in that chain's vault.",
-    Revenue: "No swap burn fees are retained as protocol revenue; all accrue to vault stakers.",
-    HoldersRevenue: "No swap burn fees are classified as governance-token holder revenue; vault staker income is supply-side revenue.",
+    Revenue: "The full wstO trading fee is burned in the swap, leaving the O backing the burned shares in the vault.",
+    HoldersRevenue: "The full trading fee accrues to remaining wstO holders through an increase in the O redeemable per share.",
     ProtocolRevenue: "No swap fees go to the o1.exchange treasury.",
-    SupplySideRevenue: "All wstO swap burn fees accrue to vault stakers through a higher O redemption value per remaining wstO share.",
+    SupplySideRevenue: "The tracked swap fee is burned in full, so the supply-side allocation is zero.",
   },
   breakdownMethodology: {
     Fees: {
       [LABEL_FEES]: "wstO burned by the wstO launch hook on buys and sells (1% buy/sell defaults, frozen per pool at creation from the factory defaults), valued in O at the period's closing share rate of that chain's vault.",
     },
-    SupplySideRevenue: {
-      [LABEL_STAKERS]: "The O backing burned wstO stays in the vault and benefits all remaining vault stakers through the share redemption rate.",
+    Revenue: {
+      [LABEL_STAKERS]: "Trader-paid wstO burned by the hook in the same swap, valued in O at the period's closing share rate.",
+    },
+    HoldersRevenue: {
+      [LABEL_STAKERS]: "The O backing the burned shares remains in the vault, increasing the O redeemable per remaining wstO share.",
     },
   },
 };

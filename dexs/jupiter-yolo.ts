@@ -8,9 +8,10 @@ const LABELS = {
   profitFeesToJupiter: 'Profit Fees To Jupiter',
 }
 
-// Profit fees are taken from winning payouts by the YOLO program yoLovHV5eT4DNPMG2Bu1NLmq8nVygEAPrNT1Rx6vWFA and held in
-// its fee balance, separate from the house bankroll. They are the win fee entries (YOLO_KIND.winFee in
-// helpers/jupiter-yolo.ts) of the program's AccrueFee ledger events, in JupUSD; a close fee would appear there too.
+// Fees are taken by the YOLO program yoLovHV5eT4DNPMG2Bu1NLmq8nVygEAPrNT1Rx6vWFA (renamed 1000x) and held in its fee
+// balance, separate from the house bankroll. They are the fee entries (YOLO_KIND.fee in helpers/jupiter-yolo.ts) of the
+// program's AccrueFee ledger events, in JupUSD: the win fee and the close fee of each close or liquidation,
+// https://docs.jup.ag/user-docs/trade/1000x/profit-and-fees.md.
 // Kept onchain instead of Jupiter's stats API (subproduct "yolo"): these events match the API to the dollar.
 const fetch = async (options: FetchOptions) => {
   const { startTimestamp: start, endTimestamp: end } = options
@@ -21,7 +22,7 @@ const fetch = async (options: FetchOptions) => {
     LEFT JOIN (
       SELECT
         TO_VARCHAR(COALESCE(SUM(CASE WHEN kind IN ('${YOLO_KIND.open}', '${YOLO_KIND.close}') THEN notional END), 0)::NUMBER(38, 0)) AS volume,
-        TO_VARCHAR(COALESCE(SUM(CASE WHEN kind = '${YOLO_KIND.winFee}' THEN amount END), 0)::NUMBER(38, 0)) AS fees
+        TO_VARCHAR(COALESCE(SUM(CASE WHEN kind = '${YOLO_KIND.fee}' THEN amount END), 0)::NUMBER(38, 0)) AS fees
       FROM yolo_events
     ) t ON TRUE
   `)
@@ -51,19 +52,19 @@ const adapter: SimpleAdapter = {
   dependencies: [Dependencies.ALLIUM],
   methodology: {
     //Volume: 'Notional (margin times leverage) of every position opened and every position closed by its owner. Liquidations are not counted.',
-    Fees: "2% fee on the profit of every winning trade, taken from the payout. Opening, losing trades and liquidations are free. The house bankroll's trading profit is not counted.",
-    Revenue: 'All profit fees, kept by Jupiter. There are no liquidity providers.',
-    ProtocolRevenue: 'All of profit fees, kept by Jupiter. Not used for JUP buybacks.',
+    Fees: "Win fees taken from the profit of winning trades and close fees charged on every close and liquidation. The house bankroll's trading profit is not counted.",
+    Revenue: 'All win and close fees, kept by Jupiter. There are no liquidity providers.',
+    ProtocolRevenue: 'All win and close fees, kept by Jupiter. Not used for JUP buybacks.',
   },
   breakdownMethodology: {
     Fees: {
-      [LABELS.profitFees]: '2% of the profit on each winning trade, deducted from the payout.',
+      [LABELS.profitFees]: 'Win fees on winning trades and close fees on every close and liquidation.',
     },
     Revenue: {
-      [LABELS.profitFeesToJupiter]: 'All profit fees, kept by Jupiter.',
+      [LABELS.profitFeesToJupiter]: 'All win and close fees, kept by Jupiter.',
     },
     ProtocolRevenue: {
-      [LABELS.profitFeesToJupiter]: 'All of profit fees, kept by Jupiter.',
+      [LABELS.profitFeesToJupiter]: 'All win and close fees, kept by Jupiter.',
     },
   },
 }

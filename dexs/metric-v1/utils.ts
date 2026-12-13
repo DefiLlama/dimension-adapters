@@ -109,6 +109,24 @@ const curatorPart = (amount: bigint, adminRate: any, protocolRate: any) => {
   return totalRate === 0n ? 0n : (amount * BigInt(adminRate)) / totalRate;
 };
 
+const swapKey = (txHash: string, logIndex: number) => `${txHash}-${logIndex}`;
+
+// A pool emits a swap's BinSwapped logs right before its Swap log, so each one belongs to the next Swap of that pool in the same tx.
+const lpFeeBySwap = (swaps: BookedSwap[], binLogs: any[], binLpFee: MetricFees["binLpFee"]) => {
+  const swapIndexesByTx = new Map<string, number[]>();
+  for (const { log } of swaps) swapIndexesByTx.set(log.transactionHash, [...(swapIndexesByTx.get(log.transactionHash) ?? []), Number(log.logIndex)]);
+  for (const indexes of swapIndexesByTx.values()) indexes.sort((a, b) => a - b);
+
+  const lpBySwap = new Map<string, bigint>();
+  for (const log of binLogs) {
+    const swapIndex = swapIndexesByTx.get(log.transactionHash)?.find((index) => index > Number(log.logIndex));
+    if (swapIndex === undefined) continue;
+    const key = swapKey(log.transactionHash, swapIndex);
+    lpBySwap.set(key, (lpBySwap.get(key) ?? 0n) + binLpFee(log.args));
+  }
+  return lpBySwap;
+};
+
 // Books each swap's fee, split into LP, curator and Metric shares, in the token its volume was booked in.
 // The fee split (poolFeeConfig) is read once at the window end.
 const addMetricFees = async (options: FetchOptions, fees: MetricFees, pools: MetricPool[], swapsByPool: BookedSwap[][], balances: FeeBalances) => {
@@ -126,14 +144,12 @@ const addMetricFees = async (options: FetchOptions, fees: MetricFees, pools: Met
     const scale0 = BigInt(immutables[index].token0ScaleMultiplier);
     const scale1 = BigInt(immutables[index].token1ScaleMultiplier);
     const config = configs[index];
-    const lpByTx = new Map<string, bigint>();
-    for (const log of binLogs) lpByTx.set(log.transactionHash, (lpByTx.get(log.transactionHash) ?? 0n) + fees.binLpFee(log.args));
+    const lpBySwap = lpFeeBySwap(swaps, binLogs, fees.binLpFee);
 
     for (const { log, amount0, amount1, volumeToken } of swaps) {
       const [inputAmount, inputScale] = amount0 > 0n ? [amount0, scale0] : [amount1, scale1];
       if (inputAmount <= 0n) continue;
-      const lp = lpByTx.get(log.transactionHash) ?? 0n;
-      lpByTx.delete(log.transactionHash);
+      const lp = lpBySwap.get(swapKey(log.transactionHash, Number(log.logIndex))) ?? 0n;
       const { spread, notional } = fees.platformLegs(log.args);
       const curatorScaled = curatorPart(spread, config.adminSpreadFeeE6, config.protocolSpreadFeeE6) + curatorPart(notional, config.adminNotionalFeeE8, config.protocolNotionalFeeE8);
       const volumeAmount = volumeToken === pool.token0 ? abs(amount0) : abs(amount1);

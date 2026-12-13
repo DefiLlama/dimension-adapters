@@ -1,9 +1,10 @@
-import fetchURL from "../../utils/fetchURL";
-import { FetchOptions, SimpleAdapter, FetchResult } from "../../adapters/types";
+import { Dependencies, FetchOptions, FetchResult, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
+import { queryAllium } from "../../helpers/allium";
+import { addOneToken } from "../../helpers/prices";
+import { getObject } from "../../helpers/sui";
 
-const histogramUrl = (typ: 'vol' | 'fee', pool?: string) =>
-  `https://app.magmafinance.io/api/sui/histogram?date_type=day&typ=${typ}&limit=40${pool ? `&address=${pool}` : ''}`
+const SWAP_EVENT = '0x4a35d3dfef55ed3631b7158544c6322a23bc434fe4fca1234cb680ce0505f82d::pool::SwapEvent'
 
 // wash trading, sample tx https://suivision.xyz/txblock/DY3oSw6KHjwuVtQCYvG1S4YoqNZwRtnWcfwWdX77L1T1
 const blPools = [
@@ -12,42 +13,85 @@ const blPools = [
   '0xfa54f1de53af9135aea64d31e8e4b543fc0b073a6c218f520f5b015d28951a0a',
 ]
 
-const series: { [key: string]: Promise<any[]> } = {}
-
-function daySeries(typ: 'vol' | 'fee', pool?: string): Promise<any[]> {
-  const key = `${typ}|${pool ?? ''}`
-  if (!series[key]) series[key] = fetchURL(histogramUrl(typ, pool))
-    .then(({ data }: any) => data.list)
-    .catch((e: any) => { delete series[key]; throw e })
-  return series[key]
-}
-
-async function dayValue(typ: 'vol' | 'fee', date: string, pool?: string): Promise<number> {
-  const list = await daySeries(typ, pool)
-  const day = list.find((item: any) => item.date.slice(0, 10) === date)
-  if (!day) throw new Error(`magma ${typ} histogram${pool ? ` for pool ${pool}` : ''} has no entry for ${date}`)
-  return Number(day.num)
-}
-
-async function excludingBlPools(typ: 'vol' | 'fee', date: string): Promise<number> {
-  const [total, ...excluded] = await Promise.all([undefined, ...blPools].map((pool) => dayValue(typ, date, pool)))
-  return excluded.reduce((rest, value) => rest - value, total)
+async function poolCoins(pool: string): Promise<[string, string]> {
+  const { type } = await getObject(pool)
+  const match = type.match(/<([^,]+),\s*([^>]+)>/)
+  if (!match) throw new Error(`magma: cannot read coin types of pool ${pool} from ${type}`)
+  return [match[1].trim(), match[2].trim()]
 }
 
 const fetch = async (options: FetchOptions): Promise<FetchResult> => {
-  const date = new Date(options.startOfDay * 1000).toISOString().slice(0, 10)
-  const [dailyVolume, dailyFees] = await Promise.all([excludingBlPools('vol', date), excludingBlPools('fee', date)])
+  const dailyVolume = options.createBalances()
+  const dailyFees = options.createBalances()
+  const dailyRevenue = options.createBalances()
+
+  const start = new Date(options.startTimestamp * 1000).toISOString()
+  const end = new Date(options.endTimestamp * 1000).toISOString()
+  const probeEnd = new Date((options.endTimestamp + 3600) * 1000).toISOString()
+
+  // each swap's amounts are summed per pool in coin A and coin B terms (fees are paid in the input coin and
+  // converted at the swap's own rate), so addOneToken can price every pool by whichever side is a core asset
+  const rows = await queryAllium(`
+    WITH ingested AS (
+      SELECT IFF(EXISTS (
+        SELECT 1 FROM sui.raw.events
+        WHERE checkpoint_timestamp >= '${end}' AND checkpoint_timestamp < '${probeEnd}'
+      ), 1, 0) AS indexed
+    ), swaps AS (
+      SELECT
+        parsed_json:pool::string AS pool,
+        parsed_json:atob::boolean AS atob,
+        parsed_json:amount_in::float AS amount_in,
+        parsed_json:amount_out::float AS amount_out,
+        parsed_json:fee_amount::float AS fee,
+        parsed_json:protocol_fee_amount::float AS protocol_fee
+      FROM sui.raw.events
+      WHERE checkpoint_timestamp >= '${start}' AND checkpoint_timestamp < '${end}'
+        AND type = '${SWAP_EVENT}'
+        AND parsed_json:pool::string NOT IN (${blPools.map((p) => `'${p}'`).join(', ')})
+    ), by_pool AS (
+      SELECT
+        pool,
+        SUM(IFF(atob, amount_in, amount_out)) AS volume_a,
+        SUM(IFF(atob, amount_out, amount_in)) AS volume_b,
+        SUM(fee * IFF(atob, 1, amount_out / NULLIF(amount_in, 0))) AS fee_a,
+        SUM(fee * IFF(atob, amount_out / NULLIF(amount_in, 0), 1)) AS fee_b,
+        SUM(protocol_fee * IFF(atob, 1, amount_out / NULLIF(amount_in, 0))) AS protocol_fee_a,
+        SUM(protocol_fee * IFF(atob, amount_out / NULLIF(amount_in, 0), 1)) AS protocol_fee_b
+      FROM swaps
+      GROUP BY pool
+    )
+    SELECT ingested.indexed, by_pool.*
+    FROM ingested LEFT JOIN by_pool ON TRUE
+  `)
+
+  // quiet hours are real, so the window is only trusted once Allium has events past its end
+  if (Number(rows[0]?.indexed) !== 1)
+    throw new Error(`magma: Allium has not indexed sui.raw.events past ${end}`)
+
+  const pools = rows.filter((row: any) => row.pool)
+  const coins = await Promise.all(pools.map((row: any) => poolCoins(row.pool)))
+
+  pools.forEach((row: any, i: number) => {
+    const [token0, token1] = coins[i]
+    addOneToken({ balances: dailyVolume, token0, amount0: row.volume_a, token1, amount1: row.volume_b })
+    addOneToken({ balances: dailyFees, token0, amount0: row.fee_a, token1, amount1: row.fee_b })
+    addOneToken({ balances: dailyRevenue, token0, amount0: row.protocol_fee_a, token1, amount1: row.protocol_fee_b })
+  })
 
   return {
     dailyVolume,
     dailyFees,
-    dailyRevenue: dailyFees * 0.2,
-    dailyProtocolRevenue: dailyFees * 0.2,
+    dailyRevenue,
+    dailyProtocolRevenue: dailyRevenue.clone(),
   };
 };
 
 const adapter: SimpleAdapter = {
-  version: 1,
+  version: 2,
+  pullHourly: true,
+  dependencies: [Dependencies.ALLIUM],
+  isExpensiveAdapter: true,
   fetch,
   chains: [CHAIN.SUI],
   start: "2025-02-12",

@@ -13,7 +13,7 @@ const OVERNIGHT_STOCK_FEE_RATE = 0.05 / 100;
 const CRYPTO_FEE_RATE = 0.01 / 100;
 
 async function fetch(options: FetchOptions): Promise<FetchResult> {
-    const today = new Date(options.startOfDay * 1000).getDay();
+    const today = new Date(options.startOfDay * 1000).getUTCDay();
     const isWeekend = today === 6 || today === 0;
     const { symbols } = await fetchURL(`${VEST_MARKETS_API}/exchangeInfo`);
 

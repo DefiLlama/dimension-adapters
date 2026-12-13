@@ -179,6 +179,7 @@ export type FetchResultFees = FetchResultBase & {
 // INCENTIVES
 export type FetchResultIncentives = FetchResultBase & {
   tokenIncentives?: FetchResponseValue
+  dailyTokenIncentives?: FetchResponseValue
 };
 
 // AGGREGATORS
@@ -246,7 +247,7 @@ export const whitelistedDimensionKeys = new Set([
 
   'dailyVolume', 'shortOpenInterestAtEnd', 'longOpenInterestAtEnd', 'openInterestAtEnd', 'dailyBridgeVolume', 'dailyNormalizedVolume', 'dailyActiveLiquidity',
   'totalFees', 'dailyFees', 'dailyUserFees', 'dailyRevenue', 'dailyProtocolRevenue', 'dailyHoldersRevenue', 'dailySupplySideRevenue', 'dailyBribesRevenue', 'dailyTokenTaxes',
-  'tokenIncentives',
+  'tokenIncentives', 'dailyTokenIncentives',
   'dailyOtherIncome', 'dailyOperatingIncome', 'dailyNetIncome',, 'dailyPremiumVolume', 'dailyNotionalVolume',
   'dailyActiveUsers', 'dailyNewUsers', 'dailyTransactionsCount', 'dailyGasUsed',
   'dailyCollateralLiquidated', 'dailyLiquidationVolume',

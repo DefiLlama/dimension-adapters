@@ -10,6 +10,8 @@ import { CHAIN } from "../../helpers/chains";
 
 const BLACKLISTED_VAULTS = {
   [CHAIN.BASE]: ["0xce6b93E4408033975E8824370ea6FDBA90C4739f"],
+  // CCM Hedged ETH: USD-hedged NAV priced in WETH, so its share price moves against ETH, not with yield
+  [CHAIN.ETHEREUM]: ["0xCCaE58287955fB468f8a7c8b345A976Cf6e12E6E"],
 }
 
 const Abis = {

@@ -17,6 +17,17 @@ const chainConfig: Record<string, { useApi?: boolean; start: string }> = {
   [CHAIN.BSC]: { start: "2026-11-12" },
   [CHAIN.ROBINHOOD]: { start: "2026-11-12" },
   [CHAIN.ARBITRUM]: { start: "2026-11-13" },
+  // Public launch of APEX Swap on these three chains: 2026-11-26.
+  // No completed apex-swap transfer was found on the LI.FI analytics API
+  // for Ethereum (1), Avalanche (43114), or Polygon (137) as of
+  // 2026-11-30 15:14 UTC, the same source used for prior start dates.
+  // Volume may be $0 until the first swap. All three already have a
+  // LifiDiamonds entry (0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE)
+  // and are not in LIFI_API_CHAINS, so they use the same getLogs path
+  // as Base, BSC, Robinhood, and Arbitrum.
+  [CHAIN.ETHEREUM]: { start: "2026-11-26" },
+  [CHAIN.AVAX]: { start: "2026-11-26" },
+  [CHAIN.POLYGON]: { start: "2026-11-26" },
 };
 
 const fetch = async (options: FetchOptions) => {
@@ -57,7 +68,7 @@ const adapter: SimpleAdapter = {
   doublecounted: true, // lifi
   methodology: {
     Volume:
-      "USD value of completed same-chain swaps routed through LI.FI with integrator apex-swap. Cronos: taken from the LI.FI analytics API (sending.amountUSD). Base, BSC, Robinhood and Arbitrum: every LiFiGenericSwapCompleted log on the LI.FI diamond carrying that integrator, counted at the input amount, or at the output amount when the input is the native coin.",
+      "USD value of completed same-chain swaps routed through LI.FI with integrator apex-swap. Cronos: taken from the LI.FI analytics API (sending.amountUSD). Base, BSC, Robinhood, Arbitrum, Ethereum, Avalanche, and Polygon: every LiFiGenericSwapCompleted log on the LI.FI diamond carrying that integrator, counted at the input amount, or at the output amount when the input is the native coin.",
   },
 };
 

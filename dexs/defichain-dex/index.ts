@@ -27,6 +27,7 @@ const adapter: SimpleAdapter = {
   fetch,
   chains: [CHAIN.DEFICHAIN],
   runAtCurrTime: true,
+  deadFrom: '2026-11-14', // DeFiChain halted after hack, all Ocean/RPC endpoints down
 };
 
 export default adapter;

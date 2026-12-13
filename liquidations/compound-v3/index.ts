@@ -15,6 +15,8 @@ const baseDenominatedComets = new Set([
   '0x6f7d514bbd4aff3bcd1140b7344b32f063dee486', // arbitrum cWETHv3
   '0x46e6b214b524310239732d51387075e0e70970bf', // base cWETHv3
   '0xe36a30d249f7761327fd973001a32010b521b6fd', // optimism cWETHv3
+  '0x6c987dde50db1dcdd32cd4175778c2a291978e2a', // unichain cWETHv3
+  '0x60f2058379716a64a7a5d29219397e79bc552194', // linea cWETHv3
 ])
 
 // Start dates for backfill (rest of config pulled from fees/compound-v3.ts)

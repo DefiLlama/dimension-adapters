@@ -1,6 +1,7 @@
 import { FetchOptions, FetchResultV2, FetchV2, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { METRIC } from "../helpers/metrics";
+import ADDRESSES from "../helpers/coreAssets.json";
 
 const CometAbis: any = {
   baseToken: 'address:baseToken',
@@ -51,9 +52,15 @@ export const CometAddresses: {[key: string]: Array<string>} = {
   ],
   [CHAIN.UNICHAIN]: [
     '0x2c7118c4C88B9841FCF839074c26Ae8f035f2921',
+    '0x6C987dDE50dB1dcDd32Cd4175778C2a291978E2a',
   ],
   [CHAIN.LINEA]: [
     '0x8D38A3d6B3c3B7d96D6536DA7Eef94A9d7dbC991',
+    '0x60f2058379716a64a7a5d29219397e79bc552194',
+  ],
+  [CHAIN.RONIN]: [
+    '0x4006eD4097Ee51c09A04c3B0951D28CCf19e6DFE',
+    '0xc0Afdbd1cEB621Ef576BA969ce9D4ceF78Dbc0c0',
   ],
 }
 
@@ -98,9 +105,11 @@ const fetchComets: FetchV2 = async (options: FetchOptions): Promise<FetchResultV
     const supplyInterest = Math.min(supplyInterestRaw, borrowInterest)
     const reserveFlow = borrowInterest - supplyInterest
 
-    dailyFees.add(assets[i], borrowInterest, METRIC.BORROW_INTEREST)
-    dailySupplySideRevenue.add(assets[i], supplyInterest, METRIC.BORROW_INTEREST)
-    dailyProtocolRevenue.add(assets[i], reserveFlow, METRIC.BORROW_INTEREST)
+    // coins.llama.fi has no historical WRON price before 2026-03, so WRON is booked as native RON (1:1, 18 decimals)
+    const token = options.chain === CHAIN.RONIN && assets[i].toLowerCase() === ADDRESSES.ronin.WRON ? ADDRESSES.null : assets[i]
+    dailyFees.add(token, borrowInterest, METRIC.BORROW_INTEREST)
+    dailySupplySideRevenue.add(token, supplyInterest, METRIC.BORROW_INTEREST)
+    dailyProtocolRevenue.add(token, reserveFlow, METRIC.BORROW_INTEREST)
   }
 
   return {
@@ -148,6 +157,10 @@ const adapter: SimpleAdapter = {
     [CHAIN.LINEA]: {
       fetch: fetchComets,
       start: '2025-02-01',
+    },
+    [CHAIN.RONIN]: {
+      fetch: fetchComets,
+      start: '2025-03-13',
     },
   },
   version: 2,

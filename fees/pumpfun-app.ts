@@ -1,5 +1,6 @@
 import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
+import { assertDuneSolanaIndexed } from "../helpers/duneSolanaDex";
 import { queryAppFees } from "./pumpdotfun";
 
 // Pump.fun mobile app (interface listing). Tracks the App Fee (the docs' Platform Fee, 0.45%,
@@ -8,6 +9,10 @@ import { queryAppFees } from "./pumpdotfun";
 // in the pumpdotfun adapter. The bonding-curve and PumpSwap trade fees on app trades are counted
 // in the pumpdotfun / pump-swap listings, so they are not repeated here.
 const fetch = async (options: FetchOptions) => {
+  // A fee transfer counts only when its transaction has a row in dex_solana.trades, and Dune fills that table
+  // some hours behind: the value stored for 2026-12-09 is $49,788, and the same query returned $67,983 eight
+  // hours after the day ended.
+  assertDuneSolanaIndexed(options)
   const dailyFees = options.createBalances()
   for (const { mint, amount } of await queryAppFees(options, true))
     dailyFees.add(mint, amount, 'Pump Fun App Fees')

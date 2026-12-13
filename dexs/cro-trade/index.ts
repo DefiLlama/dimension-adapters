@@ -233,18 +233,14 @@ const fetch = async (options: FetchOptions) => {
   }
 
   if (live(TRADING_VAULT.start)) {
-    const [trades, bondingTrades] = await Promise.all([
-      getLogs({ target: TRADING_VAULT.address, eventAbi: ABI.VaultTradeExecuted }),
-      getLogs({ target: TRADING_VAULT.address, eventAbi: ABI.VaultBondingTradeExecuted }),
-    ])
+    const trades = await getLogs({ target: TRADING_VAULT.address, eventAbi: ABI.VaultTradeExecuted })
+    const bondingTrades = await getLogs({ target: TRADING_VAULT.address, eventAbi: ABI.VaultBondingTradeExecuted })
     trades.concat(bondingTrades).forEach((l: any) => addFee(undefined, l.fee, TREASURY))
   }
 
   if (live(UNIVERSAL_DEX_TRADER.start)) {
-    const [buys, sells] = await Promise.all([
-      getLogs({ target: UNIVERSAL_DEX_TRADER.address, eventAbi: ABI.UdtTokensBought }),
-      getLogs({ target: UNIVERSAL_DEX_TRADER.address, eventAbi: ABI.UdtTokensSold }),
-    ])
+    const buys = await getLogs({ target: UNIVERSAL_DEX_TRADER.address, eventAbi: ABI.UdtTokensBought })
+    const sells = await getLogs({ target: UNIVERSAL_DEX_TRADER.address, eventAbi: ABI.UdtTokensSold })
     buys.concat(sells).forEach((l: any) => addFee(undefined, l.fee, TREASURY))
   }
 
@@ -256,13 +252,16 @@ const fetch = async (options: FetchOptions) => {
       fromBlock: Math.min(...factories.map((f) => f.deployBlock)),
       cacheInCloud: true,
     })
-    const accounts = created.map((l: any) => l.account)
-    if (accounts.length) {
-      const [buys, sells] = await Promise.all([
-        getLogs({ targets: accounts, eventAbi: ABI.AccountBought }),
-        getLogs({ targets: accounts, eventAbi: ABI.AccountSold }),
-      ])
-      buys.concat(sells).forEach((l: any) => addFee(undefined, l.fee, CRONUS_BURNER))
+    const accounts = new Set<string>(created.map((l: any) => String(l.account).toLowerCase()))
+    if (accounts.size) {
+      // One query per event for the whole chain, filtered to our accounts here. Passing the accounts as targets sent
+      // one eth_getLogs per account and event (thousands of requests a run, growing with every new account).
+      for (const eventAbi of [ABI.AccountBought, ABI.AccountSold]) {
+        const logs = await getLogs({ eventAbi, noTarget: true, entireLog: true, parseLog: true })
+        for (const l of logs) {
+          if (accounts.has(String(l.address).toLowerCase())) addFee(undefined, l.args.fee, CRONUS_BURNER)
+        }
+      }
     }
   }
 

@@ -18,6 +18,8 @@ const chainConfig: Record<string, { start: string; duneChain: string; address: s
   [CHAIN.PLASMA]: { start: "2025-01-01", duneChain: "plasma", address: "0x610776e63C5ca21B92217F4c06398E5437dB6A1E" },
   // Same router as BSC and Base: same factory (0x13b0d85c..) and identical runtime code. Deployed 2026-07-03, first trades 2026-07-11
   [CHAIN.ROBINHOOD]: { start: "2026-07-11", duneChain: "robinhood", address: "0xb300000b72DEAEb607a12d5f54773D1C19c7028d" },
+  // Same proxy runtime as the BSC router (metadata hash aside), FeeCollected to 0xb9b2d319... as on BSC. Created 2026-09-02, first trades 2026-09-04
+  [CHAIN.ARC]: { start: "2026-09-04", duneChain: "arc", address: "0xb322222828d8c3e78ec32093801f0d3523600a65" },
 };
 
 const evmConfig = Object.values(chainConfig).filter((c) => c.duneChain !== "solana");

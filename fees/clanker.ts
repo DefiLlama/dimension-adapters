@@ -19,7 +19,7 @@ const CREATOR_TAX_CREDITED = 'event CreatorTaxCredited(bytes32 indexed poolId, a
 const DIVIDEND_TAX_CREDITED = 'event DividendTaxCredited(bytes32 indexed poolId, address indexed dividend, address currency, uint256 amount)';
 const INTEGRATOR_TAX_CREDITED = 'event IntegratorTaxCredited(bytes32 indexed poolId, address indexed recipient, address currency, uint256 amount)';
 
-const CHAIN_CONFIG: Record<string, { feeWallets?: string[]; weth?: string; taxHook?: string; start: string }> = {
+const CHAIN_CONFIG: Record<string, { feeWallets?: string[]; tokens?: string[]; taxHook?: string; start: string }> = {
   [CHAIN.BASE]: {
     feeWallets: [
       '0xE85A59c628F7d27878ACeB4bf3b35733630083a9', // clanker_factory
@@ -27,37 +27,45 @@ const CHAIN_CONFIG: Record<string, { feeWallets?: string[]; weth?: string; taxHo
       '0x1eaf444ebdf6495c57ad52a04c61521bbf564ace', // legacy_fee_recipient
       '0x04F6ef12a8B6c2346C8505eE4Cff71C43D2dd825', // v0_fee_recipient
     ],
-    weth: CoreAddresses.base.WETH,
+    tokens: [CoreAddresses.base.WETH],
     // Clanker v5 hook, deployed 2026-10-31 at block 53331368
     taxHook: '0x5E320eA6278107968C119942E57d876c5F922AcC',
     start: "2024-11-08",
   },
   [CHAIN.ARBITRUM]: {
     feeWallets: ['0xEb9D2A726Edffc887a574dC7f46b3a3638E8E44f'],
-    weth: CoreAddresses.arbitrum.WETH,
+    tokens: [CoreAddresses.arbitrum.WETH],
     start: "2025-07-10",
   },
   [CHAIN.UNICHAIN]: {
     feeWallets: ['0xE85A59c628F7d27878ACeB4bf3b35733630083a9'],
-    weth: CoreAddresses.unichain.WETH,
+    tokens: [CoreAddresses.unichain.WETH],
     start: "2025-07-11",
   },
   [CHAIN.ETHEREUM]: {
     feeWallets: ['0x6C8599779B03B00AAaE63C6378830919Abb75473'],
-    weth: CoreAddresses.ethereum.WETH,
+    tokens: [CoreAddresses.ethereum.WETH],
     start: "2025-10-07",
   },
   [CHAIN.MONAD]: {
     feeWallets: ['0xF9a0C289Eab6B571c6247094a853810987E5B26D'],
-    weth: CoreAddresses.monad.WETH,
+    tokens: [CoreAddresses.monad.WETH],
     start: "2025-10-20",
   },
   [CHAIN.ROBINHOOD]: {
     // the Clanker factory itself, same role the clanker_factory entry plays on
     // base and unichain. Deployed 2026-07-08 at block 4570632.
     feeWallets: ['0xD3f2cC1731b7Fd17f28798835C2E02f0a1839A94'],
-    weth: CoreAddresses.robinhood.WETH,
+    tokens: [CoreAddresses.robinhood.WETH],
     start: "2026-07-08",
+  },
+  [CHAIN.BSC]: {
+    // v4 Clanker factory, first activity 2026-02-20 at block 82367470; the v4 hooks pay the protocol fee in WBNB or USDT
+    feeWallets: ['0xea30438E0B5f99096cB05A8Da63be55A6A298F6a'],
+    tokens: [CoreAddresses.bsc.WBNB, CoreAddresses.bsc.USDT],
+    // Clanker v5 hook, deployed 2026-11-05 at block 131799151
+    taxHook: '0xA8F0c64D5E5CF05379c13263EbdD03e8A835EACC',
+    start: "2026-02-20",
   },
   [CHAIN.ELYSIUM]: {
     taxHook: '0x3eA9581a32a396F69b177B65b91149Cf887BEACC',
@@ -66,18 +74,18 @@ const CHAIN_CONFIG: Record<string, { feeWallets?: string[]; weth?: string; taxHo
 };
 
 const fetch = async (options: FetchOptions) => {
-  const { feeWallets, weth, taxHook } = CHAIN_CONFIG[options.chain];
+  const { feeWallets, tokens, taxHook } = CHAIN_CONFIG[options.chain];
 
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
   const dailyHoldersRevenue = options.createBalances();
 
-  if (feeWallets && weth) {
+  if (feeWallets && tokens) {
     const rawRevenue = await addTokensReceived({
       options,
       targets: feeWallets,
-      tokens: [weth],
+      tokens,
     });
 
     // Clanker adds 20% of the creator fee on top (e.g. 1% creator + 0.2% protocol = 1.2% total).
@@ -139,33 +147,33 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "Total swap fees paid by traders in Clanker-deployed Uniswap v4 pools (creator fee + Clanker's 20% of creator fee). On Base and Elysium (Clanker v5), the buy and sell tax paid on every swap in a launch's pool, including the anti-snipe surcharge of its first seconds of trading; the part of the tax that is burned in the launched token is excluded.",
-  Revenue: "Clanker protocol's cut: 20% of the creator LP fee charged on top of each swap. On Base and Elysium (Clanker v5), the protocol's share of each swap's tax (10% of the tax, at least 0.5% and at most 1% of the trade), the anti-snipe surcharge, and dividend shares redirected to Clanker while no holder qualifies.",
-  ProtocolRevenue: "Clanker protocol's cut of swap fees (on Base and Elysium also the anti-snipe surcharge and redirected dividend shares), minus the amount spent buying back CLANKER (negative when a buyback exceeds the period's revenue).",
+  Fees: "Total swap fees paid by traders in Clanker-deployed Uniswap v4 pools (creator fee + Clanker's 20% of creator fee). On Base, BNB Chain and Elysium (Clanker v5), the buy and sell tax paid on every swap in a launch's pool, including the anti-snipe surcharge of its first seconds of trading; the part of the tax that is burned in the launched token is excluded.",
+  Revenue: "Clanker protocol's cut: 20% of the creator LP fee charged on top of each swap. On Base, BNB Chain and Elysium (Clanker v5), the protocol's share of each swap's tax (10% of the tax, at least 0.5% and at most 1% of the trade), the anti-snipe surcharge, and dividend shares redirected to Clanker while no holder qualifies.",
+  ProtocolRevenue: "Clanker protocol's cut of swap fees (on Base, BNB Chain and Elysium also the anti-snipe surcharge and redirected dividend shares), minus the amount spent buying back CLANKER (negative when a buyback exceeds the period's revenue).",
   HoldersRevenue: "CLANKER tokens bought on the market with protocol revenue and sent to the buyback wallets.",
-  SupplySideRevenue: "Token creator's LP rewards, claimable from the initial single-sided Uniswap v4 position. On Base and Elysium (Clanker v5), the creators' and integrators' shares of each swap's tax and the dividend share paid to holders of the launched token.",
+  SupplySideRevenue: "Token creator's LP rewards, claimable from the initial single-sided Uniswap v4 position. On Base, BNB Chain and Elysium (Clanker v5), the creators' and integrators' shares of each swap's tax and the dividend share paid to holders of the launched token.",
 };
 
 const breakdownMethodology = {
   Fees: {
-    "Swap Fees": "Total trading fees accrued in Clanker-deployed Uniswap v4 pools. On Base and Elysium, the Clanker v5 tax on each swap in the pool's quote currency, from the hook's credit events.",
-    "Anti-Snipe Fees": "Surcharge on top of the normal Clanker v5 tax on swaps in the first 20 seconds of a launch's trading (Base and Elysium).",
+    "Swap Fees": "Total trading fees accrued in Clanker-deployed Uniswap v4 pools. On Base, BNB Chain and Elysium, the Clanker v5 tax on each swap in the pool's quote currency, from the hook's credit events.",
+    "Anti-Snipe Fees": "Surcharge on top of the normal Clanker v5 tax on swaps in the first 20 seconds of a launch's trading (Base, BNB Chain and Elysium).",
   },
   Revenue: {
-    "Swap Fees To Protocol": "Clanker protocol's 20% cut of LP fees, tracked via WETH received by Clanker fee wallets. On Base and Elysium, the protocol's share of the Clanker v5 tax plus dividend shares redirected to the protocol (ProtocolFeeCredited and DividendTaxRedirected events).",
-    "Anti-Snipe Fees To Protocol": "All Clanker v5 anti-snipe surcharges, credited to Clanker's protocol fee recipient (Base and Elysium).",
+    "Swap Fees To Protocol": "Clanker protocol's 20% cut of LP fees, tracked via WETH (WBNB and USDT on BNB Chain) received by Clanker fee wallets. On Base, BNB Chain and Elysium, the protocol's share of the Clanker v5 tax plus dividend shares redirected to the protocol (ProtocolFeeCredited and DividendTaxRedirected events).",
+    "Anti-Snipe Fees To Protocol": "All Clanker v5 anti-snipe surcharges, credited to Clanker's protocol fee recipient (Base, BNB Chain and Elysium).",
   },
   ProtocolRevenue: {
-    "Swap Fees To Protocol": "Clanker protocol's 20% cut of LP fees, tracked via WETH received by Clanker fee wallets. On Base and Elysium, the protocol's share of the Clanker v5 tax plus dividend shares redirected to the protocol (ProtocolFeeCredited and DividendTaxRedirected events).",
-    "Anti-Snipe Fees To Protocol": "All Clanker v5 anti-snipe surcharges, credited to Clanker's protocol fee recipient (Base and Elysium).",
+    "Swap Fees To Protocol": "Clanker protocol's 20% cut of LP fees, tracked via WETH (WBNB and USDT on BNB Chain) received by Clanker fee wallets. On Base, BNB Chain and Elysium, the protocol's share of the Clanker v5 tax plus dividend shares redirected to the protocol (ProtocolFeeCredited and DividendTaxRedirected events).",
+    "Anti-Snipe Fees To Protocol": "All Clanker v5 anti-snipe surcharges, credited to Clanker's protocol fee recipient (Base, BNB Chain and Elysium).",
   },
   HoldersRevenue: {
     "Token Buy Back": "CLANKER tokens bought back and sent to the buyback wallet (a Safe from 2026-04-02).",
   },
   SupplySideRevenue: {
-    "Swap Fees To Creators": "Token creator's LP rewards, claimable from the initial single-sided Uniswap v4 position. On Base and Elysium, the creator reward slots' share of the Clanker v5 tax (CreatorTaxCredited events).",
-    "Swap Fees To Holder Dividends": "The dividend share of the Clanker v5 tax, paid through each launch's dividend contract to holders of that launched token, not CLANKER (Base and Elysium).",
-    "Swap Fees To Integrators": "The integrator share of the Clanker v5 tax, credited to the integrator's fee recipient (IntegratorTaxCredited events, Base and Elysium).",
+    "Swap Fees To Creators": "Token creator's LP rewards, claimable from the initial single-sided Uniswap v4 position. On Base, BNB Chain and Elysium, the creator reward slots' share of the Clanker v5 tax (CreatorTaxCredited events).",
+    "Swap Fees To Holder Dividends": "The dividend share of the Clanker v5 tax, paid through each launch's dividend contract to holders of that launched token, not CLANKER (Base, BNB Chain and Elysium).",
+    "Swap Fees To Integrators": "The integrator share of the Clanker v5 tax, credited to the integrator's fee recipient (IntegratorTaxCredited events, Base, BNB Chain and Elysium).",
   },
 };
 

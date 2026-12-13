@@ -77,3 +77,8 @@ export const toRawAddress = ton.toRawAddress
 export const compareAddress = ton.compareAddress
 export const isAddress = ton.isAddress
 export const addressToInt = ton.addressToInt
+
+// BoC codec, for message bodies toncenter does not decode
+export const decodeBase64 = ton.decodeBase64
+export const parseBoc = ton.parseBoc
+export const BitReader = ton.BitReader

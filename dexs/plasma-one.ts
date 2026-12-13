@@ -1,33 +1,26 @@
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import ADDRESSES from "../helpers/coreAssets.json";
+import { addTokensReceived } from "../helpers/token";
 
 const USDT0 = ADDRESSES.plasma.USDT0;
 const CARD_SPEND_POOL = "0xc7eda2b178c8488aa98dd1a3711566634d725268";
-const TRANSFER_EVENT = "event Transfer(address indexed from, address indexed to, uint256 value)";
-const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
-
-const topic = (address: string) =>
-  "0x000000000000000000000000" + address.slice(2).toLowerCase();
+const CARD_SETTLEMENT = "0x4e8341b2c4adda17d6d27865d444b4f0f419af30";
+const CARD_TARGETS = [CARD_SPEND_POOL, CARD_SETTLEMENT];
 
 const fetch = async (options: FetchOptions) => {
-  const dailyVolume = options.createBalances();
-  const spendLogs = await options.getLogs({
-    target: USDT0,
-    eventAbi: TRANSFER_EVENT,
-    topics: [TRANSFER_TOPIC, null, topic(CARD_SPEND_POOL)],
+  const dailyVolume = await addTokensReceived({
+    options,
+    token: USDT0,
+    targets: CARD_TARGETS,
+    logFilter: (log) => log.from !== ADDRESSES.null && !CARD_TARGETS.includes(log.from),
   });
-
-  for (const log of spendLogs) {
-    if (log.from === ADDRESSES.null) continue;
-    dailyVolume.add(USDT0, log.value);
-  }
 
   return { dailyVolume };
 };
 
 const methodology = {
-  Volume: "USD inflows to the Plasma One card spend pool.",
+  Volume: "USDT0 spent with Plasma One cards: inflows to the card spend pool and its settlement address, excluding sweeps between the two.",
 };
 
 const adapter: SimpleAdapter = {

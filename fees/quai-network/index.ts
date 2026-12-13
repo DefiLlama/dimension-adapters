@@ -3,7 +3,6 @@ import { Balances } from "@defillama/sdk";
 import { Adapter, FetchOptions, } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import fetchURL from "../../utils/fetchURL";
-import { sleep } from "../../utils/utils"
 import { METRIC } from "../../helpers/metrics";
 import { ProtocolType } from "../../adapters/types";
 
@@ -17,20 +16,9 @@ const getRavenMiningRewards = async (options: FetchOptions, dailyFees: Balances)
   let dailyRavenMined = 0;
 
   for (const address of addresses) {
-    let pageNum = 0, lastTxnTime = options.startTimestamp
-    while (lastTxnTime >= options.startTimestamp) {
-      const response = await fetchURL(`https://explorer.rvn.zelcore.io/api/txs?address=${address}&pageNum=${pageNum}`);
-      for (const { isCoinBase, time, valueOut } of response.txs) {
-        if (isCoinBase && time >= options.startTimestamp && time < options.endTimestamp)
-          dailyRavenMined += valueOut;
-        lastTxnTime = time;
-      }
-
-      if (response.txs.length === 0) break;
-
-      pageNum++;
-    }
-    await sleep(2000);
+    const history = await fetchURL(`https://blockbook.ravencoin.org/api/v2/balancehistory/${address}?from=${options.startTimestamp}&to=${options.endTimestamp - 1}`);
+    for (const { received } of history)
+      dailyRavenMined += Number(received) / 1e8;
   }
   dailyFees.addCGToken("ravencoin", dailyRavenMined, 'Ravencoin mining rewards');
 }
@@ -100,7 +88,7 @@ const getDogeMiningRewards = async (options: FetchOptions, dailyFees: Balances) 
 const chainDetails = {
   ltc: getLitecoinMiningRewards,
   doge: getDogeMiningRewards,
-  // rvn: getRavenMiningRewards,
+  rvn: getRavenMiningRewards,
   bch: getBchMiningRewards
 };
 

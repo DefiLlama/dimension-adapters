@@ -129,12 +129,15 @@ async function getVersionPools(options: FetchOptions, version: ContractVersion, 
 
 export async function getAllPools(options: FetchOptions, config: ICurveDexConfig): Promise<{[key: string]: Array<string>}> {
   const blacklistedPools = config.blacklistedPools ? config.blacklistedPools.map((p: string) => formatAddress(p)) : [];
-  const customPools: {[key: string]: Array<string>} = config.customPools ? config.customPools : {}
+  // copy: the config object lives for the whole process, so appending factory pools to it re-adds them on every later call
+  const customPools: {[key: string]: Array<string>} = { ...(config.customPools ?? {}) }
 
   if (config.stable_factory) {
     customPools.stable_factory = customPools.stable_factory ? customPools.stable_factory : []
     customPools.stable_factory = customPools.stable_factory.concat(await getVersionPools(options, ContractVersion.stable_factory, config.stable_factory));
-    customPools.stable_factory = customPools.stable_factory.filter(p => !blacklistedPools.includes(p))
+    // metapools also listed in main emit the same TokenExchange event: read them once, under main
+    const mainPools = new Set((customPools.main ?? []).map(formatAddress))
+    customPools.stable_factory = customPools.stable_factory.filter(p => !blacklistedPools.includes(p) && !mainPools.has(formatAddress(p)))
   }
   if (config.factory_crypto) {
     customPools.factory_crypto = customPools.factory_crypto ? customPools.factory_crypto : []

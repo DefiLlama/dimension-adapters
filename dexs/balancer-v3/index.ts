@@ -1,70 +1,36 @@
-import request from "graphql-request";
+import { ChainApi } from "@defillama/sdk";
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
+import { addOneToken } from "../../helpers/prices";
 
-// public balancer v3 vault subgraphs, from https://docs.balancer.fi/data-and-analytics/data-and-analytics/subgraph.html
-const v3ChainConfig: any = {
-  // start = first full UTC day at/after each vault subgraph's first indexed block
-  // (querying a block before the subgraph start block fails with "only has data starting at block ...")
-  [CHAIN.ETHEREUM]: { slug: "mainnet", start: '2024-12-05' },
-  [CHAIN.XDAI]: { slug: "gnosis", start: '2024-12-05' },
-  [CHAIN.ARBITRUM]: { slug: "arbitrum-one", start: '2025-01-22' },
-  [CHAIN.OPTIMISM]: { slug: "optimism", start: '2025-04-02' },
-  [CHAIN.AVAX]: { slug: "avalanche", start: '2025-04-10' },
-  [CHAIN.BASE]: { slug: "base", start: '2025-01-22' },
-  [CHAIN.HYPERLIQUID]: { slug: "hyperevm", start: '2025-06-19' },
-  [CHAIN.PLASMA]: { slug: "plasma", start: '2025-09-13' },
-  [CHAIN.MONAD]: { slug: "monad", start: '2026-01-14' },
+const chainStarts: Record<string, string> = {
+  [CHAIN.ETHEREUM]: '2024-12-05',
+  [CHAIN.XDAI]: '2024-12-05',
+  [CHAIN.ARBITRUM]: '2025-01-22',
+  [CHAIN.OPTIMISM]: '2025-04-02',
+  [CHAIN.AVAX]: '2025-04-10',
+  [CHAIN.BASE]: '2025-01-22',
+  [CHAIN.HYPERLIQUID]: '2025-06-19',
+  [CHAIN.PLASMA]: '2025-09-13',
+  [CHAIN.MONAD]: '2026-01-14',
 };
-
-const endpoint = (chain: string) => `https://api.subgraph.ormilabs.com/api/public/717cf785-de57-4761-94dd-9ac51b019902/subgraphs/v3-vault-${v3ChainConfig[chain].slug}-smol/latest/gn`
 
 const V3_VAULT = '0xbA1333333333a1BA1108E8412f11850A5C319bA9'
 const DEFAULT_PROTOCOL_YIELD_FEE = 0.1
-// yield capture above 1% of the token pool balance per day means a broken rate provider or a
+// yield capture above 1% of the token pool balance per window means a broken rate provider or a
 // rebasing token gone wild (e.g. the collapsed Stream xUSD-vgUSDC pool), skip those
-const MAX_DAILY_YIELD_RATE = 0.01
+const MAX_YIELD_RATE = 0.01
 
 const TOKENOMICS_REVAMP_DATE = "2026-04-23";
 
-const n = (x: any) => (Number.isFinite(Number(x)) ? Number(x) : 0);
-
-async function sgRequest(url: string, query: string): Promise<any> {
-  let error: any
-  for (let attempt = 0; attempt < 4; attempt++) {
-    try {
-      return await request(url, query)
-    } catch (e) {
-      error = e
-      await new Promise(resolve => setTimeout(resolve, 1000 * (attempt + 1)))
-    }
-  }
-  throw error
-}
-
-async function getPoolTokens(url: string, block: number) {
-  const result: any[] = []
-  let lastId = ""
-  while (true) {
-    const query = `{
-      poolTokens(first: 1000, orderBy: id, where: { id_gt: "${lastId}" }, block: { number: ${block} }) {
-        id
-        address
-        decimals
-        balance
-        volume
-        totalSwapFee
-        totalProtocolYieldFee
-        pool { address }
-      }
-    }`
-    const { poolTokens } = await sgRequest(url, query)
-    result.push(...poolTokens)
-    if (poolTokens.length < 1000) break
-    lastId = poolTokens[poolTokens.length - 1].id
-  }
-  return result
+const abis = {
+  swap: 'event Swap(address indexed pool, address indexed tokenIn, address indexed tokenOut, uint256 amountIn, uint256 amountOut, uint256 swapFeePercentage, uint256 swapFeeAmount)',
+  liquidityAdded: 'event LiquidityAdded(address indexed pool, address indexed liquidityProvider, uint8 indexed kind, uint256 totalSupply, uint256[] amountsAddedRaw, uint256[] swapFeeAmountsRaw)',
+  liquidityRemoved: 'event LiquidityRemoved(address indexed pool, address indexed liquidityProvider, uint8 indexed kind, uint256 totalSupply, uint256[] amountsRemovedRaw, uint256[] swapFeeAmountsRaw)',
+  getPoolTokenInfo: 'function getPoolTokenInfo(address pool) view returns (address[] tokens, tuple(uint8 tokenType, address rateProvider, bool paysYieldFees)[] tokenInfo, uint256[] balancesRaw, uint256[] lastBalancesLiveScaled18)',
+  getAggregateYieldFeeAmount: 'function getAggregateYieldFeeAmount(address pool, address token) view returns (uint256)',
+  getPoolProtocolYieldFeeInfo: 'function getPoolProtocolYieldFeeInfo(address pool) view returns (uint256 feePercentage, bool isOverride)',
 }
 
 async function fetch(options: FetchOptions) {
@@ -80,71 +46,79 @@ async function fetch(options: FetchOptions) {
   const HOLDERS_SHARE_OF_PROTOCOL = options.dateString >= TOKENOMICS_REVAMP_DATE ? 0 : 0.825;
   const LP_SHARE_OF_SWAP_FEES = options.dateString >= TOKENOMICS_REVAMP_DATE ? 0.75 : 0.5;
 
-  const url = endpoint(options.chain)
-  const [fromBlock, toBlock] = await Promise.all([options.getFromBlock(), options.getToBlock()])
-  const [startTokens, endTokens] = await Promise.all([
-    // Cumulative counters must start before the first block in the window.
-    getPoolTokens(url, fromBlock - 1),
-    getPoolTokens(url, toBlock),
+  const addSwapFee = (token: string, amount: any) => {
+    const swapFee = Number(amount)
+    if (!(swapFee > 0)) return;
+    dailyFees.add(token, swapFee, METRIC.SWAP_FEES);
+    dailyUserFees.add(token, swapFee, METRIC.SWAP_FEES);
+    dailySupplySideRevenue.add(token, swapFee * LP_SHARE_OF_SWAP_FEES, METRIC.SWAP_FEES);
+    dailyRevenue.add(token, swapFee * (1 - LP_SHARE_OF_SWAP_FEES), METRIC.SWAP_FEES);
+    dailyHoldersRevenue.add(token, swapFee * (1 - LP_SHARE_OF_SWAP_FEES) * HOLDERS_SHARE_OF_PROTOCOL, METRIC.SWAP_FEES);
+    dailyProtocolRevenue.add(token, swapFee * (1 - LP_SHARE_OF_SWAP_FEES) * (1 - HOLDERS_SHARE_OF_PROTOCOL), METRIC.SWAP_FEES);
+  }
+
+  const fromBlock = await options.getFromBlock()
+  const [swaps, liquidityAdds, liquidityRemoves] = await Promise.all([
+    options.getLogs({ target: V3_VAULT, eventAbi: abis.swap }),
+    options.getLogs({ target: V3_VAULT, eventAbi: abis.liquidityAdded }),
+    options.getLogs({ target: V3_VAULT, eventAbi: abis.liquidityRemoved }),
   ])
+  const liquidityEvents = [...liquidityAdds, ...liquidityRemoves]
 
-  const startTokenMap: any = {}
-  startTokens.forEach((token: any) => startTokenMap[token.id] = token)
-
-  endTokens.forEach((token: any) => {
-    const prev = startTokenMap[token.id]
-    const scale = 10 ** token.decimals
-
-    // volume counter increases on both the in and out side of every swap, halved after the loop
-    const volume = (n(token.volume) - n(prev?.volume)) * scale
-    if (volume > 0) dailyVolume.add(token.address, volume);
-
-    // swap fees, subgraph counters are cumulative and normalized by token decimals
-    const swapFee = (n(token.totalSwapFee) - n(prev?.totalSwapFee)) * scale
-    if (swapFee > 0) {
-      dailyFees.add(token.address, swapFee, METRIC.SWAP_FEES);
-      dailyUserFees.add(token.address, swapFee, METRIC.SWAP_FEES);
-
-      dailySupplySideRevenue.add(token.address, swapFee * LP_SHARE_OF_SWAP_FEES, METRIC.SWAP_FEES);
-      dailyRevenue.add(token.address, swapFee * (1-LP_SHARE_OF_SWAP_FEES), METRIC.SWAP_FEES);
-      dailyHoldersRevenue.add(token.address, swapFee * (1-LP_SHARE_OF_SWAP_FEES) * HOLDERS_SHARE_OF_PROTOCOL, METRIC.SWAP_FEES);
-      dailyProtocolRevenue.add(token.address, swapFee * (1-LP_SHARE_OF_SWAP_FEES) * (1-HOLDERS_SHARE_OF_PROTOCOL), METRIC.SWAP_FEES);
-    }
+  swaps.forEach((swap: any) => {
+    addOneToken({ chain: options.chain, balances: dailyVolume, token0: swap.tokenIn, amount0: swap.amountIn, token1: swap.tokenOut, amount1: swap.amountOut })
+    addSwapFee(swap.tokenIn, swap.swapFeeAmount)
   })
 
-  // the vault only records the protocol cut of yield fees, back out the total captured yield with the
-  // pool fee rate; the subgraph protocolYieldFee field is unreliable (reports 0 on monad while fees
-  // accrue), so read the actual rates from the on-chain protocol fee controller
-  const yieldDeltas = endTokens
-    .map((token: any) => ({
-      token,
-      delta: (n(token.totalProtocolYieldFee) - n(startTokenMap[token.id]?.totalProtocolYieldFee)) * 10 ** token.decimals,
-      maxBalance: Math.max(n(token.balance), n(startTokenMap[token.id]?.balance)) * 10 ** token.decimals,
-    }))
-    .filter((i: any) => i.delta > 0)
+  const pools: string[] = [...new Set([...swaps, ...liquidityEvents].map((e: any) => e.pool))]
+  const poolInfos = await options.toApi.multiCall({ target: V3_VAULT, abi: abis.getPoolTokenInfo, calls: pools })
+  const poolTokens: Record<string, string[]> = {}
+  pools.forEach((pool, i) => poolTokens[pool] = poolInfos[i].tokens)
+
+  // unbalanced liquidity adds/removes pay the swap fee on the swapped part
+  liquidityEvents.forEach((e: any) => e.swapFeeAmountsRaw.forEach((fee: any, i: number) => addSwapFee(poolTokens[e.pool][i], fee)))
+
+  // the vault books its yield fee cut (protocol + pool creator) only when a pool is touched,
+  // so pools without swaps or liquidity events in the window accrue nothing
+  const yieldTokens: { pool: string, token: string, balance: number }[] = []
+  poolInfos.forEach((info: any, i: number) => info.tokens.forEach((token: string, j: number) => {
+    if (info.tokenInfo[j].paysYieldFees) yieldTokens.push({ pool: pools[i], token, balance: Number(info.balancesRaw[j]) })
+  }))
+  const yieldFeeCalls = yieldTokens.map(({ pool, token }) => ({ params: [pool, token] }))
+  const openingApi = new ChainApi({ chain: options.chain, block: fromBlock - 1 })
+  const [openingYieldFees, closingYieldFees] = await Promise.all([openingApi, options.toApi].map(api =>
+    api.multiCall({ target: V3_VAULT, abi: abis.getAggregateYieldFeeAmount, calls: yieldFeeCalls, permitFailure: true })
+  ))
+
+  const yieldDeltas = yieldTokens
+    .map((yieldToken, i) => {
+      const opening = Number(openingYieldFees[i] ?? 0)
+      const closing = Number(closingYieldFees[i] ?? 0)
+      // fee collection resets the vault amount to 0
+      return { ...yieldToken, delta: closing >= opening ? closing - opening : closing }
+    })
+    .filter(i => i.delta > 0)
 
   if (yieldDeltas.length) {
-    const feeController = await options.api.call({ target: V3_VAULT, abi: 'address:getProtocolFeeController' })
-    const yieldFeeInfos = await options.api.multiCall({
+    const feeController = await options.toApi.call({ target: V3_VAULT, abi: 'address:getProtocolFeeController' })
+    const yieldFeeInfos = await options.toApi.multiCall({
       target: feeController,
-      abi: 'function getPoolProtocolYieldFeeInfo(address pool) view returns (uint256 feePercentage, bool isOverride)',
-      calls: yieldDeltas.map((i: any) => i.token.pool.address),
+      abi: abis.getPoolProtocolYieldFeeInfo,
+      calls: yieldDeltas.map(i => i.pool),
       permitFailure: true,
     })
 
-    yieldDeltas.forEach(({ token, delta, maxBalance }: any, index: number) => {
+    yieldDeltas.forEach(({ token, delta, balance }, index) => {
       const yieldFeeRate = yieldFeeInfos[index] ? Number(yieldFeeInfos[index].feePercentage) / 1e18 : DEFAULT_PROTOCOL_YIELD_FEE
       const yieldCaptured = delta / (yieldFeeRate > 0 ? yieldFeeRate : DEFAULT_PROTOCOL_YIELD_FEE)
-      if (yieldCaptured > maxBalance * MAX_DAILY_YIELD_RATE) return;
-      dailyFees.add(token.address, yieldCaptured, METRIC.ASSETS_YIELDS);
-      dailySupplySideRevenue.add(token.address, yieldCaptured * 0.9, METRIC.ASSETS_YIELDS); // 90% of yield capture goes to the supply side
-      dailyRevenue.add(token.address, yieldCaptured * 0.1, METRIC.ASSETS_YIELDS);
-      dailyHoldersRevenue.add(token.address, yieldCaptured * 0.1 * HOLDERS_SHARE_OF_PROTOCOL, METRIC.ASSETS_YIELDS);
-      dailyProtocolRevenue.add(token.address, yieldCaptured * 0.1 * (1-HOLDERS_SHARE_OF_PROTOCOL), METRIC.ASSETS_YIELDS);
+      if (yieldCaptured > balance * MAX_YIELD_RATE) return;
+      dailyFees.add(token, yieldCaptured, METRIC.ASSETS_YIELDS);
+      dailySupplySideRevenue.add(token, yieldCaptured * 0.9, METRIC.ASSETS_YIELDS); // 90% of yield capture goes to the supply side
+      dailyRevenue.add(token, yieldCaptured * 0.1, METRIC.ASSETS_YIELDS);
+      dailyHoldersRevenue.add(token, yieldCaptured * 0.1 * HOLDERS_SHARE_OF_PROTOCOL, METRIC.ASSETS_YIELDS);
+      dailyProtocolRevenue.add(token, yieldCaptured * 0.1 * (1 - HOLDERS_SHARE_OF_PROTOCOL), METRIC.ASSETS_YIELDS);
     })
   }
-
-  dailyVolume.resizeBy(0.5)
 
   return {
     dailyFees,
@@ -161,7 +135,7 @@ const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
   fetch,
-  chains: Object.keys(v3ChainConfig).map((chain: string) => [chain, { start: v3ChainConfig[chain].start }]),
+  chains: Object.entries(chainStarts).map(([chain, start]) => [chain, { start }]),
   methodology: {
     Fees: "Fees earned from all the trades and yields.",
     UserFees: "Fees earned from all the trades.",

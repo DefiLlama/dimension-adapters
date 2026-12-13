@@ -34,14 +34,54 @@ Protocol Revenue (42% of total, split between Letsbonk and Graphite):
 
 import { CHAIN } from '../../helpers/chains'
 import { Dependencies, FetchOptions, SimpleAdapter } from '../../adapters/types'
-import { getSolanaReceived } from '../../helpers/token'
+import { queryAllium } from '../../helpers/allium'
 import fetchURL from '../../utils/fetchURL';
 import { getTimestampAtStartOfDayUTC } from '../../utils/date'
 
 const PERCENTAGE_CHANGE_TIMESTAMP = 1749513600;
 
+// Raydium LaunchLab. These two program-wide authorities own the fee vaults of every launchpad built on it, not only LetsBonk's.
+const LAUNCHLAB_PROGRAM = 'LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj';
 const PLATFORM_FEE_WALLET = '56XVRVAsgWv6ADaxzoNnbL38LMoWKM5WiSAhrAWUbd2p';
 const CREATOR_FEE_WALLET = '9sHpTfmVpCfP2zexRNK6j38NBchMv1RWpdXPK5NEcZan';
+
+// Every LaunchLab platform config whose platform fee wallet is LetsBonk's YvWXoyyRpD5fPVZHZV6SY8NS1nuTFmyewxudD3mwuE3
+const LETSBONK_PLATFORM_CONFIGS = [
+    'FfYek5vEz23cMkWsdJwG2oa6EphsvXSHrGpdALN4g6W1',
+    'BuM6KDpWiTcxvrpXywWFiw45R2RNH8WURdvqoTDV1BW4',
+    '82NMHVCKwehXgbXMyzL41mvv3sdkypaMCtTxvJ4CtTzm',
+    '4xR4cDGRtxLgha8AYiQ4vWEYuUkVGFghmpjVXWfR8nPT',
+    '2bRkaGe364TLuNrTDvnvAnFH3aVDiGGwoyAWnwNHNT2W',
+    '98u2SJXQi3X8Yq1zSXiuRVqwvN7mLDbCvjDALbfEVzvq',
+];
+
+export const getLetsbonkFees = async (options: FetchOptions) => {
+    const platformFees = options.createBalances()
+    const creatorFees = options.createBalances()
+
+    const timeFilter = `block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp}) AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})`
+    // LaunchLab buy/sell accounts: [3] platform config, [8] the pool's quote vault, which pays both fees
+    const letsbonkQuoteVaults = (table: string) => `
+        SELECT accounts[8]::STRING FROM ${table}
+        WHERE program_id = '${LAUNCHLAB_PROGRAM}'
+            AND parent_tx_success
+            AND accounts[3]::STRING IN (${LETSBONK_PLATFORM_CONFIGS.map(c => `'${c}'`).join(', ')})
+            AND ${timeFilter}`
+    const rows = await queryAllium(`
+        SELECT mint, to_address, SUM(raw_amount) AS amount
+        FROM solana.assets.transfers
+        WHERE to_address IN ('${PLATFORM_FEE_WALLET}', '${CREATOR_FEE_WALLET}')
+            AND token_acc_from IN (${letsbonkQuoteVaults('solana.raw.instructions')} UNION ${letsbonkQuoteVaults('solana.raw.inner_instructions')})
+            AND ${timeFilter}
+        GROUP BY 1, 2
+    `)
+    rows.forEach(({ mint, to_address, amount }: any) => {
+        const balances = to_address === PLATFORM_FEE_WALLET ? platformFees : creatorFees
+        balances.add(mint, amount)
+    })
+
+    return { platformFees, creatorFees }
+}
 
 const getLetsbonkPercentages = (timestamp: number) => {
     if (timestamp >= PERCENTAGE_CHANGE_TIMESTAMP) {
@@ -67,7 +107,9 @@ const fetchFromApi = async (options: FetchOptions) => {
         throw new Error('No data found for the previous date');
     }
     const { holdersRevenuePercentage, protocolRevenuePercentage, totalPercentage } = getLetsbonkPercentages(timestamp);
-    const dailyRevenueSol = currentEntry.solRevenue - (prevEntry?.solRevenue || 0);
+    // the api has one cumulative value per UTC day, spread evenly over the day's windows
+    const windowShareOfDay = (options.endTimestamp - options.startTimestamp) / 86400;
+    const dailyRevenueSol = (currentEntry.solRevenue - (prevEntry?.solRevenue || 0)) * windowShareOfDay;
 
     const dailyFees = options.createBalances();
     const dailyRevenue = options.createBalances();
@@ -93,11 +135,7 @@ const fetchFromApi = async (options: FetchOptions) => {
 
 const fetchAllium = async (options: FetchOptions) => {
     const timestamp = options.startOfDay;
-    const platformFees = options.createBalances()
-    const creatorFees = options.createBalances()
-
-    await getSolanaReceived({ options, balances: platformFees, target: PLATFORM_FEE_WALLET })
-    await getSolanaReceived({ options, balances: creatorFees, target: CREATOR_FEE_WALLET })
+    const { platformFees, creatorFees } = await getLetsbonkFees(options)
 
     const { holdersRevenuePercentage, protocolRevenuePercentage, totalPercentage } = getLetsbonkPercentages(timestamp);
 

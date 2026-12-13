@@ -101,6 +101,7 @@ const factoriesByAdapterType: { [adapterType: string]: string[] } = {
   'open-interest': [
     'hyperliquid:oi',
     'symmio',
+    'azverse:oi',
   ],
   'normalized-volume': [
     'normalizedVolume', // Factory in factory/ folder
@@ -125,6 +126,10 @@ const factoriesByAdapterType: { [adapterType: string]: string[] } = {
     'evmBridges',
     'opStackBridges',
     'arbitrumBridges',
+  ],
+  'incentives': [
+    'tokenTransferIncentives',
+    'evmEventIncentives',
   ],
 };
 

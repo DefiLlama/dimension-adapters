@@ -47,7 +47,6 @@ Add a new helper when:
 | `chains.ts` | `CHAIN` constants | All supported chain identifiers |
 | `dune.ts` | Dune query helpers | Dune Analytics integration |
 | `allium.ts` | Allium query helpers | Allium DB queries |
-| `indexer.ts` | `queryIndexer` | DefiLlama indexer queries |
 | `getBlock.ts` | Block lookup helpers | Get blocks by timestamp |
 
 ### Metrics & Labels
@@ -151,9 +150,6 @@ const dailyFees = await addTokensReceived({
 // Via options object
 const results = await options.queryDuneSql(`SELECT ...`);
 const data = await options.queryAllium(`SELECT ...`);
-
-// Via direct import
-import { queryIndexer } from '../helpers/indexer';
 ```
 
 ### Adding Generic EVM Chain Metrics

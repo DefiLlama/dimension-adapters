@@ -577,9 +577,10 @@ const CurveDexConfigs: { [key: string]: ICurveDexConfig } = {
   // },
 }
 
-// admin fees: 90% veCRV holders, 10% DAO treasury
-const HOLDERS_SHARE_OF_ADMIN_FEES = 0.9
+// admin fees: 10% to the DAO treasury since the FeeAllocator vote of 2025-06-27, the rest to veCRV holders; all to holders before
+// https://etherscan.io/tx/0xd38160744c06ae16d6edde5c444294e7e16db9a4d9f0631dc8599076c12685fd (block 22795776, as in fees/crv-usd.ts)
 const TREASURY_SHARE_OF_ADMIN_FEES = 0.1
+const FEE_ALLOCATOR_START = 1751027291
 
 // only for chains the API doesn't cover - any other failure must propagate
 class ChainNotInApiError extends Error { }
@@ -634,8 +635,9 @@ async function fetchFromOnChain(options: FetchOptions, config: ICurveDexConfig) 
   dailyFees.add(swapFees);
   dailyRevenue.add(adminFees);
   dailySupplySideRevenue.add(lpRevenue);
-  dailyHoldersRevenue.add(adminFees.clone(HOLDERS_SHARE_OF_ADMIN_FEES));
-  dailyProtocolRevenue.add(adminFees.clone(TREASURY_SHARE_OF_ADMIN_FEES));
+  const treasuryShare = options.endTimestamp >= FEE_ALLOCATOR_START ? TREASURY_SHARE_OF_ADMIN_FEES : 0
+  dailyHoldersRevenue.add(adminFees.clone(1 - treasuryShare));
+  dailyProtocolRevenue.add(adminFees.clone(treasuryShare));
 
   return {
     dailyVolume,
@@ -653,8 +655,8 @@ const methodology = {
   Fees: "Swap fees paid by traders, set per pool (roughly 0.01% on stable pools, up to a few percent on volatile pools).",
   UserFees: "Swap fees paid by traders.",
   Revenue: "The share of swap fees taken by the protocol rather than paid to liquidity providers - usually half of the fee.",
-  ProtocolRevenue: "10% of the protocol's share, sent to the Curve DAO treasury.",
-  HoldersRevenue: "90% of the protocol's share, distributed to veCRV holders.",
+  ProtocolRevenue: "The protocol's share sent to the Curve DAO treasury: on chains in Curve's API (from 2024-01-01) the amount Curve reports; elsewhere 10% since 2025-06-27 and nothing before.",
+  HoldersRevenue: "The protocol's share distributed to veCRV holders: on chains in Curve's API (from 2024-01-01) the amount Curve reports; elsewhere 90% since 2025-06-27 and all of it before.",
   SupplySideRevenue: "The share of swap fees paid to liquidity providers - usually half of the fee.",
 }
 

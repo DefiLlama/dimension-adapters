@@ -29,6 +29,9 @@ const chainConfig: Record<string, { start: string; contracts?: string[]; feeWall
       "0x34a61953419751a99fca665dbea6670d532d64ad",
       "0x8cd019facde1b3d4abb48ce84446d68ee1bcf894",
       "0xe21c2cf3e3ce95974afbfece42100ecb7e14ad37",
+      // newer BSC routers, same ProxyAdmin and implementation as 0x296b0019..
+      "0xe971d5fcdcb48c88e9ff3a89130e8bc7199888f9",
+      "0xacce36f51f4c0a88d3058632fee083a095c1b37b",
     ],
   },
   [CHAIN.ETHEREUM]: {

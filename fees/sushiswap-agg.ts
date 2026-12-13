@@ -1,3 +1,4 @@
+import { zeroPadValue } from 'ethers'
 import { CHAIN } from "../helpers/chains"
 import ADDRESSES from '../helpers/coreAssets.json'
 import { FetchOptions, FetchResultV2, FetchV2 } from "../adapters/types"
@@ -91,10 +92,54 @@ const ROUTE_RP7_EVENT = 'event Route(address indexed from, address to, address i
 const ROUTE_RP9_EVENT = 'event Route(address indexed from, address to, address indexed tokenIn, address tokenOut, uint256 amountIn, uint256 amountOut, int256 slippage, uint32 indexed referralCode, bytes32 diagnosticsFirst32)'
 
 // https://etherscan.io/tx/0x2124a56218f4b7b1675fab0ece6c2cd6adee55bcc3e2bfb4dc1fc88db6bc91ee
-// Not applied to the RedSnwapper route processor 0xb36599414542f6630d411485d968f25592ca9091 (Ethereum volume since
-// 2026-10-24): its fee rate and receiver are unverified, so its fees are not tracked yet.
 const FLAT_FEE = 0.002;
 const LABEL = 'DEX Aggregator Fees';
+const RESERVE_LABEL = 'Swap Fees And Positive Slippage Kept';
+
+// Route processor behind RedSnwapper (Ethereum since 2026-10-24, every other chain since 2026-11-25). It keeps the Sushi
+// fee and positive slippage as a reserve and the operator withdraws it to the Sushi Safe, e.g.
+// https://basescan.org/tx/0x5024f8226b6a0355818cfb7fadbac473eb8eca7dc319ada4d9dd1de64fc63b76
+const RP_REDSNWAPPER = '0xb36599414542f6630d411485d968f25592ca9091'
+const SUSHI_SAFE = '0x19b3eb3af5d93b77a5619b047de0eed7115a19e7'
+const TRANSFER_EVENT = 'event Transfer(address indexed from, address indexed to, uint256 value)'
+const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
+
+const RESERVE_STABLECOINS: Record<string, string[]> = {
+  [CHAIN.ETHEREUM]: [ADDRESSES.ethereum.USDC, ADDRESSES.ethereum.USDT, ADDRESSES.ethereum.DAI, ADDRESSES.ethereum.USDS, ADDRESSES.ethereum.USDe],
+  [CHAIN.ARBITRUM]: [ADDRESSES.arbitrum.USDC_CIRCLE, ADDRESSES.arbitrum.USDC, ADDRESSES.arbitrum.USDT, ADDRESSES.arbitrum.DAI],
+  [CHAIN.OPTIMISM]: [ADDRESSES.optimism.USDC_CIRCLE, ADDRESSES.optimism.USDC, ADDRESSES.optimism.USDT, ADDRESSES.optimism.DAI],
+  [CHAIN.BASE]: [ADDRESSES.base.USDC, ADDRESSES.base.USDbC, ADDRESSES.base.USDT, ADDRESSES.base.DAI],
+  [CHAIN.POLYGON]: [ADDRESSES.polygon.USDC_CIRCLE, ADDRESSES.polygon.USDC, ADDRESSES.polygon.USDT, ADDRESSES.polygon.DAI],
+  [CHAIN.MOONBEAM]: [ADDRESSES.moonbeam.USDC, ADDRESSES.moonbeam.USDT],
+  [CHAIN.POLYGON_ZKEVM]: [ADDRESSES.polygon_zkevm.USDC_CIRCLE, ADDRESSES.polygon_zkevm.USDC],
+  [CHAIN.MANTLE]: [ADDRESSES.mantle.USDC, ADDRESSES.mantle.USDT],
+  [CHAIN.KATANA]: [ADDRESSES.katana.VB_USDC, ADDRESSES.katana.VB_USDT, ADDRESSES.katana.AUSD],
+  [CHAIN.ERA]: [ADDRESSES.era.USDC_CIRCLE, ADDRESSES.era.USDC, ADDRESSES.era.USDT],
+  [CHAIN.LINEA]: [ADDRESSES.linea.USDC, ADDRESSES.linea.USDT],
+  [CHAIN.BSC]: [ADDRESSES.bsc.USDT, ADDRESSES.bsc.USDC, ADDRESSES.bsc.USD1],
+  [CHAIN.XDAI]: [ADDRESSES.xdai.USDC, ADDRESSES.xdai.USDT, ADDRESSES.xdai.WXDAI],
+  [CHAIN.HEMI]: [ADDRESSES.hemi.USDC_e, ADDRESSES.hemi.USDT],
+}
+
+// Reserve growth plus withdrawals to the Safe; stablecoins only, so fees kept in other tokens are not counted.
+async function addReserveFees(options: FetchOptions, dailyFees: any) {
+  const tokens = RESERVE_STABLECOINS[options.chain]
+  const calls = tokens.map((target) => ({ target, params: [RP_REDSNWAPPER] }))
+  const [before, after] = await Promise.all([
+    options.fromApi.multiCall({ abi: 'erc20:balanceOf', calls }),
+    options.toApi.multiCall({ abi: 'erc20:balanceOf', calls }),
+  ])
+  const withdrawals = await options.getLogs({
+    targets: tokens,
+    flatten: false,
+    eventAbi: TRANSFER_EVENT,
+    topics: [TRANSFER_TOPIC, zeroPadValue(RP_REDSNWAPPER, 32), zeroPadValue(SUSHI_SAFE, 32)] as any,
+  })
+  tokens.forEach((token, i) => {
+    const withdrawn = withdrawals[i].reduce((sum: bigint, log: any) => sum + BigInt(log.value), 0n)
+    dailyFees.add(token, (BigInt(after[i]) - BigInt(before[i]) + withdrawn).toString(), RESERVE_LABEL)
+  })
+}
 
 const fetch: FetchV2 = async (options: FetchOptions): Promise<FetchResultV2> => {
   const dailyFees = options.createBalances()
@@ -118,24 +163,29 @@ const fetch: FetchV2 = async (options: FetchOptions): Promise<FetchResultV2> => 
     }
   }
 
+  await addReserveFees(options, dailyFees)
+
   return { dailyFees, dailyRevenue: dailyFees, dailyProtocolRevenue: dailyFees }
 }
 
 const info = {
   methodology: {
-    Fees: 'Trading fees paid by users while using Sushi Aggregator Routers.',
-    Revenue: 'Trading fees collected by Sushi.',
-    ProtocolRevenue: 'Trading fees collected by Sushi.',
+    Fees: 'Fees paid by users swapping through the Sushi aggregator: a flat 0.2% of the input amount on route processors RP8-RP11, and on the RedSnwapper route processor (Ethereum from 2026-10-24, other chains from 2026-11-25) the swap fee and positive slippage it keeps, counted in stablecoins only.',
+    Revenue: 'All aggregator fees and kept positive slippage go to Sushi.',
+    ProtocolRevenue: 'All aggregator fees and kept positive slippage go to the Sushi treasury.',
   },
   breakdownMethodology: {
     Fees: {
-      [LABEL]: 'Trading fees paid by users while using Sushi Aggregator Routers.',
+      [LABEL]: 'A flat 0.2% of the input amount of swaps through route processors RP8-RP11.',
+      [RESERVE_LABEL]: 'Swap fee and positive slippage kept by the RedSnwapper route processor, measured in stablecoins as its reserve growth plus withdrawals to the Sushi Safe.',
     },
     Revenue: {
-      [LABEL]: 'Trading fees collected by Sushi.',
+      [LABEL]: 'A flat 0.2% of the input amount of swaps through route processors RP8-RP11, kept by Sushi.',
+      [RESERVE_LABEL]: 'Swap fee and positive slippage kept by the RedSnwapper route processor and withdrawn to the Sushi Safe.',
     },
     ProtocolRevenue: {
-      [LABEL]: 'Trading fees collected by Sushi.',
+      [LABEL]: 'A flat 0.2% of the input amount of swaps through route processors RP8-RP11, kept by the Sushi treasury.',
+      [RESERVE_LABEL]: 'Swap fee and positive slippage kept by the RedSnwapper route processor and withdrawn to the Sushi Safe.',
     },
   },
 }
