@@ -90,10 +90,12 @@ const getOpenInterest = async ({
   });
 
   return {
-    longOpenInterestAtEnd: totalLongOIUsd / 2,
-    shortOpenInterestAtEnd: totalShortOIUsd / 2,
-    // pool venue with no single-sided field: average the two sides instead of summing them
-    openInterestAtEnd: (totalLongOIUsd + totalShortOIUsd) / 2,
+    longOpenInterestAtEnd: totalLongOIUsd,
+    shortOpenInterestAtEnd: totalShortOIUsd,
+    // Pool venue: every position is its own contract against the LP (longs and shorts are not matched
+    // against each other, and each pair caps them separately), so long + short counts each open
+    // position exactly once.
+    openInterestAtEnd: totalLongOIUsd + totalShortOIUsd,
   };
 };
 

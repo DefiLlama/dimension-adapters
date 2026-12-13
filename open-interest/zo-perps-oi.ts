@@ -22,10 +22,12 @@ const fetch = async (options: FetchOptions) => {
   }
 
   return {
-    // totalOpenInterest is long + short; pool venue with no single-sided field, so average them
-    openInterestAtEnd: openInterestAtEnd / 2,
-    longOpenInterestAtEnd: longOpenInterestAtEnd / 2,
-    shortOpenInterestAtEnd: shortOpenInterestAtEnd / 2,
+    // totalOpenInterest is long + short. Pool venue: every position is its own contract against the
+    // pool (longs and shorts are not matched against each other), so the total counts each open
+    // position exactly once.
+    openInterestAtEnd,
+    longOpenInterestAtEnd,
+    shortOpenInterestAtEnd,
   };
 };
 

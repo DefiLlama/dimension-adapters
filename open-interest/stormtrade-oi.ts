@@ -19,10 +19,11 @@ const fetch = async (_options: FetchOptions) => {
   }
 
   return {
-    // pool venue with no single-sided field: average the two sides instead of summing them
-    openInterestAtEnd: (longOpenInterestAtEnd + shortOpenInterestAtEnd) / 2,
-    longOpenInterestAtEnd: longOpenInterestAtEnd / 2,
-    shortOpenInterestAtEnd: shortOpenInterestAtEnd / 2,
+    // Pool venue: every position is its own contract against the AMM vault (longs and shorts are not
+    // matched against each other), so long + short counts each open position exactly once.
+    openInterestAtEnd: longOpenInterestAtEnd + shortOpenInterestAtEnd,
+    longOpenInterestAtEnd,
+    shortOpenInterestAtEnd,
   };
 };
 
