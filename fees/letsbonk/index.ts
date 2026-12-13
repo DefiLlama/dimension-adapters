@@ -35,7 +35,6 @@ Protocol Revenue (42% of total, split between Letsbonk and Graphite):
 import { CHAIN } from '../../helpers/chains'
 import { Dependencies, FetchOptions, SimpleAdapter } from '../../adapters/types'
 import { queryAllium } from '../../helpers/allium'
-import { base58Decode, findProgramAddress } from '../../helpers/solana'
 import fetchURL from '../../utils/fetchURL';
 import { getTimestampAtStartOfDayUTC } from '../../utils/date'
 
@@ -56,38 +55,27 @@ const LETSBONK_PLATFORM_CONFIGS = [
     '98u2SJXQi3X8Yq1zSXiuRVqwvN7mLDbCvjDALbfEVzvq',
 ];
 
-// LaunchLab keeps one platform fee vault per platform config and quote mint. The 2026-12-07 upgrade added a prefix to the
-// vault seeds, and trades can pay either address until 2026-12-21: https://docs.raydium.io/products/launchlab/instructions#fee-vault-addresses
-const isLetsbonkVault = (vault: string, mint: string) => LETSBONK_PLATFORM_CONFIGS.some(config => {
-    const seeds = [base58Decode(config), base58Decode(mint)];
-    return [seeds, [Buffer.from('platform_fee_vault_seed'), ...seeds]].some(s => findProgramAddress(s, LAUNCHLAB_PROGRAM)[0] === vault);
-});
-
 export const getLetsbonkFees = async (options: FetchOptions) => {
     const platformFees = options.createBalances()
     const creatorFees = options.createBalances()
 
-    // a trade pays the platform fee and then the creator fee out of the same pool account, so a creator fee
-    // belongs to the platform whose vault was paid just before it. Transfers from an authority to itself are
-    // LaunchLab moving balances from the old vault addresses to the new ones, not fees
+    const timeFilter = `block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp}) AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})`
+    // LaunchLab buy/sell accounts: [3] platform config, [8] the pool's quote vault, which pays both fees
+    const letsbonkQuoteVaults = (table: string) => `
+        SELECT accounts[8]::STRING FROM ${table}
+        WHERE program_id = '${LAUNCHLAB_PROGRAM}'
+            AND parent_tx_success
+            AND accounts[3]::STRING IN (${LETSBONK_PLATFORM_CONFIGS.map(c => `'${c}'`).join(', ')})
+            AND ${timeFilter}`
     const rows = await queryAllium(`
-        SELECT mint, to_address, vault, SUM(raw_amount) AS amount
-        FROM (
-            SELECT mint, to_address, raw_amount,
-                CASE WHEN to_address = '${PLATFORM_FEE_WALLET}' THEN token_acc_to
-                    ELSE LAG(token_acc_to) OVER (PARTITION BY txn_id, instruction_index, token_acc_from ORDER BY inner_instruction_index)
-                END AS vault
-            FROM solana.assets.transfers
-            WHERE to_address IN ('${PLATFORM_FEE_WALLET}', '${CREATOR_FEE_WALLET}')
-                AND from_address <> to_address
-                AND block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp})
-                AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
-        )
-        WHERE vault IS NOT NULL
-        GROUP BY 1, 2, 3
+        SELECT mint, to_address, SUM(raw_amount) AS amount
+        FROM solana.assets.transfers
+        WHERE to_address IN ('${PLATFORM_FEE_WALLET}', '${CREATOR_FEE_WALLET}')
+            AND token_acc_from IN (${letsbonkQuoteVaults('solana.raw.instructions')} UNION ${letsbonkQuoteVaults('solana.raw.inner_instructions')})
+            AND ${timeFilter}
+        GROUP BY 1, 2
     `)
-    rows.forEach(({ mint, to_address, vault, amount }: any) => {
-        if (!isLetsbonkVault(vault, mint)) return;
+    rows.forEach(({ mint, to_address, amount }: any) => {
         const balances = to_address === PLATFORM_FEE_WALLET ? platformFees : creatorFees
         balances.add(mint, amount)
     })
