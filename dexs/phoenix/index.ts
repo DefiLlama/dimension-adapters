@@ -2,20 +2,31 @@ import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types"
 import { CHAIN } from "../../helpers/chains";
 import { queryAllium } from "../../helpers/allium";
 
-// On Phoenix, GLT trades only in one market (ECiA4FtQRaTR5vSF5hZKyni7bSvGr3HsmRWvvMPMhsRW, 0 bps taker fee),
-// where from 2026-11-22 a fixed set of wallets fills each other at the minimum price: not user volume
-const WASH_MINT = 'CZFFYEdNzVUfcXMT4QUFpHfppMxwQpbpxcaNt69J3i5c';
-
 const fetch = async (options: FetchOptions) => {
   const data = await queryAllium(`
-    SELECT
-      COALESCE(SUM(usd_amount), 0) AS daily_volume
-    FROM solana.dex.trades
-    WHERE project = 'phoenix'
-      AND token_bought_mint IS DISTINCT FROM '${WASH_MINT}'
-      AND token_sold_mint IS DISTINCT FROM '${WASH_MINT}'
-      AND block_timestamp >= TO_TIMESTAMP_NTZ('${options.startTimestamp}')
-      AND block_timestamp < TO_TIMESTAMP_NTZ('${options.endTimestamp}')
+    WITH fills AS (
+      SELECT
+        pool,
+        usd_amount,
+        usd_sold_amount IS NULL OR usd_bought_amount IS NULL AS has_unpriced_leg,
+        ROUND(GREATEST(token_sold_amount / NULLIF(token_bought_amount, 0), token_bought_amount / NULLIF(token_sold_amount, 0)), 9) AS price
+      FROM solana.dex.trades
+      WHERE project = 'phoenix'
+        AND block_timestamp >= TO_TIMESTAMP_NTZ('${options.startTimestamp}')
+        AND block_timestamp < TO_TIMESTAMP_NTZ('${options.endTimestamp}')
+    ),
+    markets AS (
+      SELECT
+        SUM(usd_amount) AS usd,
+        COUNT(*) AS fills,
+        COUNT(DISTINCT price) AS prices,
+        BOOLOR_AGG(has_unpriced_leg) AS has_unpriced_leg
+      FROM fills
+      GROUP BY pool
+    )
+    SELECT COALESCE(SUM(usd), 0) AS daily_volume
+    FROM markets
+    WHERE NOT (has_unpriced_leg AND prices = 1 AND fills > 1)
   `);
 
   return {
@@ -32,7 +43,7 @@ const adapter: SimpleAdapter = {
   dependencies: [Dependencies.ALLIUM],
   isExpensiveAdapter: true,
   methodology: {
-    Volume: "Trading volume from Phoenix orderbook fills on Solana, sourced from Allium's solana.dex.trades. Fills of GLT, traded since 2026-11-22 only between a fixed set of wallets at the minimum price, are excluded as wash trading.",
+    Volume: "Trading volume from Phoenix orderbook fills on Solana, sourced from Allium's solana.dex.trades. Markets where every fill in the period is at one price against a token with no market price are excluded as wash trading.",
   },
 };
 
