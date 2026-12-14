@@ -10,9 +10,6 @@ import { fetchURLAutoHandleRateLimit } from "../../utils/fetchURL";
 // XLP pool vault (Solana): 7w525d6RhJLtrCvqnFz47XyTaKaBLwdHDKWaeYKmKSyg, published at https://10x-docs.gitbook.io/10x-docs/xlp-pool
 const API = "https://10x.gg/api/backend/public/perp-volume";
 
-// The API allows 60 requests a minute. 15 tries, 5 seconds apart, outlast that minute during a refill.
-const MAX_TRIES = 15;
-
 // The API only accepts whole UTC hours, and a window can arrive as HH:59:59.
 const toHour = (timestamp: number) => {
   const hour = Math.round(timestamp / 3600) * 3600;
@@ -23,7 +20,7 @@ const toHour = (timestamp: number) => {
 const fetch = async (options: FetchOptions) => {
   const from = toHour(options.startTimestamp);
   const to = toHour(options.endTimestamp);
-  const res = await fetchURLAutoHandleRateLimit(`${API}?from=${from}&to=${to}`, MAX_TRIES);
+  const res = await fetchURLAutoHandleRateLimit(`${API}?from=${from}&to=${to}`);
   const dailyVolume = parseFloat(res?.volumeUsd);
   if (res?.from !== from || res?.to !== to || !Number.isFinite(dailyVolume))
     throw new Error(`10x: unexpected response for ${from} to ${to}`);
