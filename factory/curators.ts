@@ -34,13 +34,34 @@ const configs: Record<string, CuratorConfig> = {
     },
   },
   "9summits": {
+    pullHourly: true,
+    methodology: {
+      Fees: "Total yield earned by the vaults curated by 9Summits, fees included: Morpho vaults (interest) and Lagoon vaults (change in depositors' share value at each NAV settlement plus performance, management, entry and exit fees). Losses reduce it. The Flagship ETH, USDC and cbBTC Lagoon vaults are counted from 2026-06-12, when they moved to Lagoon v0.6.0.",
+      Revenue: "Fees kept by the curator: Morpho vault performance fees, and Lagoon performance, management, entry and exit fees minted to the vault's fee receiver after Lagoon's share.",
+      ProtocolRevenue: "Fees kept by the curator: Morpho vault performance fees, and Lagoon performance, management, entry and exit fees minted to the vault's fee receiver after Lagoon's share.",
+      SupplySideRevenue: "Yield credited to vault depositors after all fees, plus Lagoon's share of the Lagoon vault fees.",
+    },
     vaults: {
       [CHAIN.ETHEREUM]: {
         morphoVaultOwners: ['0x23E6aecB76675462Ad8f2B31eC7C492060c2fAEF'],
         morpho: ['0xb5e4576C2FAA16b0cC59D1A2f3366164844Ef9E0', '0x1E2aAaDcF528b9cC08F43d4fd7db488cE89F5741', '0x0bB2751a90fFF62e844b1521637DeD28F3f5046A'],
+        // Lagoon vaults the 9Summits TVL adapter lists; Flagship cbBTC is co-curated with Tulipa and counted here
+        lagoonVaults: [
+          { address: '0x07ed467acd4ffd13023046968b0859781cb90d9b', initializedAt: 1781274179 }, // 9Summits Flagship ETH, from its beacon upgrade to v0.6.0
+          { address: '0x03d1ec0d01b659b89a87eabb56e4af5cb6e14bfc', initializedAt: 1781274179 }, // 9Summits Flagship USDC, from its beacon upgrade to v0.6.0
+          { address: '0xb09f761cb13baca8ec087ac476647361b6314f98', initializedAt: 1781274179 }, // Flagship cbBTC, from its beacon upgrade to v0.6.0
+          { address: '0xd0c4c9386f7509c44987f43136be7d4349ccddc9', initializedAt: 1770290783 }, // 9Summits Flagship EURC
+          { address: '0x7f35dea44a192764aa50d50e5f0ece1d5a8b0e45', initializedAt: 1780594883 }, // Flint USD
+          { address: '0x4ef75e307f7edbf0462c679192c1ff7e911c389a', initializedAt: 1791467735 }, // f(x) Protocol - Leveraged ecosystem vault
+          { address: '0x5f9efcc03b95609346798596494cf9dbaf176312', initializedAt: 1791986399 }, // Flint EUR
+          { address: '0xd2386d8413c2ec4a761901da14c74a98ebe5054b', initializedAt: 1792403207 }, // Flint USD (v2)
+        ],
       },
       [CHAIN.BASE]: {
         morphoVaultOwners: ['0x23E6aecB76675462Ad8f2B31eC7C492060c2fAEF'],
+        lagoonVaults: [
+          { address: '0x370f89ddd85ca2afcd2c891e67d10289d9d8d2d1', initializedAt: 1775807095 }, // Venice AI - Liquid wrapped sVVV
+        ],
       },
     },
   },
@@ -1164,10 +1185,21 @@ const configs: Record<string, CuratorConfig> = {
   },
   "tulip-capital": {
     breakdownFees: true,
+    pullHourly: true,
+    methodology: {
+      Fees: "Total yield earned by the vaults curated by Tulip Capital, fees included: Morpho and Euler vaults (interest) and the Tulipa USDC Lagoon vault (change in depositors' share value at each NAV settlement plus performance, management, entry and exit fees). Losses reduce it.",
+      Revenue: "Fees kept by the curator: Morpho and Euler vault performance fees, and Lagoon performance, management, entry and exit fees minted to the vault's fee receiver after Lagoon's share.",
+      ProtocolRevenue: "Fees kept by the curator: Morpho and Euler vault performance fees, and Lagoon performance, management, entry and exit fees minted to the vault's fee receiver after Lagoon's share.",
+      SupplySideRevenue: "Yield credited to vault depositors after all fees, plus Lagoon's share of the Lagoon vault fees.",
+    },
     vaults: {
       [CHAIN.ETHEREUM]: {
         morphoVaultOwners: ['0x59e608E4842162480591032f3c8b0aE55C98d104'],
         eulerVaultOwners: ['0x7c615e12D1163fc0DdDAA01B51922587034F5C93'],
+        // Lagoon vaults the Tulipa TVL adapter lists, minus RockSolid (in rocksolid-network) and Flagship cbBTC (in 9summits)
+        lagoonVaults: [
+          { address: '0xce0b790ae0d8cf91e01f3fb69025e14569b574f3', initializedAt: 1768838051 }, // Tulipa USDC
+        ],
         start: '2025-01-22',
       },
       [CHAIN.BERACHAIN]: {
