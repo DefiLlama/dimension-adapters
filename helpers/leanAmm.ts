@@ -20,7 +20,7 @@ function sqrt(n:bigint) {
   return x;
 }
 
-type Event = {time:number, slot:number, d:Buffer, credit:bigint[], out:bigint};
+type Event = {time:number, slot:number, d:Buffer, credit:bigint[], out:bigint, sent?:bigint[], refund?:bigint[]};
 type Results = { swaps: {mint:string, amount:bigint, feeMint:string, fee:bigint, protocol:bigint}[],
   launches:{mint:string, amount:bigint, fee:bigint}[] };
 const bins=(x:bigint,y:bigint)=>!x||!y?16777215n:(x>y?x-y:y-x)*20000n/min(x,y);
@@ -64,6 +64,7 @@ export function replay(d:Buffer,events:Event[],start:number,end:number): Results
       created=true;
       r=[...e.credit]; v=[u(b,48),u(b,56)];
       const a=r[0]+v[0], q=r[1]+v[1];
+      requireData(a>0n && q>0n && (r[0]>0n || r[1]>0n));
       liq=a*q<=MAX?sqrt(a*q):sqrt(a)*sqrt(q);
       ref=q; last=time;
       continue;
@@ -72,7 +73,15 @@ export function replay(d:Buffer,events:Event[],start:number,end:number): Results
     if (tag===6) { requireData(b[1]<=1); proto[b[1]]=0n; continue; }
     if (tag===4 || tag===5 || tag===8) continue;
     if (tag===7) {
-      r=[u(b,1),u(b,9)]; v=[u(b,17),u(b,25)];
+      // adjustSide pulls the requested increase but books only the
+      // spendable credit. A decrease debits the full difference.
+      r=r.map((old,i)=>{
+        const target=u(b,1+8*i);
+        requireData(e.sent?.[i]===(target>old ? target-old : 0n));
+        return target>old ? old+e.credit[i] : target;
+      });
+      v=[u(b,17),u(b,25)];
+      requireData((r[0]>0n || r[1]>0n) && r.every((x,i)=>x+v[i]>0n));
       ref=r[1]+v[1]; vol=prev=0n;
       continue;
     }
@@ -80,7 +89,11 @@ export function replay(d:Buffer,events:Event[],start:number,end:number): Results
       const share=(i:number)=>r[i]?e.credit[i]*liq/r[i]:MAX;
       const change=tag===1?min(share(0),share(1)):-u(b,1);
       const next=liq+change;
-      r=r.map(x=>x+(change>0n?ceil(x*change,liq):x*change/liq));
+      r=r.map((x,i)=>{
+        const delta=change>0n ? ceil(x*change,liq) : x*change/liq;
+        if (tag===1) requireData(change>0n && e.credit[i]-delta===e.refund?.[i]);
+        return x+delta;
+      });
       v=v.map(x=>x*next/liq);
       ref=ref*next/liq; liq=next;
       continue;
@@ -134,11 +147,28 @@ function eventsOf(tx:any,pool:string,account:Buffer) {
     if (ix.keys[tag===6?0:1]!==pool) continue;
     const e:Event={time:tx.blockTime,slot:tx.slot,d,credit:[0n,0n],out:0n};
     events.push(e);
-    if (![0,1,3].includes(tag)) continue;
+    if (![0,1,3,7].includes(tag)) continue;
     requireData(ix.depth>=1);
-    const incoming=[0n,0n];
-    for (let j=idx+1;j<all.length && all[j].depth>ix.depth;j++) {
-      const child=all[j];
+    const incoming=[0n,0n], refunds=[0n,0n];
+    e.sent=incoming;
+    e.refund=refunds;
+    let end=idx+1;
+    while (end<all.length && all[end].depth>ix.depth) end++;
+    const children=all.slice(idx+1,end);
+    // AddLiquidity may return excess directly to the original depositor.
+    // Match only the same instruction's direct payout, never another CPI.
+    const returned=new Set<Instruction>();
+    if (tag===1) for (const a of children) {
+      if (a.depth!==ix.depth+1 || ![SPL,EXT].includes(a.program)) continue;
+      const i=vaults.indexOf(a.keys[0]);
+      if (i<0) continue;
+      const data=Buffer.from(base58Decode(a.raw));
+      requireData(data[0]===12 && a.keys[1]===mints[i] && a.keys[2]===ix.keys[9+i] &&
+        a.keys[0]===ix.keys[7+i] && a.program===ix.keys[11+i] && !refunds[i]);
+      refunds[i]=u(data,1);
+      returned.add(a);
+    }
+    for (const child of children) {
       if (child.depth!==ix.depth+1 || ![SPL,EXT].includes(child.program)) continue;
       const data=Buffer.from(base58Decode(child.raw));
       if (data[0]!==12) continue;
@@ -150,14 +180,15 @@ function eventsOf(tx:any,pool:string,account:Buffer) {
         if (child.program===SPL || !(account.readUInt32LE(376+4*i)&2)) e.credit[i]=gross;
         else {
           // A transfer-tax mint must use measured historical credits. Reject
-          // aggregate balance deltas if any other transfer touched this vault.
-          requireData(!all.some(a=>a!==child && [SPL,EXT].includes(a.program) && a.keys.includes(dst) &&
+          // ambiguous deltas. A refund debits its gross amount from the
+          // vault even if the recipient pays a second transfer tax.
+          requireData(!all.some(a=>a!==child && !returned.has(a) && [SPL,EXT].includes(a.program) && a.keys.includes(dst) &&
             [3,12,26].includes(base58Decode(a.raw)[0])));
           const balance=(rows:any[])=>rows.find(x=>x.accountIndex===child.indices[2] && x.mint===mint)?.uiTokenAmount?.amount;
           const pre=balance(meta.preTokenBalances), post=balance(meta.postTokenBalances);
           requireData(post!=null && (pre!=null || tag===0));
-          e.credit[i]=BigInt(post)-BigInt(pre??0);
-          requireData(e.credit[i]>0n && e.credit[i]<=gross);
+          e.credit[i]=BigInt(post)-BigInt(pre??0)+refunds[i];
+          requireData(e.credit[i]>=0n && e.credit[i]<=gross);
         }
       }
       if (tag===3 && vaults.includes(src)) {
@@ -166,7 +197,7 @@ function eventsOf(tx:any,pool:string,account:Buffer) {
       }
     }
     if(tag===3) requireData(incoming[d[1]]===u(d,2) && e.out>0n);
-    else requireData(incoming[0]===u(d,tag===0?64:1) && incoming[1]===u(d,tag===0?72:9));
+    else if (tag!==7) requireData(incoming[0]===u(d,tag===0?64:1) && incoming[1]===u(d,tag===0?72:9));
   }
   return events;
 }
@@ -222,12 +253,17 @@ async function history(pool:string,bank:number,account:Buffer) {
     }
     i=j;
   }
-  const events:Event[]=[];
-  for(let i=0;i<rows.length;i+=4) {
-    const group=await Promise.all(rows.slice(i,i+4).map(transaction));
-    for(const t of group) events.push(...eventsOf(t,pool,account));
+  // Refill four read slots independently and replay in finalized order.
+  const batches:Event[][]=new Array(rows.length);
+  let next=0;
+  async function drain() {
+    while(next<rows.length) {
+      const i=next++;
+      batches[i]=eventsOf(await transaction(rows[i]),pool,account);
+    }
   }
-  return events;
+  await Promise.all(Array.from({length:Math.min(rows.length,4)},drain));
+  return batches.flat();
 }
 
 async function scan(program:string,dataSize:number,bytes:string,minContextSlot?:number) {
