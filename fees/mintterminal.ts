@@ -22,6 +22,7 @@ const fetch = async (options: FetchOptions) => {
 
   return {
     dailyFees,
+    dailyUserFees: dailyFees.clone(),
     dailyRevenue: dailyFees.clone(),
     dailyProtocolRevenue: dailyFees.clone(),
   };
@@ -36,13 +37,17 @@ const adapter: SimpleAdapter = {
   dependencies: [Dependencies.ALLIUM],
   isExpensiveAdapter: true,
   methodology: {
-    Fees: "SOL protocol fees received by MintTerminal's protocol fee collector across bonding curve swaps, post-graduation Raydium chart swaps, MintSwap Jupiter swaps, and token graduations (excludes direct on-chain creator, affiliate, and trader cashback payouts).",
+    Fees: "SOL protocol fees paid to MintTerminal's protocol fee collector across bonding curve swaps, post-graduation Raydium chart swaps, MintSwap swaps, and token graduations.",
+    UserFees: "SOL protocol fees paid by users to MintTerminal's protocol fee collector.",
     Revenue: "All tracked SOL protocol fees are retained as MintTerminal protocol revenue.",
-    ProtocolRevenue: "SOL received by MintTerminal's protocol fee collector.",
+    ProtocolRevenue: "SOL received by MintTerminal's dedicated protocol fee collector.",
   },
   breakdownMethodology: {
     Fees: {
       [PROTOCOL_FEES]: "SOL protocol fees received by MintTerminal's protocol fee collector from external addresses.",
+    },
+    UserFees: {
+      [PROTOCOL_FEES]: "SOL protocol fees paid by users to MintTerminal's protocol fee collector.",
     },
     Revenue: {
       [PROTOCOL_FEES]: "Protocol fees retained by MintTerminal.",
