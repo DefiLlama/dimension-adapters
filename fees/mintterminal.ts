@@ -3,9 +3,9 @@ import { CHAIN } from "../helpers/chains";
 import ADDRESSES from "../helpers/coreAssets.json";
 import { getSolanaReceived } from "../helpers/token";
 
-// Protocol fee collector and upgrade authority for MintTerminal on Solana
+// Master treasury and upgrade authority for MintTerminal on Solana
 // Program ID: cbVU2Yavor2XCxK8bnXoLjd1Lw11JngQAnkKjTu9PL3 | Docs: https://mintterminal.app/docs
-const PROTOCOL_FEE_COLLECTOR = "wxiF32e2Ymqa9AkcgvbDAD1NLEbiPBwHUPh193ksPt9";
+const PROTOCOL_FEE_COLLECTOR = "Ewwmy48PQRgeYZmJFsYBw6TCuJKFAaMiFMsWujT6Gpjb";
 const PROTOCOL_FEES = "Protocol Swap & Graduation Fees";
 
 const fetch = async (options: FetchOptions) => {
