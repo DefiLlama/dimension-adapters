@@ -29,6 +29,9 @@ const STARKNET_RELAY = "0x4599d3c3b2563458752733b983e57d3df55decfbc66f33d432ca8f
 const RELAY_FEES = "Relay fees";
 
 // Solana cash-outs run on Helius Privacy Rings (no pool fee); Gloam withdraws its 0.5% to this fee-only treasury.
+// The fee arrives as a Privacy Rings withdrawal, so the program moves it (an inner instruction). Plain wallet
+// transfers into the treasury are not fees and are left out (e.g. 92.29 USDC sent in on 2026-12-13, tx
+// UyJeRP5jCkyJ7EnidXvQES8rTGadVe9m9Qx1Rnayt8wnVo31QnF1Bf6whLAvhGgGUJbDbihn6Uu2CeQryUXDmMq, a direct SPL transfer).
 // Source: https://github.com/gloamtrade/gloam/blob/main/app/src/lib/solanaRings/cashOutFee.ts
 const SOLANA_TREASURY = "HzBmGsdh5WkKDg2ZAgn6yW9pyXR3qbUHNLL2Jb1F1gA8";
 const SOLANA_ZEC = "A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS"; // the ZEC mint Gloam lists on Privacy Rings
@@ -164,6 +167,7 @@ const fetchSolanaCashOutFees = async (options: FetchOptions) => {
     mints: SOLANA_ASSETS,
     blacklists: [SOLANA_TREASURY],
     blacklist_signers: [SOLANA_TREASURY],
+    exclude_direct_transfers: true,
   });
   const dailyFees = options.createBalances();
   dailyFees.addBalances(received, METRIC.DEPOSIT_WITHDRAW_FEES);
