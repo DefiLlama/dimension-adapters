@@ -3,14 +3,7 @@ import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
 import ADDRESSES from "../../helpers/coreAssets.json";
 
-// Fees never enter maker capital. The entry fee is taken from the taker's stake before the net joins
-// vault_gross and stake_escrow. The profit fee is taken from the taker's winnings. withdrawMaker pays
-// only free collateral from those lanes, so an outside maker cannot withdraw either fee.
-// The earlier vault 0x0cbffe7b40b64d5fd04f1288f4c9fe0fc50e2f83 is in TVL only: it has no Open or Claimed events since 2026-12-01.
-//
-// TicketOpened and Claimed match the logs on the live vault. Checked against the first accept
-// 0x7cb4ed7461ee3507c62553cd7ceeb6bf99bcfe1683d9bfd8f69cc95231ca7ea4 (gross 10000000, entryFee 150000)
-// and claim 0x62cebbc1727ada34635c451237b941c787085fb98e13c2049230a3cb00de2759 (profit 2997157, profitFee 29971).
+// vault_address from https://hip4-api.totalis.trade/v1/deployment
 const VAULT = "0xf1461f93a1c20dea830153cb66222e98c87e8402";
 const USDC = ADDRESSES.hyperliquid.USDC;
 
@@ -73,7 +66,7 @@ const adapter: SimpleAdapter = {
   pullHourly: true,
   fetch,
   chains: [CHAIN.HYPERLIQUID],
-  start: "2026-12-01",
+  start: "2026-10-28",
   methodology,
   breakdownMethodology,
 };
