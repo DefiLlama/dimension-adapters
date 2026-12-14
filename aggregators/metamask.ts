@@ -5,6 +5,7 @@ import { Adapter, Dependencies, FetchOptions } from "../adapters/types";
 import { formatAddress, sleep } from "../utils/utils";
 import { getDefaultDexTokensBlacklisted } from "../helpers/lists";
 import { queryAllium } from "../helpers/allium";
+import { getTransactionsWithRetry } from "../helpers/getTxReceipts";
 
 type IConfig = {
   [s: string | Chain]: {
@@ -77,6 +78,13 @@ export const configs: IConfig = {
     routerAddress: '0xf504c1fe13d14df615e66dcd0abf39e60c697f34',
     getTrasnactionLimit: 10000,
     start: '2023-09-08',
+  },
+  // Bridge API quotes on chain 5042 use this router, same selector and 87.5 bps fee (recipient 0x8c074233b0efD7288e84443331a7F46fDf18d115);
+  // first swap 2026-06-26, 0xb597f7427249bb2b6bf598e07900c5266851933149f1358dafff5746bea8a842
+  [CHAIN.ARC]: {
+    routerAddress: '0xacc581ba2716c6f180b0b1d0e0ca3cd45dd61f88',
+    getTrasnactionLimit: 10000,
+    start: '2026-06-26',
   },
 }
 
@@ -167,7 +175,9 @@ const addSmartAccountSwaps = async (options: FetchOptions, dailyVolume: sdk.Bala
   const hashes = Object.keys(swapsPerTx)
   const [from_block, to_block] = await Promise.all([options.getFromBlock(), options.getToBlock()])
   const txs: Array<any> = []
-  for (let i = 0; i < hashes.length; i += INDEXER_HASH_BATCH)
+  if (!sdk.indexer.supportedChainSet2.has(options.chain))
+    txs.push(...(await getTransactionsWithRetry(options.chain, hashes)).filter(tx => tx))
+  else for (let i = 0; i < hashes.length; i += INDEXER_HASH_BATCH)
     txs.push(...(await retry({ chain: options.chain, from_block, to_block, transaction_hashes: hashes.slice(i, i + INDEXER_HASH_BATCH) }) ?? []))
   if (txs.length !== hashes.length) throw new Error(`metamask: indexer returned ${txs.length} of ${hashes.length} ${options.chain} swap txs`)
 
@@ -175,7 +185,9 @@ const addSmartAccountSwaps = async (options: FetchOptions, dailyVolume: sdk.Bala
     const to = tx.to?.toLowerCase()
     const selfExecute = to === tx.from.toLowerCase() && tx.input.startsWith(EXECUTE_SELECTOR)
     const redeemDelegations = to === DELEGATION_MANAGER && tx.input.startsWith(REDEEM_DELEGATIONS_SELECTOR)
-    if (!selfExecute && !redeemDelegations) continue
+    // direct swap() calls to the router reach here only on chains the indexer loop in fetch skips
+    const direct = to === configs[options.chain].routerAddress && tx.input.startsWith('0x5f575529')
+    if (!selfExecute && !redeemDelegations && !direct) continue
     const input = tx.input.toLowerCase()
     let found = 0
     for (let i = input.indexOf(EMBEDDED_SWAP); i !== -1 && found < swapsPerTx[tx.hash.toLowerCase()]; i = input.indexOf(EMBEDDED_SWAP, i + 8)) {
@@ -197,7 +209,9 @@ export const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   const routerTxs = new Set<string>()
   let blockNumber = Number(await options.getFromBlock());
 
-  for (blockNumber; blockNumber <= Number(options.toApi.block); blockNumber += limit + 1) {
+  // Arc (chain id 5042) is not in @defillama/sdk's transaction indexer: there every swap, direct or not,
+  // is found through the router's Swap logs in addSmartAccountSwaps and read over RPC
+  if (sdk.indexer.supportedChainSet2.has(options.chain)) for (blockNumber; blockNumber <= Number(options.toApi.block); blockNumber += limit + 1) {
     const toBlock = blockNumber + limit > Number(options.toApi.block) ? Number(options.toApi.block) : blockNumber + limit;
     const transactions = await retry({ chain: options.chain, from_block: blockNumber, to_block: toBlock, transactionType: 'to', addresses: [configs[options.chain].routerAddress] });
 
