@@ -1,4 +1,3 @@
-import ADDRESSES from '../../helpers/coreAssets.json'
 import { Adapter, FetchOptions, FetchResultV2 } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
@@ -38,13 +37,16 @@ const ETHEREUM_SET_TOKENS = [
   "0x55b2CFcfe99110C773f00b023560DD9ef6C8A13B", // cdETI
   "0x1B5E16C5b20Fb5EE87C61fE9Afe735Cca3B21A65", // ic21
   "0x36c833Eed0D376f75D1ff9dFDeE260191336065e", // gtcETH
-  ADDRESSES.ethereum.USDC, // USDC
 
   // v2
   "0x1494CA1F11D487c2bBe4543E90080AeBa4BA3C2b", // DeFi Pulse Index (DPI)
   "0x2aF1dF3AB0ab157e1E2Ad8F88A7D04fbea0c7dc6", // Bankless BED Index (BED) 
   "0x72e364F2ABdC788b7E918bc238B21f109Cd634D7", // MVI 
-  "0x7c07f7abe10ce8e33dc6c5ad68fe033085256a84", // icETH 
+  "0x7c07f7abe10ce8e33dc6c5ad68fe033085256a84", // icETH
+  "0xAa6E8127831c9DE45ae56bB1b0d4D4Da6e5665BD", // ETH2x-FLI
+  "0x0B498ff89709d3838a063f1dFA463091F9801c2b", // BTC2x-FLI
+  "0xbfb2e2b1790e98779cf78ab0f045075bfd0a6be5", // ETH2XW, wraps ETH2x
+  "0x35d782dab840a64d22a8109d1cde0936e7305858", // BTC2XW, wraps BTC2x
 ];
 
 // Arbitrum Set Tokens
@@ -59,6 +61,7 @@ const ARBITRUM_SET_TOKENS = [
   "0x77f69104145f94a81cec55747c7a0fc9cb7712c3", // btc2xEthArb
   "0xaF0408C1Cc4b41cf878143423015937032878913", // LINK2x
   "0xFc01f273126B3d515e6ce6CaB9e53d5C6990D6CB", // ARB2x
+  "0x9ba1d6c651624977435bc6e2c98d4c7407112e15", // AAVE2x
 ];
 
 // Base Set Tokens
@@ -76,18 +79,6 @@ const BASE_SET_TOKENS = [
   "0xc8DF827157AdAf693FCb0c6f305610C28De739FD", // wstETH15x
 ];
 
-// Leverage tokens coins.llama.fi has no price for: their fees are valued at what one token holds on chain
-// (getComponents / getTotalComponentRealUnits: the collateral, such as an Aave aToken, minus the debt), at the end of the period
-const LEVERAGE_TOKENS = new Set([
-  "0x65c4C0517025Ec0843C9146aF266A2C5a2D148A2", // ETH2x
-  "0x23C3e5B3d001e17054603269EDFC703603AdeFd8", // ETH3x
-  "0xc7068657FD7eC85Ea8Db928Af980Fc088aff6De5", // BTC3x
-  "0xD2AC55cA3Bbd2Dd1e9936eC640dCb4b745fDe759", // BTC2x
-  "0x1d86FBAd389068E19fa665Eba12A0Ebd4c68BB08", // GOLD3x
-  ...ARBITRUM_SET_TOKENS,
-  ...BASE_SET_TOKENS.filter(t => t !== "0xc8DF827157AdAf693FCb0c6f305610C28De739FD"), // all but wstETH15x, which is priced
-].map(t => t.toLowerCase()));
-
 const INDEX_COOP_SET_TOKENS: { [chain: string]: string[] } = {
   [CHAIN.ETHEREUM]: ETHEREUM_SET_TOKENS,
   [CHAIN.ARBITRUM]: ARBITRUM_SET_TOKENS,
@@ -102,34 +93,55 @@ const ABI = {
   getTotalComponentRealUnits: "function getTotalComponentRealUnits(address _component) view returns (int256)",
 };
 
+const PARTNER_FEES = "Partner Fees";
+
+// share of manager fees paid to the index methodologist or outside hyETH PRT stakers, from each token's fee split contract (operatorFeeSplit, manager.methodologist()) until Index Coop took over
+const PARTNER_SHARES: { [token: string]: { share: number, from?: string, until?: string }[] } = {
+  "0xaa6e8127831c9de45ae56bb1b0d4d4da6e5665bd": [{ share: 0.4, until: "2024-01-29T20:08:00Z" }], // ETH2x-FLI, DeFi Pulse
+  "0x0b498ff89709d3838a063f1dfa463091f9801c2b": [{ share: 0.4, until: "2024-01-29T20:08:00Z" }], // BTC2x-FLI, DeFi Pulse
+  "0x1494ca1f11d487c2bbe4543e90080aeba4ba3c2b": [{ share: 0.3, until: "2024-03-22T17:36:00Z" }], // DPI, DeFi Pulse
+  "0x72e364f2abdc788b7e918bc238b21f109cd634d7": [{ share: 0.3, until: "2022-11-27T14:20:00Z" }], // MVI, Metaportal
+  "0x33d63ba1e57e54779f7ddaeaa7109349344cf5f1": [{ share: 0.3, until: "2022-12-01T16:43:00Z" }], // DATA
+  "0x47110d43175f7f2c2425e7d15792acc5817eb44f": [{ share: 0.4, until: "2022-12-20T18:24:00Z" }], // GMI, Bankless
+  "0x341c05c0e9b33c0e38d64de76516b2ce970bb3be": [{ share: 1, until: "2023-07-24T18:13:00Z" }], // dsETH
+  "0x36c833eed0d376f75d1ff9dfdee260191336065e": [{ share: 0.875, until: "2024-04-29T20:05:00Z" }, { share: 1, until: "2025-02-05T17:51:00Z" }], // gtcETH, Gitcoin
+  "0x2af1df3ab0ab157e1e2ad8f88a7d04fbea0c7dc6": [{ share: 0.5, until: "2025-12-09T20:01:00Z" }], // BED, Bankless
+  "0xc4506022fb8090774e8a628d5084eed61d9b99ee": [{ share: 0.27, from: "2024-07-12T15:49:00Z" }], // hyETH, PRT staking pool where Index Coop holds ~73%
+  "0xada0a1202462085999652dc5310a7a9e2bf3ed42": [{ share: 1 }], // CGI, fee recipient is not an Index Coop address
+};
+
+const partnerShare = (token: string, timestamp: number) => {
+  const period = (PARTNER_SHARES[token] || []).find(({ from, until }) =>
+    (!from || timestamp >= Date.parse(from) / 1000) && (!until || timestamp < Date.parse(until) / 1000));
+  return BigInt(Math.round((period?.share || 0) * 1e4));
+};
+
+type FeesBySetToken = { [token: string]: { [label: string]: bigint } };
+
+const addFee = (fees: FeesBySetToken, token: string, label: string, amount: bigint) => {
+  fees[token] = fees[token] || {};
+  fees[token][label] = (fees[token][label] || 0n) + amount;
+};
+
 async function fetch(options: FetchOptions): Promise<FetchResultV2> {
   const dailyFees = options.createBalances();
   const dailyProtocolRevenue = options.createBalances();
+  const dailySupplySideRevenue = options.createBalances();
 
   const tokenSet = new Set(
     (INDEX_COOP_SET_TOKENS[options.chain] || []).map(t => t.toLowerCase())
   );
-  const leverageFees: { [token: string]: { [label: string]: bigint } } = {};
+  const feesBySetToken: FeesBySetToken = {};
 
   const processFeeEvent = (log: any) => {
     const token = String(log._setToken || "").toLowerCase();
     if (!tokenSet.has(token)) return;
 
     const managerFee = BigInt(log._managerFee || 0);
-    const protocolFee = BigInt(log._protocolFee || 0);
-
-    if (LEVERAGE_TOKENS.has(token)) {
-      const fees = leverageFees[token] = leverageFees[token] || { [METRIC.PROTOCOL_FEES]: 0n, [METRIC.MANAGEMENT_FEES]: 0n };
-      fees[METRIC.PROTOCOL_FEES] += protocolFee;
-      fees[METRIC.MANAGEMENT_FEES] += managerFee;
-      return;
-    }
-
-    // const totalFee = managerFee + protocolFee;
-    dailyFees.add(token, protocolFee, METRIC.PROTOCOL_FEES);
-    dailyFees.add(token, managerFee, METRIC.MANAGEMENT_FEES);
-    dailyProtocolRevenue.add(token, protocolFee, METRIC.PROTOCOL_FEES);
-    dailyProtocolRevenue.add(token, managerFee, METRIC.MANAGEMENT_FEES);
+    const partnerFee = managerFee * partnerShare(token, options.startTimestamp) / 10000n;
+    addFee(feesBySetToken, token, METRIC.PROTOCOL_FEES, BigInt(log._protocolFee || 0));
+    addFee(feesBySetToken, token, METRIC.MANAGEMENT_FEES, managerFee - partnerFee);
+    addFee(feesBySetToken, token, PARTNER_FEES, partnerFee);
   };
 
   // streaming
@@ -173,25 +185,36 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
     [...icIssued, ...icRedeemed].forEach(processFeeEvent);
   }
 
-  // leverage tokens: book each fee as the components it is worth (collateral positive, debt negative)
-  const leverageTokens = Object.keys(leverageFees);
-  if (leverageTokens.length) {
-    const components: string[][] = await options.api.multiCall({ abi: ABI.getComponents, calls: leverageTokens });
-    const calls = leverageTokens.flatMap((token, i) => components[i].map(component => ({ target: token, params: [component] })));
+  // value each Set token by what it holds on chain (collateral positive, debt negative), unwrapping Set tokens held by wrappers
+  let pending = feesBySetToken;
+  while (Object.keys(pending).length) {
+    const setTokens = Object.keys(pending);
+    const components: string[][] = await options.api.multiCall({ abi: ABI.getComponents, calls: setTokens });
+    const calls = setTokens.flatMap((token, i) => components[i].map(component => ({ target: token, params: [component.toLowerCase()] })));
     const realUnits = await options.api.multiCall({ abi: ABI.getTotalComponentRealUnits, calls });
+    const nested: FeesBySetToken = {};
     calls.forEach(({ target, params: [component] }, i) => {
-      for (const [label, fee] of Object.entries(leverageFees[target])) {
+      for (const [label, fee] of Object.entries(pending[target])) {
         const amount = fee * BigInt(realUnits[i]) / 10n ** 18n;
-        dailyFees.add(component, amount, label);
-        dailyProtocolRevenue.add(component, amount, label);
+        if (tokenSet.has(component)) {
+          addFee(nested, component, label, amount);
+        } else if (label === PARTNER_FEES) {
+          dailyFees.add(component, amount, METRIC.MANAGEMENT_FEES);
+          dailySupplySideRevenue.add(component, amount, PARTNER_FEES);
+        } else {
+          dailyFees.add(component, amount, label);
+          dailyProtocolRevenue.add(component, amount, label);
+        }
       }
     });
+    pending = nested;
   }
 
   return {
     dailyFees,
     dailyRevenue: dailyProtocolRevenue,
     dailyProtocolRevenue,
+    dailySupplySideRevenue,
   };
 }
 
@@ -205,9 +228,10 @@ const adapter: Adapter = {
     [CHAIN.BASE]: { start: "2023-08-22" },
   },
   methodology: {
-    Fees: "Streaming fees and issuance/redemption fees paid by users. Fees in leverage tokens are valued at what each token holds on chain (collateral minus debt).",
-    Revenue: "Fees retained by the Index Coop protocol, including manager and protocol portions.",
-    ProtocolRevenue: "Fees allocated to Protocol and approved managers.",
+    Fees: "Streaming fees and issuance/redemption fees paid by users, valued at what each Set token holds on chain (collateral minus debt).",
+    Revenue: "Fees retained by Index Coop: protocol fees and the manager fees not paid to partners.",
+    ProtocolRevenue: "Fees retained by Index Coop: protocol fees and the manager fees not paid to partners.",
+    SupplySideRevenue: "Share of manager fees paid to index methodologists (DeFi Pulse, Bankless, Metaportal, Gitcoin and others) and to outside hyETH PRT stakers.",
   },
   breakdownMethodology: {
     Fees: {
@@ -220,13 +244,17 @@ const adapter: Adapter = {
       [METRIC.PROTOCOL_FEES]:
         "Protocol fees collected and retained by Index Coop from streaming fees, issuance, and redemption events.",
       [METRIC.MANAGEMENT_FEES]:
-        "Manager fees collected by Index Coop and allocated to approved managers",
+        "Manager fees kept by Index Coop after partner shares.",
     },
     ProtocolRevenue: {
       [METRIC.PROTOCOL_FEES]:
         "Protocol fees collected and retained by Index Coop from streaming fees, issuance, and redemption events.",
       [METRIC.MANAGEMENT_FEES]:
-        "Manager fees collected by Index Coop and allocated to approved managers.",
+        "Manager fees kept by Index Coop after partner shares.",
+    },
+    SupplySideRevenue: {
+      [PARTNER_FEES]:
+        "Share of manager fees paid to index methodologists and outside hyETH PRT stakers, per each token's fee split contract.",
     },
   }
 };
