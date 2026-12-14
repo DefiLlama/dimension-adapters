@@ -64,6 +64,14 @@ function comboFee(trade: Trade, takerTheta: number) {
     return Math.round(trade.lastQuantity * trade.lastPrice * (takerTheta * (1 - trade.lastPrice) + comboTheta * (1 - trade.lastPrice) ** 4) * 100) / 100;
 }
 
+// Polymarket US rounds every fee to the cent half to even (docs.polymarket.us/fees, "What is banker's rounding?")
+function roundCentHalfEven(usd: number) {
+    const cents = usd * 100;
+    const floor = Math.floor(cents);
+    if (Math.abs(cents - floor - 0.5) < 1e-9) return (floor % 2 === 0 ? floor : floor + 1) / 100;
+    return Math.round(cents) / 100;
+}
+
 // busy days' files are larger than the max JS string length (20261108-time-and-sales.csv is 571 MB), so they are streamed line by line
 async function* streamLines(url: string) {
     const res = await axios.get(url, { responseType: 'stream' });
@@ -196,7 +204,7 @@ async function fetch(options: FetchOptions) {
             fee = comboFee(trade, takerTheta);
             dailyFees.addUSDValue(fee, 'Combo Taker Fees');
             if (time >= COMBO_MAKER_FEE_START)
-              dailyFees.addUSDValue(Math.round(0.03 * trade.lastQuantity * trade.lastPrice * (1 - trade.lastPrice) * 100) / 100, 'Combo Maker Fees');
+              dailyFees.addUSDValue(roundCentHalfEven(0.03 * trade.lastQuantity * trade.lastPrice * (1 - trade.lastPrice)), 'Combo Maker Fees');
           } else {
             fee = Math.round(takerTheta * trade.lastQuantity * trade.lastPrice * (1 - trade.lastPrice) * 100) / 100;
             dailyFees.addUSDValue(fee, isCombo(trade.symbol) ? 'Combo Taker Fees' : 'Taker Fees');
