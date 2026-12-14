@@ -11,6 +11,8 @@ const LAUNCHERS = [
   "0x7a8463abb62b8dbd2c9852ec82c9711122897eaf2b55800e22a63db03c81c06",
   "0x15ad1a0a686ec1d86706be04c615f4abfe31d8f926052b6909a911006977be3",
 ];
+// Qubyt DEX launcher: same Launched tail (creation_fee, dev_buy_amount, dev_buy_tokens), its pools are under Qubyt DEX
+const DEX_LAUNCHER = "0x254a3b61e824c8493275cf7d6520a9e6d0e87efb698cb484e33bef0ed3e3264";
 const EKUBO_CORE = "0x5dd3d2f4429af886cd1a3b08289dbcea99a294197e9eb43b0e0325b4b";
 const STRK = ADDRESSES.starknet.STRK;
 
@@ -146,7 +148,7 @@ const fetch = async (options: FetchOptions) => {
   const dailyProtocolRevenue = options.createBalances();
   const dailyHoldersRevenue = options.createBalances();
 
-  for (const launcher of LAUNCHERS) {
+  for (const launcher of [...LAUNCHERS, DEX_LAUNCHER]) {
     const events = await getStarknetEvents({ fromBlock, toBlock, keys: [[LAUNCHED]], address: launcher });
     for (const { data } of events) {
       // Launched ends with three u256: creation_fee, dev_buy_amount, dev_buy_tokens
