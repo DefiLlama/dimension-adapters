@@ -46,12 +46,13 @@ export async function getTokyoQuoteVolume(options: FetchOptions, marketType: Dre
   return candles.reduce((total, candle) => total + BigInt(candle.quoteVolume), 0n);
 }
 
-export type DreamdexPerpMarket = { poolAddress: string, baseDecimals: number };
+export type DreamdexPerpMarket = { poolAddress: string, baseDecimals: number, createdAtBlock: number };
 
-// Every perp market on Somnia Tokyo, with the decimals of its base unit (a pool stores open interest in base units).
+// Every perp market on Somnia Tokyo, with the decimals of its base unit (a pool stores open interest in base units)
+// and the block its pool was deployed in.
 export async function getTokyoPerpMarkets(): Promise<DreamdexPerpMarket[]> {
-  const rows = await queryAll("Market", `{marketType: {_eq: "PERP"}}`, "poolAddress baseDecimals");
-  return rows.map((row) => ({ poolAddress: row.poolAddress, baseDecimals: Number(row.baseDecimals) }));
+  const rows = await queryAll("Market", `{marketType: {_eq: "PERP"}}`, "poolAddress baseDecimals createdAtBlock");
+  return rows.map((row) => ({ poolAddress: row.poolAddress, baseDecimals: Number(row.baseDecimals), createdAtBlock: Number(row.createdAtBlock) }));
 }
 
 export type DreamdexPerpFeeRecord = { kind: string, amount: string, isRebate: boolean, insurancePortion: string | null };
