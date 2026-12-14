@@ -43,6 +43,30 @@ const MidnightConfigs: Record<string, MidnightConfig> = {
     fromBlock: 25798183,
     start: "2026-08-20",
   },
+  [CHAIN.ARBITRUM]: {
+    chainId: 42161,
+    midnight: "0xD2bBF921881c5BeF86D6181EaEd3da7c4661ccfE",
+    fromBlock: 523873663,
+    start: "2026-11-13",
+  },
+  [CHAIN.ARC]: {
+    chainId: 5042,
+    midnight: "0x208786922BE56fDE2D1Fa60e6b9eC5D723e8d7b0",
+    fromBlock: 20320779,
+    start: "2026-09-11",
+  },
+  [CHAIN.ROBINHOOD]: {
+    chainId: 4663,
+    midnight: "0x6120765Ba5336150BbdDdD0Cd9108B5bFD369632",
+    fromBlock: 65366296,
+    start: "2026-09-17",
+  },
+  [CHAIN.TEMPO]: {
+    chainId: 4217,
+    midnight: "0x31Ff800b0FA4AA42071d4ae9D0392e84f256D83D",
+    fromBlock: 42413205,
+    start: "2026-10-03",
+  },
 };
 
 const eventAbis = {
