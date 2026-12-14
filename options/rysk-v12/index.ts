@@ -1,5 +1,6 @@
 import { Adapter, FetchOptions, FetchResultV2 } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
+import { getPositionedLogArgs, PositionedLogArgs, toPositionedLogArgs } from "../../helpers/logs";
 
 // Contracts from https://docs.rysk.finance/resources/important-contracts
 const chainConfig: Record<string, { rysk: string; mMarket: string; marginPool: string; start: string }> = {
@@ -20,6 +21,9 @@ const chainConfig: Record<string, { rysk: string; mMarket: string; marginPool: s
 const TRANSFER_TO_POOL = 'event TransferToPool(address indexed asset, address indexed user, uint256 amount)';
 const TRANSFER_TO_USER = 'event TransferToUser(address indexed asset, address indexed account, address indexed recipient, uint256 amount)';
 const INTERNAL_TRANSFER_INCREASE = 'event InternalTransferIncrease(address indexed asset, address indexed user, uint256 amount)';
+const FEE_RECIPIENT_UPDATED = 'event FeeRecipientUpdated(address indexed previousRecipient, address indexed newRecipient)';
+
+const comesAfter = (a: PositionedLogArgs, b: PositionedLogArgs) => a.blockNumber > b.blockNumber || (a.blockNumber === b.blockNumber && a.logIndex > b.logIndex);
 
 async function fetch(options: FetchOptions): Promise<FetchResultV2> {
     const { rysk, mMarket, marginPool } = chainConfig[options.chain];
@@ -34,12 +38,21 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
     const tradeTxs = new Set(tradeLogs.map((log: any) => log.transactionHash.toLowerCase()));
 
     // the market maker pays the Rysk fee to feeRecipient on top of the premium
-    const feeRecipient = (await options.api.call({ target: rysk, abi: 'address:feeRecipient' })).toLowerCase();
+    // feeRecipient() is read at the window's end block; a payout before a FeeRecipientUpdated in the window went to its previousRecipient
+    const lastFeeRecipient = (await options.api.call({ target: rysk, abi: 'address:feeRecipient' })).toLowerCase();
+    const recipientUpdates = (await getPositionedLogArgs(options, { target: rysk, eventAbi: FEE_RECIPIENT_UPDATED }))
+        .sort((a, b) => a.blockNumber - b.blockNumber || a.logIndex - b.logIndex);
+    const feeRecipientAt = (payout: PositionedLogArgs) => {
+        const nextUpdate = recipientUpdates.find((update) => comesAfter(update, payout));
+        return nextUpdate ? nextUpdate.previousRecipient.toLowerCase() : lastFeeRecipient;
+    };
+
     const withdrawals = await options.getLogs({ target: mMarket, eventAbi: TRANSFER_TO_USER, onlyArgs: false });
     withdrawals.forEach((log: any) => {
         if (!tradeTxs.has(log.transactionHash.toLowerCase())) return;
-        if (log.args.recipient.toLowerCase() === feeRecipient) return;
-        dailyPremiumVolume.add(log.args.asset, log.args.amount, 'Options premiums');
+        const payout = toPositionedLogArgs(log);
+        if (payout.recipient.toLowerCase() === feeRecipientAt(payout)) return;
+        dailyPremiumVolume.add(payout.asset, payout.amount, 'Options premiums');
     });
 
     return { dailyNotionalVolume, dailyPremiumVolume };
