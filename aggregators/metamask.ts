@@ -12,7 +12,6 @@ type IConfig = {
     getTrasnactionLimit: number;
     start: string;
     feeWallets?: string[];
-    gaslessFeeWallet?: string;
   };
 }
 
@@ -51,9 +50,8 @@ export const configs: IConfig = {
     routerAddress: '0x9dda6ef3d919c9bc8885d5560999a3640431e8e6',
     getTrasnactionLimit: 10000,
     start: '2023-10-03',
-    // MetaMask's swap fee wallets on Linea; 0xe3478b0b is the gasless wallet (fee plus gas)
-    feeWallets: ['0x1f3c3f0243d06a0353abcb066be9140747aeb8c9', '0x4acb6c4321253548a7d4bb9c84032cc4ee04bfd7', '0xe3478b0bb1a5084567c319096437924948be1964'],
-    gaslessFeeWallet: '0xe3478b0bb1a5084567c319096437924948be1964',
+    // feeWallet values in Linea swap calldata, besides GAS_INCLUDED_FEE_WALLET
+    feeWallets: ['0x1f3c3f0243d06a0353abcb066be9140747aeb8c9', '0x4acb6c4321253548a7d4bb9c84032cc4ee04bfd7'],
   },
   [CHAIN.AVAX]: {
     routerAddress: '0x1a1ec25dc08e98e5e93f1104b5e5cdd298707d31',
@@ -160,27 +158,33 @@ const REDEEM_DELEGATIONS_SELECTOR = '0xcef6d209'
 const EMBEDDED_SWAP = '5f575529' + '80'.padStart(64, '0')
 // longer hash lists hit HTTP 414 on the indexer
 const INDEXER_HASH_BATCH = 50
+// gasless swaps and gas-included bridges pay the fee plus the network gas here, e.g. Ethereum 0x0a3e7a4fca516adfdba84ce2aabe939606004053a33495cef37182b3e01179df
+export const GAS_INCLUDED_FEE_WALLET = '0xe3478b0bb1a5084567c319096437924948be1964'
 
-// The data argument of swap(string,address,uint256,bytes) starts with (tokenFrom, tokenTo, amount, minReturn, offset, fee,
-// feeWallet, feeOnOutput): the fee the swap pays MetaMask, in tokenFrom or in tokenTo when feeOnOutput is 1.
-// Linea 0x00aa423b31223c8cf5ae87973f27c52a4ceff3d58d5e2a9ee3f91684d2efd008 sells 11180.370584 USDT with fee 8.944296 USDT (8 bps).
-// Only the gasless wallet's fee is capped at MetaMask's standard 0.875%, since its amount includes the network gas (for an
-// output-side fee the cap is on minReturn plus the fee, the least the swap returns). A fee naming another
-// wallet is not MetaMask's (46 small swaps on Linea in 2025-10 and 2025-11 name other wallets).
+// swap's data argument starts with (tokenFrom, tokenTo, amount, minReturn, offset, fee, feeWallet, feeOnOutput),
+// e.g. Linea 0x00aa423b31223c8cf5ae87973f27c52a4ceff3d58d5e2a9ee3f91684d2efd008 (fee 8.944296 of 11180.370584 USDT).
+// The gas-included fee is capped at 0.875% of the amount sold, or of minReturn + fee when taken from the output.
 const addSwapFee = (options: FetchOptions, dailyFees: sdk.Balances, blacklistTokens: Array<string>, args: string, amount: bigint) => {
   const feeWallets = configs[options.chain].feeWallets
   if (!feeWallets) return
   const word = (i: number) => args.slice(i * 64, (i + 1) * 64)
-  const dataWord = Number(BigInt('0x' + word(3)) / 32n) + 1
-  const field = (i: number) => word(dataWord + i)
-  const wallet = '0x' + field(6).slice(24)
-  const feeOnOutput = BigInt('0x' + field(7))
-  if (feeOnOutput > 1n) throw new Error(`metamask: unknown fee side ${feeOnOutput} in a ${options.chain} swap`)
-  if (!feeWallets.includes(wallet)) return
-  const fee = BigInt('0x' + field(5))
-  const token = '0x' + field(feeOnOutput ? 1 : 0).slice(24)
-  const cap = wallet === configs[options.chain].gaslessFeeWallet ? (feeOnOutput ? BigInt('0x' + field(3)) + fee : amount) * 875n / 100000n : fee
-  if (!blacklistTokens.includes(formatAddress(token))) dailyFees.add(token, fee < cap ? fee : cap)
+  const dataStart = Number(BigInt('0x' + word(3)) / 32n) + 1
+  const uint = (i: number) => BigInt('0x' + word(dataStart + i))
+  const address = (i: number) => '0x' + word(dataStart + i).slice(24)
+
+  const wallet = address(6)
+  const gasIncluded = wallet === GAS_INCLUDED_FEE_WALLET
+  if (!gasIncluded && !feeWallets.includes(wallet)) return
+  const feeOnOutput = uint(7) > 0n
+  const token = address(feeOnOutput ? 1 : 0)
+  if (blacklistTokens.includes(formatAddress(token))) return
+
+  let fee = uint(5)
+  if (gasIncluded) {
+    const cap = (feeOnOutput ? uint(3) + fee : amount) * 875n / 100000n
+    if (fee > cap) fee = cap
+  }
+  dailyFees.add(token, fee)
 }
 
 const addSmartAccountSwaps = async (options: FetchOptions, dailyVolume: sdk.Balances, dailyFees: sdk.Balances, blacklistTokens: Array<string>, routerTxs: Set<string>) => {
@@ -235,23 +239,17 @@ export const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
     for (const transaction of transactions) routerTxs.add(transaction.hash.toLowerCase())
     for (const transaction of transactions.filter(tx => tx.status === 1)) {
       if (!transaction.input?.startsWith('0x5f575529') || transaction.input.length < 202) continue;
-      const data = transaction.input.replace('0x5f575529', '');
-      const address = data.slice(64, 128);
-      const amount = Number('0x' + data.slice(128, 192));
-      const tokenAddress = '0x' + address.slice(24, address.length);
-      
-      if (!blacklistTokens.includes(formatAddress(tokenAddress))) {
-        dailyVolume.add(tokenAddress, amount);
-      }
-      addSwapFee(options, dailyFees, blacklistTokens, data, BigInt('0x' + data.slice(128, 192)));
+      const data = transaction.input.slice(10);
+      const tokenAddress = '0x' + data.slice(64 + 24, 128);
+      const amount = BigInt('0x' + data.slice(128, 192));
+      if (!blacklistTokens.includes(formatAddress(tokenAddress))) dailyVolume.add(tokenAddress, amount);
+      addSwapFee(options, dailyFees, blacklistTokens, data, amount);
     }
   }
 
   await addSmartAccountSwaps(options, dailyVolume, dailyFees, blacklistTokens, routerTxs)
 
-  // Where the fee wallets are listed (Linea), the fee is what each swap's calldata pays MetaMask (addSwapFee): MetaMask
-  // reduces or waives it for some programs and promotions. Elsewhere it is still MetaMask's standard 87.5 bps of the swap
-  // amount, the same `amount` booked as volume above.
+  // Chains without feeWallets book MetaMask's standard 87.5 bps of the swap amount, the same `amount` booked as volume above.
   // https://support.metamask.io/trade/metamask-fees/
   // Arbitrum 0xf913d20314991095fcae3b3c0c4066027a54c9dfcd5a3f11dd7b7e2e967262a8: 10000000 USDC in, 87500 to the fee wallet.
   // Ethereum 0xbdd6ced98097fc96c39ee3a40cd83d78398bf82a4e587e0c3b16424c3fa400e6: taken from the output, 475840 of 54316129 USDC.
