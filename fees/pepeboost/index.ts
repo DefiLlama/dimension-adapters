@@ -20,6 +20,7 @@ const fetch: any = async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
   const dailyUserFees = options.createBalances();
   const dailyRevenue = options.createBalances();
+  const dailyProtocolRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
   const query = `
@@ -101,19 +102,22 @@ const fetch: any = async (options: FetchOptions) => {
   dailyFees.add(ADDRESSES.solana.SOL, totalFees, METRIC.TRADING_FEES);
   dailyUserFees.add(ADDRESSES.solana.SOL, totalFees, METRIC.TRADING_FEES);
   dailyRevenue.add(ADDRESSES.solana.SOL, totalFees - rewards, 'Trading Fees To Protocol');
+  dailyProtocolRevenue.add(ADDRESSES.solana.SOL, totalFees - rewards, 'Trading Fees To Protocol');
   // token_balance_change is in whole USDC
   dailyFees.add(ADDRESSES.solana.USDC, usdcFees * 1e6, METRIC.TRADING_FEES);
   dailyUserFees.add(ADDRESSES.solana.USDC, usdcFees * 1e6, METRIC.TRADING_FEES);
   dailyRevenue.add(ADDRESSES.solana.USDC, usdcFees * 1e6, 'Trading Fees To Protocol');
+  dailyProtocolRevenue.add(ADDRESSES.solana.USDC, usdcFees * 1e6, 'Trading Fees To Protocol');
   dailySupplySideRevenue.add(ADDRESSES.solana.SOL, rewards, 'Referral/Cashback Payouts');
 
-  return { dailyFees, dailyUserFees, dailyRevenue, dailySupplySideRevenue }
+  return { dailyFees, dailyUserFees, dailyRevenue, dailyProtocolRevenue, dailySupplySideRevenue }
 }
 
 const methodology = {
   Fees: "Trading fees paid by users while using PepeBoost bot.",
   UserFees: "Trading fees paid by users while using PepeBoost bot.",
   Revenue: "Trading fees kept by PepeBoost protocol after referral/cashback payouts.",
+  ProtocolRevenue: "Trading fees kept by the PepeBoost protocol after referral/cashback payouts; PepeBoost has no token, so all of it goes to the protocol.",
   SupplySideRevenue: "Referral/cashback payouts distributed from the PepeBoost reward relayer.",
 }
 
@@ -126,6 +130,9 @@ const breakdownMethodology = {
   },
   Revenue: {
     'Trading Fees To Protocol': "Trading fees kept by PepeBoost protocol after referral/cashback payouts.",
+  },
+  ProtocolRevenue: {
+    'Trading Fees To Protocol': "Trading fees kept by the PepeBoost protocol after referral/cashback payouts; PepeBoost has no token, so all of it goes to the protocol.",
   },
   SupplySideRevenue: {
     'Referral/Cashback Payouts': "Referral/cashback payouts distributed from the PepeBoost reward relayer.",
