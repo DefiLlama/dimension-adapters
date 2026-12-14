@@ -57,19 +57,19 @@ function comboSecondTheta(time: number) {
     return 0.06;
 }
 
-// Combo taker fee = C × p × [Θ × (1 - p) + comboTheta × (1 - p)^4]
-// Θ is fixed at 0.0695 until Nov 11, then it is the account's taker tier (0.0695 floor applied)
-function comboFee(trade: Trade, takerTheta: number) {
-    const comboTheta = comboSecondTheta(trade.transactionTime);
-    return Math.round(trade.lastQuantity * trade.lastPrice * (takerTheta * (1 - trade.lastPrice) + comboTheta * (1 - trade.lastPrice) ** 4) * 100) / 100;
-}
-
 // Polymarket US rounds every fee to the cent half to even (docs.polymarket.us/fees, "What is banker's rounding?")
 function roundCentHalfEven(usd: number) {
     const cents = usd * 100;
     const floor = Math.floor(cents);
     if (Math.abs(cents - floor - 0.5) < 1e-9) return (floor % 2 === 0 ? floor : floor + 1) / 100;
     return Math.round(cents) / 100;
+}
+
+// Combo taker fee = C × p × [Θ × (1 - p) + comboTheta × (1 - p)^4]
+// Θ is fixed at 0.0695 until Nov 11, then it is the account's taker tier (0.0695 floor applied)
+function comboFee(trade: Trade, takerTheta: number) {
+    const comboTheta = comboSecondTheta(trade.transactionTime);
+    return roundCentHalfEven(trade.lastQuantity * trade.lastPrice * (takerTheta * (1 - trade.lastPrice) + comboTheta * (1 - trade.lastPrice) ** 4));
 }
 
 // busy days' files are larger than the max JS string length (20261108-time-and-sales.csv is 571 MB), so they are streamed line by line
@@ -174,14 +174,14 @@ async function fetch(options: FetchOptions) {
             // no fees
         }
         else if (time < THETA_005_START) {
-            fee = Math.round(trade.lastQuantity * trade.lastPrice * 0.01 * 100) / 100;
+            fee = roundCentHalfEven(trade.lastQuantity * trade.lastPrice * 0.01);
             dailyFees.addUSDValue(fee, 'Taker Fees');
             dailyRevenue.addUSDValue(fee, 'Protocol Revenue');
         }
         else if (time < THETA_006_START) {
             // Fee = 0.05 × C × p × (1 - p), effective from 2026-04-04
             const takerTheta = 0.05;
-            fee = Math.round(takerTheta * trade.lastQuantity * trade.lastPrice * (1 - trade.lastPrice) * 100) / 100;
+            fee = roundCentHalfEven(takerTheta * trade.lastQuantity * trade.lastPrice * (1 - trade.lastPrice));
             dailyFees.addUSDValue(fee, 'Taker Fees');
             dailySupplySideRevenue.addUSDValue(fee * 0.25, 'Maker Rebates');
             dailySupplySideRevenue.addUSDValue(fee * 0.5, 'Taker Rebates');
@@ -190,8 +190,8 @@ async function fetch(options: FetchOptions) {
         else if (time < THETA_00695_START) {
             const takerTheta = 0.06;
             const makerRebateTheta = 0.0125;
-            fee = Math.round(takerTheta * trade.lastQuantity * trade.lastPrice * (1 - trade.lastPrice) * 100) / 100;
-            const makerRebate = Math.round(makerRebateTheta * trade.lastQuantity * trade.lastPrice * (1 - trade.lastPrice) * 100) / 100;
+            fee = roundCentHalfEven(takerTheta * trade.lastQuantity * trade.lastPrice * (1 - trade.lastPrice));
+            const makerRebate = roundCentHalfEven(makerRebateTheta * trade.lastQuantity * trade.lastPrice * (1 - trade.lastPrice));
             const protocolRevenue = fee - makerRebate;
             dailyFees.addUSDValue(fee, isCombo(trade.symbol) ? 'Combo Taker Fees' : 'Taker Fees');
             dailySupplySideRevenue.addUSDValue(makerRebate, 'Maker Rebates');
@@ -206,7 +206,7 @@ async function fetch(options: FetchOptions) {
             if (time >= COMBO_MAKER_FEE_START)
               dailyFees.addUSDValue(roundCentHalfEven(0.03 * trade.lastQuantity * trade.lastPrice * (1 - trade.lastPrice)), 'Combo Maker Fees');
           } else {
-            fee = Math.round(takerTheta * trade.lastQuantity * trade.lastPrice * (1 - trade.lastPrice) * 100) / 100;
+            fee = roundCentHalfEven(takerTheta * trade.lastQuantity * trade.lastPrice * (1 - trade.lastPrice));
             dailyFees.addUSDValue(fee, isCombo(trade.symbol) ? 'Combo Taker Fees' : 'Taker Fees');
           }
         }
