@@ -1,4 +1,6 @@
+import ADDRESSES from "../../helpers/coreAssets.json";
 import { CHAIN } from "../../helpers/chains";
+import { addOneToken } from "../../helpers/prices";
 import { FetchOptions } from "../../adapters/types";
 import { getEnv } from "../../helpers/env";
 import axios from "axios";
@@ -50,6 +52,7 @@ const CHAINS: TChain = {
   [CHAIN.OSMOSIS]: 706,
   [CHAIN.TRON]: 195,
   [CHAIN.ELYSIUM]: 99901,
+  [CHAIN.ROBINHOOD]: 4663,
 
   // [CHAIN.OKEXCHAIN]: 66,
   // [CHAIN.FLARE]: 14, // broken
@@ -136,6 +139,12 @@ const SwapRouters: Record<string, ISwapRouter> = {
   //     '0xcF76984119C7f6ae56fAfE680d39C08278b7eCF4',
   //   ],
   // },
+  [CHAIN.ROBINHOOD]: {
+    addresses: [
+      '0xe58b3089df6667fbf99b75595a1671baf6797d6d',
+      '0x6e2a35a7ad683cf634d91492d73bb7ff774c6919',
+    ],
+  },
 }
 
 async function queryOkxApi(timestamp:string, path:string){
@@ -158,6 +167,7 @@ async function queryOkxApi(timestamp:string, path:string){
 // chains OKX added after 2022-05-17; the API returns `data: null` for earlier timestamps
 const chainStart: Record<string, string> = {
   [CHAIN.ELYSIUM]: '2026-11-09', // Kinetiq Elysium mainnet launch, first timestamp with an API row
+  [CHAIN.ROBINHOOD]: '2026-07-09', // first OrderRecord log of 0xe58b3089
 }
 
 const invalidSpikes = {
@@ -176,8 +186,11 @@ const fetch = async (options: FetchOptions) => {
       eventAbi: 'event OrderRecord(address fromToken, address toToken, address sender, uint256 fromAmount, uint256 returnAmount)',
       flatten: true,
     })
+    const toWrapped = (token: string) => token.toLowerCase() === ADDRESSES.GAS_TOKEN_2 ? ADDRESSES[options.chain].WETH : token
     for (const log of swapLogs) {
-      dailyVolume.add(log.fromToken, log.fromAmount);
+      // skip logs with fromAmount = type(uint256).max, not a real amount
+      if (BigInt(log.fromAmount) === 2n ** 256n - 1n) continue
+      addOneToken({ chain: options.chain, balances: dailyVolume, token0: toWrapped(log.fromToken), amount0: log.fromAmount, token1: toWrapped(log.toToken), amount1: log.returnAmount })
     }
     
     return { dailyVolume }
