@@ -11,61 +11,63 @@ const PROTOCOL_SECURITY_BURN = "Protocol Security Burn";
 const EDGE_SHRED_SUBSCRIPTIONS = "Edge Shred Subscriptions";
 const EDGE_FEED_SUBSCRIPTIONS = "Edge Feed Subscriptions";
 
-const fetch: any = async (options: FetchOptions) => {
-    // Dune finishes indexing a Solana day several hours after it ends; an earlier run would store a partial day.
-    assertDuneSolanaIndexed(options);
-    const dailyFees = options.createBalances();
-    const query = `
+const SHRED_PROGRAM = "dzshrr3yL57SB13sJPYHYo3TV8Bo1i1FxkyrZr3bKNE";
+const FEED_PROGRAM = "J9gupbyffs4XAoKn5NrJ4hrbdqW5ZfvMDaaas3FtH8yC";
+const CROSSMINT_PROGRAM = "XmSwiXQsxSZYKVYbSAkkvQVvdrKo1nwwfvZBPQrLzbU";
+// closed in tx 2ZGMjo6vAhKPi1ruii4FRvcHEWsTtXxK3yFwdUgFcMffFxjdNGDyRJwSQEpVB9wd6RactXJcmHHqv75LUNgDZDwx
+const SHRED_PROGRAM_CLOSED_AT = Date.UTC(2026, 10, 6) / 1000;
+// collect feed payment crypto v1, crypto v2, crossmint v1, crossmint v2
+const COLLECT_FEED_PAYMENT_DISCRIMINATORS = ["0x23ebb2ff9f939f09", "0xfb3b81029df1e10b", "0x1d2379d62bdced95", "0x335a09d763640dde"];
+
+const shredSettlementsQuery = `
     WITH settlement_ix AS (
         SELECT DISTINCT
             tx_id
         FROM solana.instruction_calls
-        WHERE executing_account = 'dzshrr3yL57SB13sJPYHYo3TV8Bo1i1FxkyrZr3bKNE'
+        WHERE executing_account = '${SHRED_PROGRAM}'
             AND tx_success
             AND array_join(log_messages, ' ') LIKE '%Transferred % USDC to shred distribution%'
             AND TIME_RANGE
-    ),
-    settled_transfers AS (
-        SELECT
-            t.block_date,
-            t.amount AS usdc_amount
-        FROM tokens_solana.transfers t
-        JOIN settlement_ix i
-            ON t.tx_id = i.tx_id
-            AND TIME_RANGE
-        WHERE t.token_mint_address = '${coreAssets.solana.USDC}'
-            AND t.outer_executing_account = 'dzshrr3yL57SB13sJPYHYo3TV8Bo1i1FxkyrZr3bKNE'
-            AND TIME_RANGE
-    ),
-    -- Edge feed program, deployed 2026-08-10: Collect feed payment crypto v1/v2 (called directly)
-    -- and crossmint v1/v2 (called through the Crossmint program XmSwi...) move the subscriber's USDC to the feed's distribution account
-    feed_payment_ix AS (
+    )
+    SELECT SUM(t.amount) AS usdc_amount
+    FROM tokens_solana.transfers t
+    JOIN settlement_ix i
+        ON t.tx_id = i.tx_id
+        AND TIME_RANGE
+    WHERE t.token_mint_address = '${coreAssets.solana.USDC}'
+        AND t.outer_executing_account = '${SHRED_PROGRAM}'
+        AND TIME_RANGE`;
+
+const feedPaymentsQuery = `
+    WITH feed_payment_ix AS (
         SELECT DISTINCT
             tx_id,
             outer_instruction_index
         FROM solana.instruction_calls
-        WHERE executing_account = 'J9gupbyffs4XAoKn5NrJ4hrbdqW5ZfvMDaaas3FtH8yC'
+        WHERE executing_account = '${FEED_PROGRAM}'
             AND tx_success
-            AND varbinary_substring(data, 1, 8) IN (0x23ebb2ff9f939f09, 0xfb3b81029df1e10b, 0x1d2379d62bdced95, 0x335a09d763640dde)
-            AND TIME_RANGE
-    ),
-    feed_payment_transfers AS (
-        SELECT
-            t.amount AS usdc_amount
-        FROM tokens_solana.transfers t
-        JOIN feed_payment_ix i
-            ON t.tx_id = i.tx_id
-            AND t.outer_instruction_index = i.outer_instruction_index
-        WHERE t.token_mint_address = '${coreAssets.solana.USDC}'
-            AND t.outer_executing_account IN ('J9gupbyffs4XAoKn5NrJ4hrbdqW5ZfvMDaaas3FtH8yC', 'XmSwiXQsxSZYKVYbSAkkvQVvdrKo1nwwfvZBPQrLzbU')
+            AND varbinary_substring(data, 1, 8) IN (${COLLECT_FEED_PAYMENT_DISCRIMINATORS.join(", ")})
             AND TIME_RANGE
     )
-    SELECT
-        (SELECT SUM(usdc_amount) FROM settled_transfers) AS fees,
-        (SELECT SUM(usdc_amount) FROM feed_payment_transfers) AS feed_fees`;
-    const fees = await queryDuneSql(options, query);
-    dailyFees.add(coreAssets.solana.USDC, fees?.[0]?.fees ?? 0, EDGE_SHRED_SUBSCRIPTIONS);
-    dailyFees.add(coreAssets.solana.USDC, fees?.[0]?.feed_fees ?? 0, EDGE_FEED_SUBSCRIPTIONS);
+    SELECT SUM(t.amount) AS usdc_amount
+    FROM tokens_solana.transfers t
+    JOIN feed_payment_ix i
+        ON t.tx_id = i.tx_id
+        AND t.outer_instruction_index = i.outer_instruction_index
+    WHERE t.token_mint_address = '${coreAssets.solana.USDC}'
+        AND t.outer_executing_account IN ('${FEED_PROGRAM}', '${CROSSMINT_PROGRAM}')
+        AND TIME_RANGE`;
+
+const fetch: any = async (options: FetchOptions) => {
+    assertDuneSolanaIndexed(options);
+    const dailyFees = options.createBalances();
+    if (options.startTimestamp < SHRED_PROGRAM_CLOSED_AT) {
+        const [shredSettlements] = await queryDuneSql(options, shredSettlementsQuery);
+        dailyFees.add(coreAssets.solana.USDC, shredSettlements?.usdc_amount ?? 0, EDGE_SHRED_SUBSCRIPTIONS);
+    }
+    const [feedPayments] = await queryDuneSql(options, feedPaymentsQuery);
+    dailyFees.add(coreAssets.solana.USDC, feedPayments?.usdc_amount ?? 0, EDGE_FEED_SUBSCRIPTIONS);
+
     const dailySupplySideRevenue = options.createBalances();
     dailySupplySideRevenue.addBalances(dailyFees.clone(0.45), NETWORK_CONTRIBUTORS);
     dailySupplySideRevenue.addBalances(dailyFees.clone(0.2925), SHRED_ORIGINATING_VALIDATORS);
@@ -84,7 +86,7 @@ const fetch: any = async (options: FetchOptions) => {
 const breakdownMethodology = {
     Fees: {
         [EDGE_SHRED_SUBSCRIPTIONS]: "USDC payments for DoubleZero Edge shred subscriptions, measured from settled transfers into the shred distribution flow.",
-        [EDGE_FEED_SUBSCRIPTIONS]: "USDC paid by subscribers for DoubleZero Edge feeds (Solana shreds and market data) through the Edge feed program's collect-payment instructions, from 2026-08-12, counted on the day paid.",
+        [EDGE_FEED_SUBSCRIPTIONS]: "USDC paid by subscribers for DoubleZero Edge feeds (Solana shreds and market data), directly or through Crossmint, counted on the day paid.",
     },
     Revenue: {
         [PROTOCOL_SECURITY_BURN]: "10% of gross Edge revenue is burned in 2Z for protocol security.",
@@ -107,7 +109,7 @@ const adapter: SimpleAdapter = {
     dependencies: [Dependencies.DUNE],
     isExpensiveAdapter: true,
     methodology: {
-        Fees: "USDC payments for DoubleZero Edge subscriptions: settled transfers into the shred distribution flow of the original Edge program, and from 2026-08-12 the USDC subscribers pay for Edge feeds (Solana shreds and market data) through the Edge feed program's collect-payment instructions, counted on the day paid.",
+        Fees: "USDC paid by DoubleZero Edge subscribers for Solana shred and market-data feeds, counted on the day the payment settles on-chain.",
         Revenue: "10% of Edge revenue is burned in 2Z for protocol security.",
         ProtocolRevenue: "No protocol revenue",
         HoldersRevenue: "10% of Edge revenue is burned in 2Z for protocol security.",
@@ -117,4 +119,3 @@ const adapter: SimpleAdapter = {
 };
 
 export default adapter;
-    
