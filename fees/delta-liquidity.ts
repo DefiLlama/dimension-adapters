@@ -74,9 +74,10 @@ const fetch = async (options: FetchOptions) => {
   const feeLogs = await options.getLogs({ targets: MANAGERS, eventAbi: FEES_COLLECTED_ABI, onlyArgs: false });
   const positionTokens = await getPositionTokens(options.chain, feeLogs);
 
-  const treasuries = await options.api.multiCall({ abi: "address:treasury", calls: MANAGERS });
+  const managersWithFees = [...new Set(feeLogs.map((log) => log.address.toLowerCase()))];
+  const treasuries = await options.api.multiCall({ abi: "address:treasury", calls: managersWithFees });
   const fundsBuybacks = new Set(
-    MANAGERS.filter((_, i) => treasuries[i].toLowerCase() === BUYBACK_TREASURY).map((manager) => manager.toLowerCase())
+    managersWithFees.filter((_, i) => treasuries[i].toLowerCase() === BUYBACK_TREASURY)
   );
 
   for (const { address, args } of feeLogs) {
