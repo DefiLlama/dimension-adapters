@@ -36,7 +36,7 @@ const configs: Record<string, CuratorConfig> = {
   "9summits": {
     pullHourly: true,
     methodology: {
-      Fees: "Total yield earned by the vaults curated by 9Summits, fees included: Morpho vaults (interest) and Lagoon vaults (change in depositors' share value at each NAV settlement plus performance, management, entry and exit fees). Losses reduce it. The Flagship ETH, USDC and cbBTC Lagoon vaults are counted from 2026-06-12, when they moved to Lagoon v0.6.0.",
+      Fees: "Total yield earned by the vaults curated by 9Summits, fees included: Morpho vaults (interest) and Lagoon vaults (change in depositors' share value at each NAV settlement plus performance, management, entry and exit fees). Losses reduce it.",
       Revenue: "Fees kept by the curator: Morpho vault performance fees, and Lagoon performance, management, entry and exit fees minted to the vault's fee receiver after Lagoon's share.",
       ProtocolRevenue: "Fees kept by the curator: Morpho vault performance fees, and Lagoon performance, management, entry and exit fees minted to the vault's fee receiver after Lagoon's share.",
       SupplySideRevenue: "Yield credited to vault depositors after all fees, plus Lagoon's share of the Lagoon vault fees.",
@@ -47,9 +47,9 @@ const configs: Record<string, CuratorConfig> = {
         morpho: ['0xb5e4576C2FAA16b0cC59D1A2f3366164844Ef9E0', '0x1E2aAaDcF528b9cC08F43d4fd7db488cE89F5741', '0x0bB2751a90fFF62e844b1521637DeD28F3f5046A'],
         // Lagoon vaults the 9Summits TVL adapter lists; Flagship cbBTC is co-curated with Tulipa and counted here
         lagoonVaults: [
-          { address: '0x07ed467acd4ffd13023046968b0859781cb90d9b', initializedAt: 1781274179 }, // 9Summits Flagship ETH, from its beacon upgrade to v0.6.0
-          { address: '0x03d1ec0d01b659b89a87eabb56e4af5cb6e14bfc', initializedAt: 1781274179 }, // 9Summits Flagship USDC, from its beacon upgrade to v0.6.0
-          { address: '0xb09f761cb13baca8ec087ac476647361b6314f98', initializedAt: 1781274179 }, // Flagship cbBTC, from its beacon upgrade to v0.6.0
+          { address: '0x07ed467acd4ffd13023046968b0859781cb90d9b', initializedAt: 1730998499 }, // 9Summits Flagship ETH
+          { address: '0x03d1ec0d01b659b89a87eabb56e4af5cb6e14bfc', initializedAt: 1731000143 }, // 9Summits Flagship USDC
+          { address: '0xb09f761cb13baca8ec087ac476647361b6314f98', initializedAt: 1739812859 }, // Flagship cbBTC
           { address: '0xd0c4c9386f7509c44987f43136be7d4349ccddc9', initializedAt: 1770290783 }, // 9Summits Flagship EURC
           { address: '0x7f35dea44a192764aa50d50e5f0ece1d5a8b0e45', initializedAt: 1780594883 }, // Flint USD
           { address: '0x4ef75e307f7edbf0462c679192c1ff7e911c389a', initializedAt: 1791467735 }, // f(x) Protocol - Leveraged ecosystem vault
