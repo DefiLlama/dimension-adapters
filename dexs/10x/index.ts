@@ -1,6 +1,7 @@
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
-import { fetchURLAutoHandleRateLimit } from "../../utils/fetchURL";
+import { httpGet } from "../../utils/fetchURL";
+import { sleep } from "../../utils/utils";
 
 // Trades execute off-chain against the venue (the XLP pool since 2026-10-06); only deposits and withdrawals are on-chain.
 // Every trade behind the volume: https://10x.gg/api/backend/public/perp-trades?from=&to=&limit=5000
@@ -17,10 +18,24 @@ const toHour = (timestamp: number) => {
   return new Date(hour * 1000).toISOString();
 };
 
+// The API allows 60 requests a minute, so a refill can need over a minute of retries.
+// Any other 4xx (409: the window is not finished) will not change on a retry.
+const getVolume = async (url: string) => {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await httpGet(url);
+    } catch (error: any) {
+      const refused = /status code 4(?!29)\d\d/.test(error?.message ?? "");
+      if (refused || attempt === 15) throw error;
+      await sleep(5000);
+    }
+  }
+};
+
 const fetch = async (options: FetchOptions) => {
   const from = toHour(options.startTimestamp);
   const to = toHour(options.endTimestamp);
-  const res = await fetchURLAutoHandleRateLimit(`${API}?from=${from}&to=${to}`);
+  const res = await getVolume(`${API}?from=${from}&to=${to}`);
   const dailyVolume = parseFloat(res?.volumeUsd);
   if (res?.from !== from || res?.to !== to || !Number.isFinite(dailyVolume))
     throw new Error(`10x: unexpected response for ${from} to ${to}`);
