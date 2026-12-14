@@ -1,6 +1,7 @@
 import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { queryDuneSql } from "../helpers/dune";
+import { SOLANA_FLAT_TRANSFER_LAMPORTS } from "../helpers/solana";
 
 // ref https://dune.com/queries/4179280/7034657
 const chainConfig: Record<string, { start: string; duneChain: string; wallets: string[] }> = {
@@ -42,6 +43,7 @@ const fetchSolana = async (options: FetchOptions) => {
             AND a.tx_id = d.tx_id
             AND a.tx_success
             AND a.address IN (${formatSolanaAddresses(wallets)})
+            AND a.balance_change NOT IN (${SOLANA_FLAT_TRANSFER_LAMPORTS})
         )
     )
     SELECT COALESCE(SUM(amount_usd), 0) AS volume
@@ -91,7 +93,7 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Volume: "Total USD swap volume routed through Mevx.",
+  Volume: "Total USD swap volume routed through Mevx. Swaps made elsewhere that only send its Solana fee wallets a tiny flat SOL amount are excluded.",
 };
 
 const adapter: SimpleAdapter = {

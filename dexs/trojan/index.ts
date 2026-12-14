@@ -1,6 +1,7 @@
 import { Dependencies, FetchOptions, SimpleAdapter } from '../../adapters/types';
 import { CHAIN } from '../../helpers/chains';
 import { queryDuneSql } from '../../helpers/dune';
+import { SOLANA_FLAT_TRANSFER_LAMPORTS } from '../../helpers/solana';
 
 const TROJAN_BOT_FEE_WALLET = '9yMwSPk9mrXSN7yDHUuZurAh1sjbJsfpUqjZ7SvVtdco';
 
@@ -33,6 +34,7 @@ const fetch = async (options: FetchOptions) => {
         AND tx_success
         AND address IN (${allFeeWalletsSql})
         AND balance_change > 0
+        AND balance_change NOT IN (${SOLANA_FLAT_TRANSFER_LAMPORTS})
     ),
     botTrades AS (
       SELECT
@@ -65,7 +67,7 @@ const adapter: SimpleAdapter = {
   isExpensiveAdapter: true,
   doublecounted: true,
   methodology: {
-    Volume: 'Total USD trading volume of swaps routed through Trojan.',
+    Volume: 'Total USD trading volume of swaps routed through Trojan. Swaps made elsewhere that only send its fee wallets a tiny flat SOL amount are excluded.',
   },
 };
 

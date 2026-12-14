@@ -2,6 +2,7 @@ import { Dependencies, FetchOptions, SimpleAdapter } from '../../adapters/types'
 import { CHAIN } from '../../helpers/chains';
 import { queryAllium, getAlliumChain } from '../../helpers/allium';
 import { queryDuneSql } from '../../helpers/dune';
+import { SOLANA_FLAT_TRANSFER_LAMPORTS } from '../../helpers/solana';
 
 const solanaFeeWallets = [
   'J5XGHmzrRmnYWbmw45DbYkdZAU2bwERFZ11qCDXPvFB5',
@@ -39,6 +40,7 @@ async function fetchSolana(options: FetchOptions) {
         AND tx_success
         AND address IN (${formattedFeeWallets})
         AND balance_change > 0
+        AND balance_change NOT IN (${SOLANA_FLAT_TRANSFER_LAMPORTS})
     ),
     botTrades AS (
       SELECT
@@ -107,7 +109,7 @@ const adapter: SimpleAdapter = {
   dependencies: [Dependencies.DUNE, Dependencies.ALLIUM],
   fetch,
   methodology: {
-    Volume: 'Total USD trading volume of swaps routed through Trading Terminal.',
+    Volume: 'Total USD trading volume of swaps routed through Trading Terminal. Swaps made elsewhere that only send its Solana fee wallets a tiny flat SOL amount are excluded.',
   },
   chains: [CHAIN.SOLANA, CHAIN.ETHEREUM, CHAIN.BSC, CHAIN.BASE],
   start: '2025-10-24',

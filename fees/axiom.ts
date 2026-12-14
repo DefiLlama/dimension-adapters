@@ -3,6 +3,7 @@ import { CHAIN } from '../helpers/chains';
 import ADDRESSES from '../helpers/coreAssets.json';
 import { queryDuneSql } from '../helpers/dune';
 import { assertDuneSolanaIndexed } from '../helpers/duneSolanaDex';
+import { SOLANA_FLAT_TRANSFER_LAMPORTS } from '../helpers/solana';
 
 const LABELS = {
   TRADING_FEES: 'Trading Fees',
@@ -189,6 +190,7 @@ async function fetchSolana(options: FetchOptions) {
             ${formattedFeeWallets}
           )
           AND balance_change > 0
+          AND balance_change NOT IN (${SOLANA_FLAT_TRANSFER_LAMPORTS})
         GROUP BY tx_id
     ),
     tradeTxs AS (
