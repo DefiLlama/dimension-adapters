@@ -21,6 +21,16 @@ const MAJOR_MINTS = [
   ADDRESSES.solana.SOL, // wSOL
 ];
 
+// DRAM (Roundhill Memory ETF, Backpack Securities). On 2026-07-11, 09:00-13:00 UTC, about 417k
+// transactions bought DRAM with USDC from one ZERO AMM pool and sold the same DRAM straight back
+// to it for slightly more USDC, draining a crossed quote. The trader ends with no DRAM, so per
+// dexs/AGENTS.md this is not user volume; the zerofi listing drops the same round trips. Other days'
+// DRAM round trips cross venues (arbitrage) and are kept.
+const DRAM = 'DRAMjSWR7HRfJKjRkvQWYL2bcaejaVhuxEcjf4pAY4Cw';
+const DRAM_LOOP = ['2026-07-11 09:00:00', '2026-07-11 13:00:00'];
+const inDramLoop = (options: FetchOptions) =>
+  options.startTimestamp < Date.parse(DRAM_LOOP[1] + 'Z') / 1000 && options.endTimestamp > Date.parse(DRAM_LOOP[0] + 'Z') / 1000;
+
 const eventsQuery = (options: FetchOptions) => `
   WITH raw AS (
     SELECT tx_id, block_time, outer_instruction_index AS oi, inner_instruction_index AS ii, data
@@ -74,6 +84,10 @@ const eventsQuery = (options: FetchOptions) => `
     SELECT DISTINCT h.*
     FROM hops h
     JOIN entry e ON e.tx_id = h.tx_id AND e.entry_mint = h.imint
+    ${inDramLoop(options) ? `-- skip a DRAM hop whose output the same transaction sells straight back for the entry mint
+    WHERE NOT (h.block_time >= TIMESTAMP '${DRAM_LOOP[0]}' AND h.block_time < TIMESTAMP '${DRAM_LOOP[1]}'
+      AND '${DRAM}' IN (h.imint, h.omint)
+      AND EXISTS (SELECT 1 FROM hops b WHERE b.tx_id = h.tx_id AND b.imint = h.omint AND b.omint = h.imint AND b.iamt = h.oamt))` : ''}
   ),
   px AS (
     SELECT contract_address_varchar AS mint, timestamp AS ts, price, decimals
@@ -133,7 +147,7 @@ const adapter: any = {
   start: '2023-04-16',
   methodology: {
     Volume:
-      "Volume of swaps routed through the Jupiter v6 aggregator program on Solana, each transaction counted once at the amount the user put in, with split routes counted in full and intermediate hops left out. From 2025-09 read from the program's own swap events; earlier dates use jupiter_solana.aggregator_swaps, whose coverage is incomplete from that point.",
+      "Volume of swaps routed through the Jupiter v6 aggregator program on Solana, each transaction counted once at the amount the user put in, with split routes counted in full and intermediate hops left out. From 2025-09 read from the program's own swap events; earlier dates use jupiter_solana.aggregator_swaps, whose coverage is incomplete from that point. DRAM bought and sold straight back in the same transaction on 2026-07-11, 09:00-13:00 UTC (round trips against one ZERO AMM pool) is left out.",
   },
   chains: [CHAIN.SOLANA],
 };
