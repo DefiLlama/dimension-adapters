@@ -1,67 +1,63 @@
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
+import { metrics } from "../../helpers/leanAmm";
 import fetchURL from "../../utils/fetchURL";
 
 const API = "https://lean-amm-api-production.up.railway.app";
-// On-chain source (Allium solana.raw.instructions + raw.inner_instructions): program AMXwyCL9aEBrbEWdMEi1ro89VCwPhNrQPdeRkGCf9n8E.
-// Swap = data tag 02, amountIn u64 LE at bytes 2..10, pool accounts[1], mint in accounts[3]; pool fee bps = u16 LE at bytes 2..4 of OpenPool (00) / OpenCurve (04), pool accounts[0].
 
 async function fetch(options: FetchOptions) {
-  const { startTimestamp, endTimestamp } = options;
-  const data = await fetchURL(`${API}/volume?start=${startTimestamp}&end=${endTimestamp}`);
-  if (!data || data.indexedThrough < endTimestamp) throw new Error(`lean-amm: not indexed through ${endTimestamp} yet`);
+  const {startTimestamp:start,endTimestamp:end}=options;
+  const data=await fetchURL(API+"/volume?start="+start+"&end="+end);
+  if (!data || data.start!==start || data.end!==end || !Number.isSafeInteger(data.indexedThrough) ||
+      data.indexedThrough<end || !data.volume || !data.fees) throw Error("Lean AMM v1: incomplete history");
 
-  const dailyVolume = options.createBalances();
-  const dailyFees = options.createBalances();
-  const dailySupplySideRevenue = options.createBalances();
-  for (const [mint, amount] of Object.entries(data.volume)) dailyVolume.add(mint, amount as string);
-  for (const [mint, amount] of Object.entries(data.fees)) {
-    dailyFees.add(mint, amount as string, METRIC.SWAP_FEES);
-    dailySupplySideRevenue.add(mint, amount as string, METRIC.LP_FEES);
-  }
-
-  return {
-    dailyVolume,
-    dailyFees,
-    dailyUserFees: dailyFees,
-    dailySupplySideRevenue,
-    dailyRevenue: 0,
-    dailyProtocolRevenue: 0,
-    dailyHoldersRevenue: 0,
+  const dailyVolume=options.createBalances(), dailyFees=options.createBalances();
+  const dailySupplySideRevenue=options.createBalances(), dailyRevenue=options.createBalances();
+  const add=(balance:typeof dailyFees,mint:string,value:bigint,metric?:METRIC)=>{
+    if(value<0n) throw Error("Lean AMM: negative flow");
+    if(value>0n) balance.add(mint,value.toString(),metric);
   };
+  for (const [mint,n] of Object.entries(data.volume)) add(dailyVolume,mint,BigInt(n as string));
+  for (const [mint,n] of Object.entries(data.fees)) {
+    add(dailyFees,mint,BigInt(n as string),METRIC.SWAP_FEES);
+    add(dailySupplySideRevenue,mint,BigInt(n as string),METRIC.LP_FEES);
+  }
+  const {swaps,launches}=await metrics(start,end);
+  for (const {mint,amount,feeMint,fee,protocol} of swaps) {
+    add(dailyVolume,mint,amount);
+    add(dailyFees,feeMint,fee,METRIC.SWAP_FEES);
+    add(dailySupplySideRevenue,feeMint,fee-protocol,METRIC.LP_FEES);
+    add(dailyRevenue,feeMint,protocol,METRIC.SWAP_FEES);
+  }
+  for (const {mint,fee} of launches) {
+    add(dailyFees,mint,fee,METRIC.PROTOCOL_FEES);
+    add(dailyRevenue,mint,fee,METRIC.PROTOCOL_FEES);
+  }
+  return {dailyVolume,dailyFees,dailyUserFees:dailyFees,dailySupplySideRevenue,
+    dailyRevenue,dailyProtocolRevenue:dailyRevenue,dailyHoldersRevenue:0};
 }
 
-const methodology = {
-  Volume: "Input amount of every swap through a Lean AMM pool, including swaps routed through other programs.",
-  Fees: "Swap fees paid by traders at each pool's fee rate (0% to 1%, fixed when the pool is opened).",
-  UserFees: "Swap fees paid by traders on every Lean AMM swap.",
-  SupplySideRevenue: "All swap fees, which stay in the pools for their liquidity providers.",
-  Revenue: "Lean AMM takes no share of swap fees.",
-  ProtocolRevenue: "Lean AMM takes no share of swap fees, so nothing goes to the protocol.",
-  HoldersRevenue: "No swap fees go to LEAN token holders.",
+const fees={
+  [METRIC.SWAP_FEES]:"Trader fees on v1 and v2 swaps, excluding token transfer taxes.",
+  [METRIC.PROTOCOL_FEES]:"Fair Launch settlement fee on accepted SOL or USDC.",
 };
-
-const breakdownMethodology = {
-  Fees: {
-    [METRIC.SWAP_FEES]: "Swap fees paid by traders at each pool's fee rate (0% to 1%).",
-  },
-  UserFees: {
-    [METRIC.SWAP_FEES]: "Swap fees paid by traders at each pool's fee rate (0% to 1%).",
-  },
-  SupplySideRevenue: {
-    [METRIC.LP_FEES]: "Swap fees kept in the pools for their liquidity providers.",
-  },
+const revenue={
+  [METRIC.SWAP_FEES]:"Protocol share accrued at execution on v2, included in the swap fee.",
+  [METRIC.PROTOCOL_FEES]:"5% of accepted Fair Launch proceeds when the sale finalizes.",
 };
-
-const adapter: SimpleAdapter = {
-  version: 2,
-  pullHourly: true,
-  fetch,
-  chains: [CHAIN.SOLANA],
-  start: "2026-11-30",
-  methodology,
-  breakdownMethodology,
+const adapter:SimpleAdapter={
+  version:2, pullHourly:true, fetch, chains:[CHAIN.SOLANA],start:"2026-11-30",
+  methodology:{
+    Volume:"Gross input of each Lean AMM v1 or v2 swap leg, including routed calls. Excludes fundraising and third-party swap legs.",
+    Fees:"Pool swap charges and the 5% Fair Launch settlement charge. Refunded contributions incur no fee.",
+    UserFees:"Swap fees and successful launch fees.",
+    SupplySideRevenue:"All v1 swap fees and the v2 LP portion including compounded fees.",
+    Revenue:"V2 protocol share plus successful Fair Launch fees, accrued once at settlement.",
+    ProtocolRevenue:"Protocol revenue includes treasury and buyback allocations. Fee withdrawals are excluded to avoid counting accrual twice.",
+    HoldersRevenue:"No direct distribution is inferred from funding a buyback wallet.",
+  },
+  breakdownMethodology:{Fees:fees,UserFees:fees,Revenue:revenue,ProtocolRevenue:revenue,
+    SupplySideRevenue:{[METRIC.LP_FEES]:"V1 and v2 fees accruing to LPs."}},
 };
-
 export default adapter;
