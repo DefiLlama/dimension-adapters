@@ -914,6 +914,16 @@ const builderConfigs: Record<string, BuilderConfig> = {
     start: "2026-11-04",
     market: "outcome",
   },
+  "totalis-outcome": {
+    // Protocol: https://www.totalis.trade/
+    // Builder address is `totalisBuilder` in Totalis's SDK: https://www.npmjs.com/package/@totalis/hip4-client (dist/singles.js)
+    // First day with fills in the builder_fills archive for this address:
+    // https://stats-data.hyperliquid.xyz/Mainnet/builder_fills/0x334fd4455dde94f36dd2a7c4041992ddc8407dc5/20260904.csv.lz4
+    addresses: ["0x334fd4455dde94f36dd2a7c4041992ddc8407dc5"],
+    start: "2026-09-04",
+    market: "outcome",
+    breakdownFees: true,
+  },
   "rabby-perps": {
     addresses: ["0xad9be64fd7a35d99a138b87cb212baefbcdcf045"],
     start: "2025-08-28",
