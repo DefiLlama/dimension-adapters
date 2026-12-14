@@ -2074,7 +2074,7 @@ for (const [name, config] of Object.entries(validatorConfigs)) {
 }
 
 // Build OI protocols (HIP3 OI)
-const oiProtocols: Record<string, string> = {};
+const oiProtocols: Record<string, any> = {};
 for (const [name, dexId] of Object.entries(hip3OiConfigs)) {
   oiProtocols[name] = exportHIP3DeployerAdapter(dexId, { type: "oi" });
 }
