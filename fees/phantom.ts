@@ -1,6 +1,6 @@
 import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
-import { getETHReceived, getSolanaReceived } from "../helpers/token";
+import { addTokensReceived, getETHReceived, getSolanaReceived } from "../helpers/token";
 
 // Solana fee wallet addresses
 const solana_fee_wallet_addresses = [
@@ -44,27 +44,37 @@ const fetchSolana = async (options: FetchOptions) => {
   return { dailyFees, dailyRevenue: dailyFees, dailyProtocolRevenue: dailyFees };
 };
 
+// Phantom uses Matcha to sell their tokens for ETH
+// we must exclude ETH transferred from Matcha Router contracts
+const matcha_routers = [
+  '0x8331f9ACcE69b02C281F40a00706f758665ccE77',
+  '0x07d889ebae9E9203a0443EdBa3cB5ca499c4ceF1',
+];
+const token_excluded_senders = new Set([...eth_fee_wallet_addresses, ...matcha_routers].map(i => i.toLowerCase()));
+
 // ETH fetch function for each chain
 const fetch = async (options: FetchOptions) => {
   // throw new Error('Fix bug that inflates fees')
   const dailyFees = await getETHReceived({
     options,
     targets: eth_fee_wallet_addresses,
-
-    // Phantom uses Matcha to sell their tokens for ETH
-    // we must exclude ETH transferred from Matcha Router contracts
-    notFromSenders: [
-      '0x8331f9ACcE69b02C281F40a00706f758665ccE77',
-      '0x07d889ebae9E9203a0443EdBa3cB5ca499c4ceF1',
-    ],
+    notFromSenders: matcha_routers,
+  });
+  // On a token swap the 0.85% fee is paid to the fee wallet in the swapped token, e.g. 0.025504 of 3.000562 USDC in
+  // tx 0x635da7062de4d433d8caea92126a2a8f1492a14659562a68de1dc645f828893a. Same exclusions as the native leg.
+  await addTokensReceived({
+    options,
+    targets: eth_fee_wallet_addresses,
+    balances: dailyFees,
+    logFilter: (log) => !token_excluded_senders.has(log.from),
   });
   return { dailyFees, dailyRevenue: dailyFees, dailyProtocolRevenue: dailyFees };
 };
 
 const methodology = {
-  Fees: 'All fees paid by users for swapping, bridging in Phantom wallet.',
-  Revenue: 'Fees collected by Phantom.',
-  ProtocolRevenue: 'Fees collected by Phantom.',
+  Fees: 'All fees paid by users for swapping, bridging in Phantom wallet. On EVM chains this is the native coin and the ERC-20 tokens Phantom\'s fee wallets receive: the swap fee, paid in the native coin or in the swapped token, and the tokens users\' smart accounts pay the fee wallet to cover gas that Phantom\'s paymaster sponsored (ERC-4337 gas recharges).',
+  Revenue: 'All fees collected by Phantom: swap and bridge fees, and on EVM chains the ERC-4337 gas recharges paid to its fee wallets.',
+  ProtocolRevenue: 'All fees collected by Phantom: swap and bridge fees, and on EVM chains the ERC-4337 gas recharges paid to its fee wallets.',
 }
 
 const adapter: SimpleAdapter = {
@@ -77,7 +87,8 @@ const adapter: SimpleAdapter = {
     [CHAIN.ETHEREUM]: { fetch },
     [CHAIN.BASE]: { fetch },
     [CHAIN.POLYGON]: { fetch },
-    [CHAIN.MONAD]: { fetch },
+    // Monad mainnet launched 2025-11-24; the token leg needs blocks, which the chain does not have before that
+    [CHAIN.MONAD]: { fetch, start: '2025-11-24' },
   },
   isExpensiveAdapter: true
 };
