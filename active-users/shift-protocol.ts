@@ -71,7 +71,8 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const adapter: SimpleAdapter = {
-  version: 1, // Daily unique addresses cannot be summed from hourly windows.
+  version: 2,
+  pullHourly: false, // Daily unique addresses cannot be summed from hourly windows.
   fetch,
   adapter: chainConfig,
   methodology: {
