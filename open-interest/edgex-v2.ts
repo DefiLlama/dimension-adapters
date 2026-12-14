@@ -5,6 +5,8 @@ import fetchURL from "../utils/fetchURL";
 const openInterestEndpoint = "https://edgex-prod-v2.edgex.exchange/api/v2/public/quote/getTicketSummary?period=LAST_DAY_1"
 
 const fetch = async (options: FetchOptions) => {
+    if (Math.abs(Date.now() - options.endTimestamp * 1000) > 24 * 60 * 60 * 1000)
+        throw new Error(`edgeX v2 only serves current open interest; refusing to store it for ${options.dateString}`)
     const openInterest = await fetchURL(openInterestEndpoint);
     const openInterestAtEnd = openInterest?.data?.tickerSummary?.openInterest;
     if (openInterestAtEnd === undefined || openInterestAtEnd === null || openInterestAtEnd === '') {
