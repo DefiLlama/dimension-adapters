@@ -569,6 +569,11 @@ const configs: Record<string, Record<string, any>> = {
     [CHAIN.AVAX]: { factory: '0xa03242Dd1e91f54A2104fC6F7D6e6745A9553503', start: '2026-11-18', userFeesRatio: 1, dynamicProtocolFees: true, getRevenueRatio: slot0AverageRevenueRatio },
     [CHAIN.ROBINHOOD]: { factory: '0x67CCfaCA25248cd5cC9efe4c40cDc4AB8a6a49CD', start: '2026-11-18', userFeesRatio: 1, dynamicProtocolFees: true, getRevenueRatio: slot0AverageRevenueRatio },
   },
+  // SoneVibe V3: unmodified Uniswap V3 factories, https://github.com/SoneVibe/Lending/tree/main/docs/deployments
+  "sonevibe-v3": {
+    [CHAIN.BSC]: { factory: '0xE8F28c9702526A309EF7B74c3B9d7579861b5fe0', start: '2026-12-03', userFeesRatio: 1, protocolRevenueRatio: 0, dynamicProtocolFees: true, getRevenueRatio: slot0AverageRevenueRatio },
+    [CHAIN.BASE]: { factory: '0xCe4a761e8673928E40F9C573777590b7d7e2212D', start: '2026-12-09', userFeesRatio: 1, protocolRevenueRatio: 0, dynamicProtocolFees: true, getRevenueRatio: slot0AverageRevenueRatio },
+  },
   "superswap-v3": {
     [CHAIN.OPTIMISM]: { factory: '0xe52a36Bb76e8f40e1117db5Ff14Bd1f7b058B720', userFeesRatio: 1, revenueRatio: 0.8, protocolRevenueRatio: 0.8 },
   },
@@ -927,6 +932,14 @@ const methodologyMap: Record<string, any> = {
     Revenue: "The protocol share of OwlSwap V3 pool swap fees, set per pool by slot0().feeProtocol.",
     ProtocolRevenue: "The protocol share of OwlSwap V3 pool swap fees, set per pool by slot0().feeProtocol and collected to the OwlSwap fee collector.",
     SupplySideRevenue: "The swap fees of OwlSwap V3 pools earned by liquidity providers.",
+  },
+  "sonevibe-v3": {
+    Volume: "Swap volume of the SoneVibe V3 pools (Uniswap V3 pools created by the SoneVibe V3 factories on BSC and Base), from their Swap events, counted on one side of each swap. Excludes the SoneVibe V2 (VibeSwap) pairs, listed separately.",
+    Fees: "Swap fees paid by traders in SoneVibe V3 pools, at the pool fee tier.",
+    UserFees: "Swap fees paid by traders in SoneVibe V3 pools, at the pool fee tier.",
+    Revenue: "The protocol share of SoneVibe V3 pool swap fees, set per pool by slot0().feeProtocol (0 until the factory owner turns it on).",
+    ProtocolRevenue: "The protocol share of SoneVibe V3 pool swap fees, set per pool by slot0().feeProtocol and collectable by the factory owner.",
+    SupplySideRevenue: "The swap fees of SoneVibe V3 pools earned by liquidity providers.",
   },
   "hydrex": {
     Volume: "Value swapped across the Hydrex Integral (Algebra Integral) pools created by the Hydrex factory on Base, counting one side of each trade. Pools launched through custom deployers are not included.",
@@ -1492,6 +1505,15 @@ protocols['etcswap-v3'].breakdownMethodology = {
   SupplySideRevenue: { 'LP fees': '75% of swap fees, earned by liquidity providers.' },
 }
 protocols['etcswap-v3'].skipBreakdownValidation = false
+
+protocols['sonevibe-v3'].breakdownMethodology = {
+  Fees: { 'Token Swap Fees': methodologyMap['sonevibe-v3'].Fees },
+  UserFees: { 'Trading fees': methodologyMap['sonevibe-v3'].UserFees },
+  Revenue: { 'Protocol fees': methodologyMap['sonevibe-v3'].Revenue },
+  ProtocolRevenue: { 'Protocol fees': methodologyMap['sonevibe-v3'].ProtocolRevenue },
+  SupplySideRevenue: { 'LP fees': methodologyMap['sonevibe-v3'].SupplySideRevenue },
+}
+protocols['sonevibe-v3'].skipBreakdownValidation = false
 
 protocols['tradegpt'].breakdownMethodology = {
   Fees: { 'Token Swap Fees': "Swap fees paid by traders in Zia pools, at the pool fee tier." },
