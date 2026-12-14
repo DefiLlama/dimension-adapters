@@ -53,25 +53,25 @@ const addLifiSwaps = async (options: FetchOptions, dailyVolume: any) => {
     if (blacklistedTokens.includes(fromAsset) || blacklistedTokens.includes(toAsset)) return;
 
     if (whitelistedTokens.length === 0 || whitelistedTokens.includes(fromAsset) || whitelistedTokens.includes(toAsset)) {
-      dailyVolume.add(log.toAssetId, log.toAmount, 'LI.FI');
+      dailyVolume.add(log.toAssetId, log.toAmount);
       return;
     }
 
     // never value native in: LI.FI's native-in fromAmount is declared by the caller
     if (toAsset === NATIVE || isCoreAsset(options.chain, toAsset)) {
-      dailyVolume.add(log.toAssetId, log.toAmount, 'LI.FI');
+      dailyVolume.add(log.toAssetId, log.toAmount);
     } else if (fromAsset !== NATIVE && isCoreAsset(options.chain, fromAsset)) {
-      dailyVolume.add(log.fromAssetId, log.fromAmount, 'LI.FI');
+      dailyVolume.add(log.fromAssetId, log.fromAmount);
     }
   });
 }
 
 // KyberSwap and CoW emit the amounts actually swapped: value each swap on its native or core-asset side
-const addMajorSide = (options: FetchOptions, dailyVolume: any, label: string, sellToken: string, sellAmount: any, buyToken: string, buyAmount: any) => {
+const addMajorSide = (options: FetchOptions, dailyVolume: any, sellToken: string, sellAmount: any, buyToken: string, buyAmount: any) => {
   const sell = toAsset(sellToken)
   const buy = toAsset(buyToken)
-  if (isMajor(options.chain, sell)) dailyVolume.add(sell, sellAmount, label)
-  else if (isMajor(options.chain, buy)) dailyVolume.add(buy, buyAmount, label)
+  if (isMajor(options.chain, sell)) dailyVolume.add(sell, sellAmount)
+  else if (isMajor(options.chain, buy)) dailyVolume.add(buy, buyAmount)
 }
 
 const isNexfiClientData = (clientData: string) => {
@@ -100,7 +100,7 @@ const addKyberSwaps = async (options: FetchOptions, dailyVolume: any) => {
     if (log.args.spentAmount !== undefined) {
       swap = log;
     } else if (swap?.transactionHash === log.transactionHash) {
-      addMajorSide(options, dailyVolume, 'KyberSwap', swap.args.srcToken, swap.args.spentAmount, swap.args.dstToken, swap.args.returnAmount);
+      addMajorSide(options, dailyVolume, swap.args.srcToken, swap.args.spentAmount, swap.args.dstToken, swap.args.returnAmount);
       swap = null;
     }
   }
@@ -146,7 +146,7 @@ const addCowSwaps = async (options: FetchOptions, dailyVolume: any, network: str
 
   trades.forEach((trade: any) => {
     if (!nexfiUids.has(trade.orderUid.toLowerCase())) return;
-    addMajorSide(options, dailyVolume, 'CoW Swap', trade.sellToken, trade.sellAmount, trade.buyToken, trade.buyAmount);
+    addMajorSide(options, dailyVolume, trade.sellToken, trade.sellAmount, trade.buyToken, trade.buyAmount);
   });
 }
 
@@ -185,7 +185,7 @@ const fetch = async (options: FetchOptions) => {
 
   if (LIFI_API_CHAINS.includes(options.chain as CHAIN)) {
     // LI.FI analytics API, already in USD
-    dailyVolume.addUSDValue(await fetchVolumeFromLIFIAPI(options.chain, options.startTimestamp, options.endTimestamp, LIFI_INTEGRATORS, [], 'same-chain'), 'LI.FI');
+    dailyVolume.addUSDValue(await fetchVolumeFromLIFIAPI(options.chain, options.startTimestamp, options.endTimestamp, LIFI_INTEGRATORS, [], 'same-chain'));
   } else {
     await addLifiSwaps(options, dailyVolume);
   }
@@ -203,13 +203,6 @@ const adapter: SimpleAdapter = {
   adapter: chainConfig,
   methodology: {
     Volume: 'Value of same-chain swaps made on NexFi and routed through LI.FI, KyberSwap or CoW Swap. Swaps through Velora and Jupiter are excluded because they carry no NexFi identifier.',
-  },
-  breakdownMethodology: {
-    Volume: {
-      'LI.FI': 'Same-chain swaps routed through the LI.FI diamond with the NexFi integrator id "swap-and-bridge".',
-      'KyberSwap': 'Swaps through the KyberSwap MetaAggregationRouterV2 tagged with the NexFi client source "nexfi", valued on the native or core-asset side.',
-      'CoW Swap': 'CoW Protocol orders placed through NexFi (app code "NexFi"), valued on the native or core-asset side.',
-    },
   },
 };
 

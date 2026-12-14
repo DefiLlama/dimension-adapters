@@ -11,7 +11,7 @@ const fetch: any = async (options: FetchOptions): Promise<FetchResultVolume> => 
   const dailyVolume = options.createBalances();
   if (LIFI_API_CHAINS.includes(options.chain as CHAIN)) {
     // LI.FI analytics API, already in USD
-    dailyVolume.addUSDValue(await fetchVolumeFromLIFIAPI(options.chain, options.startTimestamp, options.endTimestamp, integrators, [], 'cross-chain'), 'LI.FI');
+    dailyVolume.addUSDValue(await fetchVolumeFromLIFIAPI(options.chain, options.startTimestamp, options.endTimestamp, integrators, [], 'cross-chain'));
     return { dailyBridgeVolume: dailyVolume } as any;
   }
   const logs: any[] = await options.getLogs({
@@ -23,7 +23,7 @@ const fetch: any = async (options: FetchOptions): Promise<FetchResultVolume> => 
 
   logs.forEach((e: any) => {
     const { bridgeData: { integrator, sendingAssetId, minAmount } } = e;
-    if (integrators.includes(integrator)) dailyVolume.add(sendingAssetId, minAmount, 'LI.FI');
+    if (integrators.includes(integrator)) dailyVolume.add(sendingAssetId, minAmount);
   });
 
   return { dailyBridgeVolume: dailyVolume } as any;
@@ -43,11 +43,6 @@ const adapter: SimpleAdapter = {
   }, {}),
   methodology: {
     BridgeVolume: 'Value sent from each chain in cross-chain transfers made on NexFi and routed through LI.FI (integrator id "swap-and-bridge"). Relay bridges are excluded because they carry no NexFi identifier.',
-  },
-  breakdownMethodology: {
-    BridgeVolume: {
-      'LI.FI': 'Cross-chain transfers started through the LI.FI diamond (or LI.FI analytics API on non-EVM and API-routed chains) with the NexFi integrator id "swap-and-bridge".',
-    },
   },
 };
 
