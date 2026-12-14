@@ -214,6 +214,8 @@ const factoryConfig: Record<string, string> ={
   [CHAIN.FILECOIN]: "0xB4C47eD546Fc31E26470a186eC2C5F19eF09BA41",
   // owner() is the UniswapWormholeMessageReceiver from https://gov.uniswap.org/t/rfc-deploy-uniswap-v3-on-xdc-network/25489
   [CHAIN.XDC]: "0xcb2436774C3e191c85056d248EF4260ce5f27A9D",
+  // https://docs.uniswap.org/contracts/v3/reference/deployments/zora-deployments
+  [CHAIN.ZORA]: "0x7145F8aeef1f6510E92164038E1B6F8cB2c42Cbb",
 }
 
 async function getPoolsFromSwapLogs(options: FetchOptions, factory: string): Promise<string[]> {
@@ -271,7 +273,8 @@ const chainConfig: Record<string, { blockchain: string; start: string; fetch: Fe
   [CHAIN.LINEA]: { blockchain: 'linea', start: '2023-11-11', fetch: fetchFromDune },
   [CHAIN.XDAI]: { blockchain: 'gnosis', start: '2023-11-28', fetch: fetchFromDune },
   [CHAIN.BLAST]: { blockchain: 'blast', start: '2024-03-05', fetch: fetchFromLogs },
-  [CHAIN.ZORA]: { blockchain: 'zora', start: '2024-03-26', fetch: fetchFromDune },
+  // Dune has no zora data after 2025-10-08 while the pools kept trading, so the whole range reads the pools' Swap logs from their first Swap (no PoolCreated cache for its factory)
+  [CHAIN.ZORA]: { blockchain: 'zora', start: '2024-03-03', fetch: fetchFromLogs, poolsFromSwapLogs: true },
   [CHAIN.MANTLE]: { blockchain: 'mantle', start: '2024-05-16', fetch: fetchFromDune },
   [CHAIN.WC]: { blockchain: 'worldchain', start: '2024-08-28', fetch: fetchFromDune },
   [CHAIN.INK]: { blockchain: 'ink', start: '2024-12-20', fetch: fetchFromDune },
