@@ -2,7 +2,8 @@ import * as sdk from "@defillama/sdk";
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { METRIC } from "../helpers/metrics";
-import { getStarknetBlockRange, getStarknetEvents, starknetCall } from "../helpers/starknet";
+import { getStarknetBlockRange, getStarknetEvents } from "../helpers/starknet";
+import ADDRESSES from "../helpers/coreAssets.json";
 
 // Qubyt DEX, Qubyt's own exchange on Starknet. Source: https://github.com/Qubytfun/qubyt-contracts/tree/main/dex
 // 1. Coin launch pools (QubytLaunchPool): one x*y=k pool per coin, created by QubytDexLauncher, quote side STRK.
@@ -11,9 +12,6 @@ const LAUNCHER = "0x254a3b61e824c8493275cf7d6520a9e6d0e87efb698cb484e33bef0ed3e3
 const FACTORY = "0x67f3070544f1370c169f8b6979e1d08be12870129a460c3a13c4efc5e1439f6";
 
 const SWAP = "0xe316f0d9d2a3affa97de1d99bb2aac0538e2666d0d8545545ead241ef0ccab"; // selector of Swap (pools and pairs)
-const FEE_SET = "0x2bc389a350a863e21428475046904d09dd72ee393136a8aafadf48672ec6d38"; // selector of a pair's FeeSet
-const FEE = "0x33b9f6abf0b529613680afe2a00fa663cc95cbdc47d726d85a044462eabbf02"; // selector of fee()
-const FEE_TO = "0x845a08a51fd77880cb14b0e33c63bb1b6d98e77c57673f0aa3e31a9fd2ca64"; // selector of fee_to()
 
 const PIPS = 1_000_000n; // pool and pair fees are in millionths
 const BPS = 10_000n;
@@ -25,14 +23,6 @@ const BUYBACK_SHARE = "Swap Fees To QBYT Buybacks";
 const CREATOR_SIDE = "Creator Side Share";
 const LOCKED_LIQUIDITY = "Fees To Locked Liquidity";
 const LP_SHARE = "Swap Fees To LPs";
-
-// tokens that DefiLlama prices; a pair's volume is counted on its side with one of these
-const PRICED = new Set([
-  "0x4718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938d", // STRK
-  "0x33068f6539f8e6e6b131e6b2b814e6c34a5224bc66947c47dab9dfee93b35fb", // USDC
-  "0x49d36570d4e46f48e99674bd3fcc84644ddd6b96f7c741b1562b82f9e004dc7", // ETH
-  "0x68f5c6a61780768455de69077e07e89787839bf8166decfbf92b645209c0fb8", // USDT
-]);
 
 const abi = (name: string, inputs: string[], outputs: string[]) => ({
   name, type: "function", customInput: "address",
@@ -51,10 +41,16 @@ const ABIS = {
   pairAt: abi("all_pairs", ["index"], ["pair"]),
   token0: abi("token0", [], ["token"]),
   token1: abi("token1", [], ["token"]),
+  fee: abi("fee", [], ["fee"]),
+  feeTo: abi("fee_to", [], ["feeTo"]),
 };
 
 const hex = (value: string | bigint) => `0x${BigInt(value).toString(16)}`;
 const u256 = (d: string[], i: number) => BigInt(d[i]) + (BigInt(d[i + 1]) << 128n);
+
+// a pair's volume is counted on its side with one of these
+const { STRK, USDC_CIRCLE, ETH, USDT } = ADDRESSES.starknet;
+const PRICED = new Set([STRK, USDC_CIRCLE, ETH, USDT].map(hex));
 
 export type QubytDexTrade = {
   kind: "launch" | "pair";
@@ -86,12 +82,6 @@ async function getLaunchPools(options: FetchOptions) {
   }));
 }
 
-/** A view call at a past block, so settings the owner may change later are read as they were. */
-const callAt = async (contract: string, selector: string, block: number) =>
-  BigInt((await starknetCall("starknet_call", [
-    { contract_address: contract, entry_point_selector: selector, calldata: [] }, { block_number: block },
-  ]))[0]);
-
 async function getPairs() {
   const { call, multiCall } = sdk.chains.starknet;
   const count = Number(await call({ target: FACTORY, abi: ABIS.pairsLength }));
@@ -122,17 +112,16 @@ export async function getQubytDexTrades(options: FetchOptions): Promise<QubytDex
     }
   }
 
-  const pairs = await getPairs();
-  // the factory owner can turn the protocol fee off by setting fee_to to zero
-  const protocolOn = pairs.length > 0 && await callAt(FACTORY, FEE_TO, fromBlock - 1) !== 0n;
-  for (const { pair, token0, token1 } of pairs) {
+  const { call } = sdk.chains.starknet;
+  let protocolOn: boolean | undefined;
+  for (const { pair, token0, token1 } of await getPairs()) {
+    const swaps = await getStarknetEvents({ fromBlock, toBlock, keys: [[SWAP]], address: pair });
+    if (!swaps.length) continue;
+    // the factory owner can change a pair's fee and turn the protocol fee off (fee_to = 0): read both at the window end
+    protocolOn ??= BigInt(await call({ target: FACTORY, abi: ABIS.feeTo, block: toBlock })) !== 0n;
+    const feePips = BigInt(await call({ target: pair, abi: ABIS.fee, block: toBlock }));
     const quoteIs0 = PRICED.has(token0) || !PRICED.has(token1);
-    const events = await getStarknetEvents({ fromBlock, toBlock, keys: [[SWAP, FEE_SET]], address: pair });
-    if (!events.some(({ keys }) => BigInt(keys[0]) === BigInt(SWAP))) continue;
-    // the fee as it was when the period started, then every FeeSet in the period, in event order
-    let feePips = await callAt(pair, FEE, fromBlock - 1);
-    for (const { keys, data: d } of events) {
-      if (BigInt(keys[0]) === BigInt(FEE_SET)) { feePips = BigInt(d[0]); continue; }
+    for (const { data: d } of swaps) {
       // Swap { #[key] sender, amount0_in, amount1_in, amount0_out, amount1_out, #[key] to } (amounts u256)
       if (d.length !== 8) continue;
       const [in0, in1, out0, out1] = [u256(d, 0), u256(d, 2), u256(d, 4), u256(d, 6)];
