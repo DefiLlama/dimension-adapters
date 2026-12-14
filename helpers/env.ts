@@ -182,7 +182,7 @@ export const ENV_KEYS = new Set([
   'TRONSCAN_API_KEY',
   'ROBINHOOD_RPC',
   'INTERNAL_API_KEY',
-  'MARKETS_API',
+  'EXCHANGES_API',
   'DE1_API_KEY',
   'MERKL_API_KEY',
 ])
