@@ -1748,6 +1748,22 @@ const builderConfigs: Record<string, BuilderConfig> = {
     },
     breakdownFees: true,
   },
+  "apexl4": {
+    // ApexL4 (https://apexl4.trade, https://x.com/ApexL4Trade), a non-custodial Hyperliquid L1 whale orderflow terminal
+    // and 1-click execution interface covering crypto perps and HIP-3 stock/macro perps. Users approve a builder fee cap
+    // of 0.05% to this address; terminal orders carry 0.015%-0.05% on top of Hyperliquid's own fees.
+    // Verifiable: public open-source signer (https://github.com/apexl4/client-signer), the address's Hyperliquid
+    // `referral` state (builderRewards), and https://stats-data.hyperliquid.xyz/Mainnet/builder_fills/0x2336f2c972b41e12a76c2044d1b49c1f8d225117/20261207.csv.lz4
+    addresses: ["0x2336f2c972b41e12a76c2044d1b49c1f8d225117"],
+    start: "2026-12-07",
+    methodology: {
+      Volume: "Notional volume of Hyperliquid perpetual trades (including HIP-3 markets) placed through ApexL4 with its builder code.",
+      Fees: "Builder code fees paid by users on Hyperliquid perpetual trades placed through ApexL4; excludes Hyperliquid's own trading fees and HIP-3 deployer fees.",
+      Revenue: "Builder code fees received by ApexL4's builder account on Hyperliquid perpetual trades, before any referral payouts.",
+      ProtocolRevenue: "Builder code fees received by ApexL4's builder account on Hyperliquid perpetual trades, before any referral payouts.",
+    },
+    breakdownFees: true,
+  },
 };
 
 
@@ -2058,7 +2074,7 @@ for (const [name, config] of Object.entries(validatorConfigs)) {
 }
 
 // Build OI protocols (HIP3 OI)
-const oiProtocols: Record<string, any> = {};
+const oiProtocols: Record<string, string> = {};
 for (const [name, dexId] of Object.entries(hip3OiConfigs)) {
   oiProtocols[name] = exportHIP3DeployerAdapter(dexId, { type: "oi" });
 }
