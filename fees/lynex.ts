@@ -1,6 +1,5 @@
 import * as sdk from "@defillama/sdk";
 import { Chain } from "../adapters/types";
-import BigNumber from "bignumber.js";
 import request from "graphql-request";
 import { Adapter, } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
@@ -25,9 +24,10 @@ const endpoints: IURL = {
 const event_reward_added = 'event RewardAdded(address indexed rewardToken,uint256 reward,uint256 startTimestamp)';
 const event_gauge_created = 'event GaugeCreated(address indexed gauge, address creator,address internal_bribe,address indexed external_bribe,address indexed pool)'
 
-// lynex-v1 classic pairs (counted under the lynex-v1 listing) come from this PairFactory; every other gauge is on a Fusion (Algebra) ALM vault
+// gauges on these pairs belong to the lynex-v1 listing
 const V1_PAIR_FACTORY = '0xbc7695fd00e3b32d08124b7a4287493aee99f9ee';
 const DAY = 86400;
+const VOTER_SHARE_WINDOW_DAYS = 28;
 
 export const fees_bribes = async ({ getLogs, createBalances, getToBlock, getBlock, api, chain, startOfDay }: FetchOptions): Promise<{ bribes: sdk.Balances, clVoterFees: sdk.Balances }> => {
     const voter = '0x0B2c83B6e39E32f694a86633B4d1Fe69d13b63c5';
@@ -52,29 +52,26 @@ export const fees_bribes = async ({ getLogs, createBalances, getToBlock, getBloc
             balances.add(e.rewardToken, e.reward, label)
     }
 
-    // no gauge existed before the first GaugeCreated (2024-02-15)
     const logs = bribes_contract.length ? await getLogs({
         targets: bribes_contract,
         eventAbi: event_reward_added,
     }) : []
     logs.map((e: any) => addReward(dailyFees, e, 'Bribes from external protocols'))
 
-    // swap fees Fusion gauges passed to veLYNX voters through their internal bribes over the 7 days ending with this day
     const internalLogs = cl_internal_bribes.length ? await getLogs({
         targets: cl_internal_bribes,
         eventAbi: event_reward_added,
-        fromBlock: await getBlock(startOfDay - 6 * DAY, chain, {}),
+        fromBlock: await getBlock(startOfDay - (VOTER_SHARE_WINDOW_DAYS - 1) * DAY, chain, {}),
     }) : []
     internalLogs.map((e: any) => addReward(clVoterFees, e, 'Swap Fees To veLYNX Voters'))
     return { bribes: dailyFees, clVoterFees };
 }
 
-// share of each pool's swap fees the pool sends to the factory's community vault, communityFeeToken0/1 out of 1000 (0 until it was switched on)
+// communityFeeToken0/1 are per mille of each pool's swap fees
 const getCommunityFeeUSD = async (options: FetchOptions, dailyFeeUSDValue: number): Promise<number> => {
     const poolDayDatas: { feesUSD: string, pool: { id: string } }[] = (await request(endpoints[options.chain], `{
         poolDayDatas(first: 1000, where: { date: ${options.startOfDay}, feesUSD_gt: 0 }) { feesUSD pool { id } }
     }`)).poolDayDatas
-    if (poolDayDatas.length >= 1000) throw new Error("Lynex: more than 1000 pools with fees in a day")
     if (!poolDayDatas.length) {
         if (dailyFeeUSDValue > 0) throw new Error("Lynex: no poolDayDatas on a day with fees")
         return 0
@@ -102,15 +99,13 @@ const fetch: any = async (options: FetchOptions) => {
             `;
 
     const graphRes: IPoolData = (await request(endpoints[chain], graphQuery)).algebraDayData;
-    const dailyFeeUSD = graphRes;
-    const dailyFee = dailyFeeUSD?.feesUSD ? new BigNumber(dailyFeeUSD.feesUSD) : undefined
+    if (!graphRes?.feesUSD) throw new Error("Failed to fetch daily fees for Lynex")
+    const dailyFeeUSDValue = Number(graphRes.feesUSD)
     const { bribes: dailyBribesRevenue, clVoterFees } = await fees_bribes(options)
-    if (dailyFee === undefined) throw new Error("Failed to fetch daily fees for Lynex")
-    const communityFeeUSD = await getCommunityFeeUSD(options, Number(dailyFee.toString()))
-    const fees7dUSD = ((await request(endpoints[chain], `{
-        algebraDayDatas(where: { date_gte: ${options.startOfDay - 6 * DAY}, date_lte: ${options.startOfDay} }) { feesUSD }
+    const communityFeeUSD = await getCommunityFeeUSD(options, dailyFeeUSDValue)
+    const windowFeesUSD = ((await request(endpoints[chain], `{
+        algebraDayDatas(where: { date_gte: ${options.startOfDay - (VOTER_SHARE_WINDOW_DAYS - 1) * DAY}, date_lte: ${options.startOfDay} }) { feesUSD }
     }`)).algebraDayDatas as { feesUSD: string }[]).reduce((sum, d) => sum + Number(d.feesUSD), 0)
-    if (Number(dailyFee.toString()) > 0 && !(fees7dUSD > 0)) throw new Error("Lynex: no algebraDayDatas for the last 7 days")
 
     const dailyFees = options.createBalances()
     const dailyUserFees = options.createBalances()
@@ -118,9 +113,7 @@ const fetch: any = async (options: FetchOptions) => {
     const dailyProtocolRevenue = options.createBalances()
     const dailyHoldersRevenue = options.createBalances()
     const dailySupplySideRevenue = options.createBalances()
-    const dailyFeeUSDValue = Number(dailyFee.toString())
-    // gauges pass fees to voters in weekly batches, so the day's swap fees go to voters at the share gauges passed over the last 7 days, at most what is left after the community fee
-    const voterShare = fees7dUSD > 0 ? (await clVoterFees.getUSDValue()) / fees7dUSD : 0
+    const voterShare = windowFeesUSD > 0 ? (await clVoterFees.getUSDValue()) / windowFeesUSD : 0
     const voterFeesUSD = Math.min(dailyFeeUSDValue - communityFeeUSD, dailyFeeUSDValue * voterShare)
 
     dailyFees.addUSDValue(dailyFeeUSDValue, 'Token Swap Fees');
@@ -148,9 +141,9 @@ const fetch: any = async (options: FetchOptions) => {
 const methodology = {
     Fees: "Swap fees paid by users plus bribes rewards deposited for Lynex voters.",
     UserFees: "Swap fees paid by users.",
-    Revenue: "The share of swap fees each Fusion pool sends to the protocol's community vault, the swap fees passed to veLYNX voters, and bribes deposited for veLYNX voters. Gauges pass fees to voters in weekly batches, so each day's swap fees are split at the share passed over the 7 days ending that day.",
+    Revenue: "The share of swap fees each Fusion pool sends to the protocol's community vault, the swap fees passed to veLYNX voters, and bribes deposited for veLYNX voters. Gauges pass fees to voters in weekly batches and sometimes skip weeks, so each day's swap fees are split at the share passed over the 28 days ending that day.",
     ProtocolRevenue: "The share of swap fees each Fusion pool sends to the protocol's community vault (communityFeeToken0/1 out of 1000, 3% once switched on).",
-    HoldersRevenue: "Each day's swap fees at the share Fusion gauges passed to veLYNX voters through their internal bribes over the 7 days ending that day (gauges pass them in weekly batches), plus bribes deposited for veLYNX voters.",
+    HoldersRevenue: "Each day's swap fees at the share Fusion gauges passed to veLYNX voters through their internal bribes over the 28 days ending that day (gauges pass them in weekly batches and sometimes skip weeks), plus bribes deposited for veLYNX voters.",
     SupplySideRevenue: "Swap fees that are not sent to the community vault or passed to veLYNX voters: the fees manual-range liquidity providers keep, and the ALM vault fees kept by vault depositors or taken by the ALM managers.",
 }
 
@@ -164,14 +157,14 @@ const breakdownMethodology = {
     },
     Revenue: {
         'Swap Fees To Protocol': "Share of swap fees each Fusion pool sends to the protocol's community vault.",
-        'Swap Fees To veLYNX Voters': "Each day's swap fees at the share Fusion gauges passed to veLYNX voters through their internal bribes over the 7 days ending that day.",
+        'Swap Fees To veLYNX Voters': "Each day's swap fees at the share Fusion gauges passed to veLYNX voters through their internal bribes over the 28 days ending that day.",
         'Bribes Revenue': "Bribes revenue distributed to LYNX governance token holders.",
     },
     ProtocolRevenue: {
         'Swap Fees To Protocol': "Share of swap fees each Fusion pool sends to the protocol's community vault.",
     },
     HoldersRevenue: {
-        'Swap Fees To veLYNX Voters': "Each day's swap fees at the share Fusion gauges passed to veLYNX voters through their internal bribes over the 7 days ending that day.",
+        'Swap Fees To veLYNX Voters': "Each day's swap fees at the share Fusion gauges passed to veLYNX voters through their internal bribes over the 28 days ending that day.",
         'Bribes Revenue': "Bribes revenue distributed to LYNX governance token holders.",
     },
     SupplySideRevenue: {
