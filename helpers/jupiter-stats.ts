@@ -22,15 +22,24 @@ async function getDay(day: string) {
   // Keyless calls are limited to 5 per 10 seconds; the fetch retries after a pause.
   if (!dayCache[day]) dayCache[day] = fetchURLAutoHandleRateLimit(`${STATS_API}?breakdown=subproduct&interval=daily&from=${day}&to=${day}`, 5)
     .catch((e: any) => { delete dayCache[day]; throw e })
-  const res = await dayCache[day]
+  let res = await dayCache[day]
   if (!res?.asOf || !Array.isArray(res.data)) throw new Error(`Jupiter stats API: no response for ${day}`)
+  // A single-day query can return a stale partial response even when a wider query has the completed day.
+  if (day >= res.asOf) {
+    const previousDay = new Date(Date.parse(`${day}T00:00:00Z`) - 86400 * 1000).toISOString().slice(0, 10)
+    dayCache[day] = fetchURLAutoHandleRateLimit(`${STATS_API}?breakdown=subproduct&interval=daily&from=${previousDay}&to=${day}`, 5)
+      .catch((e: any) => { delete dayCache[day]; throw e })
+    res = await dayCache[day]
+    if (!res?.asOf || !Array.isArray(res.data)) throw new Error(`Jupiter stats API: no response for ${day}`)
+  }
   // Released with a two-day lag. The asOf day itself is still being filled: on 2026-12-10 the asOf day 2026-12-07 had
   // no Perps, Lend or JupUSD rows and a fifth of the Aggregator's usual fees, so only days before asOf are published.
   if (day >= res.asOf) throw new Error(`Jupiter stats API: ${day} is not published yet (asOf ${res.asOf})`)
   // Perps and Lend have a row on every day since 2026-01-01: a day without one is not fully published.
+  const rows = res.data.filter((row) => row.date === day)
   for (const anchor of ['Perps/perps', 'Lend/lend'])
-    if (!res.data.some((row) => `${row.product}/${row.subproduct}` === anchor)) throw new Error(`Jupiter stats API: ${day} has no ${anchor} row, the day is incomplete`)
-  return res.data
+    if (!rows.some((row) => `${row.product}/${row.subproduct}` === anchor)) throw new Error(`Jupiter stats API: ${day} has no ${anchor} row, the day is incomplete`)
+  return rows
 }
 
 // Throws if the day is not published yet. Called before a Dune or Allium query so an unpublished day costs nothing.
