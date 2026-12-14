@@ -12,9 +12,8 @@ const asDate = (timestamp?: number) => timestamp ? new Date(timestamp * 1000).to
 
 async function get(slug: string, file: string, { allow404 = false } = {}) {
   const apiKey = getEnv('INTERNAL_API_KEY');
-  const base = getEnv('EXCHANGES_API');
-  if (!apiKey || !base) throw new Error('INTERNAL_API_KEY and EXCHANGES_API must be set');
-  return httpGet(`${base.replace('{key}', apiKey)}/${slug}/${file}`).catch((e: any) => {
+  if (!apiKey) throw new Error('INTERNAL_API_KEY must be set');
+  return httpGet(`https://pro-api.llama.fi/${apiKey}/exchanges/v1/exchange/${slug}/${file}`).catch((e: any) => {
     const message = String(e?.message ?? 'request failed').split(apiKey).join('<key>');
     if (allow404 && (e?.axiosError === 'Not found' || message.includes('404'))) return null;
     throw new Error(`${slug}: ${file} - ${message}`);
