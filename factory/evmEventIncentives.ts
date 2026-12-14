@@ -34,6 +34,19 @@ const ETHFI_MERKLE_CLAIMED_ABI = "event Claimed(uint256 index, address account, 
 const ETHFI_SCROLL_TOKEN = "0x056a5fa5da84ceb7f93d36e545c5905607d8bd81";
 const ETHFI_OP_TOKEN = "0xe0080d2f853ecddbd81a643dc10da075df26fd3f";
 
+const EQB_ARBITRUM = "arbitrum:0xbfbcfe8873fe28dfa25f1099282b088d52bbad9c";
+const EQB_MINTED_ABI = "event Minted(address indexed to, uint256 amount)";
+const EQUILIBRIA_MINTERS: Array<[string, string, string]> = [
+  [CHAIN.ETHEREUM, "0x52f0bbe0325097ac93e1ec85c32a950e47789ca5", "2023-05-26"],
+  [CHAIN.ARBITRUM, "0x09bae4c38b1a9142726c6f08dc4d1260b0c8e94d", "2023-05-26"],
+  [CHAIN.BSC, "0xd6ecfd0d5f1dfd3ad30f267a3a29b3e1bc4fd54f", "2023-05-26"],
+  [CHAIN.OPTIMISM, "0x52f0bbe0325097ac93e1ec85c32a950e47789ca5", "2023-05-26"],
+  [CHAIN.BASE, "0x660e0d05bfbc46c6644af7e06de202762dcc9fa9", "2023-08-01"],
+  [CHAIN.SONIC, "0x09bae4c38b1a9142726c6f08dc4d1260b0c8e94d", "2024-12-02"],
+  [CHAIN.BERACHAIN, "0x52f0bbe0325097ac93e1ec85c32a950e47789ca5", "2025-01-21"],
+  [CHAIN.HYPERLIQUID, "0x0140de476f49b6b42f7b73612b6dc317ab91d3bc", "2025-02-19"],
+];
+
 const configs: Record<string, EvmEventProtocolConfig> = {
   "sky": {
     methodology: "Tracks SKY farming rewards distributed through the Sky Incentives contract.",
@@ -607,6 +620,30 @@ const configs: Record<string, EvmEventProtocolConfig> = {
         ],
       },
     },
+  },
+
+  "equilibria": {
+    methodology: "Tracks EQB tokens minted and distributed to Pendle LP stakers across Equilibria minter contracts.",
+    breakdownMethodology: {
+      "Pendle LP Incentives": "Minted events from Equilibria minter contracts across Ethereum, Arbitrum, BNB Chain, Optimism, Base, Sonic, Berachain, and HyperEVM.",
+    },
+    chains: Object.fromEntries(
+      EQUILIBRIA_MINTERS.map(([chain, minter, start]) => [
+        chain,
+        {
+          ...(start ? { start } : {}),
+          events: [
+            {
+              targets: [minter],
+              eventAbi: EQB_MINTED_ABI,
+              amountArg: "amount",
+              priceToken: EQB_ARBITRUM,
+              label: "Pendle LP Incentives",
+            },
+          ],
+        },
+      ]),
+    ),
   },
 };
 

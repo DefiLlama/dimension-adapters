@@ -67,6 +67,15 @@ const chainConfig: Record<string, { start: string, vaults: { name: string, targe
       LIQUID_VAULTS.BTCVault,
     ],
   },
+  [CHAIN.SCROLL]: {
+    // first shares minted on 2025-03-27 (Scroll tx 0x5b7c3cf2...); ether.fi Cash moved to Optimism on 2026-04-08, leaving dust
+    start: '2025-03-28',
+    vaults: [
+      { ...LIQUID_VAULTS.ETHVault, version: 'v1' },
+      { ...LIQUID_VAULTS.USDVault, version: 'v1' },
+      LIQUID_VAULTS.BTCVault,
+    ],
+  },
 }
 
 const MetricLabels = {
@@ -166,10 +175,10 @@ const getPayoutDetails = async (options: FetchOptions, target: string) => {
 
 // Depositor yield = shares outstanding at the start of the day x growth of the accountant's getRate().
 // getRate() is net of fees: management fees accrue in feesOwedInBase and leave the vault on claimFees.
-// Counted per chain with that chain's own share supply and accountant: shares bridged between Ethereum and
-// Optimism are burned on one chain and minted on the other, so the two supplies never overlap.
+// Counted per chain with that chain's own share supply and accountant: shares bridged between Ethereum,
+// Optimism and Scroll are burned on one chain and minted on the other, so the two supplies never overlap.
 //
-// Not counted for the weETH-backed vaults: Liquid ETH (both chains), Super Symbiotic LRT (weETHs
+// Not counted for the weETH-backed vaults: Liquid ETH (every chain), Super Symbiotic LRT (weETHs
 // 0x917ceE801a67f933F2e6b33fC0cD1ED2d5909D88) and King Karak LRT (weETHk 0x7223442cad8e9cA474fC40109ab981608F8c4273).
 // Their yield is the eETH staking reward on the weETH they hold, and fees/ether-fi-stake already books the staking
 // rewards on all eETH, so counting it here would show the same rewards twice under the ether.fi parent.
@@ -288,7 +297,7 @@ const adapter: Adapter = {
   },
   breakdownMethodology: {
     Fees: {
-      [MetricLabels.MANAGEMENT_FEES]: 'Annualized management fees charged on the TVL of the liquid vaults on Ethereum and Optimism, prorated daily.',
+      [MetricLabels.MANAGEMENT_FEES]: 'Annualized management fees charged on the TVL of the liquid vaults on Ethereum, Optimism and Scroll, prorated daily.',
       [MetricLabels.VAULT_YIELD]: 'Yield earned by vault depositors: shares outstanding at the start of the day x the change in the accountant getRate() over the day. The rate is net of fees. Negative on days a vault loses value. Excludes the weETH-backed vaults (Liquid ETH, weETHs, weETHk).',
       [MetricLabels.stETH_STAKING_REWARDS]: 'Lido rebasing rewards accrued on the stETH/wstETH held by the weETHs and weETHk vaults, including their restaked wstETH positions.',
     },

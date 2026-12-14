@@ -188,12 +188,8 @@ const fetch = async (options: FetchOptions) => {
     const lvToken = log.ot.lvToken;
     const closeFee = BigInt(log.closeInfo.closeFee);
     const holdingFee = BigInt(log.closeInfo.holdingFee);
-    const fundingFee = BigInt(log.closeInfo.fundingFee); // int96
-
-    let totalFee = closeFee + holdingFee;
-    if (fundingFee < 0n) {
-      totalFee += -fundingFee;
-    }
+    // closeInfo.fundingFee is funding exchanged between longs and shorts through the vault, not a fee to the protocol
+    const totalFee = closeFee + holdingFee;
 
     if (totalFee > 0n) {
       addFee(dailyFees, lvToken, totalFee, METRIC.OPEN_CLOSE_FEES);
@@ -267,19 +263,19 @@ const adapter: SimpleAdapter = {
   },
   breakdownMethodology: {
     Fees: {
-      [METRIC.OPEN_CLOSE_FEES]: 'Open/close/holding/funding fees from perpetual trades.',
+      [METRIC.OPEN_CLOSE_FEES]: 'Open/close/holding fees from perpetual trades; funding between longs and shorts is excluded.',
       'LVMON Interest': 'Total interest accrued by the LVMON issuer.',
       [METRIC.MINT_REDEEM_FEES]: 'Fees charged on LVMON redemptions.',
       [METRIC.DEPOSIT_WITHDRAW_FEES]: 'Withdrawal fees from the sLVMON vault.',
     },
     Revenue: {
-      [METRIC.OPEN_CLOSE_FEES]: 'Open/close/holding/funding fees from perpetual trades.',
+      [METRIC.OPEN_CLOSE_FEES]: 'Open/close/holding fees from perpetual trades; funding between longs and shorts is excluded.',
       'LVMON Performance Fees': 'Performance fee portion of LVMON interest retained by protocol.',
       [METRIC.MINT_REDEEM_FEES]: 'Fees charged on LVMON redemptions.',
       [METRIC.DEPOSIT_WITHDRAW_FEES]: 'Withdrawal fees from the sLVMON vault.',
     },
     ProtocolRevenue: {
-      [METRIC.OPEN_CLOSE_FEES]: 'Open/close/holding/funding fees from perpetual trades.',
+      [METRIC.OPEN_CLOSE_FEES]: 'Open/close/holding fees from perpetual trades; funding between longs and shorts is excluded.',
       'LVMON Performance Fees': 'Performance fee portion of LVMON interest retained by protocol.',
       [METRIC.MINT_REDEEM_FEES]: 'Fees charged on LVMON redemptions.',
       [METRIC.DEPOSIT_WITHDRAW_FEES]: 'Withdrawal fees from the sLVMON vault.',
