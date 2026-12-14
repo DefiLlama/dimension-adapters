@@ -163,6 +163,7 @@ const fetch = async (options: FetchOptions) => {
 
 const adapter: SimpleAdapter = {
   version: 2,
+  pullHourly: false, // OI is a snapshot; hourly records would be summed into the daily value
   runAtCurrTime: true,
   fetch,
   adapter: Object.fromEntries(
