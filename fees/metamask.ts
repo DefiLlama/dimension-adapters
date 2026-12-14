@@ -1,6 +1,6 @@
 import { Balances } from "@defillama/sdk";
 import { Adapter, Dependencies, FetchOptions } from "../adapters/types";
-import { fetch as fetchEvmBase, configs, SOLANA_FEE_WALLETS } from "../aggregators/metamask";
+import { fetch as fetchEvmBase, configs, SOLANA_FEE_WALLETS, GAS_INCLUDED_FEE_WALLET } from "../aggregators/metamask";
 import { getSolanaReceived } from "../helpers/token";
 import { CHAIN } from "../helpers/chains";
 import { getDefaultDexTokensBlacklisted } from "../helpers/lists";
@@ -20,8 +20,6 @@ const METABRIDGE: Record<string, { spenders: string[], recipients: string[] }> =
   [CHAIN.LINEA]: { spenders: ['0x3913a8aca88c946284abbe7ab2ed671c6603de20'], recipients: ['0x5a3482713051b71f1daeb532567121546ff650f9', '0xb87644b0bd6af792c022dc4958b3faaa84d74d08'] },
   [CHAIN.AVAX]: { spenders: ['0xf3e6bb4227c0040e0e274388269ee3cec1de8447'], recipients: ['0x68e21357555a15cd9df624f3bfb7aed0eae167e9'] },
 }
-// gas-included bridges pay the fee plus the network gas here, e.g. Ethereum 0x0a3e7a4fca516adfdba84ce2aabe939606004053a33495cef37182b3e01179df
-const GAS_INCLUDED_FEE_WALLET = '0xe3478b0bb1a5084567c319096437924948be1964'
 const FEE_EVENT = 'event Fee(address token, address recipient, uint256 amount)'
 const BRIDGE_EVENT = 'event Bridge(address user, address adapter, uint256 destChainId, address srcToken, address destToken, uint256 amount)'
 
@@ -93,7 +91,7 @@ const methodology = {
 
 const breakdownMethodology = {
   Fees: {
-    [LABEL]: '0.875% fee users pay MetaMask on swaps, and on bridges and cross-chain swaps on Solana, Ethereum, BSC, Arbitrum, Base, Polygon, Optimism, Linea and Avalanche; the network gas added on gas-included bridges is excluded.',
+    [LABEL]: 'Fee users pay MetaMask on swaps, and on bridges and cross-chain swaps on Solana, Ethereum, BSC, Arbitrum, Base, Polygon, Optimism, Linea and Avalanche. Linea swaps count the fee each swap pays, which MetaMask reduces for some programs; swaps on the other EVM chains count the standard 0.875% of the amount sold. Network gas added to gasless swaps and gas-included bridges is excluded.',
   },
   Revenue: {
     [LABEL]: 'Trading and bridging fees collected by MetaMask.',
