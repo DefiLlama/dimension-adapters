@@ -29,9 +29,8 @@ const USDG_SOLANA_MINT = '2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH'
 const USDG_SOLANA_START = '2025-02-18' // first Solana mint 2025-02-17
 
 async function getUsdgSupplyOnChain(options: FetchOptions) {
-    const block = await options.getBlock(options.fromTimestamp, CHAIN.ETHEREUM, {})
-    if (!block) throw new Error(`paxos: no Ethereum block for ${options.dateString}`)
-    const ethereumSupply = await sdk.api2.abi.call({ target: USDG_ETHEREUM, abi: 'erc20:totalSupply', chain: CHAIN.ETHEREUM, block })
+    const ethereumApi = new sdk.ChainApi({ chain: CHAIN.ETHEREUM, timestamp: options.fromTimestamp })
+    const ethereumSupply = await ethereumApi.call({ target: USDG_ETHEREUM, abi: 'erc20:totalSupply' })
     if (options.dateString < USDG_SOLANA_START) return Number(ethereumSupply) / 1e6
     const rows = await queryAllium(`
         WITH latest AS (
