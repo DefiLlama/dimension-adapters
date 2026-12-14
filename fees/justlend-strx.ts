@@ -16,6 +16,11 @@ const RENT_RESERVE_FACTOR = 2n * 10n ** 17n
 const VOTE_RESERVE_FACTOR = 2n * 10n ** 17n
 if (RENT_RESERVE_FACTOR > SCALE || VOTE_RESERVE_FACTOR > SCALE) throw new Error('justlend-strx: reserve factor above SCALE')
 
+// JST buyback and burn: the reserve admin swept every reserve accrued since launch on 2025-10-19 (tx 95f9acc7...); the
+// reserves accrued from that day are claimed each quarter (first on 2026-01-14) and sent in full to the JST buyback
+// Treasury address TZJVQuU3CJqBScwoxhRtkxQ7JjsNNrpEag
+const BUYBACK_START = Date.UTC(2025, 9, 19) / 1000
+
 const TRONGRID_PAGE_SIZE = 200
 const TRONGRID_PAGES_MAX = 200
 const TRONGRID_DELAY_MS = 2500
@@ -56,15 +61,20 @@ const getAmount = (event: any, field: string): bigint => {
   return BigInt(value)
 }
 
-const fetch = async ({ createBalances, fromTimestamp, toTimestamp }: FetchOptions) => {
+const fetch = async ({ createBalances, fromTimestamp, toTimestamp, startOfDay }: FetchOptions) => {
   const trx = ADDRESSES.tron.WTRX
   const dailyFees = createBalances()
   const dailyRevenue = createBalances()
   const dailySupplySideRevenue = createBalances()
+  const dailyProtocolRevenue = createBalances()
+  const dailyHoldersRevenue = createBalances()
+  const isBuyback = startOfDay >= BUYBACK_START
   const addIncome = (sun: bigint, reserveFactor: bigint, labels: [string, string, string]) => {
     const reserve = sun * reserveFactor / SCALE
     dailyFees.add(trx, sun, labels[0])
     dailyRevenue.add(trx, reserve, labels[1])
+    if (isBuyback) dailyHoldersRevenue.add(trx, reserve, 'Token Buy Back')
+    else dailyProtocolRevenue.add(trx, reserve, labels[1])
     dailySupplySideRevenue.add(trx, sun - reserve, labels[2])
   }
   const rentLabels = (feeLabel: string): [string, string, string] => [feeLabel, 'Energy Rental Reserve Share', 'Energy Rental To sTRX Holders']
@@ -97,7 +107,8 @@ const fetch = async ({ createBalances, fromTimestamp, toTimestamp }: FetchOption
   return {
     dailyFees,
     dailyRevenue,
-    dailyProtocolRevenue: dailyRevenue,
+    dailyProtocolRevenue,
+    dailyHoldersRevenue,
     dailySupplySideRevenue,
   }
 }
@@ -112,7 +123,8 @@ const adapter: SimpleAdapter = {
   methodology: {
     Fees: 'TRON voting rewards earned by the TRX staked through sTRX, plus the rent and usage charges paid by renters on the JustLend Energy Rental market, which rents out sTRX energy and pays its income to sTRX.',
     Revenue: 'The 20% of energy rental and the 20% of voting rewards that the sTRX contract keeps as reserves.',
-    ProtocolRevenue: 'The 20% of energy rental and the 20% of voting rewards that the sTRX contract keeps as reserves, claimable only by the JustLend DAO reserve admin.',
+    ProtocolRevenue: 'Before 2025-10-19, the 20% of energy rental and the 20% of voting rewards that the sTRX contract keeps as reserves, claimable only by the JustLend DAO reserve admin. None from 2025-10-19, when the reserves started funding JST buybacks.',
+    HoldersRevenue: 'From 2025-10-19, the 20% of energy rental and the 20% of voting rewards that the sTRX contract keeps as reserves, which the JustLend DAO reserve admin claims each quarter and sends in full to the JST buyback and burn Treasury address.',
     SupplySideRevenue: 'The other 80% of energy rental and voting rewards, added to the TRX backing sTRX and so to the sTRX exchange rate.',
   },
   breakdownMethodology: {
@@ -126,8 +138,11 @@ const adapter: SimpleAdapter = {
       'Staking Rewards Reserve Share': '20% of voting rewards kept by sTRX as reserves (rewardFactor).',
     },
     ProtocolRevenue: {
-      'Energy Rental Reserve Share': '20% of energy rental kept by sTRX as reserves (rentFactor).',
-      'Staking Rewards Reserve Share': '20% of voting rewards kept by sTRX as reserves (rewardFactor).',
+      'Energy Rental Reserve Share': 'Before 2025-10-19, 20% of energy rental kept by sTRX as reserves (rentFactor).',
+      'Staking Rewards Reserve Share': 'Before 2025-10-19, 20% of voting rewards kept by sTRX as reserves (rewardFactor).',
+    },
+    HoldersRevenue: {
+      'Token Buy Back': 'From 2025-10-19, the sTRX reserves (20% of energy rental and of voting rewards), claimed each quarter by the reserve admin and sent to the JST buyback and burn Treasury address.',
     },
     SupplySideRevenue: {
       'Energy Rental To sTRX Holders': '80% of energy rental, added to the TRX backing sTRX.',
