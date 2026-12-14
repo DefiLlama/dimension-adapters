@@ -12,9 +12,8 @@ const asDate = (timestamp?: number) => timestamp ? new Date(timestamp * 1000).to
 
 async function get(slug: string, file: string, { allow404 = false } = {}) {
   const apiKey = getEnv('INTERNAL_API_KEY');
-  const base = getEnv('MARKETS_API');
-  if (!apiKey || !base) throw new Error('INTERNAL_API_KEY and MARKETS_API must be set');
-  return httpGet(`${base.replace('{key}', apiKey)}/${slug}/${file}`).catch((e: any) => {
+  if (!apiKey) throw new Error('INTERNAL_API_KEY must be set');
+  return httpGet(`https://pro-api.llama.fi/${apiKey}/exchanges/v1/exchange/${slug}/${file}`).catch((e: any) => {
     const message = String(e?.message ?? 'request failed').split(apiKey).join('<key>');
     if (allow404 && (e?.axiosError === 'Not found' || message.includes('404'))) return null;
     throw new Error(`${slug}: ${file} - ${message}`);
@@ -22,7 +21,8 @@ async function get(slug: string, file: string, { allow404 = false } = {}) {
 }
 
 async function fromHistory(slug: string, startOfDay: number) {
-  const data = await get(slug, 'series/all.json', { allow404: true });
+  // The venue's summary carries its whole daily history
+  const data = (await get(slug, 'summary.json', { allow404: true }))?.history;
   if (!data) return { day: null, coverage: 'no history file' };
 
   const { first_day, last_day, stale } = data.freshness ?? {};
@@ -49,7 +49,7 @@ async function fromHistory(slug: string, startOfDay: number) {
 }
 
 async function fromSnapshot(slug: string) {
-  const data = await get(slug, 'index.json');
+  const data = await get(slug, 'markets.json');
 
   const now = Math.trunc(Date.now() / 1000);
   for (const metric of ['volume', 'depth']) {
