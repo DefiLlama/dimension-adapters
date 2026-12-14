@@ -10,15 +10,19 @@ const fetch = async (options: FetchOptions) => {
     if (openInterestAtEnd === undefined || openInterestAtEnd === null || openInterestAtEnd === '') {
         throw new Error(`No open interest data found for ${options.dateString} in edgeX v2 response`);
     }
-    return { openInterestAtEnd: openInterestAtEnd / 2 };
+    // edgeX's openInterest is already one-sided: a single fill moves it by the fill size
+    return { openInterestAtEnd: Number(openInterestAtEnd) };
 }
 
 const adapter: SimpleAdapter = {
     version: 2,
+    pullHourly: false, // OI is a snapshot; hourly records would be summed into the daily value
     chains: [CHAIN.EDGEX],
     fetch,
-    start: "2026-05-12",
     runAtCurrTime: true,
+    methodology: {
+        OpenInterest: "Current open interest in USD across all edgeX perpetual markets, from edgeX's ticker summary. The field counts each open contract once.",
+    },
 }
 
 export default adapter;
