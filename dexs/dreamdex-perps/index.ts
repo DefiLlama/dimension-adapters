@@ -1,7 +1,7 @@
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
-import { USDSO, getTokyoKeeperRewards, getTokyoPerpFeeRecords, getTokyoQuoteVolume } from "../../helpers/dreamdex";
+import { USDSO, getTokyoKeeperRewards, getTokyoPerpFeeRecords, getTokyoPerpMarkets, getTokyoQuoteVolume } from "../../helpers/dreamdex";
 
 const LABELS = {
   LIQUIDATION_TO_PROTOCOL: "Liquidation Fees To Protocol",
@@ -37,7 +37,24 @@ const fetch = async (options: FetchOptions) => {
     dailyRevenue.subtractToken(USDSO, keeperReward, LABELS.LIQUIDATION_TO_PROTOCOL);
   }
 
-  return { dailyVolume, dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue.clone(), dailySupplySideRevenue };
+  // Open interest at the end of the window. A pool stores it on the long side only (the short side is equal in a
+  // matched book), in base units, so it is counted once and valued at the pool's mark, or its index when the mark is stale.
+  const openInterestAtEnd = options.createBalances();
+  const markets = await getTokyoPerpMarkets();
+  const pools = markets.map(({ poolAddress }) => poolAddress);
+  const [openInterests, marks, indexes] = await Promise.all([
+    options.toApi.multiCall({ abi: "uint256:getOpenInterest", calls: pools, permitFailure: true }),
+    options.toApi.multiCall({ abi: "function tryGetMarkPrice() view returns (bool ok, uint256 price)", calls: pools, permitFailure: true }),
+    options.toApi.multiCall({ abi: "function getIndexPrice() view returns (uint256 price, uint256 updatedAt)", calls: pools, permitFailure: true }),
+  ]);
+  markets.forEach(({ baseDecimals }, i) => {
+    if (!openInterests[i]) return;
+    const price = marks[i]?.ok ? marks[i].price : indexes[i]?.price;
+    if (!price) return;
+    openInterestAtEnd.add(USDSO, BigInt(openInterests[i]) * BigInt(price) / 10n ** BigInt(baseDecimals));
+  });
+
+  return { dailyVolume, openInterestAtEnd, dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue.clone(), dailySupplySideRevenue };
 };
 
 const adapter: SimpleAdapter = {
@@ -56,6 +73,10 @@ const adapter: SimpleAdapter = {
     Volume:
       "Perpetual futures trading volume on dreamDEX (Somnia Tokyo), counted once per fill. The USDso notional of every " +
       "perp market is summed from the dreamDEX indexer's hourly candles and valued at the USDso price.",
+    OpenInterest:
+      "Open interest of every perp market at the end of the period, from each pool's getOpenInterest(). The pool counts " +
+      "the long side only, which equals the short side in a matched book, so each contract is counted once. Valued at the " +
+      "pool's mark price, or its index price when the mark is stale.",
     Fees: "Fees charged by the dreamDEX perp engine, in USDso: liquidation fees, plus maker and taker trading fees (zero since launch).",
     Revenue: "Perp fees credited to the protocol's fee-recipient Safe, after keeper gas refunds on liquidations, maker rebates and the insurance fund's share.",
     ProtocolRevenue: "Perp fees credited to the protocol's fee-recipient Safe, after keeper gas refunds on liquidations, maker rebates and the insurance fund's share.",

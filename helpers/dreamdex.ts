@@ -46,6 +46,14 @@ export async function getTokyoQuoteVolume(options: FetchOptions, marketType: Dre
   return candles.reduce((total, candle) => total + BigInt(candle.quoteVolume), 0n);
 }
 
+export type DreamdexPerpMarket = { poolAddress: string, baseDecimals: number };
+
+// Every perp market on Somnia Tokyo, with the decimals of its base unit (a pool stores open interest in base units).
+export async function getTokyoPerpMarkets(): Promise<DreamdexPerpMarket[]> {
+  const rows = await queryAll("Market", `{marketType: {_eq: "PERP"}}`, "poolAddress baseDecimals");
+  return rows.map((row) => ({ poolAddress: row.poolAddress, baseDecimals: Number(row.baseDecimals) }));
+}
+
 export type DreamdexPerpFeeRecord = { kind: string, amount: string, isRebate: boolean, insurancePortion: string | null };
 
 // Fees charged (or rebated) by the perp engine in the window (USDso, raw 18 decimals).
