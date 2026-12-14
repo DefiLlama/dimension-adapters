@@ -58,6 +58,8 @@ const adapter: SimpleAdapter = {
   pullHourly: true,
   fetch,
   chains: [CHAIN.ELYSIUM],
+  // the hook-pool LP fees are also in Elysium's Uniswap v4 PoolManager, which fees/uniswap-v4 tracks
+  doublecounted: true,
   start: "2026-12-11",
   // Only for a router fee whose split cannot be read (fee recipient without walletBps): it is then in Fees alone.
   skipBreakdownValidation: true,
