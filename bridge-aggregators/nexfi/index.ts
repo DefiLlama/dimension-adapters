@@ -2,12 +2,7 @@ import { FetchOptions, FetchResultVolume, SimpleAdapter } from "../../adapters/t
 import { LifiDiamonds, LIFI_API_CHAINS, fetchVolumeFromLIFIAPI } from "../../helpers/aggregators/lifi";
 import { CHAIN } from "../../helpers/chains";
 
-// NexFi (https://nexfiapp.com) compares bridge routes from LI.FI and Relay (Across is switched off) and lets the user pick one.
-// Counted: LI.FI bridges with NexFi's integrator id "swap-and-bridge" (same logic as bridge-aggregators/jumper.exchange),
-// including Bitcoin, Solana and Sui, which are read from LI.FI's analytics API.
-// Not counted: Relay bridges. NexFi requests them without a referrer (Relay needs an API key for that) and, during its
-// free beta, without an app fee, so nothing on-chain or in Relay's public requests API names NexFi.
-// Same-chain swaps (LI.FI, KyberSwap, CoW Swap) are in aggregators/nexfi.
+// Relay bridges are not counted: NexFi sends them without a referrer or app fee, so nothing names NexFi
 const LifiBridgeEvent = "event LiFiTransferStarted((bytes32 transactionId, string bridge, string integrator, address referrer, address sendingAssetId, address receiver, uint256 minAmount, uint256 destinationChainId, bool hasSourceSwaps, bool hasDestinationCall) bridgeData)"
 const integrators = ['swap-and-bridge']
 const START = '2026-10-18' // first NexFi transfer on LI.FI
