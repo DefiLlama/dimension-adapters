@@ -52,7 +52,6 @@ const FETH_WALLETS = [
 const FETH_FUNDERS = ["0xd4fcd3c9a1d2e5843d60fe1586a65ffb5c11d78f", "0xf4c18c6fafed72906bbfb97a9f1df819da62bd4d"];
 
 const BEACON_GENESIS = 1606824023; // beacon chain genesis time, slot 0; slots are 12 seconds
-const BEACON_EPOCH_SECONDS = 384; // 32 slots per epoch
 
 const STAKING_REWARDS_TO_HOLDERS = "Staking Rewards To Fund Holders";
 const STAKING_FEES_TO_FIDELITY = "Staking Fees To Fidelity";
@@ -92,53 +91,19 @@ async function fetch(options: FetchOptions): Promise<FetchResult> {
   };
 }
 
-async function fetchFethStaking(options: FetchOptions): Promise<FetchResult> {
+// beacon.validator_day_summaries lands ~05:14 UTC the next day: throwing here fails the whole run, so no Off Chain-only record is stored and the server retries
+const BEACON_DAY_SUMMARY_DELAY = 10 * 60 * 60;
+
+async function prefetch(options: FetchOptions) {
+  if (Date.now() / 1e3 < options.endTimestamp + BEACON_DAY_SUMMARY_DELAY)
+    throw new Error(`beacon.validator_day_summaries for ${options.dateString} lands ~05:14 UTC the next day, waiting before querying Dune`);
   const wallets = FETH_WALLETS.join(", ");
   const ownAddresses = FETH_WALLETS.concat(FETH_FUNDERS).join(", ");
   const day = options.dateString;
-  const startEpoch = Math.floor((options.startTimestamp - BEACON_GENESIS) / BEACON_EPOCH_SECONDS);
-  const endEpoch = Math.floor((options.endTimestamp - BEACON_GENESIS) / BEACON_EPOCH_SECONDS);
-  const epochsInDay = endEpoch - startEpoch;
-  // Compute consensus-layer rewards from streaming beacon tables (beacon.validators, beacon.deposits,
-  // beacon.withdrawals, beacon.blocks) instead of beacon.validator_day_summaries, which lands daily at
-  // ~05:14 UTC and caused DefiLlama's midnight run to throw. Pool-level balance events enter at
-  // GREATEST(activation_epoch, inclusion_epoch) and leave at LEAST(withdrawal_epoch, exit_epoch), so
-  // EIP-7251 consolidations among FETH's own 0x02 validators net to zero.
   const rows = await queryDuneSql(options, `
     WITH fund_validators AS (
-      SELECT index, public_key, activation_epoch, exit_epoch
-      FROM beacon.validators
+      SELECT index FROM beacon.validators
       WHERE bytearray_substring(withdrawal_credentials, 13, 20) IN (${wallets})
-    ),
-    bal_events AS (
-      SELECT
-        GREATEST(v.activation_epoch, CAST(d.inclusion_slot / 32 AS BIGINT)) AS eff_epoch,
-        CAST(d.amount AS DOUBLE) AS delta_gwei
-      FROM beacon.deposits d
-      JOIN fund_validators v ON d.validator_pubkey = v.public_key
-      WHERE v.activation_epoch IS NOT NULL
-      UNION ALL
-      SELECT
-        LEAST(w.block_epoch, COALESCE(v.exit_epoch, w.block_epoch)) AS eff_epoch,
-        -CAST(w.amount AS DOUBLE) AS delta_gwei
-      FROM beacon.withdrawals w
-      JOIN fund_validators v ON w.validator_index = v.index
-    ),
-    active_stake AS (
-      SELECT
-        COALESCE(SUM(
-          delta_gwei * CAST(${endEpoch} - GREATEST(${startEpoch}, eff_epoch) AS DOUBLE)
-          / CAST(${epochsInDay} AS DOUBLE)
-        ), 0.0) / 1e9 AS active_eth
-      FROM bal_events
-      WHERE eff_epoch < ${endEpoch}
-    ),
-    network_stake AS (
-      SELECT
-        CAST(SUM(effective_balance) AS DOUBLE) AS net_eff_gwei,
-        to_unixtime(MAX(updated_at)) AS last_val_time
-      FROM beacon.validators
-      WHERE effective_balance > 0
     ),
     proposed AS (
       SELECT CAST(execution_payload_block_number AS BIGINT) AS block_number, execution_payload_fee_recipient AS fee_recipient
@@ -166,42 +131,42 @@ async function fetchFethStaking(options: FetchOptions): Promise<FetchResult> {
       JOIN ethereum.blocks b ON b.number = t.block_number AND b.date = DATE '${day}'
       WHERE t.block_date = DATE '${day}'
       GROUP BY 1
-    ),
-    proposal_count AS (
-      SELECT COUNT(*) AS props FROM proposed
     )
     SELECT
       'consensus' AS source,
-      (SELECT COUNT(*) FROM fund_validators WHERE activation_epoch < ${endEpoch} AND (exit_epoch IS NULL OR exit_epoch > ${startEpoch})) AS validators,
-      (
-        ${epochsInDay}.0 * a.active_eth * FLOOR(64e9 / SQRT(n.net_eff_gwei)) * (56.0 / 64.0)
-        + pc.props * (n.net_eff_gwei / 1e9) * FLOOR(64e9 / SQRT(n.net_eff_gwei)) * (8.0 / 64.0) / 32.0
-      ) / 1e9 AS eth,
+      COUNT(*) AS validators,
+      SUM(reward_change) / 1e9 AS eth,
       (SELECT MAX(slot) FROM beacon.blocks WHERE date = DATE '${day}') AS last_slot,
       (SELECT to_unixtime(MAX(block_time)) FROM ethereum.transactions WHERE block_date = DATE '${day}') AS last_tx_time,
-      n.last_val_time,
       CAST(NULL AS BIGINT) AS block_number,
       CAST(NULL AS BIGINT) AS indexed_block,
       CAST(NULL AS BIGINT) AS gas_used,
       CAST(NULL AS BIGINT) AS traces,
       CAST(NULL AS DOUBLE) AS tips_eth
-    FROM active_stake a
-    CROSS JOIN network_stake n
-    CROSS JOIN proposal_count pc
+    FROM beacon.validator_day_summaries
+    WHERE block_date = DATE '${day}'
+      AND validator_index IN (SELECT index FROM fund_validators)
+      AND consolidation_count = 0 -- Dune books a consolidated balance above the 2,048 ETH cap as reward_change
     UNION ALL
-    SELECT 'block', NULL, tc.eth, NULL, NULL, NULL, p.block_number, b.number, b.gas_used, tc.traces, tp.eth
+    SELECT 'block', NULL, tc.eth, NULL, NULL, p.block_number, b.number, b.gas_used, tc.traces, tp.eth
     FROM proposed p
     LEFT JOIN ethereum.blocks b ON b.number = p.block_number AND b.date = DATE '${day}'
     LEFT JOIN traced tc ON tc.block_number = p.block_number
     LEFT JOIN tips tp ON tp.block_number = p.block_number
   `);
   const consensus = rows.find((row: any) => row.source === "consensus");
-  if (!consensus || !Number(consensus.validators) || !(Number(consensus.eth) > 0)) throw new Error(`No beacon chain data for FETH validators on ${day}`);
+  if (!consensus || !Number(consensus.validators) || consensus.eth === null) throw new Error(`No beacon chain data for FETH validators on ${day}`);
   const dayLastSlot = Math.floor((options.endTimestamp - 1 - BEACON_GENESIS) / 12);
   if (!(Number(consensus.last_slot) >= dayLastSlot - 32)) throw new Error(`Beacon blocks not fully loaded for ${day}`);
   if (!(Number(consensus.last_tx_time) >= options.endTimestamp - 600)) throw new Error(`Ethereum transactions not fully loaded for ${day}`);
-  if (!(Number(consensus.last_val_time) >= options.endTimestamp - 3600)) throw new Error(`Beacon validators not loaded past ${day}`);
+  for (const block of rows.filter((row: any) => row.source === "block")) {
+    if (block.indexed_block === null || (Number(block.gas_used) > 0 && block.traces === null))
+      throw new Error(`Block ${block.block_number} proposed by a FETH validator is not loaded in ethereum.blocks/traces on ${day}`);
+  }
+  return rows;
+}
 
+async function fetchFethStaking(options: FetchOptions): Promise<FetchResult> {
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
@@ -210,12 +175,8 @@ async function fetchFethStaking(options: FetchOptions): Promise<FetchResult> {
     dailySupplySideRevenue.addGasToken(eth * 1e18 * (1 - FETH_STAKING_FEE), STAKING_REWARDS_TO_HOLDERS);
     dailyRevenue.addGasToken(eth * 1e18 * FETH_STAKING_FEE, STAKING_FEES_TO_FIDELITY);
   };
-  addRewards(Number(consensus.eth));
-  for (const block of rows.filter((row: any) => row.source === "block")) {
-    if (block.indexed_block === null || (Number(block.gas_used) > 0 && block.traces === null))
-      throw new Error(`Block ${block.block_number} proposed by a FETH validator is not loaded in ethereum.blocks/traces on ${day}`);
-    addRewards(Number(block.eth ?? 0) + Number(block.tips_eth ?? 0));
-  }
+  for (const row of options.preFetchedResults)
+    addRewards(Number(row.eth ?? 0) + Number(row.tips_eth ?? 0));
 
   return {
     dailyFees,
@@ -256,6 +217,7 @@ const adapter: SimpleAdapter = {
     [CHAIN.OFF_CHAIN]: { fetch, start: "2024-07-31" },
     [CHAIN.ETHEREUM]: { fetch: fetchFethStaking, start: "2026-10-04" },
   },
+  prefetch,
   dependencies: [Dependencies.DUNE],
   methodology,
   breakdownMethodology,
