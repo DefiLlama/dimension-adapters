@@ -2,7 +2,6 @@ import ADDRESSES from '../../helpers/coreAssets.json'
 import fetchURL from "../../utils/fetchURL"
 import { FetchOptions, SimpleAdapter } from "../../adapters/types"
 import { CHAIN } from "../../helpers/chains"
-import { getMndeBuybackShare, MNDE_BUYBACK_METHODOLOGY } from "../../helpers/marinade"
 
 interface MarinadeAmounts {
   dailyFees: string;
@@ -12,7 +11,7 @@ interface MarinadeAmounts {
   dailySupplySideRevenue: string;
 }
 
-const fetch = async ({ createBalances, dateString }: FetchOptions) => {
+const fetch = async ({ createBalances }: FetchOptions) => {
   // Amounts in SOL lamports
   const amounts: MarinadeAmounts = (await fetchURL('https://stats-api.marinade.finance/v1/integrations/defillama/fees')).select
   const coin = ADDRESSES.solana.SOL
@@ -21,16 +20,12 @@ const fetch = async ({ createBalances, dateString }: FetchOptions) => {
   const dailyRevenue = createBalances();
   const dailyProtocolRevenue = createBalances();
   const dailySupplySideRevenue = createBalances();
-  const dailyHoldersRevenue = createBalances();
 
   dailyFees.add(coin, amounts.dailyFees);
   dailyUserFees.add(coin, amounts.dailyUserFees);
   dailyRevenue.add(coin, amounts.dailyRevenue);
+  dailyProtocolRevenue.add(coin, amounts.dailyProtocolRevenue);
   dailySupplySideRevenue.add(coin, amounts.dailySupplySideRevenue);
-  // The stats API books all revenue as protocol revenue, so carve the buyback share out of it
-  const buybacks = Number(amounts.dailyRevenue) * getMndeBuybackShare('select', dateString);
-  dailyHoldersRevenue.add(coin, buybacks);
-  dailyProtocolRevenue.add(coin, Number(amounts.dailyRevenue) - buybacks);
 
   return {
     dailyFees,
@@ -38,7 +33,7 @@ const fetch = async ({ createBalances, dateString }: FetchOptions) => {
     dailyRevenue,
     dailyProtocolRevenue,
     dailySupplySideRevenue,
-    dailyHoldersRevenue: dailyHoldersRevenue,
+    dailyHoldersRevenue: 0, // Select fee split sends 100% to the DAO (validator-bonds prepare-institutional-distribution.yml DAO_FEE_SPLIT_SHARE_BPS 10000)
   }
 }
 
@@ -57,8 +52,8 @@ const adapter: SimpleAdapter = {
     Fees: 'Staking rewards from Solana validators.',
     Revenue: 'Validator bond fees Marinade collects under Select agreements.',
     ProtocolRevenue: 'Validator bond fees retained by the DAO under Select agreements.',
-    SupplySideRevenue: 'Staking rewards ditributed to stakers.',
-    HoldersRevenue: MNDE_BUYBACK_METHODOLOGY.select,
+    SupplySideRevenue: 'Staking rewards distributed to stakers.',
+    HoldersRevenue: 'MNDE buybacks took 50% of revenue from 2025-09-05 to 2025-12-27; none since, as the Select fee split sends all revenue to the DAO.',
   }
 }
 export default adapter

@@ -2,7 +2,7 @@ import ADDRESSES from '../../helpers/coreAssets.json'
 import fetchURL from "../../utils/fetchURL"
 import { FetchOptions, FetchResult, SimpleAdapter } from "../../adapters/types"
 import { CHAIN } from "../../helpers/chains"
-import { getMndeBuybackShare, MNDE_BUYBACK_METHODOLOGY } from "../../helpers/marinade"
+import { SAM_HOLDERS_REVENUE_METHODOLOGY, SAM_MNDE_BUYBACK_SHARE } from "../../helpers/marinade"
 
 interface MarinadeAmounts {
   dailyFees: string;
@@ -12,33 +12,27 @@ interface MarinadeAmounts {
   dailySupplySideRevenue: string;
 }
 
-const fetch = async ({ createBalances, dateString }: FetchOptions) => {
+const fetch = async ({ createBalances }: FetchOptions) => {
   // Amounts in SOL lamports
   const amounts: MarinadeAmounts = (await fetchURL('https://stats-api.marinade.finance/v1/integrations/defillama/fees')).liquid
   const coin = ADDRESSES.solana.SOL
   const dailyFees = createBalances();
   const dailyUserFees = createBalances();
   const dailyRevenue = createBalances();
-  const dailyProtocolRevenue = createBalances();
   const dailySupplySideRevenue = createBalances();
-  const dailyHoldersRevenue = createBalances();
 
   dailyFees.add(coin, amounts.dailyFees);
   dailyUserFees.add(coin, amounts.dailyUserFees);
   dailyRevenue.add(coin, amounts.dailyRevenue);
   dailySupplySideRevenue.add(coin, amounts.dailySupplySideRevenue);
-  // The stats API books all revenue as protocol revenue, so carve the buyback share out of it
-  const buybacks = Number(amounts.dailyRevenue) * getMndeBuybackShare('sam', dateString);
-  dailyHoldersRevenue.add(coin, buybacks);
-  dailyProtocolRevenue.add(coin, Number(amounts.dailyRevenue) - buybacks);
 
   return {
     dailyFees,
     dailyUserFees,
     dailyRevenue,
-    dailyProtocolRevenue,
+    dailyProtocolRevenue: dailyRevenue.clone(1 - SAM_MNDE_BUYBACK_SHARE),
     dailySupplySideRevenue,
-    dailyHoldersRevenue,
+    dailyHoldersRevenue: dailyRevenue.clone(SAM_MNDE_BUYBACK_SHARE),
   }
 }
 
@@ -55,7 +49,7 @@ const adapter: SimpleAdapter = {
     Revenue: 'Validator auction fees Marinade collects on mSOL stake.',
     ProtocolRevenue: 'Validator auction fees retained by the DAO after MNDE buybacks.',
     SupplySideRevenue: 'Staking rewards paid out to mSOL holders.',
-    HoldersRevenue: MNDE_BUYBACK_METHODOLOGY.sam,
+    HoldersRevenue: SAM_HOLDERS_REVENUE_METHODOLOGY,
   },
 }
 export default adapter
