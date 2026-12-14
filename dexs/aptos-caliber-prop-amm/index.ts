@@ -47,6 +47,7 @@ const evmConfig: Record<string, { contracts: string[]; quoteTokens: string[] }> 
     contracts: [
       "0x97df7683443d215fe000e22258381d35ac2c55d1",
       "0x74dec7df10f026884c757445671b9e5137ce36e5",
+      "0x5eBcee186821704aEAC480D51B539bA4eDE1fDF9",
     ],
     quoteTokens: [ADDRESSES.bsc.USDC, ADDRESSES.bsc.USDT],
   },
