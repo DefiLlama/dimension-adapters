@@ -16,8 +16,7 @@ const events = {
 // Bound Arc log reads to fit the public mainnet RPC's request range.
 const ARC_LOG_RANGE = 10_000;
 
-// Matches the Shift fees adapter's vault addresses and chain start dates, including legacy vaults.
-// https://github.com/DefiLlama/dimension-adapters/blob/master/fees/shift-protocol/index.ts
+// Same vaults and start dates as fees/shift-protocol, including legacy vaults.
 const chainConfig: Record<string, { start: string; v1?: string[]; v2?: string[] }> = {
   [CHAIN.BASE]: {
     start: "2025-09-18",
@@ -59,11 +58,7 @@ const fetch = async (options: FetchOptions) => {
   const transactions = new Set<string>();
 
   for (const log of (await Promise.all(queries)).flat()) {
-    const owner = log.args?.owner ?? log.args?.user;
-    if (!owner || !log.transactionHash)
-      throw new Error(`shift-protocol: missing event owner or transaction hash on ${options.chain}`);
-
-    users.add(owner.toLowerCase());
+    users.add((log.args.owner ?? log.args.user).toLowerCase());
     transactions.add(log.transactionHash.toLowerCase());
   }
 
@@ -71,8 +66,7 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const adapter: SimpleAdapter = {
-  version: 2,
-  pullHourly: false, // Daily unique addresses cannot be summed from hourly windows.
+  version: 1,
   fetch,
   adapter: chainConfig,
   methodology: {
