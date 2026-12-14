@@ -1,4 +1,6 @@
+import ADDRESSES from "../../helpers/coreAssets.json";
 import { CHAIN } from "../../helpers/chains";
+import { addOneToken } from "../../helpers/prices";
 import { FetchOptions } from "../../adapters/types";
 import { getEnv } from "../../helpers/env";
 import axios from "axios";
@@ -137,7 +139,6 @@ const SwapRouters: Record<string, ISwapRouter> = {
   //     '0xcF76984119C7f6ae56fAfE680d39C08278b7eCF4',
   //   ],
   // },
-  // the same routers fees/okx-swap.ts reads on Robinhood Chain; 0xe58b3089 was replaced on 2026-08-24
   [CHAIN.ROBINHOOD]: {
     addresses: [
       '0xe58b3089df6667fbf99b75595a1671baf6797d6d',
@@ -185,10 +186,11 @@ const fetch = async (options: FetchOptions) => {
       eventAbi: 'event OrderRecord(address fromToken, address toToken, address sender, uint256 fromAmount, uint256 returnAmount)',
       flatten: true,
     })
+    const toWrapped = (token: string) => token.toLowerCase() === ADDRESSES.GAS_TOKEN_2 ? ADDRESSES[options.chain].WETH : token
     for (const log of swapLogs) {
-      // a few logs carry fromAmount = type(uint256).max with returnAmount 0 (e.g. Robinhood tx 0x86c8252c on 2026-09-15), not a real amount
+      // skip logs with fromAmount = type(uint256).max, not a real amount
       if (BigInt(log.fromAmount) === 2n ** 256n - 1n) continue
-      dailyVolume.add(log.fromToken, log.fromAmount);
+      addOneToken({ chain: options.chain, balances: dailyVolume, token0: toWrapped(log.fromToken), amount0: log.fromAmount, token1: toWrapped(log.toToken), amount1: log.returnAmount })
     }
     
     return { dailyVolume }
