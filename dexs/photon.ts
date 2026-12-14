@@ -1,6 +1,7 @@
 import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { queryDuneSql } from "../helpers/dune";
+import { SOLANA_FLAT_TRANSFER_LAMPORTS } from "../helpers/solana";
 
 // Photon routes every swap through Jupiter across the underlying Solana DEXs, so
 // its volume double-counts those DEXs -> doublecounted. The 1% fee lands in this
@@ -22,6 +23,7 @@ const fetch = async (options: FetchOptions) => {
         AND tx_success
         AND address = '${PHOTON_FEE_WALLET}'
         AND balance_change > 0
+        AND balance_change NOT IN (${SOLANA_FLAT_TRANSFER_LAMPORTS})
     ),
     botTrades AS (
       SELECT
@@ -56,7 +58,7 @@ const adapter: SimpleAdapter = {
     isExpensiveAdapter: true,
     doublecounted: true,
     methodology: {
-        Volume: "Total USD value of spot swaps routed through Photon, taken as one swap per trader per transaction so multi-hop routes aren't counted more than once.",
+        Volume: "Total USD value of spot swaps routed through Photon, taken as one swap per trader per transaction so multi-hop routes aren't counted more than once. Swaps made elsewhere that only send Photon's fee wallet a tiny flat SOL amount are excluded.",
     },
 };
 

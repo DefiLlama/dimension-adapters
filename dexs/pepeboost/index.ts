@@ -1,6 +1,7 @@
 import { Dependencies, FetchOptions, SimpleAdapter } from '../../adapters/types';
 import { queryAllium } from '../../helpers/allium';
 import { CHAIN } from '../../helpers/chains';
+import { SOLANA_FLAT_TRANSFER_LAMPORTS } from '../../helpers/solana';
 
 // PepeBoost fee receiver, same identification as the Dune spellbook model pepe_boost_solana.bot_trades
 // https://github.com/duneanalytics/spellbook/blob/main/dbt_subprojects/solana/models/_sector/dex/bot_trades/solana/platforms/pepe_boost_solana_bot_trades.sql
@@ -19,6 +20,7 @@ const fetch = async (options: FetchOptions) => {
       WHERE ${timeRange('tr')}
         AND tr.to_address = '${FEE_WALLET}'
         AND tr.transfer_type = 'sol_transfer'
+        AND tr.raw_amount NOT IN (${SOLANA_FLAT_TRANSFER_LAMPORTS})
         AND tr.signer <> '${FEE_WALLET}'
     ),
     bot_trades AS (
@@ -62,7 +64,7 @@ const adapter: SimpleAdapter = {
   chains: [CHAIN.SOLANA],
   start: '2024-01-06',
   methodology: {
-    Volume: 'USD volume of swaps executed through the PepeBoost trading bot on Solana, identified by the PepeBoost fee payment in the same transaction.',
+    Volume: 'USD volume of swaps executed through the PepeBoost trading bot on Solana, identified by the PepeBoost fee payment in the same transaction; swaps made elsewhere that only send its fee wallet a tiny flat SOL amount are excluded.',
   },
   isExpensiveAdapter: true,
   doublecounted: true,
