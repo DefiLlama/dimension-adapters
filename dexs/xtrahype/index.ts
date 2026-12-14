@@ -54,6 +54,8 @@ const adapter: SimpleAdapter = {
   pullHourly: true,
   fetch,
   chains: [CHAIN.ELYSIUM],
+  // these swaps are also in Elysium's Uniswap v4 PoolManager, which dexs/uniswap-v4 tracks
+  doublecounted: true,
   start: "2026-12-12", // XtraHook created 2026-12-12 (block 23429376)
   methodology: {
     Volume: "Sum of the input amount of every swap in Xtrahype's own Uniswap v4 hook pools (pools whose hook is XtraHook), from the PoolManager's Swap events.",
