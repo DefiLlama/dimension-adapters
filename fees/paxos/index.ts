@@ -24,12 +24,13 @@ const stablecoinConfig = {
 
 // stablecoins.llama.fi has Global Dollar (USDG) supply only from 2025-07-12; earlier days read it on chain
 const USDG_API_START = '2025-07-12'
-const USDG_ETHEREUM = '0xe343167631d89B6Ffc58B88d6b7fB0228795491D' // 6 decimals; Ink is not added, as in the stablecoin API's total from 2025-07-12
-const USDG_SOLANA_MINT = '2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH' // 6 decimals
-const USDG_SOLANA_START = '2025-02-18' // first mint 2025-02-17; no Solana supply at the start of earlier days
+const USDG_ETHEREUM = '0xe343167631d89B6Ffc58B88d6b7fB0228795491D'
+const USDG_SOLANA_MINT = '2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH'
+const USDG_SOLANA_START = '2025-02-18' // first Solana mint 2025-02-17
 
 async function getUsdgSupplyOnChain(options: FetchOptions) {
     const block = await options.getBlock(options.fromTimestamp, CHAIN.ETHEREUM, {})
+    if (!block) throw new Error(`paxos: no Ethereum block for ${options.dateString}`)
     const ethereumSupply = await sdk.api2.abi.call({ target: USDG_ETHEREUM, abi: 'erc20:totalSupply', chain: CHAIN.ETHEREUM, block })
     if (options.dateString < USDG_SOLANA_START) return Number(ethereumSupply) / 1e6
     const rows = await queryAllium(`
