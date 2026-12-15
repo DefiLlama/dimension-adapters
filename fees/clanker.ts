@@ -61,6 +61,16 @@ for (const [pct, splits] of [
     '0x5f7cee98175891b4bda45bf6e85bde756867a8cc', '0x039dea15f7848922561736933c5827a3ef9fc24a',
   ]],
 ] as [bigint, string[]][]) for (const split of splits) CLANKER_SPLIT_PCT[split] = pct;
+// 0xSplits V2 pays the caller of distribute the split's distributionIncentive (per 1e6) before the shares apply; these
+// splits set 6 in their SplitCreated event, the others 0
+const SPLIT_INCENTIVE_PPM: Record<string, bigint> = {};
+for (const split of [
+  '0x3d099bdf43e68eab7910fb9a9033fe20f182dbc9', '0x294cb62348785db1945aebb0535c24417dd306a8',
+  '0x163ffad94b77112611d79361b644e71c536a0e33', '0xdff323fc2f8c7a03e2637791e1a381aacd7693d9',
+  '0xc47a6e2e22290debf998efb32a5f94c6a2f6e406', '0x490f89f8c65a74617b771eb984aa60528a22ca0f',
+  '0xf73aacf31f5edf2e1e6c3bf7c2c0ab1c1c06a07d', '0x1738622e19cb2c27c89ba179034b7d6c6c45ec26',
+  '0x729e46b84eeed1d76ef25345a2a664a00c2177c4', '0xe5556f41eb94ead858236aa10fe7058b33d75523',
+]) SPLIT_INCENTIVE_PPM[split] = 6n;
 // the lockers that pay those splits: v3.0, v2, and the locker 0x17bf1139… that pays split 0xa1786a4e…
 const SPLIT_PAYERS = new Set(['0x5ec4f99f342038c67a312a166ff56e6d70383d86', '0x618a9840691334ee8d24445a4ada4284bf42417d', '0x17bf113943cad1b62ca4b1bd51d6493fe07ee3c0']);
 
@@ -183,7 +193,7 @@ const fetch = async (options: FetchOptions) => {
         const claimSenders = sendersInTx[log.transactionHash];
         if (!claimSenders?.has(from) || claimSenders.has(to) || to === BUY_BACK_EXECUTOR) continue;
         dailyFees.add(log.address, log.args.value, "Swap Fees");
-        const toClanker = isFeeWallet.has(to) ? log.args.value : CLANKER_SPLIT_PCT[to] ? log.args.value * CLANKER_SPLIT_PCT[to] / 100n : 0n;
+        const toClanker = isFeeWallet.has(to) ? log.args.value : CLANKER_SPLIT_PCT[to] ? log.args.value * (1_000_000n - (SPLIT_INCENTIVE_PPM[to] ?? 0n)) * CLANKER_SPLIT_PCT[to] / 100_000_000n : 0n;
         if (toClanker > 0n) dailyRevenue.add(log.address, toClanker, "Swap Fees To Protocol");
         if (log.args.value > toClanker) dailySupplySideRevenue.add(log.address, log.args.value - toClanker, "Swap Fees To Creators");
       }
