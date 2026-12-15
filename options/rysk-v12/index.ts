@@ -32,14 +32,14 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
     const isTrade = (log: any) => tradeTxs.has(log.transactionHash.toLowerCase());
 
     const deposits = await options.getLogs({ target: marginPool, eventAbi: TRANSFER_TO_POOL, onlyArgs: false });
-    deposits.filter(isTrade).forEach((log: any) => dailyNotionalVolume.add(log.args.asset, log.args.amount, 'Collateral deposited'));
+    deposits.filter(isTrade).forEach((log: any) => dailyNotionalVolume.add(log.args.asset, log.args.amount));
 
     // the Rysk fee the market maker pays on top of the premium; feeRecipient has never changed on either chain
     const feeRecipient = (await options.api.call({ target: rysk, abi: 'address:feeRecipient' })).toLowerCase();
     const withdrawals = await options.getLogs({ target: mMarket, eventAbi: TRANSFER_TO_USER, onlyArgs: false });
     withdrawals.filter(isTrade).forEach((log: any) => {
         if (log.args.recipient.toLowerCase() === feeRecipient) return;
-        dailyPremiumVolume.add(log.args.asset, log.args.amount, 'Options premiums');
+        dailyPremiumVolume.add(log.args.asset, log.args.amount);
     });
 
     return { dailyNotionalVolume, dailyPremiumVolume };
@@ -52,15 +52,7 @@ const adapter: Adapter = {
     adapter: chainConfig,
     methodology: {
         NotionalVolume: 'Collateral users deposit into the Rysk margin pool to sell covered calls and cash-secured puts. Excludes assets market makers deliver to exercise options at expiry.',
-        PremiumVolume: 'Premiums market makers pay to users who sell options on Rysk V12. Excludes the Rysk fee that market makers pay on top of the premium.',
-    },
-    breakdownMethodology: {
-        NotionalVolume: {
-            'Collateral deposited': 'Collateral deposited into the Rysk margin pool for each new option position.',
-        },
-        PremiumVolume: {
-            'Options premiums': 'Premium paid to the option seller, including the gas fee the seller pays out of it.',
-        },
+        PremiumVolume: 'Premiums market makers pay to users who sell options on Rysk V12, including the gas fee the seller pays out of it. Excludes the Rysk fee that market makers pay on top of the premium.',
     },
 };
 
