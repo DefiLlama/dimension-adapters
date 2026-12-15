@@ -51,15 +51,21 @@ export async function getFeesFromVaultCounters(options: FetchOptions, { feeVault
   return balances
 }
 
+/** Returns the fees accrued between two historical vault snapshots in wei. */
 export async function getVaultCountersAccruedWei(options: FetchOptions, feeVaults: string[]): Promise<bigint> {
   const { chain } = options
+  const firstBlock = await options.getFromBlock()
+  const toBlock = await options.getToBlock()
+  // A missing block can make the SDK read the latest state for a historical window.
+  if (!Number.isSafeInteger(firstBlock) || firstBlock < 1 || !Number.isSafeInteger(toBlock) || toBlock < firstBlock - 1)
+    throw new Error(`${chain}: invalid fee vault block range (first block ${firstBlock}, last block ${toBlock})`)
+
+  const fromBlock = firstBlock - 1
   const accruedAt = async (block: number) => {
     const { output: vaultBalances } = await sdk.api2.eth.getBalances({ targets: feeVaults, chain, block })
     const processed = await sdk.api2.abi.multiCall({ abi: 'uint256:totalProcessed', calls: feeVaults, chain, block })
     return [...vaultBalances.map((b: any) => b.balance), ...processed].reduce((sum: bigint, value: any) => sum + BigInt(value), 0n)
   }
-  const fromBlock = (await options.getFromBlock()) - 1
-  const toBlock = await options.getToBlock()
   const accrued = (await accruedAt(toBlock)) - (await accruedAt(fromBlock))
   // balance + totalProcessed never decreases, a negative delta means a bad block lookup
   if (accrued < 0n) throw new Error(`${chain}: fee vault counters went down between blocks ${fromBlock} and ${toBlock}`)
