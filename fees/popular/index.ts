@@ -442,7 +442,11 @@ async function fetch(options: FetchOptions) {
   // POPULAR's lending cuts also land in the fee wallet in the same tx; they are subtracted from its receipts below.
   // Loans POPULAR's own wallets borrow are self-paid and skipped.
   const lendingCuts: Record<string, bigint> = {};
-  const addCut = (digest: string, coin: string, cut: bigint) => { lendingCuts[`${digest}:${coin}`] = (lendingCuts[`${digest}:${coin}`] ?? 0n) + cut; };
+  const cutLabels: Record<string, string> = {}; // revenue label of each digest:coin lending cut
+  const addCut = (digest: string, coin: string, cut: bigint, label: string) => {
+    lendingCuts[`${digest}:${coin}`] = (lendingCuts[`${digest}:${coin}`] ?? 0n) + cut;
+    cutLabels[`${digest}:${coin}`] = label;
+  };
   const repayments: [string, number][] = [[`${LEND}::loan::LoanRepaid`, 1], [`${LEND}::safe::SafeRepaid`, 0]]; // index of the loan coin
   for (const [eventType, loanCoinArg] of repayments) {
     for (const { json, type, digest } of await queryEventNodesInWindow(eventType, options)) {
@@ -452,7 +456,7 @@ async function fetch(options: FetchOptions) {
       dailyFees.add(coin, interest, LABELS.interest);
       dailyRevenue.add(coin, cut, REVENUE.interest);
       dailySupplySideRevenue.add(coin, interest - cut, SUPPLY.lenders);
-      addCut(digest, coin, cut);
+      addCut(digest, coin, cut, REVENUE.interest);
     }
   }
   for (const { json, type, digest } of await queryEventNodesInWindow(`${LEND}::loan::LoanDefaulted`, options)) {
@@ -460,10 +464,17 @@ async function fetch(options: FetchOptions) {
     const coin = typeArgs(type)[0]; // collateral coin
     dailyFees.add(coin, json.platform_cut, LABELS.defaults);
     dailyRevenue.add(coin, json.platform_cut, REVENUE.defaults);
-    addCut(digest, coin, BigInt(json.platform_cut));
+    addCut(digest, coin, BigInt(json.platform_cut), REVENUE.defaults);
   }
 
   const dailyHoldersRevenue = options.createBalances();
+  // The buyback half of each fee router receipt, by the revenue label it was counted under (netted out of ProtocolRevenue there).
+  const buybackByLabel: Record<string, ReturnType<typeof options.createBalances>> = {};
+  const addBuyback = (coin: string, amount: bigint, label: string) => {
+    if (amount <= 0n) return;
+    dailyHoldersRevenue.add(coin, amount, HOLDERS.buyback);
+    (buybackByLabel[label] ??= options.createBalances()).add(coin, amount);
+  };
   for (const wallet of FEE_WALLETS) {
   let after: string | null = null;
   while (true) {
@@ -499,11 +510,14 @@ async function fetch(options: FetchOptions) {
       for (const change of changes) {
         if (change.owner?.address !== wallet || BigInt(change.amount) <= 0n) continue;
         const coin = shortType(change.coinType.repr);
-        if (wallet === FEE_ROUTER) dailyHoldersRevenue.add(coin, BigInt(change.amount) / 2n, HOLDERS.buyback);
         const key = `${tx.digest}:${coin}`;
         const counted = min(lendingCuts[key] ?? 0n, BigInt(change.amount));
         lendingCuts[key] = (lendingCuts[key] ?? 0n) - counted;
         const amount = BigInt(change.amount) - counted;
+        if (wallet === FEE_ROUTER) {
+          if (counted > 0n) addBuyback(coin, counted / 2n, cutLabels[key] ?? REVENUE.interest);
+          addBuyback(coin, amount / 2n, revenueLabel);
+        }
         if (amount <= 0n) continue;
         dailyFees.add(coin, amount, label);
         dailyRevenue.add(coin, amount, revenueLabel);
@@ -516,7 +530,7 @@ async function fetch(options: FetchOptions) {
 
   // The buyback is paid out of POPULAR's revenue: ProtocolRevenue = Revenue - HoldersRevenue.
   const dailyProtocolRevenue = dailyRevenue.clone();
-  dailyProtocolRevenue.subtract(dailyHoldersRevenue, HOLDERS.buyback);
+  for (const [label, buyback] of Object.entries(buybackByLabel)) dailyProtocolRevenue.subtract(buyback, label);
   return {
     dailyFees,
     dailyUserFees: dailyFees.clone(),
