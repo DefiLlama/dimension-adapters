@@ -57,10 +57,12 @@ const BA_DAYS_AGO = [7, 30, 90, 180, 365, 9999]
 
 const getDay = (ts: number) => new Date(ts * 1000).toISOString().split('T')[0]
 
-async function getBaDayData(path: string, options: FetchOptions) {
+// addedLater: a group not in BA_GROUPS has no rows before its first day, so those days return undefined; any other missing day throws
+async function getBaDayData(path: string, options: FetchOptions, addedLater = false) {
   const daysAgo = BA_DAYS_AGO.find(days => days > (Date.now() / 1000 - options.startOfDay) / DAY + 1)
   const data = await fetchURL(`https://info-sky.blockanalitica.com/groups/${path}/historic/?days_ago=${daysAgo}&format=json`)
   const dayData = data.find((d: any) => d.date == options.dateString)
+  if (!dayData && addedLater && data.length && data.every((d: any) => d.date > options.dateString)) return undefined
   if (!dayData || dayData.revenue == null) throw new Error(`No Block Analitica ${path} data for ${options.dateString}`)
   return dayData
 }
@@ -139,10 +141,11 @@ async function fetch(options: FetchOptions) {
   const day = options.dateString
   let stability_fee = Number(dayData.stability_fee || 0)
   if (day >= BA_GROUPS_SUM_FROM) {
-    let groupsSum = 0
-    for (const group of BA_GROUPS) groupsSum += Number((await getBaDayData(group, options)).revenue)
-    // the larger one: a group Block Analitica adds later is in its total but not in BA_GROUPS
-    stability_fee = Math.max(stability_fee, groupsSum)
+    const { results: listedGroups } = await fetchURL('https://info-sky.blockanalitica.com/groups/?format=json')
+    const newGroups = listedGroups.map((g: any) => g.group).filter((group: string) => !BA_GROUPS.includes(group))
+    stability_fee = 0
+    for (const group of BA_GROUPS) stability_fee += Number((await getBaDayData(group, options)).revenue)
+    for (const group of newGroups) stability_fee += Number((await getBaDayData(group, options, true))?.revenue ?? 0)
   }
   if (day >= JUG_ACCRUAL_FROM) {
     for (const vault of JUG_VAULTS) {
