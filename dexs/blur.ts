@@ -1,43 +1,58 @@
-import { SimpleAdapter, FetchOptions } from "../adapters/types";
+import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
+import { BLUR_V1, BLUR_V2, blurAbis, getBlurSeaportLogs, isFungible, isOfferFill, toAsset, unpackPrice } from "../helpers/blur";
 
-const abis = {
-  Execution: "event Execution((address trader, uint256 id, uint256 amount, address collection, uint8 assetType) transfer, bytes32 orderHash, uint256 listingIndex, uint256 price, (address recipient, uint16 rate) makerFee, ((address recipient, uint16 rate) protocolFee, (address recipient, uint16 rate) takerFee) fees, uint8 orderType)",
-  Execution721MakerFeePacked: "event Execution721MakerFeePacked(bytes32 orderHash, uint256 tokenIdListingIndexTrader, uint256 collectionPriceSide, uint256 makerFeeRecipientRate)",
-  Execution721Packed: "event Execution721Packed(bytes32 orderHash, uint256 tokenIdListingIndexTrader, uint256 collectionPriceSide)",
-  Execution721TakerFeePacked: "event Execution721TakerFeePacked(bytes32 orderHash, uint256 tokenIdListingIndexTrader, uint256 collectionPriceSide, uint256 takerFeeRecipientRate)",
-};
+const offMarketTransferTxs = new Set([
+  '0x0f255869c8efa528b5095a97f05e80401b8c961297d3597106f52792d0ba57f5', // 2026-09-29, 2,482.5 ETH for Mirror Editions V3 #872: buyer funded with the price that morning, seller forwarded it a minute later
+])
 
-const unpackPrice = (packedValue: any): bigint => {
-  packedValue = BigInt(packedValue);
-  packedValue /= BigInt(2) ** BigInt(160);
-  return packedValue % BigInt(2) ** BigInt(88);
-};
+const fetch = async (options: FetchOptions) => {
+  const { getLogs, createBalances } = options
+  const dailyVolume = createBalances()
 
-const marketplace = "0xb2ecfe4e4d61f8790bbb9de2d1259b9e2410cea5";
+  const getBlurV2Logs = async (eventAbi: string) => {
+    const logs = await getLogs({ target: BLUR_V2, eventAbi, onlyArgs: false })
+    return logs.filter((log: any) => !offMarketTransferTxs.has(log.transactionHash.toLowerCase())).map((log: any) => log.args)
+  }
 
-const fetch = async ({ getLogs, createBalances }: FetchOptions) => {
-  const dailyVolume = createBalances();
+  const [v1Logs, seaportLogs, executionLogs, execution721PackedLogs, execution721MakerFeePackedLogs, execution721TakerFeePackedLogs] = await Promise.all([
+    getLogs({ target: BLUR_V1, eventAbi: blurAbis.OrdersMatched }),
+    getBlurSeaportLogs(getLogs),
+    getBlurV2Logs(blurAbis.Execution),
+    getBlurV2Logs(blurAbis.Execution721Packed),
+    getBlurV2Logs(blurAbis.Execution721MakerFeePacked),
+    getBlurV2Logs(blurAbis.Execution721TakerFeePacked),
+  ])
 
-  const [executionLogs, execution721MakerFeeLogs, execution721PackedLogs, execution721TakerFeeLogs] = await Promise.all([
-    abis.Execution, abis.Execution721MakerFeePacked, abis.Execution721Packed, abis.Execution721TakerFeePacked,
-  ].map(eventAbi => getLogs({ target: marketplace, eventAbi })));
+  v1Logs.forEach((log: any) => {
+    if (log.maker.toLowerCase() === log.taker.toLowerCase()) return
+    dailyVolume.add(toAsset(log.sell.paymentToken), log.buy.price)
+  })
 
-  executionLogs.forEach((log: any) => dailyVolume.addGasToken(log.price));
+  seaportLogs.forEach((log: any) => {
+    if (log.offerer.toLowerCase() === log.recipient.toLowerCase()) return
+    const payments = (isOfferFill(log) ? log.offer : log.consideration).filter(isFungible)
+    payments.forEach((item: any) => dailyVolume.add(toAsset(item.token), item.amount))
+  })
 
-  execution721PackedLogs.forEach((log: any) => dailyVolume.addGasToken(unpackPrice(log.collectionPriceSide)));
-  execution721MakerFeeLogs.forEach((log: any) => dailyVolume.addGasToken(unpackPrice(log.collectionPriceSide)));
-  execution721TakerFeeLogs.forEach((log: any) => dailyVolume.addGasToken(unpackPrice(log.collectionPriceSide)));
+  executionLogs.forEach((log: any) => dailyVolume.addGasToken(log.price))
+  const packedLogs = [...execution721PackedLogs, ...execution721MakerFeePackedLogs, ...execution721TakerFeePackedLogs]
+  packedLogs.forEach((log: any) => dailyVolume.addGasToken(unpackPrice(log.collectionPriceSide)))
 
-  return { dailyVolume };
-};
+  return { dailyVolume }
+}
+
+const methodology = {
+  Volume: "Value of NFTs sold on Blur (Blur v1, Blur v2, and Blur orders filled through Seaport), at the full price paid by the buyer (creator royalties included). Excludes self-trades (same buyer and seller), off-market transfers settled as an NFT sale, Blur on Blast and Blend locked-NFT purchases.",
+}
 
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
-  adapter: {
-    [CHAIN.ETHEREUM]: { fetch, start: "2023-07-02" },
-  },
-};
+  fetch,
+  chains: [CHAIN.ETHEREUM],
+  start: '2022-10-19',
+  methodology,
+}
 
 export default adapter;
