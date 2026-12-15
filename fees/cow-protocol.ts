@@ -137,7 +137,7 @@ const chainConfig = {
   [CHAIN.LINEA]: { start: '2025-10-23' },
   [CHAIN.PLASMA]: { start: '2025-12-05' },
   [CHAIN.INK]: { start: '2026-02-06' },
-  [CHAIN.ROBINHOOD]: { start: '2026-11-03' },
+  [CHAIN.ROBINHOOD]: { start: '2026-11-25' }, // first day dune.cowprotocol.fct_fees has Robinhood rows
 }
 
 const adapter: Adapter = {
