@@ -14,6 +14,7 @@ interface IData {
 const fetch = async (options: FetchOptions) => {
     const query = getSqlFromFile('helpers/queries/dbc.sql', {
         tx_signer: '7rtiKSUDLBm59b1SBmD9oajcP8xE64vAGSMbAN5CXy1q',
+        partner_fee_claimer: '', // no separate partner fee wallet; total_launchpad_trading_fees is not read here
         start: options.startTimestamp,
         end: options.endTimestamp
     })
