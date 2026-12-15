@@ -2,7 +2,7 @@ import { createHash } from "crypto";
 import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { queryAllium } from "../helpers/allium";
-import { DAMM_PROGRAM, DBC_PROGRAM, getConfigs, getGraduatedPools } from "../fees/nyraa";
+import { DAMM_PROGRAM, DBC_PROGRAM, getConfigs, getGraduatedPools } from "../dexs/nyraa";
 
 // Anchor instruction discriminators: first 8 bytes of sha256("global:<name>"); DBC and DAMM v2 share swap/swap2
 const discriminator = (name: string) => createHash("sha256").update(`global:${name}`).digest().subarray(0, 8).toString("hex");
