@@ -1,6 +1,5 @@
 import { Adapter, FetchOptions, FetchResultV2 } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
-import { getPositionedLogArgs, PositionedLogArgs, toPositionedLogArgs } from "../../helpers/logs";
 
 // Contracts from https://docs.rysk.finance/resources/important-contracts
 const chainConfig: Record<string, { rysk: string; mMarket: string; marginPool: string; start: string }> = {
@@ -21,38 +20,26 @@ const chainConfig: Record<string, { rysk: string; mMarket: string; marginPool: s
 const TRANSFER_TO_POOL = 'event TransferToPool(address indexed asset, address indexed user, uint256 amount)';
 const TRANSFER_TO_USER = 'event TransferToUser(address indexed asset, address indexed account, address indexed recipient, uint256 amount)';
 const INTERNAL_TRANSFER_INCREASE = 'event InternalTransferIncrease(address indexed asset, address indexed user, uint256 amount)';
-const FEE_RECIPIENT_UPDATED = 'event FeeRecipientUpdated(address indexed previousRecipient, address indexed newRecipient)';
-
-const comesAfter = (a: PositionedLogArgs, b: PositionedLogArgs) => a.blockNumber > b.blockNumber || (a.blockNumber === b.blockNumber && a.logIndex > b.logIndex);
 
 async function fetch(options: FetchOptions): Promise<FetchResultV2> {
     const { rysk, mMarket, marginPool } = chainConfig[options.chain];
     const dailyNotionalVolume = options.createBalances();
     const dailyPremiumVolume = options.createBalances();
 
-    const deposits = await options.getLogs({ target: marginPool, eventAbi: TRANSFER_TO_POOL });
-    deposits.forEach((log: any) => dailyNotionalVolume.add(log.asset, log.amount, 'Collateral deposited'));
-
-    // A trade moves the premium between MMarket balances and emits InternalTransferIncrease; withdrawals in other transactions are not premium
+    // only trades move balances inside MMarket; deposits and withdrawals in other transactions are option exercises
     const tradeLogs = await options.getLogs({ target: mMarket, eventAbi: INTERNAL_TRANSFER_INCREASE, onlyArgs: false });
     const tradeTxs = new Set(tradeLogs.map((log: any) => log.transactionHash.toLowerCase()));
+    const isTrade = (log: any) => tradeTxs.has(log.transactionHash.toLowerCase());
 
-    // the market maker pays the Rysk fee to feeRecipient on top of the premium
-    // feeRecipient() is read at the window's end block; a payout before a FeeRecipientUpdated in the window went to its previousRecipient
-    const lastFeeRecipient = (await options.api.call({ target: rysk, abi: 'address:feeRecipient' })).toLowerCase();
-    const recipientUpdates = (await getPositionedLogArgs(options, { target: rysk, eventAbi: FEE_RECIPIENT_UPDATED }))
-        .sort((a, b) => a.blockNumber - b.blockNumber || a.logIndex - b.logIndex);
-    const feeRecipientAt = (payout: PositionedLogArgs) => {
-        const nextUpdate = recipientUpdates.find((update) => comesAfter(update, payout));
-        return nextUpdate ? nextUpdate.previousRecipient.toLowerCase() : lastFeeRecipient;
-    };
+    const deposits = await options.getLogs({ target: marginPool, eventAbi: TRANSFER_TO_POOL, onlyArgs: false });
+    deposits.filter(isTrade).forEach((log: any) => dailyNotionalVolume.add(log.args.asset, log.args.amount, 'Collateral deposited'));
 
+    // the Rysk fee the market maker pays on top of the premium; feeRecipient has never changed on either chain
+    const feeRecipient = (await options.api.call({ target: rysk, abi: 'address:feeRecipient' })).toLowerCase();
     const withdrawals = await options.getLogs({ target: mMarket, eventAbi: TRANSFER_TO_USER, onlyArgs: false });
-    withdrawals.forEach((log: any) => {
-        if (!tradeTxs.has(log.transactionHash.toLowerCase())) return;
-        const payout = toPositionedLogArgs(log);
-        if (payout.recipient.toLowerCase() === feeRecipientAt(payout)) return;
-        dailyPremiumVolume.add(payout.asset, payout.amount, 'Options premiums');
+    withdrawals.filter(isTrade).forEach((log: any) => {
+        if (log.args.recipient.toLowerCase() === feeRecipient) return;
+        dailyPremiumVolume.add(log.args.asset, log.args.amount, 'Options premiums');
     });
 
     return { dailyNotionalVolume, dailyPremiumVolume };
@@ -64,7 +51,7 @@ const adapter: Adapter = {
     fetch,
     adapter: chainConfig,
     methodology: {
-        NotionalVolume: 'Collateral users deposit into the Rysk margin pool to sell covered calls and cash-secured puts.',
+        NotionalVolume: 'Collateral users deposit into the Rysk margin pool to sell covered calls and cash-secured puts. Excludes assets market makers deliver to exercise options at expiry.',
         PremiumVolume: 'Premiums market makers pay to users who sell options on Rysk V12. Excludes the Rysk fee that market makers pay on top of the premium.',
     },
     breakdownMethodology: {
