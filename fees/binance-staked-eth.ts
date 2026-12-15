@@ -53,7 +53,7 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
 // docs from Binance: https://www.binance.com/en/earn/ethereum-staking
 // fees data from source: https://defirate.com/staking
 const methodology = {
-  Fees: 'Total validators fees and rewards from staked ETH.',
+  Fees: "Staking rewards on WBETH before Binance's commission: the WBETH exchange-rate growth paid to holders, grossed up by Binance's published commission rate.",
   Revenue: "Binance's commission on staking rewards: 10% until 2025-10-13, 5% from 2025-10-14, 7.5% from 2026-08-28.",
   ProtocolRevenue: "Binance's commission on staking rewards: 10% until 2025-10-13, 5% from 2025-10-14, 7.5% from 2026-08-28.",
   SupplySideRevenue: 'Staking rewards distributed to WBETH holders: 90% until 2025-10-13, 95% from 2025-10-14, 92.5% from 2026-08-28.',
@@ -61,7 +61,7 @@ const methodology = {
 
 const breakdownMethodology = {
   Fees: {
-    [METRIC.STAKING_REWARDS]: "Total ETH staking rewards from validators on the Binance Staked ETH (WBETH) contract. Binance's commission on staking rewards: 10% until 2025-10-13, 5% from 2025-10-14, 7.5% from 2026-08-28. The rest is distributed to WBETH holders.",
+    [METRIC.STAKING_REWARDS]: "Staking rewards on WBETH before Binance's commission, rebuilt from the WBETH exchange-rate growth paid to holders and Binance's published commission rate. Binance's commission on staking rewards: 10% until 2025-10-13, 5% from 2025-10-14, 7.5% from 2026-08-28. The rest is distributed to WBETH holders.",
   },
   Revenue: {
     [METRIC.PROTOCOL_FEES]: "Binance's commission on staking rewards: 10% until 2025-10-13, 5% from 2025-10-14, 7.5% from 2026-08-28.",
