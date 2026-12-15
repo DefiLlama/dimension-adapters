@@ -4,7 +4,6 @@ import { CHAIN } from '../../helpers/chains'
 const OPINION_EXCHANGE_CONTRACT = '0x5F45344126D6488025B0b84A3A8189F2487a7246'
 const OPINION_FEE_MANAGER_CONTRACT = '0xC9063Dc52dEEfb518E5b6634A6b8D624bc5d7c36'
 const ORDER_FILLED_EVENT = 'event OrderFilled (bytes32 indexed orderHash,  address indexed maker,address indexed taker, uint256 makerAssetId, uint256 takerAssetId, uint256 makerAmountFilled, uint256 takerAmountFilled, uint256 fee)'
-const ORDERS_MATCHED_EVENT = 'event OrdersMatched(bytes32 indexed takerOrderHash, address indexed takerOrderMaker, uint256 makerAssetId, uint256 takerAssetId, uint256 makerAmountFilled, uint256 takerAmountFilled)'
 const REBATE_EARNED_EVENT = 'event RebateEarned (address indexed referrer, address indexed trader, address indexed collateralToken, uint256 amount)'
 
 /**
@@ -76,24 +75,10 @@ const receivesCollateral = (order: any) => order.takerAssetId == 0
 const collateralOf = (order: any) => Number(paysCollateral(order) ? order.makerAmountFilled : order.takerAmountFilled) / 1e18
 const notionalOf = (order: any) => Number(paysCollateral(order) ? order.takerAmountFilled : order.makerAmountFilled) / 1e18
 
-// Mint: every leg pays collateral. Merge: every leg receives it. Anything else is a buy vs a sell.
-const matchKind = (orders: any[]): 'mint' | 'merge' | 'normal' => {
-  if (orders.length > 0 && orders.every(paysCollateral)) return 'mint'
-  if (orders.length > 0 && orders.every(receivesCollateral)) return 'merge'
-  return 'normal'
-}
+// Mint: every order in the match pays collateral. Merge: every order receives it.
+const isMintMerge = (orders: any[]) => orders.length > 1 && (orders.every(paysCollateral) || orders.every(receivesCollateral))
 
-const participantsOf = (orders: any[]): string[] => {
-  const exchange = OPINION_EXCHANGE_CONTRACT.toLowerCase()
-  const parties = new Set<string>()
-  for (const order of orders) {
-    for (const addr of [order.maker, order.taker]) {
-      const id = (addr || '').toString().toLowerCase()
-      if (id && id !== exchange) parties.add(id)
-    }
-  }
-  return [...parties]
-}
+const ownerOf = (order: any) => order.maker.toLowerCase()
 
 // fees = trade fees - rebate fees
 async function fetch(options: FetchOptions): Promise<FetchResult> {
@@ -106,14 +91,8 @@ async function fetch(options: FetchOptions): Promise<FetchResult> {
     eventAbi: ORDER_FILLED_EVENT,
     target: OPINION_EXCHANGE_CONTRACT,
     entireLog: true,
+    parseLog: true,
     // public BSC RPCs reject a full-day getLogs; 5k blocks stays under the log cap
-    maxBlockRange: 5000,
-  })
-
-  const ordersMatchedLogs = await options.getLogs({
-    eventAbi: ORDERS_MATCHED_EVENT,
-    target: OPINION_EXCHANGE_CONTRACT,
-    entireLog: true,
     maxBlockRange: 5000,
   })
 
@@ -122,67 +101,38 @@ async function fetch(options: FetchOptions): Promise<FetchResult> {
     target: OPINION_FEE_MANAGER_CONTRACT,
   })
 
-  // Close a group at each OrdersMatched. Fills with none after them are direct fills, one group each.
-  const byTx = new Map<string, { index: number, order?: any }[]>()
-  const pushLog = (log: any, order?: any) => {
-    const tx = String(log.transactionHash || '').toLowerCase()
-    if (!tx) throw new Error('opinion: exchange log has no transactionHash')
-    const index = Number(log.logIndex ?? log.index)
-    if (!Number.isFinite(index)) throw new Error(`opinion: exchange log has no logIndex ${tx}`)
-    const row = byTx.get(tx)
-    if (row) row.push({ index, order })
-    else byTx.set(tx, [{ index, order }])
-  }
+  // the exchange settles one match per transaction
+  const matches = new Map<string, any[]>()
   for (const log of orderFilledLogs) {
-    if (!log.args) throw new Error(`opinion: OrderFilled log did not decode ${log.transactionHash}`)
-    pushLog(log, log.args)
-  }
-  for (const log of ordersMatchedLogs) pushLog(log)
-
-  const matches: any[][] = []
-  for (const rows of byTx.values()) {
-    rows.sort((a, b) => a.index - b.index)
-    let open: any[] = []
-    for (const row of rows) {
-      if (row.order) open.push(row.order)
-      else if (open.length) {
-        matches.push(open)
-        open = []
-      }
-    }
-    for (const order of open) matches.push([order])
+    if (!matches.has(log.transactionHash)) matches.set(log.transactionHash, [])
+    matches.get(log.transactionHash)!.push(log.args)
   }
 
   const owners = new Map<string, OwnerStats>()
-  for (const orders of matches) {
-    const mintMerge = matchKind(orders) !== 'normal'
+  for (const orders of matches.values()) {
+    const mintMerge = isMintMerge(orders)
     for (const order of orders) {
-      const owner = (order.maker || '').toString().toLowerCase()
+      const owner = ownerOf(order)
       let stats = owners.get(owner)
       if (!stats) owners.set(owner, (stats = { buy: 0, sell: 0, fills: 0, mintMergeFills: 0 }))
-      const usd = collateralOf(order)
-      if (paysCollateral(order)) stats.buy += usd
-      else stats.sell += usd
+      if (paysCollateral(order)) stats.buy += collateralOf(order)
+      else stats.sell += collateralOf(order)
       stats.fills++
       if (mintMerge) stats.mintMergeFills++
     }
   }
 
-  const flagged = new Set<string>()
-  for (const [owner, stats] of owners) {
-    if (isMintMergeFarmer(stats)) flagged.add(owner)
-  }
+  const flagged = new Set([...owners].filter(([, stats]) => isMintMergeFarmer(stats)).map(([owner]) => owner))
 
-  for (const orders of matches) {
-    // Fees on round-trip mint/merge are real fees. Volume below is what gets filtered.
+  for (const orders of matches.values()) {
+    // round-trippers still pay real fees; only their volume is excluded
     for (const order of orders) tradeFees.addUSDValue(Number(order.fee) / 1e18)
 
-    const parties = participantsOf(orders)
-    if (parties.length > 0 && parties.every((party) => flagged.has(party))) continue
+    if (orders.every((order) => flagged.has(ownerOf(order)))) continue
 
     for (const order of orders) {
-      const maker = (order.maker || '').toString().toLowerCase()
-      const taker = (order.taker || '').toString().toLowerCase()
+      const maker = ownerOf(order)
+      const taker = order.taker.toLowerCase()
       if (WASH_TRADING_BLACKLIST.has(maker) || WASH_TRADING_BLACKLIST.has(taker)) continue
 
       dailyVolume.addUSDValue(collateralOf(order) / 2)
@@ -214,10 +164,11 @@ async function fetch(options: FetchOptions): Promise<FetchResult> {
 
 const methodology = {
   Volume: 'Total value traded on Opinion prediction markets each day, excluding wallets identified as wash trading and round-trip trades in which the same accounts create and then redeem the same outcome shares to farm volume.',
+  NotionalVolume: 'Outcome shares traded on Opinion prediction markets each day, each worth $1 if its outcome wins, with the same wash-trading and round-trip exclusions as volume.',
   Fees: 'Fees charged to traders when they fill an order. Only the side taking the trade pays a fee.',
-  UserFees: 'Same as Fees — the fees traders pay.',
+  UserFees: 'Fees traders pay when they fill an order on Opinion.',
   Revenue: 'The fees Opinion keeps after paying out referral rebates.',
-  ProtocolRevenue: 'Same as Revenue — the net fees go to the protocol.',
+  ProtocolRevenue: 'Trading fees kept by the Opinion protocol after referral rebates are paid out.',
   SupplySideRevenue: 'Rebates paid out to referrers for bringing in trades.',
 }
 
