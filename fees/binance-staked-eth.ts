@@ -54,23 +54,23 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
 // fees data from source: https://defirate.com/staking
 const methodology = {
   Fees: "Staking rewards on WBETH before Binance's commission: the WBETH exchange-rate growth paid to holders, grossed up by Binance's published commission rate.",
-  Revenue: "Binance's commission on staking rewards: 10% until 2025-10-13, 5% from 2025-10-14, 7.5% from 2026-08-28.",
-  ProtocolRevenue: "Binance's commission on staking rewards: 10% until 2025-10-13, 5% from 2025-10-14, 7.5% from 2026-08-28.",
-  SupplySideRevenue: 'Staking rewards distributed to WBETH holders: 90% until 2025-10-13, 95% from 2025-10-14, 92.5% from 2026-08-28.',
+  Revenue: "Binance's commission on staking rewards: 10% until 2025-10-13, 5% from 2025-10-14, 7.5% from 2026-08-28 (switch dates approximate, from archived copies of Binance's published rate).",
+  ProtocolRevenue: "Binance's commission on staking rewards: 10% until 2025-10-13, 5% from 2025-10-14, 7.5% from 2026-08-28 (switch dates approximate, from archived copies of Binance's published rate).",
+  SupplySideRevenue: "Staking rewards distributed to WBETH holders: 90% until 2025-10-13, 95% from 2025-10-14, 92.5% from 2026-08-28 (switch dates approximate, from archived copies of Binance's published rate).",
 }
 
 const breakdownMethodology = {
   Fees: {
-    [METRIC.STAKING_REWARDS]: "Staking rewards on WBETH before Binance's commission, rebuilt from the WBETH exchange-rate growth paid to holders and Binance's published commission rate. Binance's commission on staking rewards: 10% until 2025-10-13, 5% from 2025-10-14, 7.5% from 2026-08-28. The rest is distributed to WBETH holders.",
+    [METRIC.STAKING_REWARDS]: "Staking rewards on WBETH before Binance's commission, rebuilt from the WBETH exchange-rate growth paid to holders and Binance's published commission rate. Binance's commission on staking rewards: 10% until 2025-10-13, 5% from 2025-10-14, 7.5% from 2026-08-28 (switch dates approximate, from archived copies of Binance's published rate). The rest is distributed to WBETH holders.",
   },
   Revenue: {
-    [METRIC.PROTOCOL_FEES]: "Binance's commission on staking rewards: 10% until 2025-10-13, 5% from 2025-10-14, 7.5% from 2026-08-28.",
+    [METRIC.PROTOCOL_FEES]: "Binance's commission on staking rewards: 10% until 2025-10-13, 5% from 2025-10-14, 7.5% from 2026-08-28 (switch dates approximate, from archived copies of Binance's published rate).",
   },
   ProtocolRevenue: {
-    [METRIC.PROTOCOL_FEES]: "Binance's commission on staking rewards: 10% until 2025-10-13, 5% from 2025-10-14, 7.5% from 2026-08-28.",
+    [METRIC.PROTOCOL_FEES]: "Binance's commission on staking rewards: 10% until 2025-10-13, 5% from 2025-10-14, 7.5% from 2026-08-28 (switch dates approximate, from archived copies of Binance's published rate).",
   },
   SupplySideRevenue: {
-    [METRIC.STAKING_REWARDS]: 'Staking rewards distributed to WBETH holders: 90% until 2025-10-13, 95% from 2025-10-14, 92.5% from 2026-08-28.',
+    [METRIC.STAKING_REWARDS]: "Staking rewards distributed to WBETH holders: 90% until 2025-10-13, 95% from 2025-10-14, 92.5% from 2026-08-28 (switch dates approximate, from archived copies of Binance's published rate).",
   },
 }
 
