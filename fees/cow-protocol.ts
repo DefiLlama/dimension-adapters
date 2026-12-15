@@ -65,8 +65,8 @@ const fetch = async (options: FetchOptions) => {
     dailyRevenue.addCGToken('ethereum', partnerFeeCow, 'Partner Fees for CoW');
   } else {
     if (options.chain === CHAIN.LENS) return {}
-    // Linea, Plasma and Ink have days with no trade, so no fee row; a day with Trade events but no row is missing data
-    if ([CHAIN.LINEA, CHAIN.PLASMA, CHAIN.INK].includes(options.chain as CHAIN)) {
+    // Linea, Plasma, Ink and Robinhood have days with no trade, so no fee row; a day with Trade events but no row is missing data
+    if ([CHAIN.LINEA, CHAIN.PLASMA, CHAIN.INK, CHAIN.ROBINHOOD].includes(options.chain as CHAIN)) {
       const trades = await options.getLogs({ target: '0x9008d19f58aabd9ed0d60971565aa8510560ab41', eventAbi: TRADE_EVENT })
       if (!trades.length) return {}
     }
@@ -137,6 +137,7 @@ const chainConfig = {
   [CHAIN.LINEA]: { start: '2025-10-23' },
   [CHAIN.PLASMA]: { start: '2025-12-05' },
   [CHAIN.INK]: { start: '2026-02-06' },
+  [CHAIN.ROBINHOOD]: { start: '2026-11-25' }, // first day dune.cowprotocol.fct_fees has Robinhood rows
 }
 
 const adapter: Adapter = {
