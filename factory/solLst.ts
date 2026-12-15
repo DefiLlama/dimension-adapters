@@ -19,6 +19,7 @@
  *   - hylo-lst (queries two separate stake pools)
  *   - bonk-staked-sol (custom metrics)
  *   - doublezero-staked-sol (dzSOL valued at the stake pool exchange rate from 2026-10-19)
+ *   - blazestake (epoch fee changed several times in 2025; a single factory ratio cannot express it)
  */
 
 import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
@@ -488,44 +489,7 @@ const configs: Record<string, SolLstConfig> = {
     },
   }),
 
-  "blazestake": {
-    stakePoolReserveAccount: "rsrxDvYUXjH1RQj2Ke36LNZEVqGztATxFkqNukERqFT",
-    stakePoolWithdrawAuthority: "6WecYymEARvjG5ZyqkrVQ6YkhPfujNzWpSPwNKXHCbV2",
-    lstFeeTokenAccount: "Dpo148tVGewDPyh2FkGV18gouWctbdX2fHJopJGe9xv1",
-    lstMint: (ADDRESSES.solana as any).bSOL,
-    start: "2022-12-07",
-    fees: { metric: METRIC.STAKING_REWARDS },
-    revenue: { type: "addCGToken", cgId: "blazestake-staked-sol", metric: METRIC.DEPOSIT_WITHDRAW_FEES },
-    revenueFeedback: { addToFees: true, feesMetric: METRIC.DEPOSIT_WITHDRAW_FEES },
-    supplySide: { enabled: true, ratio: 0.95, metric: METRIC.STAKING_REWARDS },
-    stakingRevenue: { enabled: true, ratio: 0.05, metric: METRIC.STAKING_REWARDS },
-    returnDailyHoldersRevenue: 0,
-    excludeMintsForRevenue: true,
-    methodology: {
-      Fees: "Staking rewards from staked SOL on blazestake plus deposit and withdrawal fees",
-      Revenue: "Includes 0.1% instant withdrawal fee and 0.1% delayed withdrawal fee and 5% of the staking rewards are collected as fees",
-      SupplySideRevenue: "95% of the staking rewards are distributed to bSOL",
-      ProtocolRevenue: "All fees going to treasury/DAO (50% of total fees) + All fees going to the team(50% of total fees)",
-      HoldersRevenue: "No revenue share to BLZE token holders",
-    },
-    breakdownMethodology: {
-      Fees: {
-        [METRIC.STAKING_REWARDS]: "Staking rewards from staked SOL on Blazestake",
-        [METRIC.DEPOSIT_WITHDRAW_FEES]: "Includes 0.1% instant withdrawal fee and 0.1% delayed withdrawal fee",
-      },
-      Revenue: {
-        [METRIC.DEPOSIT_WITHDRAW_FEES]: "Includes 0.1% instant withdrawal fee and 0.1% delayed withdrawal fee",
-        [METRIC.STAKING_REWARDS]: "5% of the staking rewards are collected as fees",
-      },
-      ProtocolRevenue: {
-        [METRIC.DEPOSIT_WITHDRAW_FEES]: "Includes 0.1% instant withdrawal fee and 0.1% delayed withdrawal fee",
-        [METRIC.STAKING_REWARDS]: "5% of the staking rewards are collected as fees",
-      },
-      SupplySideRevenue: {
-        [METRIC.STAKING_REWARDS]: "95% of the staking rewards are distributed to bSOL",
-      },
-    },
-  },
+  // "blazestake": moved to fees/blazestake/index.ts: the epoch fee is not a flat 5% (0% from 2025-02-04, then 2%, 3%, 4%, and 5% again)
 
   "bybit-staked-sol": {
     stakePoolReserveAccount: "7huMsYqSXb1m4okiAJgQLPTamgHD2GvWhAou7vhzF51r",
