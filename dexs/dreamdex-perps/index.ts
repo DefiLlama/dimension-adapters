@@ -50,6 +50,7 @@ const fetch = async (options: FetchOptions) => {
     options.toApi.multiCall({ abi: "function getIndexPrice() view returns (uint256 price, uint256 updatedAt)", calls: pools, permitFailure: true }),
     options.toApi.multiCall({ abi: "uint256:getLastGoodMarkPrice", calls: pools, permitFailure: true }),
   ]);
+
   markets.forEach(({ poolAddress, baseDecimals }, i) => {
     // Every deployed pool answers getOpenInterest(), so a failed read fails the window rather than dropping the market.
     if (openInterests[i] === null || openInterests[i] === undefined)
@@ -78,13 +79,8 @@ const adapter: SimpleAdapter = {
     },
   },
   methodology: {
-    Volume:
-      "Perpetual futures trading volume on dreamDEX (Somnia Tokyo), counted once per fill. The USDso notional of every " +
-      "perp market is summed from the dreamDEX indexer's hourly candles and valued at the USDso price.",
-    OpenInterest:
-      "Open interest of every perp market at the end of the period, from each pool's getOpenInterest(). The pool counts " +
-      "the long side only, which equals the short side in a matched book, so each contract is counted once. Valued at the " +
-      "pool's mark price; while the mark is stale, at its index price, or failing that the last fresh mark the pool read.",
+    Volume: "Perpetual futures trading volume on dreamDEX (Somnia Tokyo).",
+    OpenInterest:"Single-sided Open interest of every perp market at the end of the period, from each pool's getOpenInterest().",
     Fees: "Fees charged by the dreamDEX perp engine, in USDso: liquidation fees, plus maker and taker trading fees (zero since launch).",
     Revenue: "Perp fees credited to the protocol's fee-recipient Safe, after keeper gas refunds on liquidations, maker rebates and the insurance fund's share.",
     ProtocolRevenue: "Perp fees credited to the protocol's fee-recipient Safe, after keeper gas refunds on liquidations, maker rebates and the insurance fund's share.",
