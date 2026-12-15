@@ -13,9 +13,11 @@ import { getConfig } from "../../helpers/cache";
 //   sellerAssets - loan tokens the borrower (seller) receives now
 // From these the whole fee decomposition is exact (see Midnight.sol: on every take
 // `claimableSettlementFee[loanToken] += buyerAssets - sellerAssets`):
-//   borrower interest   = units - sellerAssets   (face value minus what the borrower received)
+//   borrower interest   = units - sellerAssets   (face value minus what the borrower received;
+//                         booked on the new-debt share of units, see fetch)
 //   settlement fee      = buyerAssets - sellerAssets  (taker-paid spread kept by the protocol)
-//   continuous fee      = buyerPendingFeeIncrease     (per-second fee on the new lender credit)
+//   continuous fee      = buyerPendingFeeIncrease - sellerPendingFeeDecrease
+//                         (fee committed on the buyer's credit minus the seller's cancelled commitment)
 //   lender net yield    = interest - settlement fee - continuous fee
 //
 // Recognition: the interest of a zero-coupon trade is locked in at execution, so it is recognized
@@ -78,24 +80,24 @@ const eventAbis = {
 const MORPHO_API = "https://api.morpho.org/v0/midnight";
 
 const methodology = {
-  Fees: "Total borrow interest paid by borrowers: for every trade, the face value of the debt (units) minus the loan tokens the borrower received (sellerAssets), i.e. the fixed-rate discount locked in at execution.",
-  Revenue: "Protocol fees kept by Morpho: the settlement fee (taker-paid spread on each trade) plus the continuous fee accrued on new lender credit. Both are disabled at launch, so Revenue is currently 0.",
-  ProtocolRevenue: "Same as Revenue: settlement fee plus continuous fee. Currently 0 while both fees are disabled.",
-  SupplySideRevenue: "Interest distributed to lenders: total borrow interest minus the protocol settlement and continuous fees.",
+  Fees: "Fixed-rate interest borrowers pay on new loans in listed markets (face value repaid at maturity minus the amount borrowed), counted in full on the day the loan is made; resales of existing loans and early repayments add none.",
+  Revenue: "Morpho's settlement fee on every trade plus its continuous fee on lender credit; both are 0 on every listed market today.",
+  ProtocolRevenue: "All revenue goes to Morpho: the settlement fee on every trade plus the continuous fee on lender credit; both are 0 on every listed market today.",
+  SupplySideRevenue: "Interest earned by lenders: borrower interest minus Morpho's settlement and continuous fees.",
 }
 
 const breakdownMethodology = {
   Fees: {
-    [METRIC.BORROW_INTEREST]: "Face value (units) minus proceeds to the borrower (sellerAssets) on every trade in listed markets.",
+    [METRIC.BORROW_INTEREST]: "Interest borrowers pay on new loans in listed markets (face value minus the amount borrowed), counted on the day the loan is made; resales and early repayments add none.",
   },
   Revenue: {
-    [METRIC.PROTOCOL_FEES]: "Settlement fee (buyerAssets - sellerAssets) plus continuous fee (buyerPendingFeeIncrease) per trade. Currently 0.",
+    [METRIC.PROTOCOL_FEES]: "Settlement fee on every trade plus the continuous fee on lender credit; currently 0.",
   },
   ProtocolRevenue: {
-    [METRIC.PROTOCOL_FEES]: "Settlement fee plus continuous fee per trade. Currently 0.",
+    [METRIC.PROTOCOL_FEES]: "Settlement fee on every trade plus the continuous fee on lender credit, kept by Morpho; currently 0.",
   },
   SupplySideRevenue: {
-    [METRIC.BORROW_INTEREST]: "Borrow interest net of protocol settlement and continuous fees, distributed to lenders.",
+    [METRIC.BORROW_INTEREST]: "Borrower interest minus Morpho's settlement and continuous fees, earned by lenders.",
   },
 }
 
@@ -162,13 +164,19 @@ const fetch: FetchV2 = async (options: FetchOptions) => {
     const buyerAssets = BigInt(take.buyerAssets);
     const sellerAssets = BigInt(take.sellerAssets);
 
-    // Borrower interest: fixed-rate discount locked in at the trade. Recognized on all takes; on
-    // rare secondary trades between lenders this reprices an existing claim rather than originating
-    // new debt (Take.totalUnitsDelta > 0 marks new debt), which is negligible at launch.
-    const interest = units - sellerAssets;
-    // Protocol revenue realized at the trade: settlement-fee spread plus the continuous fee charged
-    // on the new lender credit. Both are 0 while the fees are disabled.
-    const protocolRevenue = (buyerAssets - sellerAssets) + BigInt(take.buyerPendingFeeIncrease);
+    // Borrower interest: fixed-rate discount locked in at the trade, booked only on the share of
+    // units that is new debt. totalUnitsDelta = seller debt increase - buyer debt decrease, so a
+    // take that moves existing credit or debt (0) or repays debt early (< 0) books nothing: its
+    // interest was already booked when that debt was originated.
+    const totalUnitsDelta = BigInt(take.totalUnitsDelta);
+    const newUnits = totalUnitsDelta > 0n ? totalUnitsDelta : 0n;
+    const interest = units > 0n ? (units - sellerAssets) * newUnits / units : 0n;
+    // Protocol revenue realized at the trade: settlement-fee spread plus the continuous fee the buyer
+    // commits net of the seller's cancelled commitment (0 when negative, like early repayments above).
+    // Both are 0 while the fees are disabled.
+    const netPendingFee = BigInt(take.buyerPendingFeeIncrease) - BigInt(take.sellerPendingFeeDecrease);
+    const continuousFee = netPendingFee > 0n ? netPendingFee : 0n;
+    const protocolRevenue = (buyerAssets - sellerAssets) + continuousFee;
 
     dailyFees.add(loanToken, interest, METRIC.BORROW_INTEREST);
     dailyRevenue.add(loanToken, protocolRevenue, METRIC.PROTOCOL_FEES);
