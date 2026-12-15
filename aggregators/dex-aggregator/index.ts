@@ -36,8 +36,12 @@ const fetch: any = async (options: FetchOptions): Promise<FetchResultVolume> => 
     const toAsset = formatAddress(log.toAssetId);
     if (blacklistedTokens.includes(fromAsset) || blacklistedTokens.includes(toAsset)) return;
 
-    if (whitelistedTokens.length === 0 || whitelistedTokens.includes(fromAsset) || whitelistedTokens.includes(toAsset)) {
+    if (whitelistedTokens.length === 0 || whitelistedTokens.includes(toAsset)) {
       dailyVolume.add(log.toAssetId, log.toAmount);
+      return;
+    }
+    if (fromAsset !== NATIVE && whitelistedTokens.includes(fromAsset)) {
+      dailyVolume.add(log.fromAssetId, log.fromAmount);
       return;
     }
 
