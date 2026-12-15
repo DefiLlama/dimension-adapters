@@ -43,14 +43,31 @@ const VAT_ILKS_ABI = 'function ilks(bytes32) view returns (uint256 Art, uint256 
 const JUG_ILKS_ABI = 'function ilks(bytes32) view returns (uint256 duty, uint256 rho)'
 const RAY = 10n ** 27n
 
+// from 2026-08-04 Block Analitica's total can fall below the sum of its groups, whose Star vault rows carry monthly rates
+const BA_GROUPS_SUM_FROM = '2026-08-04'
+const BA_GROUPS = ['core', 'staked', 'spark', 'grove', 'obex', 'osero', 'stablecoins', 'legacy-rwa']
+// Block Analitica books these Jug vaults at debt x duty, duty being the yearly compounded rate; they accrue debt x ln(1 + duty) (checked from 2026-01-01)
+const JUG_ACCRUAL_FROM = '2026-01-01'
+const JUG_VAULTS = [
+  'core/ilks/ETH-A', 'core/ilks/ETH-B', 'core/ilks/ETH-C', 'core/ilks/WSTETH-A', 'core/ilks/WSTETH-B',
+  'core/ilks/WBTC-A', 'core/ilks/WBTC-B', 'core/ilks/WBTC-C', 'staked/ilks/LSEV2-SKY-A',
+]
+// days_ago values Block Analitica's group and vault histories accept; they count back from today and ignore start_date
+const BA_DAYS_AGO = [7, 30, 90, 180, 365, 9999]
+
 const getDay = (ts: number) => new Date(ts * 1000).toISOString().split('T')[0]
+
+async function getBaDayData(path: string, options: FetchOptions) {
+  const daysAgo = BA_DAYS_AGO.find(days => days > (Date.now() / 1000 - options.startOfDay) / DAY + 1)
+  const data = await fetchURL(`https://info-sky.blockanalitica.com/groups/${path}/historic/?days_ago=${daysAgo}&format=json`)
+  const dayData = data.find((d: any) => d.date == options.dateString)
+  if (!dayData || dayData.revenue == null) throw new Error(`No Block Analitica ${path} data for ${options.dateString}`)
+  return dayData
+}
 
 // debt at the window end (Art * rate) times the vault's Jug duty (Jug base is 0), or its fixed yearly rate
 async function getLegacyRwaFee(options: FetchOptions, ilk: string, fixedYearlyRate?: number) {
-  const day = getDay(options.startOfDay)
-  const historic = await fetchURL(`https://info-sky.blockanalitica.com/groups/legacy-rwa/ilks/${ilk}/historic/?days_ago=9999&format=json`)
-  const dayData = historic.find((d: any) => d.date == day)
-  if (!dayData || dayData.revenue == null) throw new Error(`No ${ilk} data for ${day}`)
+  const dayData = await getBaDayData(`legacy-rwa/ilks/${ilk}`, options)
   if (Number(dayData.revenue) !== 0) return 0
 
   const ilkId = encodeBytes32String(ilk)
@@ -92,13 +109,13 @@ async function fetch(options: FetchOptions) {
 
   const staking_rewards_data = await fetchURL(`https://info-sky.blockanalitica.com/farms/0x38e4254bd82ed5ee97cd1c4278faae748d998865/historic/?days_ago=9999`)
 
-  // annualized stUSDS payout at the end of the day: total assets x rate, same basis as savings_rate_cost for the Pot and sUSDS
+  // annualized stUSDS payout at the end of the day: total assets x ln(1 + rate), because Block Analitica's rate is the yearly compounded rate
   let stusds_rate_cost = 0
   if (getDay(options.startOfDay) >= STUSDS_START) {
     const stusds_data = await fetchURL(`https://info-sky.blockanalitica.com/stusds/historic/?days_ago=9999&format=json`)
     const stusdsDayData = stusds_data.historic.find((d: any) => d.date == getDay(options.startOfDay))
     if (!stusdsDayData || stusdsDayData.total == null || stusdsDayData.rate == null) throw new Error(`No stUSDS data for ${getDay(options.startOfDay)}`)
-    stusds_rate_cost = Number(stusdsDayData.total) * Number(stusdsDayData.rate)
+    stusds_rate_cost = Number(stusdsDayData.total) * Math.log1p(Number(stusdsDayData.rate))
   }
 
   let legacy_rwa_fee = 0
@@ -119,7 +136,20 @@ async function fetch(options: FetchOptions) {
     staking_reward_amount = Number(stakingRewardsDayData.total_farmed) - Number(stakingRewardsPrevDayData.total_farmed)
   }
   
-  const daily_stability_fee = Number(dayData.stability_fee || 0) / 365 + legacy_rwa_fee
+  const day = options.dateString
+  let stability_fee = Number(dayData.stability_fee || 0)
+  if (day >= BA_GROUPS_SUM_FROM) {
+    stability_fee = 0
+    for (const group of BA_GROUPS) stability_fee += Number((await getBaDayData(group, options)).revenue)
+  }
+  if (day >= JUG_ACCRUAL_FROM) {
+    for (const vault of JUG_VAULTS) {
+      const { revenue, debt, duty } = await getBaDayData(vault, options)
+      if (debt == null || duty == null) throw new Error(`No Block Analitica debt or duty for ${vault} on ${day}`)
+      stability_fee -= Number(revenue) - Number(debt) * Math.log1p(Number(duty))
+    }
+  }
+  const daily_stability_fee = stability_fee / 365 + legacy_rwa_fee
   dailyFees.addUSDValue(daily_stability_fee, METRICS.BorrowInterest);
   dailyFees.addUSDValue(liquidation_penalty, METRICS.LiquidationFees);
   dailyFees.addUSDValue(Number(dayData.psm_fees || 0) / 365, METRICS.PSMFees);
