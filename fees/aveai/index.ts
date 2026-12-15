@@ -97,18 +97,8 @@ const fetchEVM = async (options: FetchOptions) => {
   return dailyFees;
 };
 
-const fetchSolana = async (options: FetchOptions) => {
+const getLegacySolanaFees = async (options: FetchOptions) => {
   const { feeWallet, program } = chainConfig[options.chain];
-  const dailyFees = options.createBalances();
-
-  if (options.startTimestamp >= SOLANA_FEE_ROUTING_START) {
-    const query = getSqlFromFile("fees/aveai/solana-fees.sql", { program, wsol: ADDRESSES.solana.SOL });
-    const rows = await queryDuneSql(options, query) as { mint: string; amount: string }[];
-    for (const { mint, amount } of rows) {
-      dailyFees.add(mint, amount, METRIC.TRADING_FEES);
-    }
-    return dailyFees;
-  }
 
   const rows = await queryDuneSql(options, `
     WITH fee_transfers AS (
@@ -148,7 +138,28 @@ const fetchSolana = async (options: FetchOptions) => {
     )
   `) as { daily_fees?: string | number }[];
 
-  dailyFees.add(ADDRESSES.solana.SOL, rows[0]?.daily_fees, METRIC.TRADING_FEES);
+  return rows[0]?.daily_fees;
+};
+
+const fetchSolana = async (options: FetchOptions) => {
+  const { startTimestamp, endTimestamp } = options;
+  const { program } = chainConfig[options.chain];
+  const dailyFees = options.createBalances();
+
+  // Dune's TIME_RANGE excludes the end timestamp, so the two queries meet at the cutoff.
+  if (startTimestamp < SOLANA_FEE_ROUTING_START) {
+    const amount = await getLegacySolanaFees({ ...options, endTimestamp: Math.min(endTimestamp, SOLANA_FEE_ROUTING_START) });
+    dailyFees.add(ADDRESSES.solana.SOL, amount, METRIC.TRADING_FEES);
+  }
+
+  if (endTimestamp > SOLANA_FEE_ROUTING_START) {
+    const query = getSqlFromFile("fees/aveai/solana-fees.sql", { program, wsol: ADDRESSES.solana.SOL });
+    const routeOptions = { ...options, startTimestamp: Math.max(startTimestamp, SOLANA_FEE_ROUTING_START) };
+    const rows = await queryDuneSql(routeOptions, query) as { mint: string; amount: string }[];
+    for (const { mint, amount } of rows) {
+      dailyFees.add(mint, amount, METRIC.TRADING_FEES);
+    }
+  }
 
   return dailyFees;
 };
