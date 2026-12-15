@@ -212,6 +212,7 @@ const adapter: SimpleAdapter = {
   version: 2,
   methodology,
   runAtCurrTime: true,
+  pullHourly: false, // the Solana, Sui, Noble, Stellar and XRPL legs read current supply (runAtCurrTime), so a past hour cannot be read again
   adapter: {
     [CHAIN.ETHEREUM]: {
       fetch,
