@@ -5,7 +5,8 @@ import ADDRESSES from '../../helpers/coreAssets.json'
 import { SimpleAdapter, FetchOptions, Dependencies } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { queryAllium } from "../../helpers/allium";
-import { PHYSICAL_CARD_COSTS } from "../../helpers/physicalCards";
+import { httpGet } from "../../utils/fetchURL";
+import PromisePool from "@supercharge/promise-pool";
 
 const USDC_MINT = ADDRESSES.solana.USDC;
 
@@ -40,6 +41,23 @@ const RAYDIUM_CLMM = 'CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK';
 // Anchor discriminators of decrease_liquidity_v2 and decrease_liquidity; the u128 liquidity
 // argument follows the discriminator, 16 zero bytes means a fee-only claim.
 const DECREASE_LIQUIDITY_DISCRIMINATORS = ['3a7fbc3e4f52c460', 'a026d06f685b2c01'];
+
+// Card cost (COGS): a pulled card the user does not sell back within the 72h instant-buyback
+// window leaves CC's inventory. Its cost is 85% of the card's insured value, CC's approximate
+// procurement cost (not observable onchain). Recognized when the window closes, so a run covers
+// pulls made 72h before its own window.
+// - pulls and sell-backs are the card moves (Core assets and legacy pNFTs) in txs signed by a
+//   gacha sink; a sell-back tx also pays the user USDC from the sink, a pull does not
+// - pulls bought on the EVM storefronts go to the custody wallet below and are burned and bridged
+//   right after, so they are not Solana pulls
+// - the insured value comes from CC's card API, which also serves burned (redeemed) cards
+const BUYBACK_WINDOW = 72 * 3600;
+const CARD_COST_RATE = 0.85;
+const EVM_CUSTODY = 'EVMDhjXdFJsA9GFDP6PXAtPHxvhtD9JUiLTxAhLNTiLw';
+const MPL_CORE = 'CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d';
+const CORE_TRANSFER_DISCRIMINATOR = '0e'; // TransferV1, accounts: asset, collection, payer, authority, new owner
+const MEMO_PROGRAM = 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr'; // every gacha card move carries a pull-id memo
+const CARD_API = 'https://api.collectorcrypt.com/cards/publicNft';
 
 const TEAM_ADDRESSES = [
   'BAxTk97HsaJqbnbFmTiQTaL4KSRvJ8Y65ArZCsP6vA5M',
@@ -103,6 +121,66 @@ const decreaseLiquidityDiscriminators = DECREASE_LIQUIDITY_DISCRIMINATORS.map(d 
 const gachaOnchainAddresses = GACHA_ONCHAIN_ADDRESSES.map(addr => `'${addr}'`).join(', ');
 const buybackBots = BUYBACK_BOTS.map(addr => `'${addr}'`).join(', ');
 
+// Cards pulled in [start - 72h, end - 72h) that were not sold back within 72h of the pull.
+const getKeptCards = async (options: FetchOptions): Promise<string[]> => {
+  const pullsFrom = options.startTimestamp - BUYBACK_WINDOW;
+  const pullsTo = options.endTimestamp - BUYBACK_WINDOW;
+  const scan = `block_timestamp >= TO_TIMESTAMP_NTZ(${pullsFrom}) AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})`;
+  const sinks = GACHA_ONCHAIN_ADDRESSES.map(addr => `'${addr}'`).join(', ');
+  const rows = await queryAllium(`
+    WITH gacha_txs AS (
+      SELECT DISTINCT txn_id FROM solana.raw.instructions
+      WHERE program_id = '${MEMO_PROGRAM}' AND parent_tx_signer IN (${sinks}) AND ${scan}
+    ),
+    sell_back_txs AS (
+      SELECT DISTINCT txn_id FROM solana.assets.transfers
+      WHERE from_address IN (${sinks}) AND mint = '${USDC_MINT}' AND ${scan}
+    ),
+    card_moves AS (
+      SELECT txn_id, block_timestamp, accounts[0]::string AS card, accounts[4]::string AS new_owner
+      FROM solana.raw.instructions
+      WHERE program_id = '${MPL_CORE}' AND data_hex_first2 = '${CORE_TRANSFER_DISCRIMINATOR}'
+        AND parent_tx_signer IN (${sinks}) AND ${scan}
+      UNION ALL
+      SELECT txn_id, block_timestamp, mint, to_address
+      FROM solana.assets.transfers
+      WHERE raw_amount = 1 AND mint <> '${USDC_MINT}' AND ${scan}
+        AND txn_id IN (SELECT txn_id FROM gacha_txs)
+    ),
+    sell_backs AS (
+      SELECT card, block_timestamp, new_owner FROM card_moves
+      WHERE txn_id IN (SELECT txn_id FROM sell_back_txs)
+    ),
+    pulls AS (
+      SELECT card, block_timestamp FROM card_moves
+      WHERE txn_id NOT IN (SELECT txn_id FROM sell_back_txs)
+        AND block_timestamp >= TO_TIMESTAMP_NTZ(${pullsFrom}) AND block_timestamp < TO_TIMESTAMP_NTZ(${pullsTo})
+        AND new_owner <> '${EVM_CUSTODY}'
+        AND new_owner NOT IN (SELECT new_owner FROM sell_backs) -- inventory moves between machine vaults
+    )
+    SELECT p.card FROM pulls p
+    WHERE NOT EXISTS (
+      SELECT 1 FROM sell_backs s
+      WHERE s.card = p.card AND s.block_timestamp > p.block_timestamp
+        AND s.block_timestamp <= DATEADD(second, ${BUYBACK_WINDOW}, p.block_timestamp)
+    )
+  `);
+  return rows.map((row: any) => row.card);
+}
+
+const getInsuredValue = async (cards: string[]) => {
+  let total = 0;
+  // the API throttles bursts, keep concurrency low
+  const { errors } = await PromisePool.withConcurrency(3).for(cards).process(async (card) => {
+    const { insuredValue } = await httpGet(`${CARD_API}/${card}`);
+    const value = Number(insuredValue);
+    if (insuredValue == null || !Number.isFinite(value)) throw new Error(`collector-crypt: no insured value for card ${card}`);
+    total += value;
+  });
+  if (errors.length) throw errors[0];
+  return total;
+}
+
 const fetchEvm = async (options: FetchOptions) => {
   const paymentToken = chainConfig[options.chain].paymentToken!;
   const isUser = (address: string) => !EVM_TEAM_ADDRESSES.has(address.toLowerCase());
@@ -161,11 +239,20 @@ const fetchSolana = async (options: FetchOptions) => {
         AND mint = '${USDC_MINT}'
         AND ${timeRange(options)}
     ),
-    buyback AS (
+    partner_payout_txs AS (
+      SELECT DISTINCT txn_id
+      FROM solana.raw.instructions
+      WHERE program_id = '${MEMO_PROGRAM}'
+        AND parent_tx_signer IN (${gachaOnchainAddresses})
+        AND parsed::string LIKE 'Partner payout%'
+        AND ${timeRange(options)}
+    ),
+    sink_out AS (
       SELECT
-        COALESCE(SUM(amount), 0) AS buyback
+        COALESCE(SUM(IFF(txn_id IN (SELECT txn_id FROM partner_payout_txs), 0, amount)), 0) AS buyback,
+        COALESCE(SUM(IFF(txn_id IN (SELECT txn_id FROM partner_payout_txs), amount, 0)), 0) AS partner_payout
       FROM solana.assets.transfers
-      WHERE from_address IN ('GachazZscHZ5bn3vnq1yEC4zpYdhAYJBzuKJwSJksc9z','GachaNgyXTU3zFogQ8Z5jR2BLXs8215X2AtEH18VxJq3')
+      WHERE from_address IN (${gachaOnchainAddresses})
         AND to_address NOT IN (${teamAddresses})
         AND mint = '${USDC_MINT}'
         AND ${timeRange(options)}
@@ -212,18 +299,20 @@ const fetchSolana = async (options: FetchOptions) => {
       COALESCE(gf.fiat_spend, 0) AS gacha_spend_fiat,
       COALESCE(f.inflow, 0) AS fees_royalty,
       COALESCE(b.buyback, 0) AS buyback,
+      COALESCE(b.partner_payout, 0) AS partner_payout,
       COALESCE(cb.cards_bought, 0) AS cards_buyback,
       COALESCE(lf.usdc, 0) AS lp_fees_usdc,
       COALESCE(lf.cards_raw, 0) AS lp_fees_cards
     FROM gacha_in g
       CROSS JOIN gacha_fiat gf
       CROSS JOIN fees f
-      CROSS JOIN buyback b
+      CROSS JOIN sink_out b
       CROSS JOIN cards_buyback cb
       CROSS JOIN lp_fees lf
   `;
 
-  const data = await queryAllium(query);
+  const [data, keptCards] = await Promise.all([queryAllium(query), getKeptCards(options)]);
+  const cardCost = (await getInsuredValue(keptCards)) * CARD_COST_RATE;
 
   if (!data || data.length === 0) throw new Error('collector-crypt: empty Allium result');
   const result = data[0];
@@ -261,10 +350,25 @@ const fetchSolana = async (options: FetchOptions) => {
   }
   if (lpFeesCards > 0) dailyHoldersRevenue.add(CARDS_MINT, lpFeesCards, 'LP Fees');
 
+  // Builders who adopt a CC machine earn a per-pack fee out of the pack price (capped at 10%), accrued
+  // offchain and paid in USDC from the gacha sink in admin-released batches with a "Partner payout <code>"
+  // memo (https://docs.collectorcrypt.com/gacha/api, "How fees accrue and pay out"). The accrual is not
+  // visible onchain, so the payout is booked on the day it is paid.
+  const partnerPayout = Number(result.partner_payout || 0);
+
+  // Revenue = fees minus the cost of the cards users kept and the builder payouts, netted under the pack sales label.
+  const dailySupplySideRevenue = options.createBalances();
+  dailySupplySideRevenue.addUSDValue(cardCost, 'Cost Of Cards Kept By Users');
+  dailySupplySideRevenue.addUSDValue(partnerPayout, 'Gacha Pack Sales To Partners');
+  const dailyRevenue = dailyFees.clone();
+  dailyRevenue.addUSDValue(-cardCost - partnerPayout, 'Gacha Pack Sales');
+  dailyProtocolRevenue.addUSDValue(-cardCost - partnerPayout, 'Gacha Pack Sales');
+
   return {
     dailyVolume,
     dailyFees,
-    dailyRevenue: dailyFees,
+    dailyRevenue,
+    dailySupplySideRevenue,
     dailyUserFees,
     dailyHoldersRevenue,
     dailyProtocolRevenue,
@@ -277,28 +381,38 @@ const fetch = (options: FetchOptions) =>
 const methodology = {
   Volume: "Gacha pack sales across Collector Crypt and integrated storefronts, including Jupiter Gacha, settled onchain on Solana, Base, Robinhood Chain and Arbitrum or through the CC fiat/credit-card rail.",
   Fees: "Gacha card pack sales (on-chain on Solana, Base, Robinhood Chain and Arbitrum, and fiat/credit-card) and marketplace royalties, net of gacha pack buybacks, plus the LP fees the treasury claims from the CARDS/USDC pool.",
-  Revenue: "Gacha card pack sales and marketplace royalties net of gacha pack buybacks, plus the LP fees the treasury claims from the CARDS/USDC pool, all kept by the protocol.",
+  Revenue: "Gacha card pack sales and marketplace royalties net of gacha pack buybacks, plus the LP fees the treasury claims from the CARDS/USDC pool, minus the cost of the cards users keep (Solana) and the pack fees paid out to partner storefronts.",
+  SupplySideRevenue: "Cost of the cards users pull on Solana and keep past the 72h instant-buyback window (85% of each card's insured value, CC's approximate procurement cost), plus the per-pack fees CC pays out onchain to partner storefronts that run its machines.",
   UserFees: "Gacha pack sales and marketplace royalties paid by users, net of gacha pack buybacks (LP fees excluded).",
   HoldersRevenue: "CARDS bought back with gacha revenue (since April 2026) and the CARDS side of the treasury's claimed LP fees, which the team burns.",
-  ProtocolRevenue: "User fees plus the USDC side of the claimed LP fees, minus the gacha revenue spent on CARDS buybacks. The CARDS side of LP fees goes to holders, not to the protocol."
+  ProtocolRevenue: "User fees plus the USDC side of the claimed LP fees, minus the cost of the cards users keep, the pack fees paid out to partner storefronts and the gacha revenue spent on CARDS buybacks. The CARDS side of LP fees goes to holders, not to the protocol."
 }
 
 const gachaBreakdown = {
   "Gacha Pack Sales": "Gacha pack sales settled onchain: all non-team USDC inflows to the Solana gacha sink wallets across every price tier, and non-team pack payments to the Base (USDC), Robinhood Chain (USDG) and Arbitrum (USDC) gacha contracts.",
   "Gacha Fiat Pack Sales": "Gacha pack sales settled via the CC fiat/credit-card rail: all non-team inflows to the fiat-rail wallet, which arrive bundled across packs.",
   "Royalty Fees": "Royalty fees from marketplace transactions.",
-  "Pack Buyback Spends": "Expenditures on gacha pack buybacks: USDC paid out by the Solana gacha sinks and card sell-back payouts of the Base, Robinhood Chain and Arbitrum gacha contracts.",
+  "Pack Buyback Spends": "Expenditures on gacha pack buybacks: USDC paid out by the Solana gacha sinks (partner fee payouts excluded) and card sell-back payouts of the Base, Robinhood Chain and Arbitrum gacha contracts.",
   "LP Fees": "USDC and CARDS LP fees claimed by the treasury from the CARDS/USDC pool (fee-only claims, liquidity withdrawals excluded).",
 }
 
 const { "LP Fees": _lpFees, ...userFeesBreakdown } = gachaBreakdown;
 
+const netOfCardCost = {
+  ...gachaBreakdown,
+  "Gacha Pack Sales": `${gachaBreakdown["Gacha Pack Sales"]} Net of the cost of the cards users keep (85% of insured value) and the pack fees paid out to partner storefronts.`,
+}
+
 const breakdownMethodology = {
   Fees: gachaBreakdown,
-  Revenue: gachaBreakdown,
+  Revenue: netOfCardCost,
+  SupplySideRevenue: {
+    "Cost Of Cards Kept By Users": "Cards pulled on Solana and not sold back within the 72h instant-buyback window, at 85% of their insured value (CC's approximate procurement cost), counted when the window closes.",
+    "Gacha Pack Sales To Partners": "Per-pack fees earned by partner storefronts that run CC machines (capped at 10% of the pack price), paid in USDC from the gacha sink with a 'Partner payout' memo, counted on the payout day.",
+  },
   UserFees: userFeesBreakdown,
   ProtocolRevenue: {
-    ...gachaBreakdown,
+    ...netOfCardCost,
     "LP Fees": "USDC side of the claimed LP fees.",
     "Token Buyback": "CARDS bought back with gacha revenue, moved from protocol revenue to holders.",
   },
@@ -318,7 +432,12 @@ const adapter: SimpleAdapter = {
   isExpensiveAdapter: true,
   methodology,
   breakdownMethodology,
-  unknownBreakdownMethodology: PHYSICAL_CARD_COSTS,
+  unknownBreakdownMethodology: {
+    SupplySideRevenue: {
+      "Grading, Vaulting & EVM Card Costs": "Grading, shipping and vaulting costs are paid offchain and not disclosed. The cost of cards kept from the Base, Robinhood Chain and Arbitrum storefronts is not tracked yet.",
+      "Partner Shares Paid From Treasury": "Revenue shares settled outside the gacha sink (e.g. Jupiter Gacha's monthly share, paid from CC's bank wallets) are not tracked yet.",
+    },
+  },
   allowNegativeValue: true, // fees from marketplace transactions can be lower than gacha buyback expenses
 }
 
