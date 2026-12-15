@@ -139,8 +139,10 @@ async function fetch(options: FetchOptions) {
   const day = options.dateString
   let stability_fee = Number(dayData.stability_fee || 0)
   if (day >= BA_GROUPS_SUM_FROM) {
-    stability_fee = 0
-    for (const group of BA_GROUPS) stability_fee += Number((await getBaDayData(group, options)).revenue)
+    let groupsSum = 0
+    for (const group of BA_GROUPS) groupsSum += Number((await getBaDayData(group, options)).revenue)
+    // the larger one: a group Block Analitica adds later is in its total but not in BA_GROUPS
+    stability_fee = Math.max(stability_fee, groupsSum)
   }
   if (day >= JUG_ACCRUAL_FROM) {
     for (const vault of JUG_VAULTS) {
