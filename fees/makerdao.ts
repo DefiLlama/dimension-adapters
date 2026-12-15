@@ -72,13 +72,13 @@ async function fetch(options: FetchOptions) {
 
   const staking_rewards_data = await fetchURL(`https://info-sky.blockanalitica.com/farms/0x38e4254bd82ed5ee97cd1c4278faae748d998865/historic/?days_ago=9999`)
 
-  // annualized stUSDS payout at the end of the day: total assets x rate, same basis as savings_rate_cost for the Pot and sUSDS
+  // annualized stUSDS payout at the end of the day: total assets x ln(1 + rate), because Block Analitica's rate is the yearly compounded rate
   let stusds_rate_cost = 0
   if (getDay(options.startOfDay) >= STUSDS_START) {
     const stusds_data = await fetchURL(`https://info-sky.blockanalitica.com/stusds/historic/?days_ago=9999&format=json`)
     const stusdsDayData = stusds_data.historic.find((d: any) => d.date == getDay(options.startOfDay))
     if (!stusdsDayData || stusdsDayData.total == null || stusdsDayData.rate == null) throw new Error(`No stUSDS data for ${getDay(options.startOfDay)}`)
-    stusds_rate_cost = Number(stusdsDayData.total) * Number(stusdsDayData.rate)
+    stusds_rate_cost = Number(stusdsDayData.total) * Math.log1p(Number(stusdsDayData.rate))
   }
 
   let legacy_rwa_fee = 0
