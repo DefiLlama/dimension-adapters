@@ -41,6 +41,7 @@ const chainConfig: Record<string, ChainConfig> = {
     holdersRevenue: true,
   },
   [CHAIN.BSC]: {
+    // Ladder managers deployed 2026-10-17 (bscscan.com/address/<manager>). v3Npm()/v4Posm() read from the managers.
     managers: [
       "0x17425c9E2e4F2Ef88736E9Df578C169153444dA4",
       "0xc774edbEaf3e190b8fE9B9EBC753b58408949430",
@@ -52,6 +53,7 @@ const chainConfig: Record<string, ChainConfig> = {
     holdersRevenue: false,
   },
   [CHAIN.ARC]: {
+    // Ladder manager deployed 2026-09-16; v3Npm()/v4Posm() read from the manager.
     managers: ["0xc6f0e707574fce5da8b125edd9529dbaf985e62a"],
     v3Npm: "0x39654A85A4C05127f5Fd6ED22CAeC077A0fB1377",
     v4Posm: "0x6049c9a0e26405C0985f9E3685C87d0aE917f82B",
@@ -60,6 +62,7 @@ const chainConfig: Record<string, ChainConfig> = {
     holdersRevenue: false,
   },
   [CHAIN.ELYSIUM]: {
+    // Ladder managers (elyscan.live/address/<manager>); v3Npm()/v4Posm() read from the managers.
     managers: [
       "0xbCd49002eF5167086459a3046c37ffEC830283dE",
       "0xb82F12DBc567596Ac144C1AE5B5cAbd8559840da",
