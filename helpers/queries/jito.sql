@@ -17,6 +17,32 @@ WITH
             AND (from_token_account IS NULL OR from_token_account NOT IN ('feeeFLLsam6xZJFc6UQFrHqkvVt4jfmVvi2BRLkUZ4i', '8yoigZfzZ1nNaadumY9uPVD118225UYHTDpmjpr2nrSa', '6wY8tM91fQqX6aFgH3W9haPpuXqzHDVhV7HDS31xGwEt'))
             AND block_date >= FROM_UNIXTIME({{start}})
             AND block_date < FROM_UNIXTIME({{end}})
+        UNION ALL
+        -- the epoch fee (4% of rewards) when another program cranks UpdateStakePoolBalance (instruction 7) from inside its
+        -- own instruction, e.g. 992xQLPz... from 2026-12-08: the fee mint is the next inner instruction after the stake
+        -- pool's. Other programs' mints to the fee account (Tip Router deposits, counted below) are not epoch fees.
+        SELECT
+            t.block_date,
+            t.amount / 1e9 AS jitoSOL_amt,
+            t.amount_usd AS usd_amt
+        FROM
+            tokens_solana.transfers t
+            JOIN solana.instruction_calls ic
+                ON ic.block_slot = t.block_slot
+                AND ic.tx_id = t.tx_id
+                AND ic.outer_instruction_index = t.outer_instruction_index
+                AND ic.inner_instruction_index = t.inner_instruction_index - 1
+        WHERE
+            t.action = 'mint'
+            AND t.outer_executing_account NOT IN ('SPoo1Ku8WFXoNDMHPsrGSTSG1Y47rzgn41SLUNakuHy', 'SMPLecH534NA9acpos4G6x7uf3LWbCAwZQE9e8ZekMu')
+            AND t.to_token_account IN ('feeeFLLsam6xZJFc6UQFrHqkvVt4jfmVvi2BRLkUZ4i', '8yoigZfzZ1nNaadumY9uPVD118225UYHTDpmjpr2nrSa', '6wY8tM91fQqX6aFgH3W9haPpuXqzHDVhV7HDS31xGwEt')
+            AND t.block_date >= FROM_UNIXTIME({{start}})
+            AND t.block_date < FROM_UNIXTIME({{end}})
+            AND ic.block_date >= FROM_UNIXTIME({{start}})
+            AND ic.block_date < FROM_UNIXTIME({{end}})
+            AND ic.executing_account = 'SPoo1Ku8WFXoNDMHPsrGSTSG1Y47rzgn41SLUNakuHy'
+            AND bytearray_substring(ic.data, 1, 1) = 0x07
+            AND ic.tx_success
     ),
     interceptor_fees AS (
         -- Interceptor Fees from query_4908750 logic
