@@ -60,8 +60,11 @@ const getFees = async (options: FetchOptions, configs: FraxlenExportConfigs) => 
       const interestOccuralLogs = interestOccuralLogs1.length > 0 ? interestOccuralLogs1 : interestOccuralLogs2;
 
       interestOccuralLogs.forEach((interest) => {
-        dailySupplySideRevenue.add(asset, interest.interestEarned);
-        dailyRevenue.add(asset, interest.feesAmount);
+        // feesAmount is minted to the protocol out of interestEarned
+        const interestEarned = BigInt(interest.interestEarned);
+        const feesAmount = BigInt(interest.feesAmount);
+        dailyRevenue.add(asset, feesAmount);
+        dailySupplySideRevenue.add(asset, interestEarned - feesAmount);
       });
 
       liquidationLogs.forEach(liquidation => {
@@ -87,10 +90,10 @@ export function fraxlendExport(exportConfig: FraxlenExportConfigs) {
     pullHourly: true,
     version: 2,
     methodology: {
-      Fees: 'Includes Lenders interest, liquidation fee and 10% interest fee',
-      Revenue: '10% interest fee is considered as revenue',
-      ProtocolRevenue: 'All the interest earned by lenders',
-      SupplySideRevenue: 'All the interest earned by lenders',
+      Fees: 'Interest paid by borrowers, plus liquidation fees. The protocol fee is taken out of borrow interest.',
+      Revenue: 'Protocol fee taken out of borrow interest.',
+      ProtocolRevenue: 'Protocol fee taken out of borrow interest.',
+      SupplySideRevenue: 'Borrow interest left for lenders after the protocol fee.',
     },
     fetch: (async (options: FetchOptions) => {
       const { dailyFees, dailyRevenue, dailySupplySideRevenue } = await getFees(options, exportConfig)
