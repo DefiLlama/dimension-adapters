@@ -10,6 +10,14 @@ import { addOneToken } from "../../helpers/prices";
 const SwapExecuted =
   "event SwapExecuted(address indexed user, bytes32 indexed venue, address tokenIn, address tokenOut, uint256 amountIn, uint256 amountOut, uint256 fee)";
 
+// Action venues also emit SwapExecuted but are not trades: cross-chain sends (CCIP, LayerZero) and vault deposits.
+// Venue ids are keccak256 of the venue name.
+const NOT_SWAPS = new Set([
+  "0x81d3fbd757538ca9ab264e9323abd6225bf760384e59d704d0586daa6ba5be3f", // CCIP_SEND
+  "0xfed5487edc0b353775a7e90ed85d44a992b3e4e8c3af08ee6ccc4690af24e73b", // LZ_SEND
+  "0xaa75e8ae29134d1365a68fc440470543efbe64dcdc15a9fa7c75bdb78ba49ddd", // V15_DEPOSIT
+]);
+
 const config: Record<string, { routers: string[]; start: string }> = {
   [CHAIN.ARBITRUM]: {
     routers: [
@@ -32,6 +40,7 @@ const fetch = async ({ createBalances, getLogs, chain }: FetchOptions) => {
   const blacklist = getDefaultDexTokensBlacklisted(chain);
   const logs = await getLogs({ targets: config[chain].routers, eventAbi: SwapExecuted });
   for (const log of logs) {
+    if (NOT_SWAPS.has(String(log.venue).toLowerCase())) continue;
     if (blacklist.includes(formatAddress(log.tokenIn)) || blacklist.includes(formatAddress(log.tokenOut))) continue;
     // count the trade by whichever side has a price (some launch tokens have no price feed yet)
     addOneToken({ chain, balances: dailyVolume, token0: log.tokenIn, amount0: log.amountIn, token1: log.tokenOut, amount1: log.amountOut });
@@ -45,7 +54,7 @@ const adapter: SimpleAdapter = {
   pullHourly: true,
   adapter: Object.fromEntries(Object.entries(config).map(([chain, c]) => [chain, { fetch, start: c.start }])),
   methodology: {
-    Volume: "Every SwapExecuted event emitted by the Doggy Diamondz IntentRouter on each chain, valued on the side of the trade that has a price.",
+    Volume: "Every SwapExecuted event emitted by the Doggy Diamondz IntentRouter on each chain, valued on the side of the trade that has a price. Bridge sends (CCIP, LayerZero) and vault deposits are excluded.",
     Fees: "The protocol fee each swap pays, taken from tokenOut and reported in SwapExecuted.fee.",
     Revenue: "All swap fees go to the protocol treasury.",
     ProtocolRevenue: "All swap fees go to the protocol treasury.",
