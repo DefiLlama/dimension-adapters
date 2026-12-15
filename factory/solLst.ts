@@ -489,7 +489,7 @@ const configs: Record<string, SolLstConfig> = {
     },
   }),
 
-  // "blazestake": moved to fees/blazestake/index.ts: the epoch fee is not a flat 5% (0% from 2025-02-04, then 2%, 3%, 4%, and 5% again)
+  // "blazestake": moved to fees/blazestake/index.ts: the epoch fee is not a flat 5% (0% from epoch 737 (2025-02-04), then 2%, 3%, 4%, and 5% again)
 
   "bybit-staked-sol": {
     stakePoolReserveAccount: "7huMsYqSXb1m4okiAJgQLPTamgHD2GvWhAou7vhzF51r",
