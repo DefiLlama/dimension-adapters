@@ -15,12 +15,15 @@ import { httpGet } from "../../utils/fetchURL";
 const LEDGER = "https://meritswap.com/api/ledger";
 const MIDGARD = "https://gateway.liquify.com/chain/thorchain_midgard/v2";
 const THORNAME = "merit"; // registered on THORChain, owner thor1fe03md8rdmgh5073z75k6fxf0jr7q0jm5ay9z8
-const START = "2026-11-30"; // first completed swap
 const headers = { "x-client-id": "defillama" };
 
 // Chains with MeritSwap volume so far. A listed swap sent from any other chain makes the run fail (see prefetch), so a
 // new chain is added instead of its volume being dropped.
-const chains: string[] = [CHAIN.BITCOIN, CHAIN.ETHEREUM, CHAIN.TRON, CHAIN.THORCHAIN];
+const chains: string[] = [
+  CHAIN.BITCOIN, CHAIN.ETHEREUM, CHAIN.BSC, CHAIN.BITCOIN_CASH, CHAIN.DOGE, CHAIN.RIPPLE, CHAIN.TRON, CHAIN.AVAX,
+  CHAIN.LITECOIN, CHAIN.SOLANA, CHAIN.ZEC, CHAIN.COSMOS, CHAIN.BASE, CHAIN.ARBITRUM, CHAIN.ROBINHOOD, CHAIN.HYPERLIQUID,
+  CHAIN.DASH, CHAIN.CARDANO, CHAIN.THORCHAIN,
+];
 
 const isUsd = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
 
@@ -100,7 +103,7 @@ const adapter: SimpleAdapter = {
   fetch,
   prefetch,
   chains,
-  start: START,
+  start: "2026-11-30",
   doublecounted: true,
   methodology: {
     BridgeVolume: "USD value of completed swaps routed through MeritSwap, by the chain the user sent from. THORChain swaps are read from Midgard (affiliate \"merit\"); all other routes come from MeritSwap's public swap ledger (meritswap.com/api/ledger), which links each swap to its on-chain transaction. Private swaps are not published or counted. MeritSwap adds no fee.",
