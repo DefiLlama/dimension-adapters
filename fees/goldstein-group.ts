@@ -1,3 +1,4 @@
+import * as sdk from '@defillama/sdk'
 import ADDRESSES from '../helpers/coreAssets.json'
 import { FetchOptions, SimpleAdapter } from '../adapters/types'
 import { CHAIN } from '../helpers/chains'
@@ -53,11 +54,13 @@ const LABEL = {
   interestToLenders: 'Borrow Interest To Lenders',
 }
 
+const CONVERT_TO_ASSETS = 'function convertToAssets(uint256 shares) view returns (uint256)'
+
 async function sharesToUsdg(options: FetchOptions, sharesByVault: Record<string, bigint>): Promise<bigint> {
   const vaults = Object.keys(sharesByVault).filter(v => sharesByVault[v] > 0n)
   if (!vaults.length) return 0n
   const assets = await options.api.multiCall({
-    abi: 'function convertToAssets(uint256 shares) view returns (uint256)',
+    abi: CONVERT_TO_ASSETS,
     calls: vaults.map(v => ({ target: v, params: [sharesByVault[v].toString()] })),
   })
   return assets.reduce((sum: bigint, a: any) => sum + BigInt(a), 0n)
@@ -77,9 +80,7 @@ const fetch = async (options: FetchOptions) => {
     const fee = BigInt(s.toDistributors) + BigInt(s.toCreator) + BigInt(s.toFund) + BigInt(s.toTreasury)
     dailyFees.add(USDG, fee, LABEL.hookFees)
     dailyUserFees.add(USDG, fee, LABEL.hookFees)
-    // the seats' share is paid in USDG to Seat holders, and only to a seat whose wallet stakes GLDSTN (see methodology)
-    dailyRevenue.add(USDG, s.toDistributors, LABEL.hookToSeats)
-    dailyHoldersRevenue.add(USDG, s.toDistributors, LABEL.hookToSeats)
+    dailySupplySideRevenue.add(USDG, s.toDistributors, LABEL.hookToSeats)
     dailySupplySideRevenue.add(USDG, s.toCreator, LABEL.hookToCreator)
     dailySupplySideRevenue.add(USDG, s.toFund, LABEL.hookToFund)
     dailyRevenue.add(USDG, s.toTreasury, LABEL.hookToTreasury)
@@ -91,8 +92,7 @@ const fetch = async (options: FetchOptions) => {
   const forwarded = await options.getLogs({ targets: feeShares, eventAbi: ABI.forwardedToTreasury })
   for (const f of forwarded) {
     if (f.token.toLowerCase() !== USDG.toLowerCase()) continue
-    dailyRevenue.subtractToken(USDG, f.amount, LABEL.hookToSeats)
-    dailyHoldersRevenue.subtractToken(USDG, f.amount, LABEL.hookToSeats)
+    dailySupplySideRevenue.subtractToken(USDG, f.amount, LABEL.hookToSeats)
     dailyRevenue.add(USDG, f.amount, LABEL.hookToTreasury)
     dailyProtocolRevenue.add(USDG, f.amount, LABEL.hookToTreasury)
   }
@@ -112,12 +112,12 @@ const fetch = async (options: FetchOptions) => {
     dailySupplySideRevenue.add(USDG, l.amount, LABEL.loadToSeats)
   }
 
-  const redemptionFees = await options.getLogs({ targets: FUND_VAULTS, eventAbi: ABI.redemptionFeeRetained, flatten: false })
-  const retainedShares: Record<string, bigint> = {}
-  redemptionFees.forEach((logs: any[], i: number) => {
-    retainedShares[FUND_VAULTS[i]] = logs.reduce((sum, l) => sum + BigInt(l.feeShares), 0n)
-  })
-  const redemptionFeeUsdg = await sharesToUsdg(options, retainedShares)
+  // valued at NAV in the redemption's own block: a leveraged fund's NAV read can be far off for hours
+  const redemptionFees = await options.getLogs({ targets: FUND_VAULTS, eventAbi: ABI.redemptionFeeRetained, onlyArgs: false, flatten: false })
+  const redemptionFeeValues = await Promise.all(redemptionFees.flatMap((logs: any[], i: number) => logs.map(l =>
+    sdk.api2.abi.call({ chain: options.chain, target: FUND_VAULTS[i], abi: CONVERT_TO_ASSETS, params: [l.args.feeShares.toString()], block: l.blockNumber })
+  )))
+  const redemptionFeeUsdg = redemptionFeeValues.reduce((sum: bigint, a: any) => sum + BigInt(a), 0n)
   dailyFees.add(USDG, redemptionFeeUsdg, METRIC.MINT_REDEEM_FEES)
   dailyUserFees.add(USDG, redemptionFeeUsdg, METRIC.MINT_REDEEM_FEES)
   dailySupplySideRevenue.add(USDG, redemptionFeeUsdg, LABEL.redeemFeeToFund)
@@ -147,10 +147,10 @@ const fetch = async (options: FetchOptions) => {
 const methodology = {
   Fees: 'The hook fee on every swap in a G-Fund pool, mint fees, seat link commissions, the 1% redemption fee, and the borrow interest the funds\' leveraged engines pay on Goldstein\'s lending markets. The pools\' Uniswap v4 LP fees are not included.',
   UserFees: 'The hook fee, mint fees, seat link commissions and redemption fees paid by traders, minters and redeemers.',
-  Revenue: 'The hook fee\'s share paid in USDG to Seat holders, the hook fee\'s Treasury share, and mint fees paid to the Goldstein Treasury.',
-  SupplySideRevenue: 'The hook fee\'s shares paid into each fund for its holders and to the fund\'s creator; seat link commissions; the redemption fee kept in the fund; and borrow interest paid to lenders.',
+  Revenue: 'The hook fee\'s Treasury share and mint fees paid to the Goldstein Treasury.',
+  SupplySideRevenue: 'The hook fee\'s shares paid to seats (weighted by the USD minted through each seat times its rank multiplier), into each fund for its holders and to the fund\'s creator; seat link commissions; the redemption fee kept in the fund; and borrow interest paid to lenders.',
   ProtocolRevenue: 'The hook fee\'s Treasury share and mint fees, less the USDG the Treasury spends buying back GLDSTN through its buyback contract.',
-  HoldersRevenue: 'The hook fee\'s share paid in USDG to Seat holders, and USDG the Treasury spends buying back GLDSTN through its buyback contract. Seats are Goldstein\'s own 2,520-NFT holder class; a seat is paid only while its wallet stakes at least 10,000 GLDSTN, pro rata to the USD minted through it times the rank multiplier its GLDSTN stake sets (zero without stake, up to 10x).',
+  HoldersRevenue: 'USDG the Treasury spends buying back GLDSTN through its buyback contract.',
 }
 
 const breakdownMethodology = {
@@ -164,11 +164,11 @@ const breakdownMethodology = {
     [METRIC.MINT_REDEEM_FEES]: 'Mint fees, seat link commissions and redemption fees paid by minters and redeemers.',
   },
   Revenue: {
-    [LABEL.hookToSeats]: 'The hook fee\'s share paid in USDG through each fund\'s FeeShare to Seat holders who stake GLDSTN, less any part forwarded to the Treasury.',
     [LABEL.hookToTreasury]: 'The hook fee\'s share sent to the Goldstein Treasury, plus any seat share a FeeShare forwards to it when a fund has no seat weight.',
     [LABEL.mintFeeToTreasury]: 'Mint fees sent to the Goldstein Treasury.',
   },
   SupplySideRevenue: {
+    [LABEL.hookToSeats]: 'The hook fee\'s share paid through each fund\'s FeeShare to seats, weighted by the USD minted through each seat times its rank multiplier; less any part forwarded to the Treasury.',
     [LABEL.hookToFund]: 'The hook fee\'s share paid into the fund\'s book, raising its NAV for all holders.',
     [LABEL.hookToCreator]: 'The hook fee\'s share paid to the owner of the seat that chartered the fund.',
     [LABEL.loadToSeats]: 'Commission (0-5%, set by the seat) paid to the seat whose link the minter used.',
@@ -180,7 +180,6 @@ const breakdownMethodology = {
     [LABEL.mintFeeToTreasury]: 'Mint fees sent to the Goldstein Treasury.',
   },
   HoldersRevenue: {
-    [LABEL.hookToSeats]: 'The hook fee\'s share paid in USDG to Seat holders: paid only to a seat whose wallet stakes GLDSTN, weighted by the USD minted through it times the rank multiplier set by that stake.',
     [METRIC.TOKEN_BUY_BACK]: 'USDG the Treasury spends buying back GLDSTN through its buyback contract.',
   },
 }
