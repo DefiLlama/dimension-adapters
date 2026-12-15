@@ -2,6 +2,7 @@ import ADDRESSES from '../helpers/coreAssets.json';
 import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { queryDuneSql } from "../helpers/dune";
+import { SOLANA_FLAT_TRANSFER_LAMPORTS } from "../helpers/solana";
 
 // duneName is unset for chains Dune doesn't index; their volume comes from GMGN's router logs (see ELYSIUM_ROUTERS)
 const chainConfig: Record<string, { duneName?: string, start: string }> = {
@@ -143,7 +144,7 @@ async function prefetch(options: FetchOptions) {
     sol_fee_txs AS (
       SELECT DISTINCT tx_id
       FROM solana.account_activity
-      WHERE TIME_RANGE AND tx_success AND balance_change > 0 AND address IN (${wallets})
+      WHERE TIME_RANGE AND tx_success AND balance_change > 0 AND balance_change NOT IN (${SOLANA_FLAT_TRANSFER_LAMPORTS}) AND address IN (${wallets})
       UNION
       SELECT tx_id
       FROM tokens_solana.transfers
@@ -214,7 +215,7 @@ const adapter: SimpleAdapter = {
   isExpensiveAdapter: true,
   doublecounted: true,
   methodology: {
-    Volume: "US-dollar value of the token swaps people make through GMGN, taken from Dune's decoded dex trades and restricted to the transactions that pay a GMGN fee collector, counting each swap once even when it is routed through several pools. Swaps routed through venues Dune has not decoded are not included, so the figure is a floor. Elysium, which Dune does not index, counts the HYPE or USDC side of each swap logged by GMGN's router there.",
+    Volume: "US-dollar value of the token swaps people make through GMGN, taken from Dune's decoded dex trades and restricted to the transactions that pay a GMGN fee collector (not swaps made elsewhere that only send it a tiny flat SOL amount), counting each swap once even when it is routed through several pools. Swaps routed through venues Dune has not decoded are not included, so the figure is a floor. Elysium, which Dune does not index, counts the HYPE or USDC side of each swap logged by GMGN's router there.",
   },
 };
 

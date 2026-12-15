@@ -5,12 +5,14 @@ import { Adapter, Dependencies, FetchOptions } from "../adapters/types";
 import { formatAddress, sleep } from "../utils/utils";
 import { getDefaultDexTokensBlacklisted } from "../helpers/lists";
 import { queryAllium } from "../helpers/allium";
+import { getTransactionsWithRetry } from "../helpers/getTxReceipts";
 
 type IConfig = {
   [s: string | Chain]: {
     routerAddress: string;
     getTrasnactionLimit: number;
     start: string;
+    feeWallets?: string[];
   };
 }
 
@@ -49,6 +51,8 @@ export const configs: IConfig = {
     routerAddress: '0x9dda6ef3d919c9bc8885d5560999a3640431e8e6',
     getTrasnactionLimit: 10000,
     start: '2023-10-03',
+    // feeWallet values in Linea swap calldata, besides GAS_INCLUDED_FEE_WALLET
+    feeWallets: ['0x1f3c3f0243d06a0353abcb066be9140747aeb8c9', '0x4acb6c4321253548a7d4bb9c84032cc4ee04bfd7'],
   },
   [CHAIN.AVAX]: {
     routerAddress: '0x1a1ec25dc08e98e5e93f1104b5e5cdd298707d31',
@@ -77,6 +81,13 @@ export const configs: IConfig = {
     routerAddress: '0xf504c1fe13d14df615e66dcd0abf39e60c697f34',
     getTrasnactionLimit: 10000,
     start: '2023-09-08',
+  },
+  // Bridge API quotes on chain 5042 use this router, same selector and 87.5 bps fee (recipient 0x8c074233b0efD7288e84443331a7F46fDf18d115);
+  // first swap 2026-06-26, 0xb597f7427249bb2b6bf598e07900c5266851933149f1358dafff5746bea8a842
+  [CHAIN.ARC]: {
+    routerAddress: '0xacc581ba2716c6f180b0b1d0e0ca3cd45dd61f88',
+    getTrasnactionLimit: 10000,
+    start: '2026-06-26',
   },
 }
 
@@ -155,8 +166,36 @@ const REDEEM_DELEGATIONS_SELECTOR = '0xcef6d209'
 const EMBEDDED_SWAP = '5f575529' + '80'.padStart(64, '0')
 // longer hash lists hit HTTP 414 on the indexer
 const INDEXER_HASH_BATCH = 50
+// gasless swaps and gas-included bridges pay the fee plus the network gas here, e.g. Ethereum 0x0a3e7a4fca516adfdba84ce2aabe939606004053a33495cef37182b3e01179df
+export const GAS_INCLUDED_FEE_WALLET = '0xe3478b0bb1a5084567c319096437924948be1964'
 
-const addSmartAccountSwaps = async (options: FetchOptions, dailyVolume: sdk.Balances, blacklistTokens: Array<string>, routerTxs: Set<string>) => {
+// swap's data argument starts with (tokenFrom, tokenTo, amount, minReturn, offset, fee, feeWallet, feeOnOutput),
+// e.g. Linea 0x00aa423b31223c8cf5ae87973f27c52a4ceff3d58d5e2a9ee3f91684d2efd008 (fee 8.944296 of 11180.370584 USDT).
+// The gas-included fee is capped at 0.875% of the amount sold, or of minReturn + fee when taken from the output.
+const addSwapFee = (options: FetchOptions, dailyFees: sdk.Balances, blacklistTokens: Array<string>, args: string, amount: bigint) => {
+  const feeWallets = configs[options.chain].feeWallets
+  if (!feeWallets) return
+  const word = (i: number) => args.slice(i * 64, (i + 1) * 64)
+  const dataStart = Number(BigInt('0x' + word(3)) / 32n) + 1
+  const uint = (i: number) => BigInt('0x' + word(dataStart + i))
+  const address = (i: number) => '0x' + word(dataStart + i).slice(24)
+
+  const wallet = address(6)
+  const gasIncluded = wallet === GAS_INCLUDED_FEE_WALLET
+  if (!gasIncluded && !feeWallets.includes(wallet)) return
+  const feeOnOutput = uint(7) > 0n
+  const token = address(feeOnOutput ? 1 : 0)
+  if (blacklistTokens.includes(formatAddress(token))) return
+
+  let fee = uint(5)
+  if (gasIncluded) {
+    const cap = (feeOnOutput ? uint(3) + fee : amount) * 875n / 100000n
+    if (fee > cap) fee = cap
+  }
+  dailyFees.add(token, fee)
+}
+
+const addSmartAccountSwaps = async (options: FetchOptions, dailyVolume: sdk.Balances, dailyFees: sdk.Balances, blacklistTokens: Array<string>, routerTxs: Set<string>) => {
   const logs = await options.getLogs({ target: configs[options.chain].routerAddress, eventAbi: SWAP_EVENT, entireLog: true })
   const swapsPerTx: Record<string, number> = {}
   for (const log of logs) {
@@ -167,7 +206,9 @@ const addSmartAccountSwaps = async (options: FetchOptions, dailyVolume: sdk.Bala
   const hashes = Object.keys(swapsPerTx)
   const [from_block, to_block] = await Promise.all([options.getFromBlock(), options.getToBlock()])
   const txs: Array<any> = []
-  for (let i = 0; i < hashes.length; i += INDEXER_HASH_BATCH)
+  if (!sdk.indexer.supportedChainSet2.has(options.chain))
+    txs.push(...(await getTransactionsWithRetry(options.chain, hashes)).filter(tx => tx))
+  else for (let i = 0; i < hashes.length; i += INDEXER_HASH_BATCH)
     txs.push(...(await retry({ chain: options.chain, from_block, to_block, transaction_hashes: hashes.slice(i, i + INDEXER_HASH_BATCH) }) ?? []))
   if (txs.length !== hashes.length) throw new Error(`metamask: indexer returned ${txs.length} of ${hashes.length} ${options.chain} swap txs`)
 
@@ -175,7 +216,9 @@ const addSmartAccountSwaps = async (options: FetchOptions, dailyVolume: sdk.Bala
     const to = tx.to?.toLowerCase()
     const selfExecute = to === tx.from.toLowerCase() && tx.input.startsWith(EXECUTE_SELECTOR)
     const redeemDelegations = to === DELEGATION_MANAGER && tx.input.startsWith(REDEEM_DELEGATIONS_SELECTOR)
-    if (!selfExecute && !redeemDelegations) continue
+    // direct swap() calls to the router reach here only on chains the indexer loop in fetch skips
+    const direct = to === configs[options.chain].routerAddress && tx.input.startsWith('0x5f575529')
+    if (!selfExecute && !redeemDelegations && !direct) continue
     const input = tx.input.toLowerCase()
     let found = 0
     for (let i = input.indexOf(EMBEDDED_SWAP); i !== -1 && found < swapsPerTx[tx.hash.toLowerCase()]; i = input.indexOf(EMBEDDED_SWAP, i + 8)) {
@@ -184,12 +227,14 @@ const addSmartAccountSwaps = async (options: FetchOptions, dailyVolume: sdk.Bala
       const amount = BigInt('0x' + args.slice(128, 192))
       found++
       if (!blacklistTokens.includes(formatAddress(tokenAddress))) dailyVolume.add(tokenAddress, amount)
+      addSwapFee(options, dailyFees, blacklistTokens, args, amount)
     }
   }
 }
 
 export const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   const dailyVolume = options.createBalances()
+  const dailyFees = options.createBalances()
 
   const blacklistTokens: Array<string> = getDefaultDexTokensBlacklisted(options.chain)
   
@@ -197,7 +242,9 @@ export const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   const routerTxs = new Set<string>()
   let blockNumber = Number(await options.getFromBlock());
 
-  for (blockNumber; blockNumber <= Number(options.toApi.block); blockNumber += limit + 1) {
+  // Arc (chain id 5042) is not in @defillama/sdk's transaction indexer: there every swap, direct or not,
+  // is found through the router's Swap logs in addSmartAccountSwaps and read over RPC
+  if (sdk.indexer.supportedChainSet2.has(options.chain)) for (blockNumber; blockNumber <= Number(options.toApi.block); blockNumber += limit + 1) {
     const toBlock = blockNumber + limit > Number(options.toApi.block) ? Number(options.toApi.block) : blockNumber + limit;
     const transactions = await retry({ chain: options.chain, from_block: blockNumber, to_block: toBlock, transactionType: 'to', addresses: [configs[options.chain].routerAddress] });
 
@@ -205,24 +252,22 @@ export const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
 
     for (const transaction of transactions) routerTxs.add(transaction.hash.toLowerCase())
     for (const transaction of transactions.filter(tx => tx.status === 1)) {
-      const data = transaction.input.replace('0x5f575529', '');
-      const address = data.slice(64, 128);
-      const amount = Number('0x' + data.slice(128, 192));
-      const tokenAddress = '0x' + address.slice(24, address.length);
-      
-      if (!blacklistTokens.includes(formatAddress(tokenAddress))) {
-        dailyVolume.add(tokenAddress, amount);
-      }
+      if (!transaction.input?.startsWith('0x5f575529') || transaction.input.length < 202) continue;
+      const data = transaction.input.slice(10);
+      const tokenAddress = '0x' + data.slice(64 + 24, 128);
+      const amount = BigInt('0x' + data.slice(128, 192));
+      if (!blacklistTokens.includes(formatAddress(tokenAddress))) dailyVolume.add(tokenAddress, amount);
+      addSwapFee(options, dailyFees, blacklistTokens, data, amount);
     }
   }
 
-  await addSmartAccountSwaps(options, dailyVolume, blacklistTokens, routerTxs)
+  await addSmartAccountSwaps(options, dailyVolume, dailyFees, blacklistTokens, routerTxs)
 
-  // MetaMask's standard fee is 87.5 bps of the swap amount, the same `amount` booked as volume above.
+  // Chains without feeWallets book MetaMask's standard 87.5 bps of the swap amount, the same `amount` booked as volume above.
   // https://support.metamask.io/trade/metamask-fees/
   // Arbitrum 0xf913d20314991095fcae3b3c0c4066027a54c9dfcd5a3f11dd7b7e2e967262a8: 10000000 USDC in, 87500 to the fee wallet.
   // Ethereum 0xbdd6ced98097fc96c39ee3a40cd83d78398bf82a4e587e0c3b16424c3fa400e6: taken from the output, 475840 of 54316129 USDC.
-  const dailyFees = dailyVolume.clone(0.00875)
+  if (!configs[options.chain].feeWallets) dailyFees.addBalances(dailyVolume.clone(0.00875))
 
   return {
     dailyVolume,

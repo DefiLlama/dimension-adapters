@@ -7,6 +7,15 @@ import { FetchOptions, SimpleAdapter } from '../../adapters/types'
 const DOG = '0x135954d155898D42C90D2a57824C690e0c7BEf1B'
 const ILK_REGISTRY = '0x5a464C28D19848f44199D003BeF5ecc87d090F87'
 
+// Fixed-$1-oracle stablecoin vault types (USDC-A, TUSD-A, PAXUSD-A, GUSD-A) cannot be liquidated by
+// market price moves; their Dog Bark events are governance-forced vault offboardings (e.g. 2022-12-06).
+const excludedIlks = new Set([
+  '0x555344432d410000000000000000000000000000000000000000000000000000', // USDC-A
+  '0x545553442d410000000000000000000000000000000000000000000000000000', // TUSD-A
+  '0x5041585553442d41000000000000000000000000000000000000000000000000', // PAXUSD-A
+  '0x475553442d410000000000000000000000000000000000000000000000000000', // GUSD-A
+])
+
 const abis = {
   Bark: 'event Bark(bytes32 indexed ilk, address indexed urn, uint256 ink, uint256 art, uint256 due, address clip, uint256 indexed id)',
   gem: 'function gem(bytes32) view returns (address)',
@@ -16,7 +25,8 @@ const abis = {
 const fetch = async (options: FetchOptions) => {
   const dailyCollateralLiquidated = options.createBalances()
 
-  const barks: any[] = await options.getLogs({ target: DOG, eventAbi: abis.Bark })
+  const allBarks: any[] = await options.getLogs({ target: DOG, eventAbi: abis.Bark })
+  const barks = allBarks.filter((b) => !excludedIlks.has(String(b.ilk).toLowerCase()))
   if (!barks.length) return { dailyCollateralLiquidated }
 
   // offboarded ilks are wiped from the registry, so read it at the start of the window when the ilk

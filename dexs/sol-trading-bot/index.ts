@@ -1,6 +1,7 @@
 import { Dependencies, FetchOptions, SimpleAdapter } from '../../adapters/types';
 import { CHAIN } from '../../helpers/chains';
 import { queryDuneSql } from '../../helpers/dune';
+import { SOLANA_FLAT_TRANSFER_LAMPORTS } from '../../helpers/solana';
 
 const FEE_WALLETS = [
   'F34kcgMgCF7mYWkwLN3WN7KrFprr2NbwxuLvXx4fbztj',
@@ -32,6 +33,7 @@ const fetch = async (options: FetchOptions) => {
         AND tx_success
         AND address IN (${feeWalletsSql})
         AND balance_change > 0
+        AND balance_change NOT IN (${SOLANA_FLAT_TRANSFER_LAMPORTS})
     ),
     botTrades AS (
       SELECT
@@ -64,7 +66,7 @@ const adapter: SimpleAdapter = {
   isExpensiveAdapter: true,
   doublecounted: true,
   methodology: {
-    Volume: 'Total USD trading volume of swaps routed through SolTrading Bot.',
+    Volume: 'Total USD trading volume of swaps routed through SolTrading Bot. Swaps made elsewhere that only send its fee wallets a tiny flat SOL amount are excluded.',
   },
 };
 

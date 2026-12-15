@@ -110,6 +110,7 @@ const DEFAULTS: any = {
   BITCICHAIN_RPC: 'https://rpc.bitci.com', // chainId 1907; the sdk only knows this chain as "bitci"
   SAGA_RPC: "https://sagaevm.jsonrpc.sagarpc.io",
   SAGA_WHITELISTED_RPC: 'https://sagaevm-archive.jsonrpc.sagarpc.io',
+  MERLIN_RPC_MULTICALL_V3: '0x46063722c010AF39E465d286B84936A12aFb81F0',
   CANTO_RPC: 'https://canto.gravitychain.io', // tuber.build/api/eth-rpc now 403s; chain halted 2026-08-10 (no blocks since)
   APTOS_RPC: 'https://fullnode.mainnet.aptoslabs.com', // aptos-mainnet.pontem.network no longer resolves (2026-11)
   // Viction: canonical Multicall3 is deployed (since block 87169904) but missing from the SDK deployment map, so every call
@@ -181,7 +182,6 @@ export const ENV_KEYS = new Set([
   'TRONSCAN_API_KEY',
   'ROBINHOOD_RPC',
   'INTERNAL_API_KEY',
-  'MARKETS_API',
   'DE1_API_KEY',
   'MERKL_API_KEY',
 ])

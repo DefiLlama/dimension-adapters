@@ -395,7 +395,7 @@ const configs: Record<string, Record<string, any>> = {
     // uniV2 fork on Somnia; the api.subgraph.somnia.network subgraph no longer resolves. Factory from TVL registry uniswapV2.js.
     // 0.5% swap fee: swaps on pair 0x994570aa6a46d2bc0358f799634ae8db79b8cd73 match the 0.5% constant-product quote against the prior reserves (checked 2026-11-01).
     // fetch is overridden below to split log requests under the Somnia RPC log cap
-    [CHAIN.SOMNIA]: { factory: '0xaFd71143Fb155058e96527B07695D93223747ed1', start: '2025-09-02', fees: 0.005 },
+    [CHAIN.SOMNIA]: { factory: '0xaFd71143Fb155058e96527B07695D93223747ed1', start: '2025-09-02', fees: 0.005, scanLogsByTopic: true },
   },
   "reddex": {
     // uniV2 fork on Redbelly; replaces the rednode.elephantthink.com subgraph (host returns 502, last stored day 2026-10-18). Factory from TVL registry uniswapV2.js.
@@ -943,7 +943,7 @@ const configs: Record<string, Record<string, any>> = {
     [CHAIN.FANTOM]: { factory: '0xf6488205957f0b4497053d6422F49e27944eE3Dd', userFeesRatio: 1, revenueRatio: 0.5, protocolRevenueRatio: 0.5 },
   },
   "spookyswap": {
-    [CHAIN.FANTOM]: { factory: '0x152eE697f2E276fA89E96742e9bB9aB1F2E61bE3', start: '2021-04-18', fees: 0.002, userFeesRatio: 1, revenueRatio: 0.15, protocolRevenueRatio: 0, holdersRevenueRatio: 0.15 },
+    [CHAIN.FANTOM]: { factory: '0x152eE697f2E276fA89E96742e9bB9aB1F2E61bE3', start: '2021-04-18', fees: 0.002, userFeesRatio: 1, revenueRatio: 0.15, protocolRevenueRatio: 0, holdersRevenueRatio: 0.15, scanLogsByTopic: true, useSyncReserves: true, noStablePairs: true },
     [CHAIN.SONIC]: { factory: '0xEE4bC42157cf65291Ba2FE839AE127e3Cc76f741', start: '2024-12-12', fees: 0.002, userFeesRatio: 1, revenueRatio: 0.15, protocolRevenueRatio: 0, holdersRevenueRatio: 0.15 },
   },
   "biswap": {

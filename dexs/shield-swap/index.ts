@@ -59,6 +59,14 @@ const TOKENS: Record<string, { symbol: string; decimals: number; coingeckoId: st
   "748393314206136574809044213162333347342493067292300241482764517382908019field": { symbol: "jitoSOL", decimals: 9, coingeckoId: "jito-staked-sol" },
   // BAT-USDCx pool created 2026-11-11; metadata: https://api.swap.shield.fi/tokens
   "3137609573832290293291268277413025448658733942822255236455114969016435field": { symbol: "BAT", decimals: 18, coingeckoId: "basic-attention-token" },
+  "700108680776267511619312755572162699549927602510734546646985545618122867field": { symbol: "HYPE", decimals: 18, coingeckoId: "hyperliquid" },
+  "714125328839194913582470937694686864524544274093637762425649046181472371field": { symbol: "PAXG", decimals: 18, coingeckoId: "pax-gold" },
+  "469367275872013076623969field": { symbol: "USDC", decimals: 6, coingeckoId: "usd-coin" },
+  "549647506080797045256801field": { symbol: "USDT", decimals: 6, coingeckoId: "tether" },
+  "212693825635966600829097986786570602984294835946752075084952342392604289139field": { symbol: "NVDAx", decimals: 8, coingeckoId: "nvidia-xstock" },
+  "831267982516007279735587795474972394167752395176786925050219267527108723field": { symbol: "QQQx", decimals: 8, coingeckoId: "nasdaq-xstock" },
+  "831483557599805094957361454755125458821384425928439781897746773772429427field": { symbol: "SPYx", decimals: 8, coingeckoId: "sp500-xstock" },
+  "212694041002071319864526593092169669864164953844696273006335227253576263795field": { symbol: "TSLAx", decimals: 8, coingeckoId: "tesla-xstock" },
 };
 
 type Struct = { [key: string]: AleoValue };

@@ -44,7 +44,7 @@ function feesFromFeeTaken(logs: Array<any>, toAssets: (shares: bigint) => bigint
   return fees;
 }
 
-// v0.5.0 mints fee shares to the curator and Lagoon without a fee event.
+// v0.5.0 and earlier releases mint fee shares to the curator and Lagoon without a fee event.
 // Performance part = rate / (1 - rate) * supply * high-water-mark increase, the rest is the management fee.
 function feesFromMints(vault: any, supplyBefore: bigint, one: bigint, toAssets: (shares: bigint) => bigint): VaultFees {
   let curatorShares = 0n;
@@ -98,9 +98,10 @@ export async function getLagoonVaultFees(options: FetchOptions, vaults: Array<La
   const live = vaults.filter(v => v.initializedAt < options.fromTimestamp).map(v => v.address);
   if (live.length === 0) return [];
 
-  const versions: Array<string> = await options.toApi.multiCall({ abi: 'string:version', calls: live });
+  // null: a release before v0.5.0, read like v0.5.0; getRolesStorage() still throws for anything that is not a Lagoon vault
+  const versions: Array<string | null> = await options.toApi.multiCall({ abi: 'string:version', calls: live, permitFailure: true });
   versions.forEach((version, i) => {
-    if (version !== V5 && version !== V6) throw new Error(`Lagoon vault ${live[i]} runs unsupported version ${version}`);
+    if (![null, V5, V6].includes(version)) throw new Error(`Lagoon vault ${live[i]} runs unsupported version ${version}`);
   });
   const assets = await options.toApi.multiCall({ abi: 'address:asset', calls: live });
   const decimals = await options.toApi.multiCall({ abi: 'uint8:decimals', calls: live });
@@ -111,7 +112,7 @@ export async function getLagoonVaultFees(options: FetchOptions, vaults: Array<La
   const pricesAfter = await options.toApi.multiCall({ abi: ABI.convertToAssets, calls: live.map((vault, i) => ({ target: vault, params: [(10n ** BigInt(decimals[i])).toString()] })) });
   const v6Vaults = live.filter((_, i) => versions[i] === V6);
   const feeTakenLogs = v6Vaults.length ? await options.getLogs({ targets: v6Vaults, eventAbi: ABI.FeeTaken, flatten: false }) : [];
-  const v5Inputs = await readV5Inputs(options, live.filter((_, i) => versions[i] === V5));
+  const v5Inputs = await readV5Inputs(options, live.filter((_, i) => versions[i] !== V6));
 
   return live.map((vault, i) => {
     const one = 10n ** BigInt(decimals[i]);
