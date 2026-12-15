@@ -7,15 +7,8 @@ import { METRIC } from "../../helpers/metrics";
 const cbETH = ADDRESSES.ethereum.cbETH;
 const MevFeeRecipient = "0x4675c7e5baafbffbca748158becba61ef3b0a263";
 
-// Coinbase's commission on staking rewards. The June 2022 whitepaper, still printed in the
-// 11 June 2024 revision, nets rewards by 0.75 (a 25% commission). The product page now says 10%.
-// The first exchangeRate update on that 10% (cbETH growth / wstETH growth near 1, versus ~0.83
-// while the commission was 25%) is block 22024682, 2025-03-11 16:00 UTC. The rate is chosen from
-// the window start, so 10% applies from 2025-03-11 00:00 UTC and the hour that contains the update
-// is not still grossed up at 25%.
+// Coinbase's commission: 25% per the cbETH whitepaper (rewards x 0.75), 10% from the March 2025 cut.
 // https://resources.cryptocompare.com/asset-management/1707/1674464135407.pdf
-// https://www.coinbase.com/cbeth/whitepaper
-// https://www.coinbase.com/cbeth
 const COMMISSION_10_FROM = 1741651200; // 2025-03-11 00:00:00 UTC
 
 const ABIS = {
