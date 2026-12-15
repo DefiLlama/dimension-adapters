@@ -645,6 +645,33 @@ const configs: Record<string, EvmEventProtocolConfig> = {
       ]),
     ),
   },
+
+  "eloscape": {
+    methodology: "Tracks ELO tokens minted to miners claiming mining rewards from the Eloscape grid on Elysium.",
+    breakdownMethodology: {
+      "Mining": "ELO Transfer mint events (from zero address) emitted when miners claim rewards from the Eloscape grid (0xFa5856b6f352C0E7863D7F5502564130215bf80F), excluding the 120,000 ELO genesis mint.",
+    },
+    chains: {
+      [CHAIN.ELYSIUM]: {
+        start: "2026-11-12",
+        events: [
+          {
+            targets: ["0xe107e5D99910F544f88ef961E3cA6d88F06f29DD"], // ELO token (minter = Eloscape grid 0xFa5856b6f352C0E7863D7F5502564130215bf80F)
+            eventAbi: "event Transfer(address indexed from, address indexed to, uint256 value)",
+            topics: [
+              ethers.id("Transfer(address,address,uint256)"),
+              ethers.ZeroHash,
+            ],
+            amountArg: "value",
+            token: "0xe107e5D99910F544f88ef961E3cA6d88F06f29DD",
+            // Exclude the one-time 120,000 ELO genesis mint in tx 0xfce6e3cc0d5187e6ea8ce8058eeb782a40972a73e0bb805978eb680db1e514c6
+            filter: (args: any) => String(args.to).toLowerCase() !== "0x2c5496096ffd4ebea62a0d1fe6bb0ea9b7f684cf",
+            label: "Mining",
+          },
+        ],
+      },
+    },
+  },
 };
 
 const protocols: Record<string, any> = {};
