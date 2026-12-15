@@ -1,7 +1,7 @@
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
-import { USDSO, getTokyoKeeperRewards, getTokyoPerpFeeRecords, getTokyoQuoteVolume } from "../../helpers/dreamdex";
+import { USDSO, getTokyoKeeperRewards, getTokyoPerpFeeRecords, getTokyoPerpMarkets, getTokyoQuoteVolume } from "../../helpers/dreamdex";
 
 const LABELS = {
   LIQUIDATION_TO_PROTOCOL: "Liquidation Fees To Protocol",
@@ -37,7 +37,33 @@ const fetch = async (options: FetchOptions) => {
     dailyRevenue.subtractToken(USDSO, keeperReward, LABELS.LIQUIDATION_TO_PROTOCOL);
   }
 
-  return { dailyVolume, dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue.clone(), dailySupplySideRevenue };
+  // Open interest at the end of the window. A pool stores it on the long side only (the short side is equal in a
+  // matched book), in base units, so it is counted once and valued at the pool's mark price.
+  const openInterestAtEnd = options.createBalances();
+  const toBlock = await options.getToBlock();
+  // A market deployed after the window has no pool contract at its last block, so it held no open interest then.
+  const markets = (await getTokyoPerpMarkets()).filter(({ createdAtBlock }) => createdAtBlock <= toBlock);
+  const pools = markets.map(({ poolAddress }) => poolAddress);
+  const [openInterests, marks, indexes, lastGoodMarks] = await Promise.all([
+    options.toApi.multiCall({ abi: "uint256:getOpenInterest", calls: pools, permitFailure: true }),
+    options.toApi.multiCall({ abi: "function tryGetMarkPrice() view returns (bool ok, uint256 price)", calls: pools, permitFailure: true }),
+    options.toApi.multiCall({ abi: "function getIndexPrice() view returns (uint256 price, uint256 updatedAt)", calls: pools, permitFailure: true }),
+    options.toApi.multiCall({ abi: "uint256:getLastGoodMarkPrice", calls: pools, permitFailure: true }),
+  ]);
+
+  markets.forEach(({ poolAddress, baseDecimals }, i) => {
+    // Every deployed pool answers getOpenInterest(), so a failed read fails the window rather than dropping the market.
+    if (openInterests[i] === null || openInterests[i] === undefined)
+      throw new Error(`dreamdex-perps: getOpenInterest() failed on ${poolAddress} at block ${toBlock}`);
+    const openInterest = BigInt(openInterests[i]);
+    if (openInterest === 0n) return;
+    // The mark; while it is stale, the index; failing both, the last fresh mark the pool read.
+    const price = [marks[i]?.ok ? marks[i].price : null, indexes[i]?.price, lastGoodMarks[i]].find((p) => p && BigInt(p) > 0n);
+    if (!price) throw new Error(`dreamdex-perps: no price for ${poolAddress} at block ${toBlock}, open interest ${openInterest}`);
+    openInterestAtEnd.add(USDSO, openInterest * BigInt(price) / 10n ** BigInt(baseDecimals));
+  });
+
+  return { dailyVolume, openInterestAtEnd, dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue.clone(), dailySupplySideRevenue };
 };
 
 const adapter: SimpleAdapter = {
@@ -53,9 +79,8 @@ const adapter: SimpleAdapter = {
     },
   },
   methodology: {
-    Volume:
-      "Perpetual futures trading volume on dreamDEX (Somnia Tokyo), counted once per fill. The USDso notional of every " +
-      "perp market is summed from the dreamDEX indexer's hourly candles and valued at the USDso price.",
+    Volume: "Perpetual futures trading volume on dreamDEX (Somnia Tokyo).",
+    OpenInterest:"Single-sided Open interest of every perp market at the end of the period, from each pool's getOpenInterest().",
     Fees: "Fees charged by the dreamDEX perp engine, in USDso: liquidation fees, plus maker and taker trading fees (zero since launch).",
     Revenue: "Perp fees credited to the protocol's fee-recipient Safe, after keeper gas refunds on liquidations, maker rebates and the insurance fund's share.",
     ProtocolRevenue: "Perp fees credited to the protocol's fee-recipient Safe, after keeper gas refunds on liquidations, maker rebates and the insurance fund's share.",
