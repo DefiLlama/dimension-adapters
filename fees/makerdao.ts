@@ -40,9 +40,8 @@ const VAT_ILKS_ABI = 'function ilks(bytes32) view returns (uint256 Art, uint256 
 const JUG_ILKS_ABI = 'function ilks(bytes32) view returns (uint256 duty, uint256 rho)'
 const RAY = 10n ** 27n
 
-// Block Analitica's total is below the sum of its groups from 2026-08-04, when its vault history moved the Star vaults to monthly rates, to 2026-12-08
+// from 2026-08-04 Block Analitica's total can fall below the sum of its groups, whose Star vault rows carry monthly rates
 const BA_GROUPS_SUM_FROM = '2026-08-04'
-const BA_GROUPS_SUM_TO = '2026-12-08'
 const BA_GROUPS = ['core', 'staked', 'spark', 'grove', 'obex', 'osero', 'stablecoins', 'legacy-rwa']
 // Block Analitica books these Jug vaults at debt x duty, duty being the yearly compounded rate; they accrue debt x ln(1 + duty) (checked from 2026-01-01)
 const JUG_ACCRUAL_FROM = '2026-01-01'
@@ -55,7 +54,6 @@ const BA_DAYS_AGO = [7, 30, 90, 180, 365, 9999]
 
 const getDay = (ts: number) => new Date(ts * 1000).toISOString().split('T')[0]
 
-// the day's row of a Block Analitica group or vault history, from the shortest history that includes the day
 async function getBaDayData(path: string, options: FetchOptions) {
   const daysAgo = BA_DAYS_AGO.find(days => days > (Date.now() / 1000 - options.startOfDay) / DAY + 1)
   const data = await fetchURL(`https://info-sky.blockanalitica.com/groups/${path}/historic/?days_ago=${daysAgo}&format=json`)
@@ -118,7 +116,7 @@ async function fetch(options: FetchOptions) {
   
   const day = options.dateString
   let stability_fee = Number(dayData.stability_fee || 0)
-  if (day >= BA_GROUPS_SUM_FROM && day <= BA_GROUPS_SUM_TO) {
+  if (day >= BA_GROUPS_SUM_FROM) {
     stability_fee = 0
     for (const group of BA_GROUPS) stability_fee += Number((await getBaDayData(group, options)).revenue)
   }
