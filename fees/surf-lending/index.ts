@@ -1,3 +1,6 @@
+import rewardAccounts from "./rewards.json";
+import { httpGet } from "../../utils/fetchURL";
+import { pendingDelta, Settlement } from "./carry";
 import { liquidation } from "./liquidation";
 import * as sdk from "@defillama/sdk";
 import PromisePool from "@supercharge/promise-pool";
@@ -48,8 +51,16 @@ const EPOCH_SECONDS = 432000;
 const SHELLEY_START = 1596059091;
 type Reward = { epoch: number; amount: string; type: string };
 
-async function stakingIncome(stake: string, start: number, end: number) {
-  const rewards = await cardano.blockfrostAll<Reward>({ path: `/accounts/${stake}/rewards` });
+async function stakingIncome(stake: string, start: number, end: number, requiredSince: number) {
+  const path = `/accounts/${stake}/rewards`;
+  // Previously dormant accounts must be reviewed on first delegation.
+  if (!requiredSince) {
+    const first = await cardano.blockfrost({path, params:{count:1}, allowNotFound:true});
+    if (first === null || (Array.isArray(first) && !first.length)) return 0n;
+    throw Error("Surf Lending: review newly earning stake account");
+  }
+  const rewards = await cardano.blockfrostAll<Reward>({ path });
+  const published = new Set<number>();
   let total = 0n;
   for (const reward of rewards) {
     if (reward.type !== "member") continue;
@@ -58,14 +69,35 @@ async function stakingIncome(stake: string, start: number, end: number) {
       throw new Error("Surf Lending: invalid staking reward");
     const epochStart = SHELLEY_START + (reward.epoch - 208) * EPOCH_SECONDS;
     if (epochStart >= end || epochStart + EPOCH_SECONDS <= start) continue;
+    if (published.has(reward.epoch)) throw Error("Surf Lending: duplicate member reward");
+    published.add(reward.epoch);
     const accrued = (at: number) => BigInt(reward.amount) *
       BigInt(Math.min(EPOCH_SECONDS, Math.max(0, at - epochStart))) / BigInt(EPOCH_SECONDS);
     total += accrued(end) - accrued(start);
   }
+  for (let epoch = Math.max(requiredSince, 208 + Math.floor((start - SHELLEY_START) / EPOCH_SECONDS));
+       SHELLEY_START + (epoch - 208) * EPOCH_SECONDS < end; epoch++) {
+    if (!published.has(epoch)) throw Error("Surf Lending: member rewards pending or missing for epoch " + epoch);
+  }
   return total;
 }
 
+export function checkMarkets(ids: string[]) {
+  const current = pools.filter(p => !p.to);
+  if (!Array.isArray(ids) || ids.length !== current.length || new Set(ids).size !== ids.length ||
+      current.some(p => !ids.includes(p.poolId))) throw Error("Surf Lending: review changed market registry");
+}
+
+export function matchesApply(kind: number, shares: bigint, debt: bigint) {
+  if (kind === 0 || kind === 1) return debt === 0n && (kind === 0 ? shares > 0n : shares < 0n);
+  return shares === 0n && (kind === 2 ? debt > 0n : (kind === 3 || kind === 4) && debt < 0n);
+}
+
 const fetch = async (options: FetchOptions) => {
+  if (options.startTimestamp < 1790812800) throw Error("Surf Lending: unsupported pre-migration window");
+  checkMarkets((await httpGet("https://surflending.org/api/getPoolIds")).poolIds);
+  const dailyHoldersRevenue = options.createBalances();
+  const dailyProtocolRevenue = options.createBalances();
   const dailyFees = options.createBalances();
   const dailyUserFees = options.createBalances();
   const dailyRevenue = options.createBalances();
@@ -76,19 +108,34 @@ const fetch = async (options: FetchOptions) => {
   // Pool and vault share one stake credential. ADA collateral rewards are
   // converted into the loan asset later. Neither conversion nor the cToken
   // credit is a second fee, and neither is charged to borrowers.
-  const stakes = [...new Set(active.flatMap(p => p.stake ? [p.stake] : []))];
-  const income = await PromisePool.withConcurrency(4).for(stakes).process(stake =>
-    stakingIncome(stake, options.startTimestamp, options.endTimestamp));
+  // Includes retired market credentials with member rewards. Excludes
+  // stake17ycq5tud… observed on unrelated post-exploit outputs.
+  // The last uninterrupted earning streak is a completeness floor. A
+  // delegation change or a true zero epoch needs review before refill.
+  const stakes = Object.entries(rewardAccounts);
+  const income = await PromisePool.withConcurrency(4).for(stakes).process(([stake, since]) =>
+    stakingIncome(stake, options.startTimestamp, options.endTimestamp, since));
   if (income.errors.length) throw income.errors[0];
   const staking = income.results.reduce((a, b) => a + b, 0n);
   if (staking) {
     dailyFees.add("lovelace", staking, METRIC.STAKING_REWARDS);
     dailySupplySideRevenue.add("lovelace", staking, METRIC.STAKING_REWARDS);
   }
+  // SURF Admin stakingConfigs.ts STAKING_REWARDS_DIST_RATIO and
+  // stakingUtils.ts distribute 99% of the fee pot, treasury takes remainder.
+  // Accrue the entitlement once in source units. Do not count conversions
+  // or the subsequent ADA distribution as a second receipt.
+  const allocate = (unit: string, amount: bigint, label: string) => {
+    const holders = amount * 99n / 100n;
+    if (holders) dailyHoldersRevenue.add(unit, holders, label);
+    dailyProtocolRevenue.add(unit, amount - holders, label);
+  };
   const charge = (label: string, amount: bigint, lp = 0n) => {
     dailyFees.add("lovelace", amount + lp, label);
     dailyUserFees.add("lovelace", amount + lp, label);
     dailyRevenue.add("lovelace", amount, label);
+    if (label === BATCHER) dailyProtocolRevenue.add("lovelace", amount, label);
+    else allocate("lovelace", amount, label);
     if (lp) dailySupplySideRevenue.add("lovelace", lp, label);
   };
   const marketsByTx = new Map<string, Set<Market>>();
@@ -102,12 +149,13 @@ const fetch = async (options: FetchOptions) => {
   });
   if (scans.errors.length) throw scans.errors[0];
 
-  const refunds = new Set<Awaited<ReturnType<typeof cardano.getTxUtxos>>>();
+  const usedRefunds = new Set<string>();
+  const payouts = new Map<string, Settlement[]>();
   if (to.number >= 13950001) {
     const history = await cardano.getAddressTransactions({ address: account, from: from.number, to: to.number });
     const hashes = new Set(history.filter(t => t.block_time >= options.startTimestamp && t.block_time < options.endTimestamp).map(t => t.tx_hash));
     const charges = await PromisePool.withConcurrency(4).for([...hashes]).process(async txHash => {
-      const fee = await serviceFee(await cardano.getTxUtxos({ txHash }), refunds);
+      const fee = await serviceFee(await cardano.getTxUtxos({ txHash }));
       if (fee) charge(fee.opening ? OPEN : REPAY, fee.service, fee.lp);
     });
     if (charges.errors.length) throw charges.errors[0];
@@ -125,6 +173,7 @@ const fetch = async (options: FetchOptions) => {
         realized.set(pool.poolId, aggregate);
         // Match the spent order to the actual pool transition. An order being
         // placed, cancelled or referenced does not earn a batcher fee.
+        // validators/pool.ak checks all order inputs against the applied list.
         for (const input of tx.inputs) {
           if (input.reference || input.collateral || input.address !== pool.orderAddress) continue;
           if (!input.inline_datum) throw Error("Surf Lending: missing order datum");
@@ -135,6 +184,8 @@ const fetch = async (options: FetchOptions) => {
           const fee = order.fields[order.constructor < 3 ? 3 : 1];
           if (ref.join(":") !== pool.poolId || typeof fee !== "bigint" || fee < 0n)
             throw Error("Surf Lending: invalid batcher fee or pool");
+          if (!matchesApply(order.constructor, after.shares - before.shares, after.borrowed - before.borrowed))
+            throw Error("Surf Lending: order and pool transition disagree");
           charge(BATCHER, fee);
         }
       }
@@ -145,13 +196,25 @@ const fetch = async (options: FetchOptions) => {
       const protocol = after.reserve - before.reserve;
       if (lenders < 0n || protocol < 0n) throw new Error(`Surf Lending: unexpected repayment accounting in ${txHash}`);
       const amount = realized.get(pool.poolId)!;
-      const split = await liquidation(tx, pool, before.borrowed - after.borrowed, lenders + protocol, protocol, refunds);
+      const principal = before.borrowed - after.borrowed;
+      const processors = tx.inputs.filter(i => !i.reference && !i.collateral && /^addr1[qv]/.test(i.address) &&
+        i.amount.some(a => a.unit === pool.auth && a.quantity === "1"));
+      if (processors.length > 1) throw Error("Surf Lending: ambiguous settlement");
+      if (processors.length) {
+        const list = payouts.get(pool.poolId) ?? [];
+        list.push({processor: processors[0].address, hash: txHash, principal});
+        payouts.set(pool.poolId, list);
+      }
+      const split = await liquidation(tx, pool, principal, lenders + protocol, protocol);
       if (split) {
+        if (usedRefunds.has(split.refund)) throw Error("Surf Lending: reused refund");
+        usedRefunds.add(split.refund);
         for (const balance of [dailyFees, dailyUserFees]) {
           balance.add(pool.unit, split.lp, METRIC.LIQUIDATION_FEES);
           balance.add(split.unit, split.service, METRIC.LIQUIDATION_FEES);
         }
         dailySupplySideRevenue.add(pool.unit, split.lp, METRIC.LIQUIDATION_FEES);
+        allocate(split.unit, split.service, METRIC.LIQUIDATION_FEES);
         dailyRevenue.add(split.unit, split.service, METRIC.LIQUIDATION_FEES);
       }
       amount.interest += lenders + protocol - (split?.lp ?? 0n);
@@ -160,42 +223,48 @@ const fetch = async (options: FetchOptions) => {
   });
   if (transactions.errors.length) throw transactions.errors[0];
 
-  if (refunds.size) throw Error("Surf Lending: unmatched liquidation refund");
+
   // Fees earned in the window = settlements + closing unpaid - opening unpaid.
   const accruals = await PromisePool.withConcurrency(3).for(active).process(async pool => {
-    const { opening, closing, currentCount } = await openInterest(pool, options.startTimestamp, options.endTimestamp, from.number);
+    const { opening, closing, currentCount, events, remember, inherited } = await openInterest(pool, options.startTimestamp, options.endTimestamp, from, to);
     if (!currentCount) {
       // Blockfrost may return 404 for an empty market. Confirm it on the NFT.
       const state = poolState(await cardano.getAddressUtxosByAsset({address: pool.address, asset: pool.nft}), pool);
       if (!state || state.borrowed !== 0n) throw Error("Surf Lending: missing live vaults");
     }
     const settled = realized.get(pool.poolId) ?? { interest: 0n, reserve: 0n, delta: 0n };
-    if (closing.principal - opening.principal !== settled.delta)
+    const carry = await pendingDelta(pool,events,payouts.get(pool.poolId) ?? [],options.startTimestamp);
+    if (closing.principal - opening.principal + carry.principal !== settled.delta)
       throw Error("Surf Lending: unresolved principal movement " + pool.poolId);
-    const gross = settled.interest + closing.interest - opening.interest;
-    const reserve = settled.reserve + closing.reserve - opening.reserve;
+    const gross = settled.interest + closing.interest - opening.interest + carry.interest - inherited.interest;
+    const reserve = settled.reserve + closing.reserve - opening.reserve + carry.reserve - inherited.reserve;
     if (gross < 0n || reserve < 0n || reserve > gross)
       throw Error("Surf Lending: unresolved income adjustment " + pool.poolId);
+    remember();
     if (gross) {
       dailyFees.add(pool.unit, gross, METRIC.BORROW_INTEREST);
       dailyUserFees.add(pool.unit, gross, METRIC.BORROW_INTEREST);
       dailySupplySideRevenue.add(pool.unit, gross - reserve, TO_LENDERS);
+      dailyProtocolRevenue.add(pool.unit, reserve, TO_RESERVE);
       dailyRevenue.add(pool.unit, reserve, TO_RESERVE);
     }
   });
   if (accruals.errors.length) throw accruals.errors[0];
-  return { dailyFees, dailyUserFees, dailyRevenue, dailySupplySideRevenue };
+  return { dailyFees, dailyUserFees, dailyRevenue, dailySupplySideRevenue, dailyProtocolRevenue, dailyHoldersRevenue };
 };
 
 const adapter: SimpleAdapter = {
   version: 2,
+  pullHourly: false, // Full vault reconstruction per hour is prohibitive. Rewards publish only after epoch close.
   chains: [CHAIN.CARDANO],
   start: "2026-10-01",
   fetch,
   methodology: {
-    Fees: "Liquidation charges plus loan interest adjusted by the change in outstanding interest. Adds ADA staking rewards by earned epoch. Includes applied order charges and service outputs since the September 2026 wallet migration. Excludes external swap fees.",
+    Fees: "Liquidation charges plus loan interest adjusted by the change in outstanding interest. Adds ADA staking rewards by earned epoch. Includes applied order charges and service outputs since the September 2026 wallet migration. Includes contractual prepaid interest at origination. Excludes external swap fees, excess refund change, residual vault deposits and unused repayment buffers.",
     UserFees: "Liquidation charges, accrued borrower interest, order charges and loan service fees.",
-    Revenue: "Collateral liquidation proceeds and reserve credits plus batcher and service charges retained by SURF before expenses and distributions.",
+    Revenue: "Collateral liquidation proceeds and reserve credits plus batcher and service charges before attribution to SURF stakers and treasury.",
+    HoldersRevenue: "99% of fee-wallet service and liquidation income allocated to SURF stakers at source.",
+    ProtocolRevenue: "Treasury remainder, lender reserve share and applied order charges before network costs.",
     SupplySideRevenue: "Pool liquidation proceeds, lender interest, the pool share of opening fees and gross ADA staking rewards from supplied ADA or ADA collateral, before conversion costs.",
   },
   breakdownMethodology: {
@@ -220,6 +289,18 @@ const adapter: SimpleAdapter = {
       [BATCHER]: "SURF operates the batcher. Network fees are operating expenses.",
       [OPEN]: "Opening proceeds routed to the SURF service account.",
       [REPAY]: "Service proceeds routed to the SURF service account.",
+    },
+    HoldersRevenue: {
+      [OPEN]: "Staker allocation of opening charges.",
+      [REPAY]: "Staker allocation of repayment charges.",
+      [METRIC.LIQUIDATION_FEES]: "Staker allocation of collateral fees.",
+    },
+    ProtocolRevenue: {
+      [OPEN]: "Treasury portion of opening charges.",
+      [REPAY]: "Treasury portion of repayment charges.",
+      [METRIC.LIQUIDATION_FEES]: "Treasury portion of collateral fees.",
+      [TO_RESERVE]: "Reserve portion of accrued interest.",
+      [BATCHER]: "Retained order processing fees.",
     },
     SupplySideRevenue: {
       [METRIC.LIQUIDATION_FEES]: "Extra loan asset credited to lenders at liquidation.",

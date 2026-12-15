@@ -2,6 +2,9 @@ import * as sdk from "@defillama/sdk";
 import { decodePlutusData } from "../../helpers/cardano";
 import pools from "./pools.json";
 
+// Public receipts at https://cardanoscan.io/address/ followed by account below.
+// Validate actual outputs rather than computing fees from rounded UI quotes
+// (opening 1%, repayment 20% of estimated interest, per-leg ADA minimums).
 // Public service-fee account after the September 2026 migration. Incoming
 // transfers, asset sales, payouts and change are not themselves fees.
 export const account = "addr1qypf9hhyc05j3wfewcsjqc43em89jg35j0dy5n8mhzfgx7q77wums6slv90ugxa2fja04j98rt2r2mv5566cj6jmnz8qd82y0y";
@@ -17,33 +20,53 @@ function payment(o: Output | undefined, expected: string | undefined) {
   return BigInt(o.amount[0].quantity);
 }
 
-export async function serviceFee(tx: Tx, refunds: Set<Tx>) {
+export async function serviceFee(tx: Tx) {
   if (tx.inputs.some(i => !i.reference && !i.collateral && i.address === account)) return;
+  // Only the settlement transaction can establish a refund via its
+  // processor change out-ref. Public wallet metadata cannot create one.
+  const order = tx.outputs.find(o => o.output_index === 0 && !o.collateral);
+  if (!order?.inline_datum) return;
+  let datum;
+  try { datum = decodePlutusData(order.inline_datum); } catch { return; }
+  if (typeof datum !== "object" || !("fields" in datum) ||
+      !((datum.constructor === 2 && datum.fields.length === 8) ||
+        (datum.constructor === 3 && datum.fields.length === 5))) return;
+  const ref = datum.fields[0];
+  if (typeof ref !== "object" || !("fields" in ref) || ref.constructor !== 0 ||
+      ref.fields.length !== 2 || typeof ref.fields[0] !== "string" || typeof ref.fields[1] !== "bigint") return;
+  const market = markets.get(ref.fields.join(":"));
+  if (!market) return;
+  const processor = order.address !== market.orderAddress;
+  if (processor && (datum.constructor !== 3 || !/^addr1[qv]/.test(order.address))) return;
+  if (processor) {
+    const [, fee, loan, owner, time] = datum.fields;
+    if (typeof fee !== "bigint" || fee < 0n || typeof loan !== "object" || !("fields" in loan) ||
+        loan.constructor !== 0 || loan.fields.length !== 2 || typeof loan.fields[0] !== "string" ||
+        loan.fields[0].length !== 64 || typeof loan.fields[1] !== "bigint" || loan.fields[1] < 0n ||
+        typeof owner !== "string" || owner.length !== 56 || typeof time !== "bigint" || time < 0n) return;
+  }
   const metadata = await cardano.getTxMetadata({ txHash: tx.hash });
   const label = metadata.find(m => String(m.label) === "674")?.json_metadata;
-  if (label?.msg?.[0] === "Surf - Liquidate - Refund remaining collateral") {
-    refunds.add(tx);
-    return;
-  }
   const data = label?.data;
   const kind = data?.type;
-  if (!["Borrow", "Leveraged Borrow", "Repay", "Repay With Collateral"].includes(kind)) return;
-  const pid = Array.isArray(data.poolId) ? data.poolId.join("") : data.poolId;
-  const market = markets.get(pid);
+  const opening = datum.constructor === 2;
+  const pid = Array.isArray(data?.poolId) ? data.poolId.join("") : data?.poolId;
+  const matches = opening ? kind === "Borrow" || kind === "Leveraged Borrow" :
+    kind === (processor ? "Repay With Collateral" : "Repay");
+  // A key-address output alone cannot prove a processor payment.
+  if (!matches || pid !== market.poolId) {
+    if (processor) return;
+    throw Error("Surf Lending: verified order metadata mismatch");
+  }
   const output = (index: number) => tx.outputs.find(o => o.output_index === index);
-  const order = output(0);
-  const opening = kind === "Borrow" || kind === "Leveraged Borrow";
-  const processor = kind === "Repay With Collateral";
-  if (!market || !order?.inline_datum || order.collateral ||
-      (processor ? !order.address.startsWith("addr1v") && !order.address.startsWith("addr1q") : order.address !== market.orderAddress))
-    throw Error("Surf Lending: unexpected order address");
-  const datum = decodePlutusData(order.inline_datum);
-  if (typeof datum !== "object" || !("fields" in datum) || datum.constructor !== (opening ? 2 : 3))
-    throw Error("Surf Lending: unexpected order type");
-  const ref = datum.fields[0];
-  if (typeof ref !== "object" || !("fields" in ref) || ref.constructor !== 0 || ref.fields.length !== 2 ||
-      ref.fields.join(":") !== pid) throw Error("Surf Lending: order pool mismatch");
   const index = kind === "Leveraged Borrow" ? 2 : 1;
+  if (processor) {
+    const o = output(index);
+    if (!o || o.address !== account || o.collateral || o.amount.length !== 1 ||
+        o.amount[0].unit !== "lovelace" || !/^\d+$/.test(o.amount[0].quantity) ||
+        BigInt(o.amount[0].quantity) < 1000000n) return;
+  }
+  if (opening && !market.feeAddress) throw Error("Surf Lending: new pool fee destination needs verification " + market.poolId);
   const service = payment(output(index), account);
   const lp = opening ? payment(output(index + 1), market.feeAddress) : 0n;
   // Both legs independently round and have a 1 ADA minimum. Exclude any
