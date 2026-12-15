@@ -1,8 +1,11 @@
 import { Dependencies, FetchOptions, FetchResult, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import ADDRESSES from "../../helpers/coreAssets.json";
-import { queryDuneSql } from "../../helpers/dune";
+import { getSqlFromFile, queryDuneSql } from "../../helpers/dune";
 import { METRIC } from "../../helpers/metrics";
+
+// Use instruction-level fees from the UTC day the Solana recipients changed. See #11898.
+const SOLANA_FEE_ROUTING_START = Date.parse("2026-11-25") / 1000;
 
 // Ave runs several routers in parallel on each EVM chain. Each one is a proxy under the chain's ProxyAdmin (BSC 0x0e3525f7..,
 // Base 0x82a908a7.., Ethereum 0x5fa3422b.., X Layer 0x77edae6a.., Robinhood 0xc2402c84.., Arc 0x15c3759c..). Every ProxyAdmin
@@ -98,6 +101,15 @@ const fetchSolana = async (options: FetchOptions) => {
   const { feeWallet, program } = chainConfig[options.chain];
   const dailyFees = options.createBalances();
 
+  if (options.startTimestamp >= SOLANA_FEE_ROUTING_START) {
+    const query = getSqlFromFile("fees/aveai/solana-fees.sql", { program, wsol: ADDRESSES.solana.SOL });
+    const rows = await queryDuneSql(options, query) as { mint: string; amount: string }[];
+    for (const { mint, amount } of rows) {
+      dailyFees.add(mint, amount, METRIC.TRADING_FEES);
+    }
+    return dailyFees;
+  }
+
   const rows = await queryDuneSql(options, `
     WITH fee_transfers AS (
       SELECT
@@ -146,14 +158,16 @@ const fetch = async (options: FetchOptions): Promise<FetchResult> => {
   return { dailyFees, dailyRevenue: dailyFees, dailyProtocolRevenue: dailyFees, };
 };
 
+const feesDescription = "Fees collected by Ave routers from swaps and filled orders. On Solana, fees are measured in the token paid to the fee account.";
+
 const methodology = {
-  Fees: "Fees collected on each swap (0.5% for chain wallets, 0.8% for bot wallets).",
+  Fees: feesDescription,
   Revenue: "All fees are collected by the protocol.",
 };
 
 const breakdownMethodology = {
   Fees: {
-    [METRIC.TRADING_FEES]: "Fees collected on each swap (0.5% for chain wallets, 0.8% for bot wallets).",
+    [METRIC.TRADING_FEES]: feesDescription,
   },
   Revenue: {
     [METRIC.TRADING_FEES]: "All fees are collected by the protocol.",
