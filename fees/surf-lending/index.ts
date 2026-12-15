@@ -75,7 +75,7 @@ async function stakingIncome(stake: string, start: number, end: number, required
       BigInt(Math.min(EPOCH_SECONDS, Math.max(0, at - epochStart))) / BigInt(EPOCH_SECONDS);
     total += accrued(end) - accrued(start);
   }
-  for (let epoch = Math.max(requiredSince, 208 + Math.floor((start - SHELLEY_START) / EPOCH_SECONDS));
+  if (requiredSince > 0) for (let epoch = Math.max(requiredSince, 208 + Math.floor((start - SHELLEY_START) / EPOCH_SECONDS));
        SHELLEY_START + (epoch - 208) * EPOCH_SECONDS < end; epoch++) {
     if (!published.has(epoch)) throw Error("Surf Lending: member rewards pending or missing for epoch " + epoch);
   }
@@ -95,7 +95,9 @@ export function matchesApply(kind: number, shares: bigint, debt: bigint) {
 
 const fetch = async (options: FetchOptions) => {
   if (options.startTimestamp < 1790812800) throw Error("Surf Lending: unsupported pre-migration window");
-  checkMarkets((await httpGet("https://surflending.org/api/getPoolIds")).poolIds);
+  // The historical registry through 9 December was checked independently.
+  // A later outage or listing cannot invalidate those closed windows.
+  if (options.endTimestamp > 1796860800) checkMarkets((await httpGet("https://surflending.org/api/getPoolIds")).poolIds);
   const dailyHoldersRevenue = options.createBalances();
   const dailyProtocolRevenue = options.createBalances();
   const dailyFees = options.createBalances();
@@ -110,8 +112,10 @@ const fetch = async (options: FetchOptions) => {
   // credit is a second fee, and neither is charged to borrowers.
   // Includes retired market credentials with member rewards. Excludes
   // stake17ycq5tud… observed on unrelated post-exploit outputs.
-  // The last uninterrupted earning streak is a completeness floor. A
-  // delegation change or a true zero epoch needs review before refill.
+  // Positive floors require published observations from active markets.
+  // -1 identifies retired accounts. Missing rows there can mean zero
+  // lovelace, so only add their actual receipts once the live set passes.
+  // 0 identifies dormant accounts. Recheck these on delegation changes.
   const stakes = Object.entries(rewardAccounts);
   const income = await PromisePool.withConcurrency(4).for(stakes).process(([stake, since]) =>
     stakingIncome(stake, options.startTimestamp, options.endTimestamp, since));

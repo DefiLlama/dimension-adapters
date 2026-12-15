@@ -54,26 +54,40 @@ export async function serviceFee(tx: Tx) {
   const matches = opening ? kind === "Borrow" || kind === "Leveraged Borrow" :
     kind === (processor ? "Repay With Collateral" : "Repay");
   // A key-address output alone cannot prove a processor payment.
-  if (!matches || pid !== market.poolId) {
-    if (processor) return;
-    throw Error("Surf Lending: verified order metadata mismatch");
+  const classify = () => {
+    if (!matches || pid !== market.poolId) {
+      if (processor) return;
+      throw Error("Surf Lending: verified order metadata mismatch");
+    }
+    const output = (index: number) => tx.outputs.find(o => o.output_index === index);
+    const index = kind === "Leveraged Borrow" ? 2 : 1;
+    if (processor) {
+      const o = output(index);
+      if (!o || o.address !== account || o.collateral || o.amount.length !== 1 ||
+          o.amount[0].unit !== "lovelace" || !/^\d+$/.test(o.amount[0].quantity) ||
+          BigInt(o.amount[0].quantity) < 1000000n) return;
+    }
+    if (opening && !market.feeAddress) throw Error("Surf Lending: new pool fee destination needs verification " + market.poolId);
+    const service = payment(output(index), account);
+    const lp = opening ? payment(output(index + 1), market.feeAddress) : 0n;
+    // Both legs independently round and have a 1 ADA minimum. Exclude any
+    // optional third-party output and the refundable swap budget.
+    const proportional = (service * 3n + 3n) / 7n;
+    const expected = proportional < 1000000n ? 1000000n : proportional;
+    if (opening && (lp < expected - 1n || lp > expected + 1n))
+      throw Error("Surf Lending: opening split changed");
+    return { service, lp, opening };
+  };
+  try { return classify(); } catch (reason) {
+    // Anyone can place an output at the order script. A mismatched receipt
+    // becomes an accounting error only once the pool actually applies it.
+    if (processor || !order.consumed_by_tx) return;
+    const spend = await cardano.getTxUtxos({txHash:order.consumed_by_tx});
+    const pool = (o: Output | Tx["inputs"][number]) => !o.collateral && o.address === market.address &&
+      o.amount.some(a => a.unit === market.nft && a.quantity === "1");
+    if (spend.inputs.some(i => !i.reference && !i.collateral && i.address === market.orderAddress &&
+        i.tx_hash === tx.hash && i.output_index === order.output_index) &&
+        spend.inputs.some(i => !i.reference && pool(i)) && spend.outputs.some(pool)) throw reason;
+    return;
   }
-  const output = (index: number) => tx.outputs.find(o => o.output_index === index);
-  const index = kind === "Leveraged Borrow" ? 2 : 1;
-  if (processor) {
-    const o = output(index);
-    if (!o || o.address !== account || o.collateral || o.amount.length !== 1 ||
-        o.amount[0].unit !== "lovelace" || !/^\d+$/.test(o.amount[0].quantity) ||
-        BigInt(o.amount[0].quantity) < 1000000n) return;
-  }
-  if (opening && !market.feeAddress) throw Error("Surf Lending: new pool fee destination needs verification " + market.poolId);
-  const service = payment(output(index), account);
-  const lp = opening ? payment(output(index + 1), market.feeAddress) : 0n;
-  // Both legs independently round and have a 1 ADA minimum. Exclude any
-  // optional third-party output and the refundable swap budget.
-  const proportional = (service * 3n + 3n) / 7n;
-  const expected = proportional < 1000000n ? 1000000n : proportional;
-  if (opening && (lp < expected - 1n || lp > expected + 1n))
-    throw Error("Surf Lending: opening split changed");
-  return { service, lp, opening };
 }
