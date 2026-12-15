@@ -90,12 +90,14 @@ const fetch = async (options: FetchOptions) => {
   // Liquidation profit to Stability Pool depositors
   // depositors receive liquidated BTC collateral and burn their MUSD deposit;
   // net gain (collateral - MUSD burned)
+  // the PCV deposits the protocol bootstrap MUSD in the Stability Pool, its gain is protocol revenue
   const spGainLogs = await options.getLogs({ target: CONTRACTS.stabilityPool, eventAbi: events.collateralGainWithdrawn });
   spGainLogs.forEach((log: any) => {
     dailyFees.addGasToken(log._collateral, METRICS.LiquidationProfit);
     dailyFees.add(MUSD, BigInt(log._MUSDLoss) * -1n, METRICS.LiquidationProfit);
-    dailySupplySideRevenue.addGasToken(log._collateral, METRICS.LiquidationProfit);
-    dailySupplySideRevenue.add(MUSD, BigInt(log._MUSDLoss) * -1n, METRICS.LiquidationProfit);
+    const receiver = log._depositor.toLowerCase() === CONTRACTS.pcv.toLowerCase() ? dailyRevenue : dailySupplySideRevenue;
+    receiver.addGasToken(log._collateral, METRICS.LiquidationProfit);
+    receiver.add(MUSD, BigInt(log._MUSDLoss) * -1n, METRICS.LiquidationProfit);
   });
 
   return {
@@ -108,9 +110,9 @@ const fetch = async (options: FetchOptions) => {
 
 const methodology = {
   Fees: "Borrowing (0.1%) and refinancing (0.1%) fees plus interest (1-5% APR) paid in MUSD, redemption fees (0.75%) paid in BTC, liquidation gas compensation, and the net collateral gain absorbed by Stability Pool depositors.",
-  Revenue: "Borrowing fees, refinancing fees, interest and redemption fees collected by the Mezo PCV treasury (later distributed via a governable split between repaying the protocol bootstrap loan and the MUSD Savings Vault).",
-  ProtocolRevenue: "All borrowing fees, refinancing fees, interest and redemption fees accrue to the protocol-controlled Mezo PCV treasury.",
-  SupplySideRevenue: "Liquidation gas compensation paid to liquidators and net liquidation profit distributed to Stability Pool depositors.",
+  Revenue: "Borrowing fees, refinancing fees, interest and redemption fees collected by the Mezo PCV treasury, plus the PCV's own Stability Pool liquidation gain (later distributed via a governable split between repaying the protocol bootstrap loan and the MUSD Savings Vault).",
+  ProtocolRevenue: "All borrowing fees, refinancing fees, interest and redemption fees, and the PCV's Stability Pool liquidation gain, accrue to the protocol-controlled Mezo PCV treasury.",
+  SupplySideRevenue: "Liquidation gas compensation paid to liquidators and net liquidation profit distributed to Stability Pool depositors other than the PCV.",
 };
 
 const breakdownMethodology = {
@@ -125,15 +127,17 @@ const breakdownMethodology = {
     [METRICS.BorrowFees]: "One-time borrowing and refinancing fees minted to the PCV treasury.",
     [METRIC.BORROW_INTEREST]: "Interest on MUSD debt minted to the PCV treasury.",
     [METRICS.RedemptionFees]: "Redemption fees sent to the PCV treasury.",
+    [METRICS.LiquidationProfit]: "Net BTC collateral gain (minus MUSD burned) of the PCV's own Stability Pool deposit.",
   },
   ProtocolRevenue: {
     [METRICS.BorrowFees]: "One-time borrowing and refinancing fees minted to the PCV treasury.",
     [METRIC.BORROW_INTEREST]: "Interest on MUSD debt minted to the PCV treasury.",
     [METRICS.RedemptionFees]: "Redemption fees sent to the PCV treasury.",
+    [METRICS.LiquidationProfit]: "Net BTC collateral gain (minus MUSD burned) of the PCV's own Stability Pool deposit.",
   },
   SupplySideRevenue: {
     [METRICS.GasCompensation]: "Gas compensation paid to liquidators when triggering liquidations.",
-    [METRICS.LiquidationProfit]: "Net BTC collateral gain (minus MUSD burned) distributed to Stability Pool depositors.",
+    [METRICS.LiquidationProfit]: "Net BTC collateral gain (minus MUSD burned) distributed to Stability Pool depositors other than the PCV.",
   },
 };
 
