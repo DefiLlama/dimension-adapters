@@ -7,6 +7,8 @@ import { addOneToken } from "../../helpers/prices";
 // Doggy Diamondz Dex (https://dex.diamondz.one): an intent router. Each swap is quoted off-chain, checked against
 // Chainlink feeds, signed, and executed on-chain by the IntentRouter through a venue adapter (0x and others).
 // Every swap emits SwapExecuted; the protocol fee is taken from tokenOut.
+const SWAP_FEES = "Swap Fees";
+
 const SwapExecuted =
   "event SwapExecuted(address indexed user, bytes32 indexed venue, address tokenIn, address tokenOut, uint256 amountIn, uint256 amountOut, uint256 fee)";
 
@@ -44,7 +46,7 @@ const fetch = async ({ createBalances, getLogs, chain }: FetchOptions) => {
     if (blacklist.includes(formatAddress(log.tokenIn)) || blacklist.includes(formatAddress(log.tokenOut))) continue;
     // count the trade by whichever side has a price (some launch tokens have no price feed yet)
     addOneToken({ chain, balances: dailyVolume, token0: log.tokenIn, amount0: log.amountIn, token1: log.tokenOut, amount1: log.amountOut });
-    dailyFees.add(log.tokenOut, log.fee);
+    dailyFees.add(log.tokenOut, log.fee, SWAP_FEES);
   }
   return { dailyVolume, dailyFees, dailyRevenue: dailyFees, dailyProtocolRevenue: dailyFees };
 };
@@ -58,6 +60,11 @@ const adapter: SimpleAdapter = {
     Fees: "The protocol fee each swap pays, taken from tokenOut and reported in SwapExecuted.fee.",
     Revenue: "All swap fees go to the protocol treasury.",
     ProtocolRevenue: "All swap fees go to the protocol treasury.",
+  },
+  breakdownMethodology: {
+    Fees: { [SWAP_FEES]: "Protocol fee on each swap, taken from tokenOut by the IntentRouter (SwapExecuted.fee). Robinhood Chain currently charges no fee." },
+    Revenue: { [SWAP_FEES]: "The full swap fee, sent to the protocol treasury Safe on each chain." },
+    ProtocolRevenue: { [SWAP_FEES]: "The full swap fee, sent to the protocol treasury Safe on each chain." },
   },
 };
 
