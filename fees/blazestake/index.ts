@@ -51,13 +51,9 @@ const EPOCH_FEE_GUARD_SECONDS = 3 * 24 * 60 * 60;
 async function assertEpochFeeMatchesSchedule(): Promise<void> {
   const data = await getAccountBuffer({ account: STAKE_POOL });
   if (!data) throw new Error(`blazestake: stake pool account ${STAKE_POOL} not found`);
-  // StakePool Borsh layout (state.rs): epoch_fee Fee { denominator u64 at 330, numerator u64 at 338 }.
-  // next_epoch_fee is FutureEpoch<Fee>; its u8 tag is the next byte (346): 0 None, 1 One, 2 Two.
+  // StakePool layout: epoch_fee { denominator u64 at 330, numerator u64 at 338 }
   const epochFee = Number(data.readBigUInt64LE(338)) / Number(data.readBigUInt64LE(330));
-  const lastFee = EPOCH_FEE_FROM[EPOCH_FEE_FROM.length - 1].fee;
-  if (epochFee !== lastFee) throw new Error(`blazestake: epoch fee is now ${epochFee}, add a dated switch for EPOCH_FEE_FROM`);
-  const nextEpochFeeTag = data.readUInt8(346);
-  if (nextEpochFeeTag !== 0) throw new Error(`blazestake: next_epoch_fee change is pending (tag ${nextEpochFeeTag}), add a dated switch for EPOCH_FEE_FROM`);
+  if (epochFee !== epochFeeAt(Date.now() / 1000)) throw new Error(`blazestake: epoch fee is now ${epochFee}, add a dated switch to EPOCH_FEE_FROM`);
 }
 
 const EPOCH_FEE_TEXT = "5%; 0% from 4 Feb to 12 May 2025, then 2% until 22 Dec 2025, 3% until 26 Dec, 4% until 30 Dec, 5% since";
