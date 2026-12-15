@@ -56,7 +56,7 @@ async function assertEpochFeeMatchesSchedule(): Promise<void> {
   if (epochFee !== epochFeeAt(Date.now() / 1000)) throw new Error(`blazestake: epoch fee is now ${epochFee}, add a dated switch to EPOCH_FEE_FROM`);
 }
 
-const EPOCH_FEE_TEXT = "5%; 0% from 4 Feb to 12 May 2025, then 2% until 22 Dec 2025, 3% until 26 Dec, 4% until 30 Dec, 5% since";
+const EPOCH_FEE_TEXT = "5%, except 0% from 5 Feb to 12 May 2025, then 2% to 22 Dec, 3% to 26 Dec and 4% to 30 Dec 2025, by the rate in effect at 00:00 UTC";
 const STAKER_SHARE_TEXT = "the rest (95-100%) stays in the pool for bSOL holders";
 const WITHDRAW_TEXT = "Includes 0.1% instant withdrawal fee and 0.1% delayed withdrawal fee";
 const MEV_TIPS = "Jito MEV tips claimed by the pool's stake accounts";
