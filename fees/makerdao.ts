@@ -40,14 +40,27 @@ const VAT_ILKS_ABI = 'function ilks(bytes32) view returns (uint256 Art, uint256 
 const JUG_ILKS_ABI = 'function ilks(bytes32) view returns (uint256 duty, uint256 rho)'
 const RAY = 10n ** 27n
 
+// Block Analitica's total is below the sum of its groups from 2026-08-04, when its vault history moved the Star vaults to monthly rates, to 2026-12-08
+const BA_GROUPS_SUM_FROM = '2026-08-04'
+const BA_GROUPS_SUM_TO = '2026-12-08'
+const BA_GROUPS = ['core', 'staked', 'spark', 'grove', 'obex', 'osero', 'stablecoins', 'legacy-rwa']
+// days_ago values Block Analitica's group and vault histories accept; they count back from today and ignore start_date
+const BA_DAYS_AGO = [7, 30, 90, 180, 365, 9999]
+
 const getDay = (ts: number) => new Date(ts * 1000).toISOString().split('T')[0]
+
+// the day's row of a Block Analitica group or vault history, from the shortest history that includes the day
+async function getBaDayData(path: string, options: FetchOptions) {
+  const daysAgo = BA_DAYS_AGO.find(days => days > (Date.now() / 1000 - options.startOfDay) / DAY + 1)
+  const data = await fetchURL(`https://info-sky.blockanalitica.com/groups/${path}/historic/?days_ago=${daysAgo}&format=json`)
+  const dayData = data.find((d: any) => d.date == options.dateString)
+  if (!dayData || dayData.revenue == null) throw new Error(`No Block Analitica ${path} data for ${options.dateString}`)
+  return dayData
+}
 
 // debt at the window end (Art * rate) times the vault's Jug duty (Jug base is 0), or its fixed yearly rate
 async function getLegacyRwaFee(options: FetchOptions, ilk: string, fixedYearlyRate?: number) {
-  const day = getDay(options.startOfDay)
-  const historic = await fetchURL(`https://info-sky.blockanalitica.com/groups/legacy-rwa/ilks/${ilk}/historic/?days_ago=9999&format=json`)
-  const dayData = historic.find((d: any) => d.date == day)
-  if (!dayData || dayData.revenue == null) throw new Error(`No ${ilk} data for ${day}`)
+  const dayData = await getBaDayData(`legacy-rwa/ilks/${ilk}`, options)
   if (Number(dayData.revenue) !== 0) return 0
 
   const ilkId = encodeBytes32String(ilk)
@@ -97,7 +110,13 @@ async function fetch(options: FetchOptions) {
     staking_reward_amount = Number(stakingRewardsDayData.total_farmed) - Number(stakingRewardsPrevDayData.total_farmed)
   }
   
-  const daily_stability_fee = Number(dayData.stability_fee || 0) / 365 + legacy_rwa_fee
+  const day = options.dateString
+  let stability_fee = Number(dayData.stability_fee || 0)
+  if (day >= BA_GROUPS_SUM_FROM && day <= BA_GROUPS_SUM_TO) {
+    stability_fee = 0
+    for (const group of BA_GROUPS) stability_fee += Number((await getBaDayData(group, options)).revenue)
+  }
+  const daily_stability_fee = stability_fee / 365 + legacy_rwa_fee
   dailyFees.addUSDValue(daily_stability_fee, METRICS.BorrowInterest);
   dailyFees.addUSDValue(Number(dayData.liquidation_income || 0) / 365, METRICS.LiquidationFees);
   dailyFees.addUSDValue(Number(dayData.psm_fees || 0) / 365, METRICS.PSMFees);
