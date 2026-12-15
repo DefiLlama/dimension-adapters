@@ -92,8 +92,6 @@ async function fetch(options: FetchOptions): Promise<FetchResult> {
     target: OPINION_EXCHANGE_CONTRACT,
     entireLog: true,
     parseLog: true,
-    // public BSC RPCs reject a full-day getLogs; 5k blocks stays under the log cap
-    maxBlockRange: 5000,
   })
 
   const rebateEarnedLogs = await options.getLogs({
