@@ -5,7 +5,7 @@ import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 
 export const POOL_MANAGER = "0xE2e105d3F7209A9DA11f83cCf3E7398a753823F1"; // Uniswap v4 PoolManager on Elysium
-export const WHYPE = "0xbA876237B0F021A6c6D852d6c26E107997cC5E81";
+export const WHYPE = "0xbA876237B0F021A6c6D852d6c26E107997cC5E81"; // WHYPE on Elysium: native HYPE (currency 0x0) is counted as WHYPE for pricing
 
 // XtraHook pools: id = keccak256(abi.encode(PoolKey)). Add a line when a new hook pool is created.
 export const HOOK_POOLS: { id: string; currency0: string; currency1: string }[] = [
@@ -30,6 +30,8 @@ export async function hookPoolSwaps(options: FetchOptions) {
     const logs = await options.getLogs({
       target: POOL_MANAGER,
       eventAbi: SWAP_EVENT,
+      // topic0 = keccak256("Swap(bytes32,address,int128,int128,uint160,uint128,int24,uint24)"), the SWAP_EVENT above;
+      // topic1 = the pool id, so only this pool's swaps come back from the PoolManager
       topics: ["0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f", pool.id],
     });
     for (const log of logs) {

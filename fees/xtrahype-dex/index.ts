@@ -5,7 +5,7 @@
 // 2. LP fees in Xtrahype's own hook pools: they go to the liquidity providers of those pools.
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
-import { hookPoolSwaps } from "../../dexs/xtrahype";
+import { hookPoolSwaps } from "../../dexs/xtrahype-dex";
 
 // XtraRouter, the Xtrahype swap router on Elysium
 const XTRA_ROUTER = "0x5bD884eebE512E20fD04CA3BA3c6e02959a88642";
