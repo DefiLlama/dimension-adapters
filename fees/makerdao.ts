@@ -44,6 +44,12 @@ const RAY = 10n ** 27n
 const BA_GROUPS_SUM_FROM = '2026-08-04'
 const BA_GROUPS_SUM_TO = '2026-12-08'
 const BA_GROUPS = ['core', 'staked', 'spark', 'grove', 'obex', 'osero', 'stablecoins', 'legacy-rwa']
+// Block Analitica books these Jug vaults at debt x duty, duty being the yearly compounded rate; they accrue debt x ln(1 + duty) (checked from 2026-01-01)
+const JUG_ACCRUAL_FROM = '2026-01-01'
+const JUG_VAULTS = [
+  'core/ilks/ETH-A', 'core/ilks/ETH-B', 'core/ilks/ETH-C', 'core/ilks/WSTETH-A', 'core/ilks/WSTETH-B',
+  'core/ilks/WBTC-A', 'core/ilks/WBTC-B', 'core/ilks/WBTC-C', 'staked/ilks/LSEV2-SKY-A',
+]
 // days_ago values Block Analitica's group and vault histories accept; they count back from today and ignore start_date
 const BA_DAYS_AGO = [7, 30, 90, 180, 365, 9999]
 
@@ -115,6 +121,13 @@ async function fetch(options: FetchOptions) {
   if (day >= BA_GROUPS_SUM_FROM && day <= BA_GROUPS_SUM_TO) {
     stability_fee = 0
     for (const group of BA_GROUPS) stability_fee += Number((await getBaDayData(group, options)).revenue)
+  }
+  if (day >= JUG_ACCRUAL_FROM) {
+    for (const vault of JUG_VAULTS) {
+      const { revenue, debt, duty } = await getBaDayData(vault, options)
+      if (debt == null || duty == null) throw new Error(`No Block Analitica debt or duty for ${vault} on ${day}`)
+      stability_fee -= Number(revenue) - Number(debt) * Math.log1p(Number(duty))
+    }
   }
   const daily_stability_fee = stability_fee / 365 + legacy_rwa_fee
   dailyFees.addUSDValue(daily_stability_fee, METRICS.BorrowInterest);
