@@ -4,7 +4,8 @@ import { createFactoryExports } from "./registry";
 import { getEnv } from "../helpers/env";
 import { httpGet } from "../utils/fetchURL";
 
-const PERP_SEGMENTS = ['linear_perp', 'inverse_perp'];
+// TEMPORARY backward compatibility: linear_perp / inverse_perp are the old segment names, remove after the API rename.
+const PERP_SEGMENTS = ['usd_perp', 'coin_perp', 'linear_perp', 'inverse_perp'];
 const LIVE_RUN_LAG = 12 * 60 * 60;
 const MAX_SNAPSHOT_AGE = 24 * 60 * 60;
 
