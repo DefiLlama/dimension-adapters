@@ -26,12 +26,11 @@ const ROBINHOOD_API_URL = "https://bonfire.robinhood.com/instruments";
 const NASDAQ_API_URL = "https://api.nasdaq.com/api/quote";
 const headers = { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/90.0.4430.212 Safari/537.36" }
 const AUM_SNAPSHOT_MAX_AGE = 2 * 24 * 60 * 60;
+const BEACON_DAY_SUMMARY_DELAY = 10 * 60 * 60; // beacon.validator_day_summaries lands ~05:14 UTC the next day
+const BEACON_GENESIS = 1606824023; // slot 0; slots are 12 seconds
 
-// Grayscale Ethereum Staking ETF (ETHE, CIK 1725210) and Ethereum Staking Mini ETF (ETH, CIK 2020455), Statements of Operations
-// in the 10-K for 2025 (staking began 2025-10-06) and the 10-Qs for 2026, three months ended, in $ thousands:
-// Staking Reward Income (booked net of Validator Fees) and the Sponsor's Staking Fee. The Sponsor's Staking Fee and the Validator Fees
-// together are 23% (ETHE) and 6% (ETH) of gross staking rewards, so gross = (income - fee) / (1 - aggregate).
-// Days after the last filed quarter use that quarter's share.
+// ETHE (CIK 1725210) and ETH (CIK 2020455) Statements of Operations, three months ended, $ thousands: Staking Reward Income (net of
+// Validator Fees) and Sponsor's Staking Fee; Sponsor's Staking Fee + Validator Fees = 23% (ETHE) / 6% (ETH) of gross staking rewards
 const STAKING_AGGREGATE_FEE = { ETHE: 0.23, ETH: 0.06 };
 const STAKING_QUARTERS = [
   { from: "2025-10-01", ETHE: { income: 12_167, fee: 2_509 }, ETH: { income: 8_057, fee: 249 } }, // 10-Ks 0001193125-26-071965, 0001193125-26-071961
@@ -40,7 +39,6 @@ const STAKING_QUARTERS = [
   { from: "2026-07-01", ETHE: { income: 8_660, fee: 1_786 }, ETH: { income: 9_809, fee: 303 } }, // 10-Qs 0001725210-26-000018, 0002020455-26-000018
 ];
 
-// Sponsor's Staking Fee over the two trusts' gross staking rewards in the quarter of the day
 function sponsorStakingFeeShare(day: string): number {
   const quarter = STAKING_QUARTERS.filter(q => q.from <= day).pop();
   if (!quarter) throw new Error(`No Sponsor's Staking Fee filing covers ${day}`);
@@ -49,9 +47,8 @@ function sponsorStakingFeeShare(day: string): number {
   const fee = trusts.reduce((sum, t) => sum + quarter[t].fee, 0);
   return fee / gross;
 }
-// The trusts' staking wallets at Coinbase Custody, each the depositor and 0x02 withdrawal address of its validators:
-// every wallet whose first deposit through the batch depositor 0x8ebda19ddee719dab78def3e22c3d37970e35217 was on 2025-10-06..08,
-// when the trusts started staking, plus the wallets staking through the same depositor that moved ETH to or from the trusts'
+// ETHE/ETH staking wallets, each the depositor (through batch depositor 0x8ebda19ddee719dab78def3e22c3d37970e35217) and 0x02 withdrawal address
+// of its validators: first deposit on 2025-10-06..08, plus later depositors funded by these wallets or moving ETH to or from the trusts'
 // settlement counterparties 0x28bbba938befa30269a565edf6443656cbba50e7, 0x0d2b7a85b12904ab5332bae47096759edda01e3c,
 // 0x599fb2d792a9d15086f79b691dc3634ae55c0c4c and 0xc2da4559dc9f5b27182fbdf6248cd8323af5060d
 const STAKING_WALLETS = [
@@ -192,6 +189,16 @@ const STAKING_WALLETS = [
   "0xf9aa45d2f38065d753b1a7d98a411ba09bf0c07e", "0xfa292ccfbcfb5ef6f2aab5f001ad476870c008ba", "0xfb487b826f0b15701a42498fbaa8ecca98e63b8d",
   "0xfb4d180368d4f1c6ec11ce3ee5bf10cd834ea845", "0xfb73145cb8e334e7e2f4e9db1aeecc783135faef", "0xfbb543b2648977c5bca5b8d80705790b124e63c0",
   "0xfc49f76eac812cb8d9b90e10fe92f89a46f48460", "0xfd702fa7b1e82472c5b451289cbac4eb26cb9dfa", "0xffcea095c339a667e4fe5fc3735ffc3f66559319",
+  "0x0120a99bf949e0ab8252fa09a860920191f9545b", "0x0c092182cd1172e799f5e0fc361f65ca36b2339c", "0x0cb6ddd2282bd1fe3ed0d1b04c96509dd2826cc5",
+  "0x0e795c8a8a852c1e5b31316100e978a6a508475e", "0x182b4c6ec752fd67d50b18882efb99206dd368b3", "0x24943ddc3430b080020b0b41637e69bf37b57058",
+  "0x3666d59291ccf799276937bb242a97dbd55d11a7", "0x4dfbe85058fc0beb01102c8ed0ee0d83b94e0652", "0x6e277704d7bbd650ccbc235d53f4057202e8a6c4",
+  "0x6f71dfeebd263dbc3f8cc0bf2ea5504f252a39f4", "0x7dbd4d792565b020fb19b1a7023afc8c03c1c852", "0x83add1acc7365ebb8bc81197c77aba59f90a6442",
+  "0x9fe711fd33d96514ba01628b1b50ae0b07c825f1", "0xa27a654292c72ed5f882a012d724272a01fa4fa7", "0xa32260764b88b356ce97d3c33c2fcc72494d983f",
+  "0xa8f1835b28347f3021c879255d7731dd662a4978", "0xaccb710c6bae1545b1e89e7ae34ea8589f3e8dee", "0xb124c04eff96058ae1acaeb10c8c936eb8351f16",
+  "0xbb3f89b824ef972fa3da5f309627d8071cb2b8da", "0xc8b269d17f7b30da6d206cdc2c1e844e824d543e", "0xcab249b0f3ba9a16ba57434b9a092ad5383ea43c",
+  "0xcadb4f6c946e494db23d6c430010c1d89043e520", "0xcaea5129e8042857dcab56d1ca30fa3cf9e8cee7", "0xe8735a671da5fe145efc55b8e7c261b1b78f5851",
+  "0xe87afbba6d1df3d4ce8f811ce03c53cbe66d8cb0", "0xeb108dcba9a4a6c48a8a3aed73bee9143751e6f1", "0xf6ab2cd72424309ffdc99a3f81e274b6d5553be9",
+  "0xf843e4896b880375908d8e36aad53dc406bf1138", "0xfb3b3d97146fc52fa771f11721711e66a6374dde",
 ];
 
 const STAKING_REWARDS_TO_HOLDERS = "Staking Rewards To Trust Shareholders And Validators";
@@ -226,6 +233,8 @@ async function fetch(options: FetchOptions): Promise<FetchResult> {
 
 async function fetchEthStaking(options: FetchOptions): Promise<FetchResult> {
     const day = options.dateString;
+    if (Date.now() / 1e3 < options.endTimestamp + BEACON_DAY_SUMMARY_DELAY)
+        throw new Error(`beacon.validator_day_summaries for ${day} lands ~05:14 UTC the next day, waiting before querying Dune`);
     const rows = await queryDuneSql(options, `
       WITH trust_validators AS (
         SELECT index FROM beacon.validators
@@ -237,11 +246,11 @@ async function fetchEthStaking(options: FetchOptions): Promise<FetchResult> {
       WHERE block_date = DATE '${day}'
         AND validator_index IN (SELECT index FROM trust_validators)
         AND consolidation_count = 0 -- Dune books a consolidated balance above the 2,048 ETH cap as reward_change
-        AND NOT (capital_change > 0 AND capital_change = start_balance) -- a validator's first deposit, already in start_balance, is also booked as capital_change and shows as a negative reward_change of the same size
+        AND NOT (capital_change > 0 AND capital_change = start_balance) -- Dune books a first deposit in both start_balance and capital_change, giving a reward_change of minus the deposit
     `);
     const row = rows[0];
     if (!row || !Number(row.validators) || row.eth === null) throw new Error(`No beacon chain data for Grayscale's ETH validators on ${day}`);
-    const dayLastSlot = Math.floor((options.endTimestamp - 1 - 1606824023) / 12); // beacon chain genesis, 12-second slots
+    const dayLastSlot = Math.floor((options.endTimestamp - 1 - BEACON_GENESIS) / 12);
     if (!(Number(row.last_slot) >= dayLastSlot - 32)) throw new Error(`Beacon blocks not fully loaded for ${day}`);
 
     const rewards = Number(row.eth) * 1e18;
@@ -275,11 +284,11 @@ const breakdownMethodology = {
     },
     Revenue: {
         [METRIC.MANAGEMENT_FEES]: "All management fees are revenue",
-        [STAKING_FEES_TO_GRAYSCALE]: "Sponsor's Staking Fee paid to Grayscale out of the trusts' staking rewards, at its share of the two trusts' gross staking rewards in each quarter's 10-K or 10-Q (13.2% in Q4 2025, 12.5% in Q1 2026, 11.4% in Q2 2026, 11.0% from Q3 2026).",
+        [STAKING_FEES_TO_GRAYSCALE]: "Sponsor's Staking Fee paid to Grayscale out of the trusts' staking rewards (20% of ETHE's and 3% of ETH's gross rewards), applied as its share of the two trusts' combined gross rewards in each quarter's 10-K or 10-Q; days after the latest filing use that quarter's share.",
     },
     ProtocolRevenue: {
         [METRIC.MANAGEMENT_FEES]: "All revenue goes to Grayscale",
-        [STAKING_FEES_TO_GRAYSCALE]: "Sponsor's Staking Fee paid to Grayscale out of the trusts' staking rewards, at its share of the two trusts' gross staking rewards in each quarter's 10-K or 10-Q (13.2% in Q4 2025, 12.5% in Q1 2026, 11.4% in Q2 2026, 11.0% from Q3 2026).",
+        [STAKING_FEES_TO_GRAYSCALE]: "Sponsor's Staking Fee paid to Grayscale out of the trusts' staking rewards (20% of ETHE's and 3% of ETH's gross rewards), applied as its share of the two trusts' combined gross rewards in each quarter's 10-K or 10-Q; days after the latest filing use that quarter's share.",
     },
     SupplySideRevenue: {
         [STAKING_REWARDS_TO_HOLDERS]: "The rest of the trusts' staking rewards: Validator Fees paid to the staking providers and the rewards kept by the trusts for their shareholders.",
@@ -289,7 +298,7 @@ const breakdownMethodology = {
 const adapter: SimpleAdapter = {
     version: 1,
     adapter: {
-        [CHAIN.OFF_CHAIN]: { fetch, start: "2025-12-10" }, //Though its easy to get historic nav, its pretty hard to get historic aum, so starts from adapter listing date
+        [CHAIN.OFF_CHAIN]: { fetch, start: "2025-12-13" }, // Robinhood AUM is a live snapshot, so history starts at the first stored day
         [CHAIN.ETHEREUM]: { fetch: fetchEthStaking, start: "2025-10-09" },
     },
     dependencies: [Dependencies.DUNE],
