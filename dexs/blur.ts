@@ -2,6 +2,8 @@ import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { BLUR_V1, BLUR_V2, blurAbis, getBlurSeaportLogs, isFungible, isOfferFill, toAsset, unpackPrice } from "../helpers/blur";
 
+const isSameAddress = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+
 const fetch = async (options: FetchOptions) => {
   const { getLogs, createBalances } = options
   const dailyVolume = createBalances()
@@ -16,10 +18,14 @@ const fetch = async (options: FetchOptions) => {
   ])
 
   // Blur v1
-  v1Logs.forEach((log: any) => dailyVolume.add(toAsset(log.sell.paymentToken), log.buy.price))
+  v1Logs.forEach((log: any) => {
+    if (isSameAddress(log.maker, log.taker)) return // self-trade
+    dailyVolume.add(toAsset(log.sell.paymentToken), log.buy.price)
+  })
 
   // Blur listings filled through Seaport
   seaportLogs.forEach((log: any) => {
+    if (isSameAddress(log.offerer, log.recipient)) return // self-trade
     const payments = (isOfferFill(log) ? log.offer : log.consideration).filter(isFungible) // the price paid is every payment in the order
     payments.forEach((item: any) => dailyVolume.add(toAsset(item.token), item.amount))
   })
