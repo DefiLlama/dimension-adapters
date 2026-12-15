@@ -3,7 +3,7 @@ import { CHAIN } from "../helpers/chains";
 import ADDRESSES from "../helpers/coreAssets.json";
 
 // Contract source: github.com/Asset-Oracle-Labs/asset-oracle-backend (contracts/contracts), verified on each chain's explorer
-const chainConfig: Record<string, { usdt: string; markets: string[]; exchange: string; quickRounds: string[]; start: string }> = {
+const chainConfig: Record<string, { usdt: string; markets: string[]; exchange: string; quickRounds: string[]; proposalEscrow?: string; start: string }> = {
   [CHAIN.ASSETCHAIN]: {
     usdt: "0x26E490d30e73c36800788DC6d6315946C4BbEa24",
     markets: [
@@ -18,6 +18,7 @@ const chainConfig: Record<string, { usdt: string; markets: string[]; exchange: s
       "0x834CE3abbe3904B4364B21Af6831198B00DA085e", // SOL
       "0x981083bB808eb2e777aB3F38887279B02604d94a", // BNB
     ],
+    proposalEscrow: "0x2bbccEF5F5Ef886bD7b8024381dd3030933AA111",
     start: "2026-12-02",
   },
   [CHAIN.BSC]: {
@@ -43,6 +44,7 @@ const EVENTS = {
   disputeBondForfeited: "event DisputeBondForfeited(uint256 indexed marketId, address indexed disputant, uint256 amount)",
   orderFilled: "event OrderFilled(uint256 indexed orderId, uint256 indexed marketId, address indexed taker, uint256 amount, uint256 paid, uint256 fee)",
   quickClaimed: "event Claimed(uint64 indexed round, address indexed account, uint256 payout, uint256 fee, bool refund)",
+  proposalFeeReleased: "event ProposalFeeReleased(bytes32 indexed proposalId, address indexed payer, address indexed treasury, uint256 amount, address reviewer)",
 };
 
 const LABELS = {
@@ -55,11 +57,12 @@ const LABELS = {
   disputeBonds: "Forfeited Dispute Bonds",
   exchange: "Position Exchange Fees",
   quickRounds: "Quick Rounds Fees",
+  proposals: "Market Proposal Fees",
 };
 
 const fetch = async (options: FetchOptions) => {
   const { chain, createBalances, getLogs } = options;
-  const { usdt, markets, exchange, quickRounds } = chainConfig[chain];
+  const { usdt, markets, exchange, quickRounds, proposalEscrow } = chainConfig[chain];
   const dailyFees = createBalances();
   const dailyRevenue = createBalances();
   const dailySupplySideRevenue = createBalances();
@@ -108,14 +111,22 @@ const fetch = async (options: FetchOptions) => {
     });
   }
 
+  if (proposalEscrow) {
+    const proposals = await getLogs({ target: proposalEscrow, eventAbi: EVENTS.proposalFeeReleased });
+    proposals.forEach((e: any) => {
+      dailyFees.add(usdt, e.amount, LABELS.proposals);
+      dailyRevenue.add(usdt, e.amount, LABELS.proposals);
+    });
+  }
+
   return { dailyFees, dailyRevenue, dailySupplySideRevenue, dailyProtocolRevenue: dailyRevenue.clone() };
 };
 
 const methodology = {
-  Fees: "1% trading fee on every stake, the settlement fee on winners' profit, forfeited dispute bonds, the position exchange fee on each fill, and the Quick Rounds fee on winners' profit.",
-  Revenue: "The treasury's share: trading fees after the market creator's share, the treasury's part of settlement fees, forfeited dispute bonds, position exchange fees and Quick Rounds fees.",
+  Fees: "1% trading fee on every stake, the settlement fee on winners' profit, forfeited dispute bonds, the position exchange fee on each fill, the Quick Rounds fee on winners' profit, and the fee for proposing a market once the proposal is approved.",
+  Revenue: "The treasury's share: trading fees after the market creator's share, the treasury's part of settlement fees, forfeited dispute bonds, position exchange fees, Quick Rounds fees and market proposal fees.",
   SupplySideRevenue: "The market creator's share of trading fees and the validators' share of settlement fees.",
-  ProtocolRevenue: "Trading fees after the market creator's share, the treasury's part of settlement fees, forfeited dispute bonds, position exchange fees and Quick Rounds fees, all sent to the Asset Oracle treasury.",
+  ProtocolRevenue: "Trading fees after the market creator's share, the treasury's part of settlement fees, forfeited dispute bonds, position exchange fees, Quick Rounds fees and market proposal fees, all sent to the Asset Oracle treasury.",
 };
 
 const breakdownMethodology = {
@@ -125,6 +136,7 @@ const breakdownMethodology = {
     [LABELS.disputeBonds]: "Bonds posted on disputes that were rejected.",
     [LABELS.exchange]: "Fee on each fill on the position exchange, where people buy and sell open positions.",
     [LABELS.quickRounds]: "Fee taken from winners' profit in five-minute Quick Rounds.",
+    [LABELS.proposals]: "Fee paid to propose a new market, counted when the proposal is approved. Refunded fees are excluded.",
   },
   Revenue: {
     [LABELS.tradingToTreasury]: "Trading fees left for the treasury after the market creator's share.",
@@ -132,6 +144,7 @@ const breakdownMethodology = {
     [LABELS.disputeBonds]: "Forfeited dispute bonds, all to the treasury.",
     [LABELS.exchange]: "Position exchange fees, all to the treasury.",
     [LABELS.quickRounds]: "Quick Rounds fees, all to the treasury.",
+    [LABELS.proposals]: "Market proposal fees on approved proposals, all to the treasury.",
   },
   SupplySideRevenue: {
     [LABELS.tradingToCreators]: "The market creator's 20% share of trading fees.",
@@ -143,6 +156,7 @@ const breakdownMethodology = {
     [LABELS.disputeBonds]: "Forfeited dispute bonds, all to the treasury.",
     [LABELS.exchange]: "Position exchange fees, all to the treasury.",
     [LABELS.quickRounds]: "Quick Rounds fees, all to the treasury.",
+    [LABELS.proposals]: "Market proposal fees on approved proposals, all to the treasury.",
   },
 };
 
