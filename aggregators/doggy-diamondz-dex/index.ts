@@ -2,7 +2,7 @@ import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { getDefaultDexTokensBlacklisted } from "../../helpers/lists";
 import { formatAddress } from "../../utils/utils";
-import { addOneToken } from "../../helpers/prices";
+import { isCoreAsset } from "../../helpers/prices";
 
 // Doggy Diamondz Dex (https://dex.diamondz.one): an intent router. Each swap is quoted off-chain, checked against
 // Chainlink feeds, signed, and executed on-chain by the IntentRouter through a venue adapter (0x and others).
@@ -44,8 +44,14 @@ const fetch = async ({ createBalances, getLogs, chain }: FetchOptions) => {
   for (const log of logs) {
     if (NOT_SWAPS.has(String(log.venue).toLowerCase())) continue;
     if (blacklist.includes(formatAddress(log.tokenIn)) || blacklist.includes(formatAddress(log.tokenOut))) continue;
-    // count the trade by whichever side has a price (some launch tokens have no price feed yet)
-    addOneToken({ chain, balances: dailyVolume, token0: log.tokenIn, amount0: log.amountIn, token1: log.tokenOut, amount1: log.amountOut });
+    // Count each trade once: on tokenIn if it is a core asset, otherwise on tokenOut. If that side has no USD price
+    // (some launch tokens have no price feed yet), count the other side instead.
+    const sides = [[log.tokenIn, log.amountIn], [log.tokenOut, log.amountOut]];
+    if (!isCoreAsset(chain, log.tokenIn)) sides.reverse();
+    const preferred = createBalances();
+    preferred.add(sides[0][0], sides[0][1]);
+    const [token, amount] = (await preferred.getUSDValue()) > 0 ? sides[0] : sides[1];
+    dailyVolume.add(token, amount);
     dailyFees.add(log.tokenOut, log.fee, SWAP_FEES);
   }
   return { dailyVolume, dailyFees, dailyRevenue: dailyFees, dailyProtocolRevenue: dailyFees };
