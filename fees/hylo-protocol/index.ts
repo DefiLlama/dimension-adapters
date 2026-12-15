@@ -26,6 +26,18 @@ const OPERATION_LABELS: Record<string, string> = {
   HarvestBorrowRate: "Borrow Rate Fees",
 };
 
+// Fees paid by wallet 7FLVBYpdyw8oXjzRSjAGKwfzumE5GjY6y9WM5xqMFoXE in the 2026-12-11 Earn Pool exploit
+// (13 txs, 22:16:29-22:18:29 UTC), read from its transfers into the fee PDAs. The exploit drew them out of the
+// Earn Pool, so they are not fees users paid; AGENTS.md: exploit-day fees/volume are excluded. The API only serves
+// daily rows, so these amounts come off that day's rows at each row's own price.
+const EXPLOIT_FEES: Record<string, { token: string; operations: string[]; amount: number }[]> = {
+  "2026-12-11": [
+    { token: "HYUSD", operations: ["SwapStableToLever"], amount: 789895.269248 },
+    { token: "HyloSOL", operations: ["MintLevercoin", "RedeemLevercoin"], amount: 29970.826074 },
+    { token: "JitoSOL", operations: ["RedeemLevercoin"], amount: 431.496176 },
+  ],
+};
+
 const fetchFromApi = async (options: FetchOptions) => {
   const date = options.dateString;
   const [feesRes, digestRes, validatorRes] = await Promise.all([
@@ -35,12 +47,22 @@ const fetchFromApi = async (options: FetchOptions) => {
   ]);
   const feeDay = feesRes.daily.find((d: any) => d.date === date);
 
+  const exploitFees = (EXPLOIT_FEES[date] ?? []).map((e) => ({ ...e }));
   const dailyRevenue = options.createBalances();
   for (const row of feeDay.byOperation) {
-    const usd = Number(row.usd);
+    let usd = Number(row.usd);
     if (!Number.isFinite(usd)) throw new Error(`Hylo API returned a bad usd value for ${date}: ${JSON.stringify(row)}`);
+    const exploit = exploitFees.find((e) => e.token === row.token && e.operations.includes(row.operation));
+    const fee = Number(row.fee);
+    if (exploit && exploit.amount > 0 && fee > 0) {
+      const excluded = Math.min(exploit.amount, fee);
+      usd -= (usd * excluded) / fee;
+      exploit.amount -= excluded;
+    }
     dailyRevenue.addUSDValue(usd, OPERATION_LABELS[row.operation] ?? "Other Fees");
   }
+  for (const e of exploitFees)
+    if (e.amount > 1e-6) throw new Error(`Hylo API ${date} rows are short of the exploit's ${e.token} fees by ${e.amount}`);
 
   const dailySupplySideRevenue = options.createBalances();
   const digestDay = digestRes.daily.find((d: any) => d.date === date);
@@ -179,7 +201,7 @@ const fetch: any = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "Fees users pay to mint, redeem and swap hyUSD and levercoins (xSOL, xBTC), earn pool withdrawal fees, the staking yield and exo market borrow rate harvested from the collateral reserves, and the income of the Hylo validator.",
+  Fees: "Fees users pay to mint, redeem and swap hyUSD and levercoins (xSOL, xBTC), earn pool withdrawal fees, the staking yield and exo market borrow rate harvested from the collateral reserves, and the income of the Hylo validator. Fees paid by the exploit wallet in the 2026-12-11 Earn Pool exploit are excluded.",
   Revenue: "The portion kept by the protocol: all user-paid fees, the protocol's share of harvested yield and borrow rate, and Hylo validator income (block rewards, Jito tips, inflation commission).",
   ProtocolRevenue: "Same as Revenue; Hylo has no token, all revenue accrues to the protocol.",
   SupplySideRevenue: "The share of harvested yield and borrow rate paid to hyUSD depositors in the earn pool.",
