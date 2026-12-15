@@ -1,18 +1,9 @@
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
+import ADDRESSES from "../helpers/coreAssets.json";
 
-// Asset Oracle: prediction markets with on-chain settlement (https://assetoracleapp.xyz).
-// Every stake, fee and payout is in USDT. Fee events below come from the contracts' own source
-// (github.com/Asset-Oracle-Labs/asset-oracle-backend, contracts/contracts).
-
-type ChainConfig = {
-  usdt: string;
-  markets: string[];        // market managers (V6, and V5 on Asset Chain)
-  exchange: string;         // position exchange
-  quickRounds: string[];    // five-minute UP/DOWN rounds, one contract per asset
-};
-
-const config: Record<string, ChainConfig> = {
+// Contract source: github.com/Asset-Oracle-Labs/asset-oracle-backend (contracts/contracts), verified on each chain's explorer
+const chainConfig: Record<string, { usdt: string; markets: string[]; exchange: string; quickRounds: string[]; start: string }> = {
   [CHAIN.ASSETCHAIN]: {
     usdt: "0x26E490d30e73c36800788DC6d6315946C4BbEa24",
     markets: [
@@ -27,18 +18,21 @@ const config: Record<string, ChainConfig> = {
       "0x834CE3abbe3904B4364B21Af6831198B00DA085e", // SOL
       "0x981083bB808eb2e777aB3F38887279B02604d94a", // BNB
     ],
+    start: "2026-12-02",
   },
   [CHAIN.BSC]: {
-    usdt: "0x55d398326f99059fF775485246999027B3197955",
+    usdt: ADDRESSES.bsc.USDT,
     markets: ["0xeEAdC533d97cC4A04c94863cad52b2b098D74c37"],
     exchange: "0xC02A2621Dae6E6599d69b0773f21890c828f8F37",
     quickRounds: [],
+    start: "2026-12-07",
   },
   [CHAIN.BASE]: {
-    usdt: "0xfde4C96c8593536E31F229EA8f37b2ADa2699bb2",
+    usdt: ADDRESSES.base.USDT,
     markets: ["0xA356e98F1fbCad37Cd02889a4107cD8657036D0F"],
     exchange: "0xdae4D9634cC8Aad285d7E10b896e8fAB2bF9458A",
     quickRounds: [],
+    start: "2026-12-09",
   },
 };
 
@@ -65,30 +59,29 @@ const LABELS = {
 
 const fetch = async (options: FetchOptions) => {
   const { chain, createBalances, getLogs } = options;
-  const { usdt, markets, exchange, quickRounds } = config[chain];
+  const { usdt, markets, exchange, quickRounds } = chainConfig[chain];
   const dailyFees = createBalances();
   const dailyRevenue = createBalances();
   const dailySupplySideRevenue = createBalances();
 
-  const [released, creator, distributed, forfeited] = await Promise.all([
+  const [released, creatorPaid, distributed, forfeited, fills] = await Promise.all([
     getLogs({ targets: markets, eventAbi: EVENTS.tradingFeesReleased }),
     getLogs({ targets: markets, eventAbi: EVENTS.creatorFeePaid }),
     getLogs({ targets: markets, eventAbi: EVENTS.feesDistributed }),
     getLogs({ targets: markets, eventAbi: EVENTS.disputeBondForfeited }),
+    getLogs({ target: exchange, eventAbi: EVENTS.orderFilled }),
   ]);
 
-  // 1% fee on every stake, released when a market closes with stakes on both sides.
-  // On V6 the market creator's share is paid first (CreatorFeePaid); TradingFeesReleased is what is left for the treasury.
   released.forEach((e: any) => {
     dailyFees.add(usdt, e.amount, LABELS.trading);
     dailyRevenue.add(usdt, e.amount, LABELS.tradingToTreasury);
   });
-  creator.forEach((e: any) => {
-    dailyFees.add(usdt, e.amount, LABELS.trading);
+  // TradingFeesReleased carries the gross fee; on V6 the creator's 20% is paid out of it
+  creatorPaid.forEach((e: any) => {
+    dailyRevenue.subtractToken(usdt, e.amount, LABELS.tradingToTreasury);
     dailySupplySideRevenue.add(usdt, e.amount, LABELS.tradingToCreators);
   });
 
-  // Settlement fee on winners' profit, split between the validators who confirm results and the treasury.
   distributed.forEach((e: any) => {
     dailyFees.add(usdt, e.validatorAmount, LABELS.settlement);
     dailyFees.add(usdt, e.treasuryAmount, LABELS.settlement);
@@ -96,20 +89,16 @@ const fetch = async (options: FetchOptions) => {
     dailyRevenue.add(usdt, e.treasuryAmount, LABELS.settlementToTreasury);
   });
 
-  // Bonds from disputes that were rejected go to the treasury.
   forfeited.forEach((e: any) => {
     dailyFees.add(usdt, e.amount, LABELS.disputeBonds);
     dailyRevenue.add(usdt, e.amount, LABELS.disputeBonds);
   });
 
-  // Fee on each fill of the position exchange, sent to the treasury.
-  const fills = await getLogs({ target: exchange, eventAbi: EVENTS.orderFilled });
   fills.forEach((e: any) => {
     dailyFees.add(usdt, e.fee, LABELS.exchange);
     dailyRevenue.add(usdt, e.fee, LABELS.exchange);
   });
 
-  // Quick Rounds: fee taken from each winner's profit when they claim (refunds carry no fee).
   if (quickRounds.length) {
     const claims = await getLogs({ targets: quickRounds, eventAbi: EVENTS.quickClaimed });
     claims.forEach((e: any) => {
@@ -119,14 +108,14 @@ const fetch = async (options: FetchOptions) => {
     });
   }
 
-  return { dailyFees, dailyRevenue, dailySupplySideRevenue, dailyProtocolRevenue: dailyRevenue };
+  return { dailyFees, dailyRevenue, dailySupplySideRevenue, dailyProtocolRevenue: dailyRevenue.clone() };
 };
 
 const methodology = {
   Fees: "1% trading fee on every stake, the settlement fee on winners' profit, forfeited dispute bonds, the position exchange fee on each fill, and the Quick Rounds fee on winners' profit.",
   Revenue: "The treasury's share: trading fees after the market creator's share, the treasury's part of settlement fees, forfeited dispute bonds, position exchange fees and Quick Rounds fees.",
   SupplySideRevenue: "The market creator's share of trading fees and the validators' share of settlement fees.",
-  ProtocolRevenue: "All revenue goes to the Asset Oracle treasury.",
+  ProtocolRevenue: "Trading fees after the market creator's share, the treasury's part of settlement fees, forfeited dispute bonds, position exchange fees and Quick Rounds fees, all sent to the Asset Oracle treasury.",
 };
 
 const breakdownMethodology = {
@@ -145,7 +134,7 @@ const breakdownMethodology = {
     [LABELS.quickRounds]: "Quick Rounds fees, all to the treasury.",
   },
   SupplySideRevenue: {
-    [LABELS.tradingToCreators]: "The market creator's share of trading fees.",
+    [LABELS.tradingToCreators]: "The market creator's 20% share of trading fees.",
     [LABELS.settlementToValidators]: "The validators' share of settlement fees, paid to the wallets that confirm results.",
   },
   ProtocolRevenue: {
@@ -161,11 +150,7 @@ const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
   fetch,
-  adapter: {
-    [CHAIN.ASSETCHAIN]: { start: "2026-12-02" }, // Markets V5 deployed 2 Dec 2026 (Quick Rounds 3 Dec, Markets V6 7 Dec)
-    [CHAIN.BSC]: { start: "2026-12-02" }, // no earlier than the first Asset Oracle mainnet deployment
-    [CHAIN.BASE]: { start: "2026-12-09" }, // Markets V6 deployed 9 Dec 2026 (block 68244630)
-  },
+  adapter: chainConfig,
   methodology,
   breakdownMethodology,
 };
