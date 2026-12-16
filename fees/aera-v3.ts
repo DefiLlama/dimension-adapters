@@ -103,7 +103,11 @@ const fetch = async (options: FetchOptions) => {
   );
 
   // fromApi is the state at the snapshot block. A vault created later in the window reverts there.
+  // A missing block is 0 or NaN, which would drop every vault and return zeros.
   const startBlock = Number((fromApi as any).block);
+  if (!Number.isInteger(startBlock) || startBlock <= 0) {
+    throw new Error(`aera-v3: ${chain} snapshot block is missing`);
+  }
 
   const vaults: { address: string; single: boolean }[] = [];
   const addVault = (log: any, single: boolean) => {
@@ -126,7 +130,7 @@ const fetch = async (options: FetchOptions) => {
     };
   }
 
-  const [totalSupplies, decimalsArray, feeCalculators] = await Promise.all([
+  const [totalSupplies, decimalsArray, feeCalculators, feeCalculatorsEnd] = await Promise.all([
     // Reverts stay null so one vault can be reported by address. An RPC failure still throws.
     fromApi.multiCall({
       abi: abis.totalSupply,
@@ -139,6 +143,11 @@ const fetch = async (options: FetchOptions) => {
       permitFailure: true,
     }),
     fromApi.multiCall({
+      abi: abis.feeCalculator,
+      calls: vaults.map((v) => v.address),
+      permitFailure: true,
+    }),
+    toApi.multiCall({
       abi: abis.feeCalculator,
       calls: vaults.map((v) => v.address),
       permitFailure: true,
@@ -196,8 +205,14 @@ const fetch = async (options: FetchOptions) => {
 
     const totalSupply = single ? 0n : BigInt(totalSupplies[i]);
     const feeCalculator = String(feeCalculators[i]).toLowerCase();
-    // An empty multi-depositor vault, or a calculator set to the zero address, has nothing to accrue.
-    if (feeCalculator === ADDRESSES.null || (!single && totalSupply === 0n)) continue;
+    const feeCalculatorEnd = feeCalculatorsEnd[i] == null ? null : String(feeCalculatorsEnd[i]).toLowerCase();
+    // State below is read from the window-start calculator at both ends. A swap would drop the new
+    // calculator's accruals, so the window throws instead of billing the old one.
+    if (feeCalculatorEnd !== feeCalculator) {
+      throw new Error(`aera-v3: ${chain} vault ${vault} fee calculator changed`);
+    }
+    // A calculator set to the zero address is disabled and has nothing to accrue.
+    if (feeCalculator === ADDRESSES.null) continue;
 
     const wideStart = wideStatesStart[i];
     const wideEnd = wideStatesEnd[i];
@@ -239,10 +254,8 @@ const fetch = async (options: FetchOptions) => {
     const vaultStateStart = isWide ? wideStart : narrowStart;
     const vaultStateEnd = isWide ? wideEnd : narrowEnd;
 
-    // Skip paused vaults. Pricing can be frozen or invalid.
     const isPausedStart = Boolean(Number(vaultStateStart[0]));
     const isPausedEnd = Boolean(Number(vaultStateEnd[0]));
-    if (isPausedStart || isPausedEnd) continue;
 
     const priceIndex = isWide ? WIDE_PRICE : NARROW_PRICE;
     const feeIndex = isWide ? WIDE_VAULT_FEE : NARROW_VAULT_FEE;
@@ -252,7 +265,9 @@ const fetch = async (options: FetchOptions) => {
     // Depositor yield is the price change alone. Fees are the unclaimed balance change
     // plus amounts claimed in this log range, and they sit on top of depositor yield.
     // A single-depositor vault has no share supply, so only the fees are booked.
-    if (!single) {
+    // Pause freezes the unit price and does not clear accrued fees. An empty vault has
+    // no depositor yield. Fee deltas and claims are still booked in both cases.
+    if (!single && totalSupply !== 0n && !isPausedStart && !isPausedEnd) {
       const decimals = BigInt(decimalsArray[i]);
       const unitPriceDelta = BigInt(vaultStateEnd[priceIndex]) - BigInt(vaultStateStart[priceIndex]);
       const depositorYield = (totalSupply * unitPriceDelta) / (10n ** decimals);
