@@ -18,6 +18,11 @@ const abis = {
   subvaults: 'uint256:subvaults',
   subvaultAt: 'function subvaultAt(uint256) view returns (address)',
   getReport: 'function getReport(address asset) view returns (uint224 priceD18, uint32 timestamp, bool isSuspicious)',
+  feeRecipient: 'address:feeRecipient',
+  minPriceD18: 'function minPriceD18(address vault) view returns (uint256)',
+  timestamps: 'function timestamps(address vault) view returns (uint256)',
+  performanceFeeD6: 'uint24:performanceFeeD6',
+  protocolFeeD6: 'uint24:protocolFeeD6',
   reportHandled: 'event ReportHandled(address indexed asset, uint224 indexed priceD18, uint32 depositTimestamp, uint32 redeemTimestamp, uint256 fees)',
 }
 
@@ -30,9 +35,15 @@ const chainConfig: Record<string, { chainId: number, start: string }> = {
 }
 
 const E18 = 10n ** 18n
-// the vault FeeManager's performance fee plus its time-based protocol fee, charged on all shares like a management fee.
-// The recipient is set per fee manager (8 addresses across the 12 Ethereum vaults on 2026-12-12), not one Mellow treasury.
-const VAULT_FEES = 'Performance And Management Fees'
+const YEAR_D6 = 365n * 86400n * 1000000n
+// Lido's strategy vault; Lido names Mellow as the receiver of its performance fee (blog.lido.fi/introducing-the-lido-strategy-vault)
+const STRETH = '0x277c6a642564a91ff78b008022d65683cee5ccc5'
+// strETH's fee recipient, listed as Mellow's strETH treasury in docs.mellow.finance/core-vaults/core-deployments
+const STRETH_TREASURY = '0xb1e5a8f26c43d019f2883378548a350ecdd1423b'
+// Lido's Current Meta (CM) Treasury, which pays the Lido Earn fees out under agreements that are not public (research.lido.fi/t/11228)
+const LIDO_EARN_TREASURY = '0xccf2daba8bb04a232a2fda0d01010d4ef6c69b85'
+const FEES_TO_LIDO_EARN = 'Report Fees To Lido Earn Treasury'
+const FEES_TO_OTHERS = 'Report Fees To Other Recipients'
 
 // Shares of a vault held by the subvaults of another Mellow vault. The outer vault's share price
 // already carries their yield, so counting them again would double count (as in the TVL adapter).
@@ -63,6 +74,25 @@ async function getLastAppliedPrice(options: FetchOptions, vault: string, asset: 
   const last = logs.filter((log: any) => log.args.asset.toLowerCase() === asset.toLowerCase())
     .sort((a: any, b: any) => a.blockNumber - b.blockNumber || a.logIndex - b.logIndex).pop()
   return last ? BigInt(last.args.priceD18) : 0n
+}
+
+// ReportHandled gives only the total fee shares. Both parts of it are linear in the vault's shares, so the performance
+// part is fees * a / (a + b), from the fee manager state before the report; updateState stores the report's block time.
+async function getPerformanceShares(options: FetchOptions, log: any, feeManager: string): Promise<bigint> {
+  const before = new ChainApi({ chain: options.chain, block: log.blockNumber - 1 })
+  const after = new ChainApi({ chain: options.chain, block: log.blockNumber })
+  const [minPrice, lastReport, performanceFeeD6, protocolFeeD6] = (await before.batchCall([
+    { target: feeManager, abi: abis.minPriceD18, params: [log.address] },
+    { target: feeManager, abi: abis.timestamps, params: [log.address] },
+    { target: feeManager, abi: abis.performanceFeeD6 },
+    { target: feeManager, abi: abis.protocolFeeD6 },
+  ])).map(BigInt)
+  const reportTime = BigInt(await after.call({ target: feeManager, abi: abis.timestamps, params: [log.address] }))
+  const price = BigInt(log.args.priceD18)
+  const a = minPrice > price ? (minPrice - price) * performanceFeeD6 * YEAR_D6 : 0n
+  const b = lastReport > 0n && reportTime > lastReport ? protocolFeeD6 * (reportTime - lastReport) * price * 1000000n : 0n
+  if (a + b === 0n) throw new Error(`mellow-core: no fee terms before the strETH report in block ${log.blockNumber}`)
+  return BigInt(log.args.fees) * a / (a + b)
 }
 
 const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
@@ -122,14 +152,32 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
     }
   }
 
-  // performance fee + time-based protocol (management) fee, minted to the fee recipient as vault shares at each
-  // report on the base asset
-  reportLogs.forEach(({ args: { asset, priceD18, fees } }: any) => {
-    if (BigInt(fees) === 0n) return
-    const feesInAsset = BigInt(fees) * E18 / BigInt(priceD18)
-    dailyFees.add(asset, feesInAsset, VAULT_FEES)
-    dailyRevenue.add(asset, feesInAsset, VAULT_FEES)
-  })
+  // performance fee + time-based protocol fee, minted as vault shares to the fee manager's recipient at each report on
+  // the base asset. Revenue is only what verifiably reaches Mellow: strETH's performance fee.
+  const feeLogs = reportLogs.filter((log: any) => BigInt(log.args.fees) > 0n)
+  const feeVaults: string[] = [...new Set(feeLogs.map((log: any) => log.address.toLowerCase()))] as string[]
+  const feeVaultManagers: string[] = await toApi.multiCall({ calls: feeVaults, abi: abis.feeManager })
+  const recipients: string[] = await toApi.multiCall({ calls: feeVaultManagers, abi: abis.feeRecipient })
+  const feeManagerOf = Object.fromEntries(feeVaults.map((vault, i) => [vault, { feeManager: feeVaultManagers[i], recipient: recipients[i].toLowerCase() }]))
+  for (const log of feeLogs) {
+    const vault = log.address.toLowerCase()
+    const { feeManager, recipient } = feeManagerOf[vault]
+    const { asset, priceD18 } = log.args
+    const fees = BigInt(log.args.fees)
+    const toAsset = (shares: bigint) => shares * E18 / BigInt(priceD18)
+    if (vault === STRETH && recipient === STRETH_TREASURY) {
+      const performance = await getPerformanceShares(options, log, feeManager)
+      const [performanceFee, platformFee] = [toAsset(performance), toAsset(fees - performance)]
+      dailyFees.add(asset, performanceFee, METRIC.PERFORMANCE_FEES)
+      dailyRevenue.add(asset, performanceFee, METRIC.PERFORMANCE_FEES)
+      dailyFees.add(asset, platformFee, METRIC.MANAGEMENT_FEES)
+      dailySupplySideRevenue.add(asset, platformFee, METRIC.MANAGEMENT_FEES)
+    } else {
+      const label = recipient === LIDO_EARN_TREASURY ? FEES_TO_LIDO_EARN : FEES_TO_OTHERS
+      dailyFees.add(asset, toAsset(fees), label)
+      dailySupplySideRevenue.add(asset, toAsset(fees), label)
+    }
+  }
 
   // DVV vaults (ERC-4626)
   if (dvvVaults.length > 0) {
@@ -149,14 +197,14 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
     })
   }
 
-  return { dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue, dailySupplySideRevenue }
+  return { dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue.clone(), dailySupplySideRevenue }
 }
 
 const methodology = {
-  Fees: "Yield earned by Mellow Core vault depositors (share price change reported by each vault's oracle, losses included) plus the performance and management fees charged by the vaults. Shares a vault holds in another Mellow vault are counted once, in the outer vault.",
-  Revenue: "Performance and management fees charged by Mellow Core vaults.",
-  ProtocolRevenue: "Performance and management fees charged by Mellow Core vaults, minted as vault shares to the fee recipient set on each vault.",
-  SupplySideRevenue: "Yield distributed to Mellow Core vault depositors, losses included.",
+  Fees: "Yield earned by Mellow Core vault depositors (share price change reported by each vault's oracle, losses included) plus the fees the vaults charge at each oracle report. Shares a vault holds in another Mellow vault are counted once, in the outer vault.",
+  Revenue: "strETH's performance fee, which Lido's strETH announcement names as Mellow's. Fees that go to the Lido Earn treasury or to other recipients are not included.",
+  ProtocolRevenue: "strETH's performance fee, which Lido's strETH announcement names as Mellow's. Fees that go to the Lido Earn treasury or to other recipients are not included.",
+  SupplySideRevenue: "Yield distributed to Mellow Core vault depositors, losses included, plus strETH's platform fee and the vault fees paid to the Lido Earn treasury and to other recipients.",
 }
 
 const adapter: SimpleAdapter = {
@@ -168,16 +216,22 @@ const adapter: SimpleAdapter = {
   breakdownMethodology: {
     Fees: {
       [METRIC.ASSETS_YIELDS]: "Share price change of Mellow Core vaults, on shares not held by another Mellow vault; negative when a vault reports a loss",
-      [VAULT_FEES]: "Performance fee on new share price highs plus the time-based protocol fee on all shares, minted as vault shares at each oracle report",
+      [METRIC.PERFORMANCE_FEES]: "strETH's performance fee on new share price highs, minted as vault shares at each oracle report",
+      [METRIC.MANAGEMENT_FEES]: "strETH's time-based platform fee on all shares, minted as vault shares at each oracle report",
+      [FEES_TO_LIDO_EARN]: "Fees of the vaults whose fee recipient is Lido's Current Meta Treasury (the Lido Earn vaults)",
+      [FEES_TO_OTHERS]: "Fees of the other vaults, minted to recipients not shown to be Mellow addresses",
     },
     Revenue: {
-      [VAULT_FEES]: "Performance and management fees minted as vault shares to the fee recipient set on each vault",
+      [METRIC.PERFORMANCE_FEES]: "strETH's performance fee, which Lido's strETH announcement names as Mellow's",
     },
     ProtocolRevenue: {
-      [VAULT_FEES]: "Performance and management fees minted as vault shares to the fee recipient set on each vault",
+      [METRIC.PERFORMANCE_FEES]: "strETH's performance fee, which Lido's strETH announcement names as Mellow's",
     },
     SupplySideRevenue: {
       [METRIC.ASSETS_YIELDS]: "Yield distributed to depositors, negative when a vault reports a loss",
+      [METRIC.MANAGEMENT_FEES]: "strETH's platform fee; Lido's announcement does not name its receiver",
+      [FEES_TO_LIDO_EARN]: "Vault fees paid to Lido's Current Meta Treasury, which pays them out under agreements that are not public",
+      [FEES_TO_OTHERS]: "Vault fees paid to recipients not shown to be Mellow addresses",
     },
   },
   // vault oracles can report a lower share value (a realized loss), booked as negative yield
