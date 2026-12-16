@@ -1,6 +1,7 @@
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
-import { eventTopic, padAddress } from "../helpers/kalos";
+import { sleep } from "../utils/utils";
+import asyncRetry from "async-retry";
 
 // Kalos Launch (https://m.kalos.fun): Kalos's multi-chain token launchpad. Every coin launched on it trades in its
 // own Uniswap v4 pool (coin vs the chain's native coin or USDC) behind the KalosLaunchHook, at the same address on every
@@ -23,51 +24,59 @@ import { eventTopic, padAddress } from "../helpers/kalos";
 // pools' one recipient is the KalosFeeRouter, which splits what it claims: treasuryBps (3,750) to the chain's Kalos team
 // vault (its 2-of-2 controller) and the rest to KalosBuyBurn, which buys $KALOS on that chain's $KALOS pool, burns burnBps
 // (5,000) of it and keeps the rest for $KALOS stakers (stKALOS on Elysium; Base and Robinhood bridge it home). Both shares
-// are owner-set: they are replayed from the contracts' own events (RoutesSet, BurnBpsSet; each constructor emits one) up to
-// each fee, so a refill reproduces the split in force then. KalosBuyBurn's own buys, and the $KALOS trades of Kalos's own
-// wallets (the one that launched $KALOS and the arbitrage bot), are Kalos trading with itself: not fees.
+// are owner-set and rarely change: they are read from the two contracts at the window's end block. KalosBuyBurn's own buys,
+// and the $KALOS trades of Kalos's own wallets (the one that launched $KALOS and the arbitrage bot), are Kalos trading with
+// itself: not fees.
+//
+// Reads per window, kept few because some chains' public RPCs (Elysium's) refuse bursts: the hook's FeeTaken and
+// SeedHarvested logs (one getLogs each, filtered by the hook's address), then the terms of the pools in them from the hook's
+// own getters (three multicalls at the window's end block), so no log is scanned from the hook's deployment. Only when a
+// $KALOS pool has a fee in the window: KalosBuyBurn's Bought logs, $KALOS's Transfer logs and the router's split settings.
 const HOOK = "0x9Ab821DF794d93F985bbA88691684EC4234B65CF"; // KalosLaunchHook (CreateX CREATE3, same address on every chain)
 const FEE_ROUTER = "0x4CB15E69956eaad76E17bBD99859912859f518b4"; // KalosFeeRouter ($KALOS pools' recipient, same address everywhere)
 const BUY_BURN = "0xc8289C397152f6cC1e9bEA91A5e58A5b2d898230"; // KalosBuyBurn (same address everywhere)
 const KALOS = "0xE792555c82f3992D33311C6F81aC27d6F0B44384"; // $KALOS (same address everywhere)
 // Kalos's own wallets that trade $KALOS. They trade through the launch factory or Kalos's UniversalRouter like any user, so
-// their swaps are found by the $KALOS they pay in or take out, not by the Swap's sender.
+// their swaps are found by the $KALOS they pay in or take out in the same transaction.
 const KALOS_TRADERS = [
   "0x766Bd2f1De865c6909456d797589de93288dC926", // launched $KALOS and made its launch buy (Elysium, 2026-12-09)
   "0x00DAeFF28CDdA6B4eEA26C0562f6e2c5ce130806", // the cross-chain arbitrage bot (same address everywhere)
 ];
 const NATIVE = "0x0000000000000000000000000000000000000000";
+// Public RPCs refuse some reads for a moment: Elysium's refuses bursts (about 9 requests in 2 s, then 429; and the SDK splits a
+// refused multicall into more requests), so every read there waits a little first; Robinhood's can answer "historical state
+// not available" for an old block once, then serve it. Every read is retried twice, a few seconds apart.
+const ELYSIUM_PACE_MS = 300;
+const RETRY = { retries: 2, minTimeout: 3000, factor: 1 };
 const BPS = 10_000n;
 
-// poolManager: Uniswap's own v4 PoolManager on that chain, from Uniswap's v4 deployments list (DefiLlama's uniswap-v4
-// adapters use the same addresses).
-// hookFromBlock: at or just before the hook's deployment on that chain (its constructor's OwnershipTransferred log),
-// 2026-12-06; the first pools were created on 2026-12-07 (06:42 UTC on Elysium, Base and Robinhood, 06:43 on HyperEVM,
-// 22:04 on BSC).
-const chainConfig: Record<string, { poolManager: string; hookFromBlock: number; start: string }> = {
-  [CHAIN.ELYSIUM]: { poolManager: "0xE2e105d3F7209A9DA11f83cCf3E7398a753823F1", hookFromBlock: 18426286, start: "2026-12-07" },
-  [CHAIN.BASE]: { poolManager: "0x498581fF718922c3f8e6A244956aF099B2652b2b", hookFromBlock: 66810843, start: "2026-12-07" },
-  [CHAIN.ROBINHOOD]: { poolManager: "0x8366a39CC670B4001A1121B8F6A443A643e40951", hookFromBlock: 131375050, start: "2026-12-07" },
-  [CHAIN.BSC]: { poolManager: "0x28e2Ea090877bF75740558f6BFB36A5ffeE9e9dF", hookFromBlock: 137745959, start: "2026-12-07" },
-  [CHAIN.HYPERLIQUID]: { poolManager: "0x12D4Fd9C5DeDd00ab8a0bCe2CF0167bbf94b6B1F", hookFromBlock: 53167292, start: "2026-12-07" },
+// The hook was deployed on 2026-12-06; the first pools were created on 2026-12-07 (06:42 UTC on Elysium, Base and
+// Robinhood, 06:43 on HyperEVM, 22:04 on BSC).
+const chainConfig: Record<string, { start: string }> = {
+  [CHAIN.ELYSIUM]: { start: "2026-12-07" },
+  [CHAIN.BASE]: { start: "2026-12-07" },
+  [CHAIN.ROBINHOOD]: { start: "2026-12-07" },
+  [CHAIN.BSC]: { start: "2026-12-07" },
+  [CHAIN.HYPERLIQUID]: { start: "2026-12-07" },
 };
 
-const POOL_CREATED = "event PoolCreated(bytes32 indexed id, address indexed coin, address indexed factory, address pair, uint160 sqrtPriceX96, uint8 tier, uint24 fee, uint24 protocolFee, uint24 antiSnipeFee, uint16 antiSnipeSeconds, address[] recipients, uint16[] shares)";
 // one per swap that paid a fee: feePips = h, the hook's fee in pips on this swap (the anti-snipe fee on an early buy; less the
 // LP fee past the LP line), amount = the whole hook fee in the pair, protocolAmount = Kalos's part of it
 const FEE_TAKEN = "event FeeTaken(bytes32 indexed id, bool buy, uint24 feePips, uint256 amount, uint256 protocolAmount)";
 const SEED_HARVESTED = "event SeedHarvested(bytes32 indexed id, uint256 pairAmount, uint256 coinBurned)";
-const RECIPIENT_CHANGED = "event RecipientChanged(bytes32 indexed id, uint256 indexed slot, address indexed previous, address next)";
-const FEE_LOWERED = "event FeeLowered(bytes32 indexed id, uint24 fee)";
-const LP_FEE_ACTIVATED = "event LpFeeActivated(bytes32 indexed id, uint24 lpFee, uint32 heldSeconds)";
-const SWAP = "event Swap(bytes32 indexed id, address indexed sender, int128 amount0, int128 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick, uint24 fee)";
-// KalosFeeRouter: its two routes and the treasury's share in bps; KalosBuyBurn: the share of every buy it burns, in bps
-const ROUTES_SET = "event RoutesSet(address indexed treasury, address indexed buyBurn, uint16 treasuryBps)";
-const BURN_BPS_SET = "event BurnBpsSet(uint16 burnBps)";
+// KalosBuyBurn: one per $KALOS buyback, in the transaction of its own swap
+const BOUGHT = "event Bought(address indexed by, uint256 spent, uint256 bought, uint256 burned, uint256 toStakers)";
 const TRANSFER = "event Transfer(address indexed from, address indexed to, uint256 value)";
-const SWAP_TOPIC = eventTopic(SWAP);
-const TRANSFER_TOPIC = eventTopic(TRANSFER);
-const POOLS_PER_CALL = 100;
+// the hook's getters. pools: fee = the coin's fee now (only ever lowered), antiSnipeEnd = when the anti-snipe fee ends
+// (0: none), flags & LP_ACTIVE = the LP line was crossed. tierOf: the tier's Uniswap LP fee, carved out of the coin's fee
+// once the line is crossed. recipientOf: a fee slot's holder (the coin itself for the holders' slot) and share in bps; a
+// pool has 1 to MAX_RECIPIENTS (4) slots, numbered from 0, and an unused slot has no account.
+const POOLS = "function pools(bytes32 id) view returns (address coin, uint24 fee, uint24 protocolFee, uint32 antiSnipeEnd, uint8 tier, uint8 flags)";
+const PAIR_OF = "function pairOf(bytes32 id) view returns (address)";
+const RECIPIENT_OF = "function recipientOf(bytes32 id, uint256 slot) view returns (address account, uint16 share)";
+const TIER_OF = "function tierOf(uint8 tier) pure returns (uint24 fee, uint24 floor, uint24 lpFee)";
+const SLOTS = [0, 1, 2, 3];
+const LP_ACTIVE = 2n;
 
 const LABELS = {
   SWAP: "Swap Fees",
@@ -87,8 +96,6 @@ const DEST = {
 };
 
 const lower = (a: any) => String(a).toLowerCase();
-// a log's place in the chain, for replaying state changes in order
-const pos = (log: any) => BigInt(log.blockNumber) * 1_000_000n + BigInt(log.logIndex);
 // getLogs can return the same log twice when it splits a busy block range (seen on Elysium by dexs/montra)
 const dedupe = (logs: any[]) => {
   const seen = new Set<string>();
@@ -103,16 +110,14 @@ const dedupe = (logs: any[]) => {
 type Pool = {
   coin: string;
   pair: string;
-  pairIs0: boolean;
-  fee: bigint; // the coin's fee at launch, in pips
+  fee: bigint; // the coin's fee in pips
+  tier: number;
+  lpOn: boolean;
+  antiSnipeEnd: number;
   slots: { account: string; share: bigint }[];
-  feeChanges: { pos: bigint; fee: bigint }[]; // FeeLowered, in order
-  lpOn: { pos: bigint; lpFee: bigint } | null; // LpFeeActivated
-  recipientChanges: { pos: bigint; slot: number; next: string }[]; // RecipientChanged, in order
 };
 
 const fetch = async (options: FetchOptions) => {
-  const { poolManager, hookFromBlock } = chainConfig[options.chain];
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
   const dailyProtocolRevenue = options.createBalances();
@@ -123,84 +128,85 @@ const fetch = async (options: FetchOptions) => {
     if (pair === NATIVE) balances.addGasToken(amount, label);
     else balances.add(pair, amount, label);
   };
+  const read = <T>(fn: () => Promise<T>) =>
+    asyncRetry(async () => {
+      if (options.chain === CHAIN.ELYSIUM) await sleep(ELYSIUM_PACE_MS);
+      return fn();
+    }, RETRY);
+  const getLogs = async (params: { target: string; eventAbi: string }) => dedupe(await read(() => options.getLogs({ ...params, onlyArgs: false })));
+  const multiCall = (params: { target: string; abi: string; calls: any[] }) => read(() => options.api.multiCall(params));
+  const call = (params: { target: string; abi: string; params?: any[] }) => read(() => options.api.call(params));
 
-  // ---- every Kalos Launch pool up to the window's end, and its terms (the hook's own config logs, cached) ----
-  const toBlock = await options.getToBlock();
-  const configLogs = (eventAbi: string, onlyArgs = false) =>
-    options.getLogs({ target: HOOK, eventAbi, fromBlock: hookFromBlock, toBlock, cacheInCloud: true, onlyArgs });
+  // ---- the window's fees and harvests, from the hook's own logs ----
+  const feeLogs = await getLogs({ target: HOOK, eventAbi: FEE_TAKEN });
+  const harvests = await getLogs({ target: HOOK, eventAbi: SEED_HARVESTED });
+
+  // ---- the terms of the pools in them, from the hook's getters at the window's end block (a pool created in the window
+  // has no state at its start). Recipients and the coin's fee change rarely (a recipient or Kalos's router may move a slot;
+  // a lone recipient may lower the fee). ----
+  const ids = [...new Set([...feeLogs, ...harvests].map((log: any) => lower(log.args.id)))];
   const pools: Record<string, Pool> = {};
-  for (const log of await configLogs(POOL_CREATED, true)) {
-    const coin = lower(log.coin);
-    const pair = lower(log.pair);
-    pools[lower(log.id)] = {
-      coin,
-      pair,
-      pairIs0: BigInt(pair) < BigInt(coin), // v4 orders a pool's currencies by address; native (0x0) is always currency0
-      fee: BigInt(log.fee),
-      slots: log.recipients.map((account: string, i: number) => ({ account: lower(account), share: BigInt(log.shares[i]) })),
-      feeChanges: [],
-      lpOn: null,
-      recipientChanges: [],
-    };
+  if (ids.length) {
+    const states = await multiCall({ target: HOOK, abi: POOLS, calls: ids });
+    const pairs = await multiCall({ target: HOOK, abi: PAIR_OF, calls: ids });
+    const slots = await multiCall({ target: HOOK, abi: RECIPIENT_OF, calls: ids.flatMap((id) => SLOTS.map((slot) => ({ params: [id, slot] }))) });
+    ids.forEach((id, i) => {
+      const state = states[i];
+      if (lower(state.coin) === NATIVE) throw new Error(`kalos-launch: the hook has no pool ${id}`);
+      const used = slots
+        .slice(i * SLOTS.length, (i + 1) * SLOTS.length)
+        .filter((slot: any) => lower(slot.account) !== NATIVE)
+        .map((slot: any) => ({ account: lower(slot.account), share: BigInt(slot.share) }));
+      if (!used.length) throw new Error(`kalos-launch: pool ${id} has no fee recipients`);
+      pools[id] = {
+        coin: lower(state.coin),
+        pair: lower(pairs[i]),
+        fee: BigInt(state.fee),
+        tier: Number(state.tier),
+        lpOn: (BigInt(state.flags) & LP_ACTIVE) !== 0n,
+        antiSnipeEnd: Number(state.antiSnipeEnd),
+        slots: used,
+      };
+    });
   }
-  const poolOf = (id: any) => {
-    const pool = pools[lower(id)];
-    if (!pool) throw new Error(`kalos-launch: pool ${id} has no PoolCreated log`);
-    return pool;
-  };
-  for (const log of await configLogs(FEE_LOWERED)) poolOf(log.args.id).feeChanges.push({ pos: pos(log), fee: BigInt(log.args.fee) });
-  for (const log of await configLogs(LP_FEE_ACTIVATED)) poolOf(log.args.id).lpOn = { pos: pos(log), lpFee: BigInt(log.args.lpFee) };
-  for (const log of await configLogs(RECIPIENT_CHANGED)) poolOf(log.args.id).recipientChanges.push({ pos: pos(log), slot: Number(log.args.slot), next: lower(log.args.next) });
-  Object.values(pools).forEach((pool) => {
-    pool.feeChanges.sort((a, b) => (a.pos < b.pos ? -1 : 1));
-    pool.recipientChanges.sort((a, b) => (a.pos < b.pos ? -1 : 1));
-  });
+  const isKalosPool = (id: any) => pools[lower(id)].coin === lower(KALOS);
 
-  // The hook's fee in pips at a point, without the anti-snipe surcharge: the coin's fee then, less the LP fee once on.
-  const baseHookFee = (pool: Pool, at: bigint) => {
-    let fee = pool.fee;
-    for (const change of pool.feeChanges) if (change.pos < at) fee = change.fee;
-    return pool.lpOn && pool.lpOn.pos < at ? fee - pool.lpOn.lpFee : fee;
-  };
-  const recipientsAt = (pool: Pool, at: bigint) => {
-    const slots = pool.slots.map((slot) => ({ ...slot }));
-    for (const change of pool.recipientChanges) if (change.pos < at) slots[change.slot].account = change.next;
-    return slots;
+  // The hook's fee in pips without the anti-snipe surcharge: the coin's fee, less the tier's LP fee once the LP line is
+  // crossed. Needed only for buys while a coin's anti-snipe fee runs; the tier's LP fee is read from the hook then.
+  const lpFees: Record<number, bigint> = {};
+  const baseFeeOf = async (pool: Pool) => {
+    if (!pool.lpOn) return pool.fee;
+    lpFees[pool.tier] ??= BigInt((await call({ target: HOOK, abi: TIER_OF, params: [pool.tier] })).lpFee);
+    return pool.fee - lpFees[pool.tier];
   };
 
-  // ---- the $KALOS route in force at a fee: the router's and KalosBuyBurn's own setting logs, replayed in order (read only
-  // when a $KALOS fee is in the window; both are deployed after the hook, so its block bounds the scan) ----
-  let routeLogs: { routes: any[]; burns: any[] } | undefined;
-  const routeAt = async (at: bigint) => {
-    routeLogs ??= {
-      routes: await options.getLogs({ target: FEE_ROUTER, eventAbi: ROUTES_SET, fromBlock: hookFromBlock, toBlock, cacheInCloud: true, onlyArgs: false }),
-      burns: await options.getLogs({ target: BUY_BURN, eventAbi: BURN_BPS_SET, fromBlock: hookFromBlock, toBlock, cacheInCloud: true, onlyArgs: false }),
-    };
-    const last = (logs: any[]) => logs.filter((log) => pos(log) < at).sort((a, b) => (pos(a) < pos(b) ? -1 : 1)).pop();
-    const routes = last(routeLogs.routes);
-    const burn = last(routeLogs.burns);
-    if (!routes || !burn) throw new Error(`kalos-launch: no fee router or KalosBuyBurn settings before a $KALOS fee on ${options.chain}`);
-    if (lower(routes.args.buyBurn) !== lower(BUY_BURN)) throw new Error(`kalos-launch: the fee router routes to ${routes.args.buyBurn}, not KalosBuyBurn; review the revenue split`);
-    const treasuryBps = BigInt(routes.args.treasuryBps);
-    const burnBps = BigInt(burn.args.burnBps);
+  // ---- the $KALOS route: the router's and KalosBuyBurn's split settings, at the window's end block (read only when a
+  // $KALOS pool has a fee in the window) ----
+  let route: { treasuryBps: bigint; burnBps: bigint } | undefined;
+  const routeOf = async () => {
+    if (route) return route;
+    const buyBurn = await call({ target: FEE_ROUTER, abi: "address:buyBurn" });
+    if (lower(buyBurn) !== lower(BUY_BURN)) throw new Error(`kalos-launch: the fee router routes to ${buyBurn}, not KalosBuyBurn; review the revenue split`);
+    const treasuryBps = BigInt(await call({ target: FEE_ROUTER, abi: "uint16:treasuryBps" }));
+    const burnBps = BigInt(await call({ target: BUY_BURN, abi: "uint16:burnBps" }));
     if (treasuryBps > BPS || burnBps > BPS) throw new Error("kalos-launch: route shares over 100%");
-    return { treasuryBps, burnBps };
+    route = { treasuryBps, burnBps };
+    return route;
   };
 
   // The recipients' part of a fee: split over the pool's slots by share (the last slot takes the rounding), each slot booked
   // by who holds it: the KalosFeeRouter (Kalos: team vault, buyback and burn, stakers), the coin itself (its holders), or a
   // creator wallet.
-  const bookRecipients = async (pool: Pool, at: bigint, amount: bigint, source: Source) => {
+  const bookRecipients = async (pool: Pool, amount: bigint, source: Source) => {
     if (amount <= 0n) return;
-    const slots = recipientsAt(pool, at);
     let left = amount;
-    for (let i = 0; i < slots.length; i++) {
-      const part = i === slots.length - 1 ? left : (amount * slots[i].share) / BPS;
+    for (let i = 0; i < pool.slots.length; i++) {
+      const part = i === pool.slots.length - 1 ? left : (amount * pool.slots[i].share) / BPS;
       left -= part;
       if (part === 0n) continue;
-      const account = slots[i].account;
+      const account = pool.slots[i].account;
       if (account === lower(FEE_ROUTER)) {
-        const { treasuryBps, burnBps } = await routeAt(at);
+        const { treasuryBps, burnBps } = await routeOf();
         const toTeam = (part * treasuryBps) / BPS;
         const toBuyBurn = part - toTeam;
         const toBurn = (toBuyBurn * burnBps) / BPS;
@@ -219,85 +225,44 @@ const fetch = async (options: FetchOptions) => {
     }
   };
 
-  // ---- the window's fees ----
-  const feeLogs = dedupe(await options.getLogs({ target: HOOK, eventAbi: FEE_TAKEN, onlyArgs: false }));
-  const isKalosPool = (id: any) => poolOf(id).coin === lower(KALOS);
+  // Kalos trading with itself happens only in the $KALOS pools and is left out: KalosBuyBurn's own buys (the transactions
+  // of its Bought logs) and the $KALOS trades of Kalos's own wallets (the transactions where they pay in or take out $KALOS,
+  // from $KALOS's Transfer logs). Both are read only when a $KALOS pool has a fee in the window.
+  const ownTxs = new Set<string>();
+  if (feeLogs.some((log: any) => isKalosPool(log.args.id))) {
+    for (const log of await getLogs({ target: BUY_BURN, eventAbi: BOUGHT })) ownTxs.add(lower(log.transactionHash));
+    const traders = new Set(KALOS_TRADERS.map(lower));
+    for (const log of await getLogs({ target: KALOS, eventAbi: TRANSFER }))
+      if (traders.has(lower(log.args.from)) || traders.has(lower(log.args.to))) ownTxs.add(lower(log.transactionHash));
+  }
 
-  // Kalos trading with itself happens only in the $KALOS pools and is left out: KalosBuyBurn's own buys (found by the Swap's
-  // sender) and the $KALOS trades of Kalos's own wallets (found by the $KALOS they pay in or take out in the same transaction).
-  // So the PoolManager's Swap logs and the wallets' $KALOS transfers are read only for the $KALOS pools with a fee in the window.
-  const kalosIds = [...new Set(feeLogs.filter((log: any) => isKalosPool(log.args.id)).map((log: any) => lower(log.args.id)))];
-  const swapLogs: any[] = [];
-  for (let i = 0; i < kalosIds.length; i += POOLS_PER_CALL)
-    swapLogs.push(...(await options.getLogs({ target: poolManager, eventAbi: SWAP, topics: [SWAP_TOPIC, kalosIds.slice(i, i + POOLS_PER_CALL)] as any, onlyArgs: false })));
-  const swaps = dedupe(swapLogs);
-  const kalosTraderTxs = new Set<string>();
-  if (kalosIds.length)
-    for (const trader of KALOS_TRADERS)
-      for (const topics of [[TRANSFER_TOPIC, padAddress(trader)], [TRANSFER_TOPIC, null, padAddress(trader)]])
-        for (const log of await options.getLogs({ target: KALOS, eventAbi: TRANSFER, topics: topics as any, onlyArgs: false }))
-          kalosTraderTxs.add(lower(log.transactionHash));
-
-  // one FeeTaken, with the Swap it belongs to in a $KALOS pool
-  const settle = async (feeLog: any, swap: any) => {
-    const pool = poolOf(feeLog.args.id);
-    if (swap) {
-      // KalosBuyBurn's own $KALOS buys (it swaps through its own PoolManager unlock) are not fees
-      if (lower(swap.args.sender) === lower(BUY_BURN)) return;
-      // a Swap's amounts are the swapper's: negative is paid in, so a buy pays the pair in. A tiny exact-input buy can move no
-      // pair at all (its whole input went to the rounded-up hook fee), so the direction is checked only when the pair moved.
-      const pairAmount = BigInt(pool.pairIs0 ? swap.args.amount0 : swap.args.amount1);
-      if (pairAmount !== 0n && Boolean(feeLog.args.buy) !== pairAmount < 0n)
-        throw new Error(`kalos-launch: Swap and FeeTaken disagree on direction in ${feeLog.transactionHash}`);
-    }
-    // nor are the $KALOS trades of Kalos's own wallets
-    if (pool.coin === lower(KALOS) && kalosTraderTxs.has(lower(feeLog.transactionHash))) return;
-    const fee = BigInt(feeLog.args.amount);
-    const at = pos(feeLog);
-    const h = BigInt(feeLog.args.feePips);
-    const toKalos = BigInt(feeLog.args.protocolAmount);
-    // the anti-snipe surcharge: the part of the fee above the coin's own fee (0 outside a coin's anti-snipe window)
-    const h0 = baseHookFee(pool, at);
-    const surcharge = h > h0 ? (fee * (h - h0)) / h : 0n;
+  for (const log of feeLogs) {
+    const pool = pools[lower(log.args.id)];
+    if (pool.coin === lower(KALOS) && ownTxs.has(lower(log.transactionHash))) continue;
+    const fee = BigInt(log.args.amount);
+    const h = BigInt(log.args.feePips);
+    const toKalos = BigInt(log.args.protocolAmount);
+    // the anti-snipe surcharge: on a buy while the coin's anti-snipe fee runs, the part of the fee above the coin's own fee
+    const inAntiSnipe = Boolean(log.args.buy) && pool.antiSnipeEnd > options.startTimestamp;
+    const baseFee = inAntiSnipe ? await baseFeeOf(pool) : h;
+    const surcharge = h > baseFee ? (fee * (h - baseFee)) / h : 0n;
     const base = fee - surcharge;
     addPair(dailyFees, pool.pair, base, LABELS.SWAP);
     addPair(dailyFees, pool.pair, surcharge, LABELS.ANTI_SNIPE);
     // Kalos's 0.4% of the trade, to Kalos's fee vault on this chain; the rest is the coin's recipients'
     addPair(dailyRevenue, pool.pair, toKalos, LABELS.SWAP_TO_KALOS_VAULT);
     addPair(dailyProtocolRevenue, pool.pair, toKalos, LABELS.SWAP_TO_KALOS_VAULT);
-    await bookRecipients(pool, at, base - toKalos, "SWAP");
-    await bookRecipients(pool, at, surcharge, "ANTI_SNIPE");
-  };
-
-  for (const log of feeLogs) if (!isKalosPool(log.args.id)) await settle(log, null);
-
-  // $KALOS pools: each swap emits the PoolManager's Swap, then the hook's FeeTaken (afterSwap) in the same transaction. Pair
-  // them in log order per transaction and pool; a swap whose fee rounded to nothing emits no FeeTaken.
-  const byTxPool: Record<string, any[]> = {};
-  const txPool = (log: any) => `${lower(log.transactionHash)}-${lower(log.args.id)}`;
-  swaps.forEach((log: any) => (byTxPool[txPool(log)] ??= []).push({ kind: "swap", log }));
-  feeLogs.filter((log: any) => isKalosPool(log.args.id)).forEach((log: any) => (byTxPool[txPool(log)] ??= []).push({ kind: "fee", log }));
-  for (const [key, items] of Object.entries(byTxPool)) {
-    items.sort((a, b) => Number(a.log.logIndex) - Number(b.log.logIndex));
-    let open: any = null; // the swap waiting for its FeeTaken
-    for (const item of items) {
-      if (item.kind === "swap") open = item.log;
-      else {
-        if (!open) throw new Error(`kalos-launch: FeeTaken with no Swap before it in ${key}`);
-        await settle(item.log, open);
-        open = null;
-      }
-    }
+    await bookRecipients(pool, base - toKalos, "SWAP");
+    await bookRecipients(pool, surcharge, "ANTI_SNIPE");
   }
 
   // ---- the locked position's LP fees: the pair side, booked to the coin's recipients when the hook harvests them ----
   // (the coin side is burned in the launched coin and is not counted)
-  const harvests = dedupe(await options.getLogs({ target: HOOK, eventAbi: SEED_HARVESTED, onlyArgs: false }));
   for (const log of harvests) {
-    const pool = poolOf(log.args.id);
+    const pool = pools[lower(log.args.id)];
     const amount = BigInt(log.args.pairAmount);
     addPair(dailyFees, pool.pair, amount, LABELS.SEED_LP);
-    await bookRecipients(pool, pos(log), amount, "SEED_LP");
+    await bookRecipients(pool, amount, "SEED_LP");
   }
 
   return {
@@ -321,7 +286,7 @@ const methodology = {
   SupplySideRevenue: "The part of every launch-pool trading fee, anti-snipe fee and locked-liquidity LP fee that goes to each launched coin's fee recipients: its creator or the wallets it named, or, for holder-reward coins, that coin's holders. The $KALOS pools' share goes to Kalos and is counted as revenue.",
 };
 
-const KALOS_ROUTER_SPLIT = "Split by the KalosFeeRouter (treasuryBps, 37.5%) and KalosBuyBurn (burnBps, 50% of the rest), replayed from their own setting events.";
+const KALOS_ROUTER_SPLIT = "Split by the KalosFeeRouter (treasuryBps, 37.5%) and KalosBuyBurn (burnBps, 50% of the rest), read from the two contracts at the window's end block.";
 const breakdownMethodology = {
   Fees: {
     [LABELS.SWAP]: "Hook fee at the coin's own rate (1% to 10%, less the LP fee once on) on every launch-pool trade, from the hook's FeeTaken events.",
