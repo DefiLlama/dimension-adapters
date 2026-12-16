@@ -2,9 +2,9 @@ import { httpGet } from "../utils/fetchURL";
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { createFactoryExports } from "./registry";
+import retry from "async-retry";
 
 const BASE_URL = "https://bigquery-api-636134865280.europe-west1.run.app";
-const INJECTIVE_CACHE_API = "https://api.ui.injective.network/api/v1/cache";
 const INJECTIVE_DERIVATIVE_API = "https://sentry.exchange.grpc-web.injective.network/api/exchange/derivative";
 const INJECTIVE_SPOT_API = "https://sentry.exchange.grpc-web.injective.network/api/exchange/spot";
 // default feeRecipient in the helixapp.com bundle; matches BigQuery helix_derivative_volume exactly on 2026-10-25
@@ -12,10 +12,13 @@ const HELIX_FEE_RECIPIENT = "inj1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3t5qxqh";
 const USD_QUOTE_DECIMALS = 6;
 const MARKETS_PER_REQUEST = 50;
 const TRADES_PAGE_SIZE = 100;
+const HISTORY_MARKETS_PER_REQUEST = 100;
+const HISTORY_PAGE_SIZE = 1000;
+const HISTORY_TIMEOUT_MS = 30_000;
 
 interface VolumeConfig {
   endpoint: string;
-  fallbackEndpoint?: string;
+  tradeHistory?: "spot" | "derivative";
   start: string;
   doublecounted?: boolean;
   methodology?: Record<string, string>;
@@ -30,44 +33,23 @@ interface FeesConfig {
   breakdownMethodology?: Record<string, Record<string, string>>;
 }
 
-async function fetchFallbackVolume(endpoint: string): Promise<number> {
-  const res: any = await httpGet(`${INJECTIVE_CACHE_API}/${endpoint}/tc/summary`);
-  if (!Array.isArray(res) || res.length === 0) return 0;
-  return res.reduce((acc: number, item: any) => {
-    const vol = parseFloat(item?.volume);
-    return acc + (!isNaN(vol) && vol > 0 ? vol : 0);
-  }, 0);
-}
-
-/** Whether a requested UTC day is no more than 48 hours old and not in the future. */
-function isRecentDate(dateString: string): boolean {
-  const targetTime = new Date(dateString).getTime();
-  const age = Date.now() - targetTime;
-  // Allow cache fallback only for requests within the last 48 hours
-  return age >= 0 && age <= 48 * 60 * 60 * 1000;
-}
-
-/** Build a daily volume adapter that rejects nonmatching rows before considering live fallback. */
+/** Use BigQuery's matching day, or reconstruct an unavailable day from dated fills. */
 function createVolumeAdapter(config: VolumeConfig): SimpleAdapter {
-  /** Accept matching daily data; retain recent live fallback only when BigQuery returned no rows. */
   const fetch = async (options: FetchOptions) => {
-    let hasMismatchedDailyRow = false;
+    let res: any;
     try {
-      const res: any = await httpGet(`${BASE_URL}/${config.endpoint}?start_date=${options.dateString}`);
-      if (res && Array.isArray(res.days) && res.days.length === 1 && res.days[0]?.date === options.dateString) {
-        return { dailyVolume: res.total_volume_usd };
-      }
-      hasMismatchedDailyRow = Boolean(res && Array.isArray(res.days) && res.days.length > 0);
-    } catch {
-      // BigQuery offline or request failed
+      res = await httpGet(`${BASE_URL}/${config.endpoint}?start_date=${options.dateString}`,
+        config.tradeHistory ? { timeout: HISTORY_TIMEOUT_MS } : undefined);
+    } catch (error) {
+      if (!config.tradeHistory) throw error;
+      console.info(`Injective ${config.endpoint}: BigQuery unavailable for ${options.dateString}. Using the trade indexer.`, error);
     }
-
-    // Live snapshot only covers BigQuery lag (no rows); never replace rows returned for another date.
-    if (config.fallbackEndpoint && !hasMismatchedDailyRow && isRecentDate(options.dateString)) {
-      const liveVolume = await fetchFallbackVolume(config.fallbackEndpoint);
-      if (liveVolume > 0) {
-        return { dailyVolume: liveVolume };
-      }
+    if (Array.isArray(res?.days) && res.days.length === 1 && res.days[0]?.date === options.dateString
+      && typeof res.total_volume_usd === "number" && Number.isFinite(res.total_volume_usd) && res.total_volume_usd >= 0) {
+      return { dailyVolume: res.total_volume_usd };
+    }
+    if (config.tradeHistory) {
+      return { dailyVolume: await fetchDailyTradeVolume(config.tradeHistory, options) };
     }
 
     throw new Error(`No data found for the given date: ${options.dateString}`);
@@ -77,6 +59,7 @@ function createVolumeAdapter(config: VolumeConfig): SimpleAdapter {
     fetch,
     start: config.start,
     chains: [CHAIN.INJECTIVE],
+    ...(config.tradeHistory ? { isExpensiveAdapter: true } : {}),
     ...(config.doublecounted ? { doublecounted: true } : {}),
     ...(config.methodology ? { methodology: config.methodology } : {}),
   };
@@ -112,6 +95,39 @@ function createFeesAdapter(config: FeesConfig): SimpleAdapter {
 
 const MARKET_STATUSES = "marketStatuses=active&marketStatuses=paused&marketStatuses=expired&marketStatuses=demolished";
 
+type TradePage = (from: number, to: number, skip?: number) => Promise<any[]>;
+
+/** Page backwards by execution time, keeping the boundary millisecond on both pages. */
+async function collectTrades(trades: Map<string, any>, startTime: number, endTime: number, pageSize: number, getPage: TradePage) {
+  const readPage = async (from: number, to: number, skip?: number) => {
+    const page = await getPage(from, to, skip);
+    for (const trade of page) {
+      const time = Number(trade.executedAt);
+      if (!trade.tradeId || !Number.isSafeInteger(time) || time < from || time > to) {
+        throw new Error(`Injective: invalid trade ${trade.tradeId} in ${from}–${to}`);
+      }
+      trades.set(trade.tradeId, trade);
+    }
+    return page;
+  };
+  while (endTime >= startTime) {
+    const page = await readPage(startTime, endTime);
+    if (page.length < pageSize) break;
+    const oldest = Math.min(...page.map(trade => Number(trade.executedAt)));
+    if (oldest < endTime) {
+      endTime = oldest;
+      continue;
+    }
+    // Offset paging is only needed when a full page falls in one millisecond.
+    for (let skip = pageSize; ; skip += pageSize) {
+      const previousSize = trades.size;
+      if ((await readPage(oldest, oldest, skip)).length < pageSize) break;
+      if (trades.size === previousSize) throw new Error(`Injective: trade paging stalled at ${oldest}`);
+    }
+    endTime = oldest - 1;
+  }
+}
+
 /**
  * Every fill of a Helix order (Helix's fee recipient) in the fetch window, per tradeId. The indexer's skip paging loses
  * and repeats rows on busy markets (INJ/USDC on 2026-10-25: 29 of 6,760 fills lost and 29 repeated), so page backwards
@@ -120,30 +136,14 @@ const MARKET_STATUSES = "marketStatuses=active&marketStatuses=paused&marketStatu
 async function fetchHelixTrades(api: string, options: FetchOptions) {
   const { markets }: any = await httpGet(`${api}/v1/markets?${MARKET_STATUSES}`);
   const startTime = options.startTimestamp * 1000;
+  const endTime = options.endTimestamp * 1000 - 1;
   const trades = new Map<string, any>();
-  const getPage = async (marketIds: string, from: number, to: number, skip = 0): Promise<any[]> => {
-    const { trades: page = [] }: any = await httpGet(`${api}/v2/trades?${marketIds}&feeRecipient=${HELIX_FEE_RECIPIENT}&startTime=${from}&endTime=${to}&limit=${TRADES_PAGE_SIZE}&skip=${skip}`);
-    for (const trade of page) trades.set(trade.tradeId, trade);
-    return page;
-  };
   for (let i = 0; i < markets.length; i += MARKETS_PER_REQUEST) {
     const marketIds = markets.slice(i, i + MARKETS_PER_REQUEST).map((market: any) => `marketIds=${market.marketId}`).join("&");
-    let endTime = options.endTimestamp * 1000 - 1;
-    while (true) {
-      const page = await getPage(marketIds, startTime, endTime);
-      if (page.length < TRADES_PAGE_SIZE) break;
-      const oldest = Math.min(...page.map((trade) => Number(trade.executedAt)));
-      if (oldest < endTime) {
-        endTime = oldest;
-        continue;
-      }
-      // a full page inside one millisecond: skip-page that millisecond, then move past it
-      for (let skip = 0; ; skip += TRADES_PAGE_SIZE) {
-        if ((await getPage(marketIds, oldest, oldest, skip)).length < TRADES_PAGE_SIZE) break;
-      }
-      if (oldest <= startTime) break;
-      endTime = oldest - 1;
-    }
+    await collectTrades(trades, startTime, endTime, TRADES_PAGE_SIZE, async (from, to, skip = 0) => {
+      const { trades: page = [] }: any = await httpGet(`${api}/v2/trades?${marketIds}&feeRecipient=${HELIX_FEE_RECIPIENT}&startTime=${from}&endTime=${to}&limit=${TRADES_PAGE_SIZE}&skip=${skip}`);
+      return page;
+    });
   }
   return { markets, trades: [...trades.values()] };
 }
@@ -162,13 +162,63 @@ async function fetchHelixDerivativeTrades(options: FetchOptions) {
 
 // USD stablecoin quote denoms coins.llama.fi has no injective price for, with their decimals. Fills in any other quote
 // (INJ, USDT, wETH, ATOM, ...) are priced from the quote denom.
-const HELIX_SPOT_USD_QUOTES: Record<string, number> = {
+const INJECTIVE_USD_QUOTES: Record<string, number> = {
   "erc20:0xa00C59fF5a080D2b954d0c75e46E22a0c371235a": 6, // USDC
   "ibc/2CBC2EA121AE42563B08028466F37B600F2D7D4282342DE938283CC3FB2BC00E": 6, // USDCnb
   "peggy0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48": 6, // USDC (legacy peggy)
   "factory/inj14ejqjyq8um4p3xfqj74yld5waqljf88f9eneuk/inj1q6zlut7gtkzknkk773jecujwsdkgq882akqksk": 6, // USDCet
   "factory/inj1n636d9gzrqggdk66n2f97th0x8yuhfrtx520e7/ausd": 6, // AUSD
 };
+
+/** Sum each match once, in its market's quote token, for the requested UTC day. */
+async function fetchDailyTradeVolume(kind: "spot" | "derivative", options: FetchOptions) {
+  const startTime = Date.parse(options.dateString);
+  const endTime = startTime + 86_400_000 - 1;
+  if (endTime >= Date.now()) throw new Error(`Injective: ${options.dateString} UTC has not ended`);
+
+  const api = kind === "spot" ? INJECTIVE_SPOT_API : INJECTIVE_DERIVATIVE_API;
+  const getHistory = (path: string) => retry(
+    () => httpGet(`${api}${path}`, { timeout: HISTORY_TIMEOUT_MS }),
+    { retries: 1, minTimeout: 1000 },
+  );
+  const { markets }: any = await getHistory(`/v1/markets?${MARKET_STATUSES}`);
+  if (!Array.isArray(markets) || !markets.length) throw new Error(`Injective: missing ${kind} markets`);
+  const quoteDenoms = new Map<string, string>(markets.map(market => [market.marketId, market.quoteDenom]));
+  const marketIds = [...quoteDenoms.keys()];
+  // Spot accepts all markets in one search. Derivatives requires a market filter.
+  const batches = kind === "spot" ? [[]] : Array.from({ length: Math.ceil(marketIds.length / HISTORY_MARKETS_PER_REQUEST) }, (_, i) =>
+    marketIds.slice(i * HISTORY_MARKETS_PER_REQUEST, (i + 1) * HISTORY_MARKETS_PER_REQUEST));
+  const dailyVolume = options.createBalances();
+  let tradeCount = 0;
+  for (const batch of batches) {
+    const requestedMarkets = new Set(batch);
+    const marketFilter = batch.map(market => `&marketIds=${market}`).join("");
+    const trades = new Map<string, any>();
+    await collectTrades(trades, startTime, endTime, HISTORY_PAGE_SIZE, async (from, to, skip = 0) => {
+      const res: any = await getHistory(`/v2/trades?executionSide=taker&startTime=${from}&endTime=${to}&limit=${HISTORY_PAGE_SIZE}&skip=${skip}${marketFilter}`);
+      if (Array.isArray(res?.trades)) return res.trades;
+      if (res?.trades === undefined && res?.paging?.total === 0) return [];
+      throw new Error(`Injective: invalid ${kind} trade response for ${options.dateString}`);
+    });
+    tradeCount += trades.size;
+    for (const trade of trades.values()) {
+      const quoteDenom = quoteDenoms.get(trade.marketId);
+      if (!quoteDenom || trade.executionSide !== "taker" || (batch.length && !requestedMarkets.has(trade.marketId))) {
+        throw new Error(`Injective: unexpected ${kind} trade ${trade.tradeId}`);
+      }
+      if (kind === "derivative" && trade.isLiquidation) continue;
+      const notional = kind === "spot"
+        ? Number(trade.price.price) * Number(trade.price.quantity)
+        : Number(trade.positionDelta.executionPrice) * Number(trade.positionDelta.executionQuantity);
+      if (!Number.isFinite(notional) || notional < 0) throw new Error(`Injective: invalid notional for trade ${trade.tradeId}`);
+      const usdDecimals = INJECTIVE_USD_QUOTES[quoteDenom];
+      if (usdDecimals !== undefined) dailyVolume.addUSDValue(notional / 10 ** usdDecimals);
+      else dailyVolume.add(quoteDenom, notional);
+    }
+  }
+  if (!tradeCount) throw new Error(`Injective: no ${kind} fills for ${options.dateString}`);
+  return dailyVolume;
+}
 
 async function fetchHelixSpot(options: FetchOptions) {
   const { markets, trades } = await fetchHelixTrades(INJECTIVE_SPOT_API, options);
@@ -182,7 +232,7 @@ async function fetchHelixSpot(options: FetchOptions) {
     const notional = Number(trade.price.price) * Number(trade.price.quantity);
     // negative fees are maker rebates paid out of taker fees, not fees collected
     const fee = Math.max(Number(trade.fee), 0);
-    const usdDecimals = HELIX_SPOT_USD_QUOTES[quoteDenom];
+    const usdDecimals = INJECTIVE_USD_QUOTES[quoteDenom];
     if (usdDecimals !== undefined) {
       dailyVolume.addUSDValue(notional / 10 ** usdDecimals);
       dailyFees.addUSDValue(fee / 10 ** usdDecimals, "Spot Trading Fees");
@@ -279,13 +329,15 @@ const helixPerpFees: SimpleAdapter = {
 const volumeConfigs: Record<string, VolumeConfig> = {
   "injective-spot": {
     endpoint: "injective_spot_volume",
-    fallbackEndpoint: "spot",
+    tradeHistory: "spot",
     start: "2021-07-17",
+    methodology: { Volume: "Spot trade notional from BigQuery or the Injective trade indexer's taker fills for the requested UTC day." },
   },
   "injective-derivatives": {
     endpoint: "injective_derivative_volume",
-    fallbackEndpoint: "derivatives",
+    tradeHistory: "derivative",
     start: "2021-07-17",
+    methodology: { Volume: "Derivative trade notional from BigQuery or the Injective trade indexer's taker fills for the requested UTC day, excluding liquidations." },
   },
   "truecurrent": {
     endpoint: "truecurrent_derivative_volume",
