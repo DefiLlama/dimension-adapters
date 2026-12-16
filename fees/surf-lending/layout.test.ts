@@ -1,8 +1,8 @@
-// Forged public outputs. Nothing here needs the pool to apply an order.
+// An order-shaped output and payments alone do not prove application.
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import * as sdk from "@defillama/sdk";
-import { account, serviceFee } from "./service";
+import { account, appliedPayment, serviceFee } from "./service";
 import pools from "./pools.json";
 const cardano = sdk.chains.cardano;
 const pool = pools.find((p) => p.auth && p.vault && p.feeAddress)!;
@@ -12,7 +12,12 @@ const borrow = "d87b9f" + ref + "00000000000000ff";
 const repay = "d87c9f" + ref + "00000000ff";
 const H = "33".repeat(32);
 const out = (address: string, output_index: number, inline_datum: string | null = null, extra = {}) => ({ address, tx_hash: H, output_index, inline_datum, block: "", reference_script_hash: null, collateral: false, reference: false, data_hash: null, amount: [{ unit: "lovelace", quantity: "1000000" }], ...extra });
-const run = (t: TestContext, type: string, outputs: ReturnType<typeof out>[]) => {
+const spendHash = "55".repeat(32);
+const nft = out(pool.address, 0, null, {amount:[{unit:pool.nft, quantity:"1"}]});
+const run = (t: TestContext, type: string, outputs: ReturnType<typeof out>[], spend?: object) => {
+  const old = Object.getOwnPropertyDescriptor(cardano,"getTxUtxos")!;
+  Object.defineProperty(cardano,"getTxUtxos",{configurable:true,value:async () => spend});
+  t.after(() => { Object.defineProperty(cardano, "getTxUtxos", old); });
   const original = Object.getOwnPropertyDescriptor(cardano, "getTxMetadata")!;
   Object.defineProperty(cardano, "getTxMetadata", {
     configurable: true,
@@ -23,7 +28,8 @@ const run = (t: TestContext, type: string, outputs: ReturnType<typeof out>[]) =>
 };
 
 test("a reordered opening receipt identifies both payment destinations", async t => {
-  const fee = await run(t, "Borrow", [out(pool.feeAddress!, 0), out(pool.orderAddress, 1, borrow), out(account, 2)]);
+  const fee = await run(t, "Borrow", [out(pool.feeAddress!, 0), out(pool.orderAddress, 1, borrow, {consumed_by_tx:spendHash}), out(account, 2)],
+    {hash:spendHash, inputs:[nft,out(pool.orderAddress,1,borrow)], outputs:[nft]});
   assert.deepEqual(fee, {service:1000000n, lp:1000000n, opening:true});
 });
 
@@ -31,15 +37,42 @@ test("two unapplied borrow orders do not double count a single payment", async t
   const fee = await run(t, "Borrow", [
     out(pool.orderAddress, 0, borrow), out(account, 1), out(pool.feeAddress!, 2), out(pool.orderAddress, 3, borrow),
   ]);
-  assert.deepEqual(fee, {service:1000000n, lp:1000000n, opening:true});
+  assert.equal(fee, undefined);
 });
 
 test("two unapplied repay orders do not double count a single payment", async t => {
   const fee = await run(t, "Repay", [out(pool.orderAddress, 0, repay), out(account, 1), out(pool.orderAddress, 2, repay)]);
-  assert.deepEqual(fee, {service:1000000n, lp:0n, opening:false});
+  assert.equal(fee, undefined);
 });
 
 test("an unapplied order with two service payments is not attributed", async t => {
   const fee = await run(t, "Repay", [out(pool.orderAddress, 0, repay), out(account, 1), out(account, 2)]);
   assert.equal(fee, undefined);
+});
+
+for (const [name,inputs,outputs] of [
+  ["cancellation", [out(pool.orderAddress,0,repay)], []],
+  ["unrelated order index", [nft,out(pool.orderAddress,1,repay)], [nft]],
+  ["reference only", [nft,out(pool.orderAddress,0,repay,{reference:true})], [nft]],
+  ["missing successor", [nft,out(pool.orderAddress,0,repay)], []],
+] as const) test("exclude service fee on " + name, async t => {
+  assert.equal(await run(t,"Repay",[out(pool.orderAddress,0,repay,{consumed_by_tx:spendHash}),out(account,1)],
+    {hash:spendHash, inputs, outputs}), undefined);
+});
+
+test("one payment cannot fund independent recognition on different days", async t => {
+  const first = out(pool.orderAddress,0,borrow), other = out(pool.orderAddress,3,borrow);
+  const parent = {hash:H,inputs:[],outputs:[first,out(account,1),out(pool.feeAddress!,2),other]};
+  const spend = {hash:"66".repeat(32),inputs:[nft,first],outputs:[nft]};
+  const old = Object.getOwnPropertyDescriptor(cardano,"getTxUtxos")!;
+  const meta = Object.getOwnPropertyDescriptor(cardano,"getTxMetadata")!;
+  Object.defineProperty(cardano,"getTxUtxos",{configurable:true,
+    value:async ({txHash}:{txHash:string}) => txHash === H ? parent : spend});
+  Object.defineProperty(cardano,"getTxMetadata",{configurable:true,
+    value:async () => [{label:"674",json_metadata:{data:{type:"Borrow",poolId:pool.poolId}}}]});
+  t.after(() => {
+    Object.defineProperty(cardano,"getTxUtxos",old);
+    Object.defineProperty(cardano,"getTxMetadata",meta);
+  });
+  await assert.rejects(appliedPayment(spend,first), /ambiguous service payment/);
 });

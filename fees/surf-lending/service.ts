@@ -1,6 +1,7 @@
 import * as sdk from "@defillama/sdk";
 import { decodePlutusData } from "../../helpers/cardano";
 import { processorPayment } from "./carry";
+import { historyTx } from "./history";
 import pools from "./pools.json";
 
 // Public receipts at https://cardanoscan.io/address/ followed by account below.
@@ -100,24 +101,39 @@ async function candidate(tx: Tx, order: Output) {
       throw Error("Surf Lending: opening split changed");
     return { service, lp, opening };
   };
-  // Match the actual payment to a processor operation before recognizing
-  // it on the original charge date. Provider errors must propagate.
+  if (!order.consumed_by_tx) return;
   if (receipt) {
     const fee = classify();
-    if (!fee || !order.consumed_by_tx || !await processorPayment(market,tx.hash,order.address,
+    if (!fee || !await processorPayment(market,tx.hash,order.address,
         order.consumed_by_tx,receipt.id,receipt.owner,order.output_index)) return;
     return fee;
   }
-  try { return classify(); } catch (reason) {
-    // Anyone can place an output at the order script. A mismatched receipt
-    // becomes an accounting error only once the pool actually applies it.
-    if (processor || !order.consumed_by_tx) return;
-    const spend = await cardano.getTxUtxos({txHash:order.consumed_by_tx});
-    const pool = (o: Output | Tx["inputs"][number]) => !o.collateral && o.address === market.address &&
-      o.amount.some(a => a.unit === market.nft && a.quantity === "1");
-    if (spend.inputs.some(i => !i.reference && !i.collateral && i.address === market.orderAddress &&
-        i.tx_hash === tx.hash && i.output_index === order.output_index) &&
-        spend.inputs.some(i => !i.reference && pool(i)) && spend.outputs.some(pool)) throw reason;
-    return;
-  }
+  const spend = await historyTx(order.consumed_by_tx);
+  const pool = (o: Output | Tx["inputs"][number]) => !o.collateral && o.address === market.address &&
+    o.amount.some(a => a.unit === market.nft && a.quantity === "1");
+  if (!spend.inputs.some(i => !i.reference && !i.collateral && i.address === market.orderAddress &&
+      i.tx_hash === tx.hash && i.output_index === order.output_index) ||
+      !spend.inputs.some(i => !i.reference && pool(i)) || !spend.outputs.some(pool)) return;
+  return classify();
+}
+
+// Book at application or processor settlement. Never depend on a later
+// refresh of the original payment day or on mutable consumed_by_tx fields.
+export async function appliedPayment(spend:Tx, input:Tx["inputs"][number]) {
+  if (input.reference || input.collateral || !input.inline_datum) return;
+  const parent = await historyTx(input.tx_hash);
+  if (!parent.outputs.some(o => !o.collateral && o.address === account)) return;
+  const order = parent.outputs.find(o => o.output_index === input.output_index);
+  if (!order || order.collateral || order.address !== input.address || order.inline_datum !== input.inline_datum)
+    throw Error("Surf Lending: inconsistent payment input");
+  const result = await serviceFee({...parent, outputs:parent.outputs.map(o =>
+    o === order ? {...o,consumed_by_tx:spend.hash} : o)});
+  if (!result) return;
+  // A single payment cannot be allocated to orders consumed on different
+  // days. Refuse ambiguous bundles rather than count the same receipt twice.
+  if (parent.outputs.some(o => !o.collateral && o.inline_datum && o.address !== account &&
+    (o.address !== order.address || !spend.inputs.some(i => !i.reference && !i.collateral &&
+      i.tx_hash === parent.hash && i.output_index === o.output_index && i.address === o.address))))
+    throw Error("Surf Lending: ambiguous service payment allocation");
+  return result;
 }

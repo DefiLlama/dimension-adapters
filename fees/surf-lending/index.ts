@@ -1,6 +1,6 @@
 import rewardAccounts from "./rewards.json";
 import { httpGet } from "../../utils/fetchURL";
-import { pendingDelta, Settlement, verifyPending } from "./carry";
+import { pendingDelta, processorPath, Settlement, verifyPending } from "./carry";
 import { liquidation } from "./liquidation";
 import * as sdk from "@defillama/sdk";
 import PromisePool from "@supercharge/promise-pool";
@@ -10,7 +10,7 @@ import { decodePlutusData, PlutusData } from "../../helpers/cardano";
 import { METRIC } from "../../helpers/metrics";
 import pools from "./pools.json";
 import { openInterest } from "./accrual";
-import { account, serviceFee } from "./service";
+import { appliedPayment } from "./service";
 
 const BATCHER = "Order Processing";
 const OPEN = "Loan Opening";
@@ -156,14 +156,13 @@ const fetch = async (options: FetchOptions) => {
 
   const usedRefunds = new Set<string>();
   const payouts = new Map<string, Settlement[]>();
-  // Every supported day is after the fee wallet migration.
-  const history = await cardano.getAddressTransactions({ address: account, from: from.number, to: to.number });
-  const hashes = new Set(history.filter(t => t.block_time >= options.startTimestamp && t.block_time < options.endTimestamp).map(t => t.tx_hash));
-  const charges = await PromisePool.withConcurrency(4).for([...hashes]).process(async txHash => {
-    const fee = await serviceFee(await cardano.getTxUtxos({ txHash }));
-    if (fee) charge(fee.opening ? OPEN : REPAY, fee.service, fee.lp);
-  });
-  if (charges.errors.length) throw charges.errors[0];
+  const paid = new Set<string>();
+  const recognize = async (spend: Awaited<ReturnType<typeof cardano.getTxUtxos>>, input: typeof spend.inputs[number]) => {
+    const fee = await appliedPayment(spend,input);
+    if (!fee || paid.has(input.tx_hash)) return;
+    paid.add(input.tx_hash);
+    charge(fee.opening ? OPEN : REPAY, fee.service, fee.lp);
+  };
 
   const realized = new Map<string, {interest: bigint; reserve: bigint; delta: bigint}>();
   const transactions = await PromisePool.withConcurrency(4).for([...marketsByTx]).process(async ([txHash, markets]) => {
@@ -190,6 +189,7 @@ const fetch = async (options: FetchOptions) => {
             throw Error("Surf Lending: invalid batcher fee or pool");
           if (!matchesApply(order.constructor, after.shares - before.shares, after.borrowed - before.borrowed))
             throw Error("Surf Lending: order and pool transition disagree");
+          if (order.constructor === 2 || order.constructor === 3) await recognize(tx,input);
           charge(BATCHER, fee);
         }
       }
@@ -205,8 +205,14 @@ const fetch = async (options: FetchOptions) => {
         i.amount.some(a => a.unit === pool.auth && a.quantity === "1"));
       if (processors.length > 1) throw Error("Surf Lending: ambiguous settlement");
       if (processors.length) {
+        for (const spend of await processorPath(pool,tx,processors[0])) {
+          for (const input of spend.inputs) {
+            if (input.address === processors[0].address && !input.amount.some(a => a.unit === pool.auth))
+              await recognize(spend,input);
+          }
+        }
         const list = payouts.get(pool.poolId) ?? [];
-        list.push({processor: processors[0].address, hash: txHash, principal});
+        list.push({source: processors[0], hash: txHash, principal});
         payouts.set(pool.poolId, list);
       }
       const split = await liquidation(tx, pool, principal, lenders + protocol, protocol);
@@ -265,7 +271,7 @@ const adapter: SimpleAdapter = {
   start: "2026-10-01",
   fetch,
   methodology: {
-    Fees: "Liquidation charges plus loan interest adjusted by the change in outstanding interest. Adds ADA staking rewards by earned epoch. Includes applied order charges and service outputs since the September 2026 wallet migration. Includes contractual prepaid interest at origination. Excludes external swap fees, excess refund change, residual vault deposits and unused repayment buffers.",
+    Fees: "Liquidation charges plus loan interest adjusted by the change in outstanding interest. Adds ADA staking rewards by earned epoch. Includes applied order charges and verified service payments at application or processor settlement, excluding cancelled and unverified orders. Includes contractual prepaid interest at origination. Excludes external swap fees, excess refund change, residual vault deposits and unused repayment buffers.",
     UserFees: "Liquidation charges, accrued borrower interest, order charges and loan service fees.",
     Revenue: "Collateral liquidation proceeds and reserve credits plus batcher and service charges before attribution to SURF stakers and treasury.",
     HoldersRevenue: "99% of fee-wallet service and liquidation income allocated to SURF stakers at source.",

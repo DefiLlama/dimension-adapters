@@ -5,7 +5,7 @@ import { BPS, YEAR_MS, historyTx, orderedReads } from "./history";
 type Tx = Awaited<ReturnType<typeof historyTx>>;
 type Pool = {poolId: string; auth?: string; vault?: string; reserveBps?: number};
 type Value = {principal: bigint; interest: bigint; reserve: bigint};
-export type Settlement = {processor: string; principal: bigint; hash: string};
+export type Settlement = {source: Tx["inputs"][number]; principal: bigint; hash: string};
 const cardano = sdk.chains.cardano;
 
 function loan(p: Pool, datum: string) {
@@ -30,7 +30,7 @@ function token(o: Tx["inputs"][number] | Tx["outputs"][number], p: Pool) {
 
 // Follow the exact vault token backwards. Swap/change outputs can lose the
 // inline datum. Never infer provenance from a processor address alone.
-async function origin(p: Pool, address: string, ref: Ref) {
+async function origin(p: Pool, address: string, ref: Ref, path?: Tx[]) {
   // Bound upstream work on unexpected token churn. Never guess on exhaustion.
   for (let hop = 0; hop < 32; hop++) {
     const tx = await historyTx(ref.tx_hash);
@@ -39,6 +39,7 @@ async function origin(p: Pool, address: string, ref: Ref) {
     const inputs = tx.inputs.filter(i => !i.reference && token(i,p));
     const previous = inputs.filter(i => i.address === address);
     if (previous.length === 1 && inputs.length === 1) {
+      path?.push(tx);
       ref = previous[0];
       continue;
     }
@@ -48,7 +49,7 @@ async function origin(p: Pool, address: string, ref: Ref) {
       .map(i => loan(p,i.inline_datum!)).filter(v => v.id === copied.id);
     if (originals.length !== 1 || originals[0].principal !== copied.principal ||
         originals[0].owner !== copied.owner) return;
-    return originals[0];
+    return {...originals[0], ref};
   }
   throw Error("Surf Lending: processor token history too deep");
 }
@@ -92,20 +93,22 @@ export async function verifyPending(p: Pool, borrowed: bigint) {
 // A vault can move to the operator long before settlement. Keep principal
 // outstanding, freezing earned interest at collection. At settlement recognize
 // only the difference between actual interest and this same carrying amount.
+const collectionKey = (hash: string, index: number) => hash + ":" + index;
 function collections(tx: Tx, p: Pool, at: number) {
   const vaults = tx.inputs.filter(i => !i.reference && i.address === p.vault && token(i,p));
   const moves = new Map<string, Value>();
   if (!vaults.length) return moves;
   for (const o of tx.outputs.filter(o => token(o,p) && keyAddress(o.address))) {
-    if (!o.inline_datum || moves.has(o.address)) throw Error("Surf Lending: ambiguous processor");
+    const key = collectionKey(tx.hash,o.output_index);
+    if (!o.inline_datum || moves.has(key)) throw Error("Surf Lending: ambiguous processor");
     const original = loan(p,o.inline_datum);
     const index = vaults.findIndex(i => i.inline_datum && loan(p,i.inline_datum).id === original.id);
     if (index < 0) throw Error("Surf Lending: unlinked processor vault");
-    const {principal,rate,start} = loan(p,vaults.splice(index,1)[0].inline_datum!);
-    if (principal !== original.principal) throw Error("Surf Lending: processor principal changed");
+    const {principal,rate,start,owner} = loan(p,vaults.splice(index,1)[0].inline_datum!);
+    if (owner !== original.owner || principal !== original.principal) throw Error("Surf Lending: processor terms changed");
     const elapsed = BigInt(at) * 1000n - start;
     const interest = elapsed > 0n ? principal * (rate * elapsed / YEAR_MS) / BPS : 0n;
-    moves.set(o.address,{ principal, interest, reserve: interest * BigInt(p.reserveBps!) / BPS });
+    moves.set(key,{ principal, interest, reserve: interest * BigInt(p.reserveBps!) / BPS });
   }
   return moves;
 }
@@ -114,35 +117,35 @@ export async function pendingDelta(p: Pool, events: {tx: Tx; time: number}[], se
   const delta = { principal: 0n, interest: 0n, reserve: 0n };
   const pending = new Map<string, Value>();
   for (const event of events) {
-    for (const [address, value] of collections(event.tx,p,event.time)) {
-      if (pending.has(address)) throw Error("Surf Lending: processor reused");
-      pending.set(address,value);
+    for (const [key, value] of collections(event.tx,p,event.time)) {
+      if (pending.has(key)) throw Error("Surf Lending: duplicate collection");
+      pending.set(key,value);
     }
   }
   const used = new Set<string>();
-  for (const {processor, principal, hash} of settlements) {
-    if (used.has(processor)) throw Error("Surf Lending: duplicate settlement");
-    used.add(processor);
-    let value = pending.get(processor);
+  for (const {source, principal, hash} of settlements) {
+    // Addresses and even principal amounts can repeat. Follow the spent
+    // token through processor change to the exact collection output.
+    const original = await origin(p,source.address,source);
+    if (!original) throw Error("Surf Lending: unverified settlement");
+    const {tx_hash,output_index} = original.ref;
+    const key = collectionKey(tx_hash,output_index);
+    if (used.has(key)) throw Error("Surf Lending: duplicate settlement");
+    used.add(key);
+    let value = pending.get(key);
     if (!value) {
-      // An earlier-day collection must be backed by the same processor,
-      // vault token, pool, loan datum and exact repaid principal.
-      const history = await cardano.getAddressTransactions({address:processor});
+      const history = await cardano.getAddressTransactions({address:source.address});
       if (!history.some(h => h.tx_hash === hash)) throw Error("Surf Lending: settlement history missing");
-      const prior = await orderedReads(history.filter(h => h.block_time < start), async row =>
-        collections(await historyTx(row.tx_hash),p,row.block_time).get(processor));
-      for (const previous of prior) {
-        if (!previous) continue;
-        if (value) throw Error("Surf Lending: multiple prior collections");
-        value = previous;
-      }
+      const prior = history.filter(h => h.tx_hash === tx_hash && h.block_time < start);
+      if (prior.length !== 1) throw Error("Surf Lending: missing or ambiguous prior collection");
+      value = collections(await historyTx(tx_hash),p,prior[0].block_time).get(key);
       if (!value) throw Error("Surf Lending: no prior collection");
       delta.principal -= value.principal;
       delta.interest -= value.interest;
       delta.reserve -= value.reserve;
     }
     if (value.principal !== principal) throw Error("Surf Lending: settlement principal mismatch");
-    pending.delete(processor);
+    pending.delete(key);
   }
   for (const value of pending.values()) {
     delta.principal += value.principal;
@@ -150,4 +153,12 @@ export async function pendingDelta(p: Pool, events: {tx: Tx; time: number}[], se
     delta.reserve += value.reserve;
   }
   return delta;
+}
+
+// Only transactions on the spent token's ancestry can authenticate funding.
+// Include settlement itself when the processor spends both inputs together.
+export async function processorPath(p: Pool, settlement: Tx, source: Tx["inputs"][number]) {
+  const path = [settlement];
+  if (!await origin(p,source.address,source,path)) throw Error("Surf Lending: unverified processor path");
+  return path;
 }
