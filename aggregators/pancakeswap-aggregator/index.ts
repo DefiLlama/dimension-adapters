@@ -28,6 +28,12 @@ const chainConfig: Record<string, { start: string; routers: string[]; legacyRout
     routers: ["0x6AF306Cd8Be7CEfd38edf4cB7D6FE83A6E29661B"],
     legacyRouters: ["0xfAc89a4347d6c13825F0f8A30C578c106e967445"],
   },
+  // Same routers deployed on Arbitrum; the first OrderRecord there is 0x2f68... in block 529680205 (2026-12-03)
+  [CHAIN.ARBITRUM]: {
+    start: "2026-12-03",
+    routers: ["0x2f68417A18dA681589F4eA64B9Cc9839209acfF7", "0x036deD3e51163782eF2903930C4AbC93F34f258C"],
+    legacyRouters: ["0x40A1Fe393A7F566F27dF6acE18e6773be844dAfc"],
+  },
 };
 
 const ORDER_RECORD_EVENT = "event OrderRecord(uint256 indexed orderId, address inputToken, address outputToken, address sender, uint256 inputAmount, uint256 outputAmount, address recipient)";
