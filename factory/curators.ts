@@ -1069,6 +1069,8 @@ const configs: Record<string, CuratorConfig> = {
           '0xcb0a0b2f84D0EaD648De7e10B85093b7F0FdA072', // tGBP (0xbeef...f04F)
           '0x274c71c8C071f2E29f0cC964767a7C8b31F5C544', // Grove x Steakhouse USDC (0xBeeF...4111)
         ],
+        // Waterline vaults (serviced by Steakhouse, waterline.build) that no owner above resolves; fees go to 0x255c7705
+        morphoV2: ['0xbeEFF75262b2eC16a3C62a807F02EE7627654931', '0x7d4741ba166B21cf3168A9A0ea71388531C52FF7'],
         start: '2024-07-29',
       },
       [CHAIN.BASE]: {
@@ -1251,6 +1253,14 @@ const configs: Record<string, CuratorConfig> = {
     },
   },
   "waterline": {
+    doublecounted: true, // also in steakhouse
+    externalCurators: true,
+    methodology: {
+      Fees: "Total yield earned by the Waterline vaults on Morpho, including the performance fees.",
+      Revenue: "None: the vault performance fees go to the Steakhouse Safe 0x255c7705 and count as Steakhouse revenue.",
+      ProtocolRevenue: "None: the vault performance fees go to the Steakhouse Safe 0x255c7705 and count as Steakhouse revenue.",
+      SupplySideRevenue: "Yield passed on to vault depositors, plus the performance fees paid to the Steakhouse Safe 0x255c7705.",
+    },
     vaults: {
       [CHAIN.ETHEREUM]: {
         // Waterline, verified curator on api.morpho.org (curator 0xC5fA35a7, owner 0x5c48Cffd).
@@ -1266,6 +1276,7 @@ const configs: Record<string, CuratorConfig> = {
           '0xbeEFF75262b2eC16a3C62a807F02EE7627654931', // Waterline InfiniFi USDC, created at block 24992127
           '0x7d4741ba166B21cf3168A9A0ea71388531C52FF7', // Tenbin USDC, created at block 25504113
         ],
+        start: '2026-06-22', // first SetCurator to Waterline's curator Safe 0xC5fA35a7
       },
     },
   },
