@@ -64,8 +64,11 @@ export function replay(d:Buffer,events:Event[],start:number,end:number): Results
       created=true;
       r=[...e.credit]; v=[u(b,48),u(b,56)];
       const a=r[0]+v[0], q=r[1]+v[1];
-      requireData(a>0n && q>0n && (r[0]>0n || r[1]>0n));
+      // fundPool permits two empty vaults when both effective reserves
+      // (real + virtual) are positive and each fits in a u64.
+      requireData(a>0n && a<=MAX && q>0n && q<=MAX);
       liq=a*q<=MAX?sqrt(a*q):sqrt(a)*sqrt(q);
+      requireData(liq>=1000n); // Program.lean minLiquidity
       ref=q; last=time;
       continue;
     }
@@ -81,11 +84,13 @@ export function replay(d:Buffer,events:Event[],start:number,end:number): Results
         return target>old ? old+e.credit[i] : target;
       });
       v=[u(b,17),u(b,25)];
-      requireData((r[0]>0n || r[1]>0n) && r.every((x,i)=>x+v[i]>0n));
+      requireData(r.every((x,i)=>x+v[i]>0n && x+v[i]<=MAX));
       ref=r[1]+v[1]; vol=prev=0n;
       continue;
     }
     if (tag===1 || tag===2) {
+      // Only addStep needs a nonzero real reserve for share pricing.
+      if (tag===1) requireData(liq>0n && (r[0]>0n || r[1]>0n));
       const share=(i:number)=>r[i]?e.credit[i]*liq/r[i]:MAX;
       const change=tag===1?min(share(0),share(1)):-u(b,1);
       const next=liq+change;
