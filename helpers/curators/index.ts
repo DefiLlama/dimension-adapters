@@ -72,6 +72,8 @@ export interface CuratorConfig {
       morpho?: Array<string>;
       morphoV2?: Array<string>;
       euler?: Array<string>;
+      // Morpho V1 vaults counted under another curator
+      excludedMorphoVaults?: Array<string>;
 
       // initial owner of morpho vaults
       morphoVaultOwners?: Array<string>;
@@ -928,7 +930,8 @@ export function getCuratorExport(curatorConfig: CuratorConfig): SimpleAdapter {
           ? await getBlacklistedVaultsForChain(options)
           : new Set<string>()
         const isIncluded = (vault: string) => !excluded.has(vault.toLowerCase())
-        const morphoVaults = morpho.filter(isIncluded)
+        const excludedMorphoVaults = new Set(vaults.excludedMorphoVaults?.map(vault => vault.toLowerCase()))
+        const morphoVaults = morpho.filter(vault => isIncluded(vault) && !excludedMorphoVaults.has(vault.toLowerCase()))
         const morphoVaultsV2 = morphoV2.filter(isIncluded)
         const eulerVaults = euler.filter(isIncluded)
 

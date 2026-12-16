@@ -1199,6 +1199,12 @@ const configs: Record<string, CuratorConfig> = {
     vaults: {
       [CHAIN.ETHEREUM]: {
         morphoVaultOwners: ['0x59e608E4842162480591032f3c8b0aE55C98d104'],
+        // The factory's initial owner also resolves these to Tulip. Morpho lists them under 9Summits.
+        excludedMorphoVaults: [
+          '0xb5e4576C2FAA16b0cC59D1A2f3366164844Ef9E0', // Turtle cbBTC
+          '0x1E2aAaDcF528b9cC08F43d4fd7db488cE89F5741', // 9Summits USDC
+          '0x0bB2751a90fFF62e844b1521637DeD28F3f5046A', // Turtle ETH
+        ],
         eulerVaultOwners: ['0x7c615e12D1163fc0DdDAA01B51922587034F5C93'],
         // Lagoon vaults the Tulipa TVL adapter lists, minus RockSolid (in rocksolid-network) and Flagship cbBTC (in 9summits)
         lagoonVaults: [
