@@ -122,7 +122,7 @@ const adapter: SimpleAdapter = {
   },
   breakdownMethodology: {
     Fees: {
-      [LABELS.BorrowInterest]: 'Interest paid by borrowers. The protocol fee is included in this amount and is not added again.',
+      [LABELS.BorrowInterest]: 'Interest paid by borrowers, including the protocol fee.',
       [LABELS.LiquidationFee]: 'Liquidation fees paid in the collateral asset.',
     },
     Revenue: {
