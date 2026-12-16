@@ -43,6 +43,9 @@ const adapter: SimpleAdapter = {
     chains: [CHAIN.SOLANA],
     start: '2025-12-05',
     isExpensiveAdapter: true,
+    methodology: {
+        Volume: "Value of the token sold in each BisonFi swap, whether the program is called through a router or directly.",
+    },
 };
 
 export default adapter;
