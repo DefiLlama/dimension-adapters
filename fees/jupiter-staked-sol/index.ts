@@ -20,17 +20,13 @@ const STAKER_SHARE = 0.95;
 const SANCTUM_SHARE = 0.025;
 const JUPITER_SHARE = 0.025;
 // Accounts of Jupiter's validator (vote account CatzoSMUkTRidT5DwBxAC2pEtnwMBTpkCepHkFgZDiqb) that send jupSOL's share of
-// priority fees to the pool reserve, e.g. tx 3AxJjFRrJdmXoarUNL3FKhDRhEF9ZLQ3qkECeH4owJuMAMPuMeZ5TGikPc9fjQvHuN9Bk8q4CXd8b2YUyrXLL3on.
-// Every transfer is counted on its UTC day, whatever the cadence: JupRhwjr... from 2025-04-19 (one transfer about every 2 days,
-// then hundreds of small ones on 2025-08-27..29), JupmVLmA... from 2025-08-29 (hourly, then five a day to 2025-09-28, then one
-// about every 2 days) to 2026-06-23, JUPiTERrZ... from 2026-06-25 to 2026-11-02, then EnGeFpoNL9... from 2026-11-05, refilled
-// by withdrawals from the vote account, once per epoch with a memo 'k1:<epoch> <jupSOL stake on the validator>/<validator stake>'
-// (e.g. tx 4vCichtkmbp1bVtu1WYxQJHBF1T6RQur9euCP8gvH7ZDtBJ73dNYoW5wi9uUijbf1nJ2UroGSvLLhLf6oVMtqym6).
+// priority fees to the pool reserve, one after another (each period's payer only), e.g. tx 3AxJjFRrJdmXoarUNL3FKhDRhEF9ZLQ3qkECeH4owJuMAMPuMeZ5TGikPc9fjQvHuN9Bk8q4CXd8b2YUyrXLL3on.
 const JUPSOL_PRIORITY_FEE_PAYERS = [
-  "JupRhwjrF5fAcs6dFhLH59r3TJFvbcyLP2NRM8UGH9H",
-  "JupmVLmA8RoyTUbTMMuTtoPWHEiNQobxgTeGTrPNkzT",
-  "JUPiTERrZqgf1jUyR7dSkhMx4Kn2qJyekWsg3LT1h4b",
-  "JUPiTERkf97eKN222JwY7bkpWuJnwqKtT44fsbJfhkr",
+  "JupRhwjrF5fAcs6dFhLH59r3TJFvbcyLP2NRM8UGH9H", // 2025-04-19 to 2025-08-29
+  "JupmVLmA8RoyTUbTMMuTtoPWHEiNQobxgTeGTrPNkzT", // 2025-08-29 to 2026-06-23
+  "JUPiTERrZqgf1jUyR7dSkhMx4Kn2qJyekWsg3LT1h4b", // 2026-06-25 to 2026-11-02
+  "JUPiTERkf97eKN222JwY7bkpWuJnwqKtT44fsbJfhkr", // current validator identity
+  // since 2026-11-05, funded from the vote account, one transfer per epoch with memo 'k1:<epoch> ...', e.g. tx 4vCichtkmbp1bVtu1WYxQJHBF1T6RQur9euCP8gvH7ZDtBJ73dNYoW5wi9uUijbf1nJ2UroGSvLLhLf6oVMtqym6
   "EnGeFpoNL9m5rwE9MYTJimwanoouvwggcVfr6Ewdx8K",
 ];
 // jupSOL's stake accounts are found by the pool's stake authority, so the JLP pool's stake (counted in jupiter-perpetual) is not included.
