@@ -1,5 +1,6 @@
 import { FetchOptions, SimpleAdapter } from '../adapters/types';
 import { CHAIN } from '../helpers/chains';
+import ADDRESSES from '../helpers/coreAssets.json';
 import { METRIC } from '../helpers/metrics';
 
 const config: any = {
@@ -47,22 +48,31 @@ const abis = {
   decimals: 'function decimals() view returns (uint8)',
   feeCalculator: 'function feeCalculator() view returns (address)',
   numeraire: 'function NUMERAIRE() view returns (address)',
-  getVaultState:
-    'function getVaultState(address vault) external view returns ((bool paused, uint8 maxPriceAge, uint16 minUpdateIntervalMinutes, uint16 maxPriceToleranceRatio, uint16 minPriceToleranceRatio, uint8 maxUpdateDelayDays, uint32 timestamp, uint24 accrualLag, uint128 unitPrice, uint128 highestPrice, uint128 lastTotalSupply))',
-  // The newer fee calculators (the ones whose version() answers "2.0") return an 18-word state
-  // with a different field order: word 8 is a timestamp there and the unit price is word 10.
-  // The 11-field struct above decodes such a return without complaining, which is how a unix
-  // timestamp ends up being used as a price. Only paused and unitPrice are read here, so this
-  // one is decoded positionally, and a calculator is treated as new only when this wider decode
-  // succeeds - the old ones return 15 words and fail it.
+  // PriceAndFeeCalculator has no version() and getVaultState returns 15 words (480 bytes).
+  // PriceAndFeeCalculatorV2.version() is "2.0" and getVaultState returns 18 words (576 bytes).
+  // The 18-word return also decodes as 15 words, so the version string is what picks the shape.
+  // Narrow: price 8, unclaimed curator fees 13, unclaimed protocol fees 14.
+  // Wide: anchor price 10, unclaimed curator fees 16, unclaimed protocol fees 17.
+  // https://docs.aera.finance/multi-depositor-vaults/reporting-prices-and-fees
+  version: 'function version() view returns (string)',
+  getVaultStateNarrow:
+    'function getVaultState(address vault) external view returns (uint256[15] state)',
   getVaultStateWide:
     'function getVaultState(address vault) external view returns (uint256[18] state)',
+  feesClaimed: 'event FeesClaimed(address indexed feeRecipient, uint256 fees)',
+  protocolFeesClaimed:
+    'event ProtocolFeesClaimed(address indexed protocolFeeRecipient, uint256 protocolEarnedFees)',
 };
 
-const UNIT_PRICE_INDEX = 8;
-const WIDE_UNIT_PRICE_INDEX = 10;
+const NARROW_PRICE = 8;
+const NARROW_VAULT_FEE = 13;
+const NARROW_PROTOCOL_FEE = 14;
+const WIDE_PRICE = 10;
+const WIDE_VAULT_FEE = 16;
+const WIDE_PROTOCOL_FEE = 17;
 
-const PROTOCOL_FEE_RATIO = 0.2;
+const claimedInWindow = (logs: any[] | undefined, field: string) =>
+  (logs ?? []).reduce((sum: bigint, log: any) => sum + BigInt(log[field]), 0n);
 
 const fetch = async (options: FetchOptions) => {
   const { chain, createBalances, getLogs, fromApi, toApi } = options;
@@ -80,19 +90,32 @@ const fetch = async (options: FetchOptions) => {
         eventAbi: abis.multiDepositorVaultCreated,
         fromBlock: chainConfig.multiDepositorVaultFactory.fromBlock,
         cacheInCloud: true,
+        onlyArgs: false,
       }),
       chainConfig.singleDepositorVaultFactory ? getLogs({
         target: chainConfig.singleDepositorVaultFactory.address,
         eventAbi: abis.singleDepositorVaultCreated,
         fromBlock: chainConfig.singleDepositorVaultFactory.fromBlock,
         cacheInCloud: true,
+        onlyArgs: false,
       }) : [],
     ]
   );
 
-  const vaults: string[] = [];
-  multiDepositorVaultLogs.forEach((log: any) => vaults.push(log.vault));
-  singleDepositorVaultLogs.forEach((log: any) => vaults.push(log.vault));
+  // fromApi is the state at the snapshot block. A vault created later in the window reverts there.
+  const startBlock = Number((fromApi as any).block);
+
+  const vaults: { address: string; single: boolean }[] = [];
+  const addVault = (log: any, single: boolean) => {
+    const vault = log.args?.vault ?? log.vault;
+    const createdBlock = Number(log.blockNumber);
+    if (!vault || !Number.isInteger(createdBlock)) {
+      throw new Error(`aera-v3: ${chain} vault creation log is missing a vault or a block`);
+    }
+    if (createdBlock <= startBlock) vaults.push({ address: vault, single });
+  };
+  multiDepositorVaultLogs.forEach((log: any) => addVault(log, false));
+  singleDepositorVaultLogs.forEach((log: any) => addVault(log, true));
 
   if (!vaults.length) {
     return {
@@ -104,109 +127,150 @@ const fetch = async (options: FetchOptions) => {
   }
 
   const [totalSupplies, decimalsArray, feeCalculators] = await Promise.all([
+    // Reverts stay null so one vault can be reported by address. An RPC failure still throws.
     fromApi.multiCall({
       abi: abis.totalSupply,
-      calls: vaults,
+      calls: vaults.map((v) => v.address),
       permitFailure: true,
     }),
     fromApi.multiCall({
       abi: abis.decimals,
-      calls: vaults,
+      calls: vaults.map((v) => v.address),
       permitFailure: true,
     }),
     fromApi.multiCall({
       abi: abis.feeCalculator,
-      calls: vaults,
+      calls: vaults.map((v) => v.address),
       permitFailure: true,
     }),
   ]);
 
   const stateCalls = vaults.map((vault, i) => ({
     target: feeCalculators[i],
-    params: [vault],
+    params: [vault.address],
   }));
 
+  // fromApi is the snapshot block. getLogs starts on the next block, so a claim is in
+  // exactly one window (adapters/utils/runAdapter.ts). Do not pass a fromBlock here.
+  const claimLogs = Promise.all([
+    getLogs({ targets: vaults.map((v) => v.address), eventAbi: abis.feesClaimed, flatten: false, cacheInCloud: true }),
+    getLogs({ targets: vaults.map((v) => v.address), eventAbi: abis.protocolFeesClaimed, flatten: false, cacheInCloud: true }),
+  ]);
+
+  const calculatorCalls = feeCalculators.map((fc: string) => ({ target: fc }));
   const [
     numeraireTokens,
+    versionsStart,
+    versionsEnd,
     narrowStatesStart,
     narrowStatesEnd,
     wideStatesStart,
     wideStatesEnd,
   ] = await Promise.all([
+    // Zero-address calculators are disabled. Those calls fail on purpose and are skipped below.
     fromApi.multiCall({
       abi: abis.numeraire,
-      calls: feeCalculators.map((fc) => ({ target: fc })),
+      calls: calculatorCalls,
       permitFailure: true,
     }),
-    fromApi.multiCall({ abi: abis.getVaultState, calls: stateCalls, permitFailure: true }),
-    toApi.multiCall({ abi: abis.getVaultState, calls: stateCalls, permitFailure: true }),
+    // Same calculator at both blocks. "2.0" is the 18-word shape. A revert is the 15-word shape.
+    fromApi.multiCall({ abi: abis.version, calls: calculatorCalls, permitFailure: true }),
+    toApi.multiCall({ abi: abis.version, calls: calculatorCalls, permitFailure: true }),
+    fromApi.multiCall({ abi: abis.getVaultStateNarrow, calls: stateCalls, permitFailure: true }),
+    toApi.multiCall({ abi: abis.getVaultStateNarrow, calls: stateCalls, permitFailure: true }),
     fromApi.multiCall({ abi: abis.getVaultStateWide, calls: stateCalls, permitFailure: true }),
     toApi.multiCall({ abi: abis.getVaultStateWide, calls: stateCalls, permitFailure: true }),
   ]);
 
-  const isWide = vaults.map((_, i) => Boolean(wideStatesStart[i]) && Boolean(wideStatesEnd[i]));
-  const vaultStatesStart = vaults.map((_, i) => (isWide[i] ? wideStatesStart[i] : narrowStatesStart[i]));
-  const vaultStatesEnd = vaults.map((_, i) => (isWide[i] ? wideStatesEnd[i] : narrowStatesEnd[i]));
+  const [curatorClaimLogs, protocolClaimLogs] = await claimLogs;
 
   for (let i = 0; i < vaults.length; i++) {
-    const totalSupply = totalSupplies[i];
-    const decimals = decimalsArray[i];
-    const numeraireToken = numeraireTokens[i];
-    const vaultStateStart = vaultStatesStart[i];
-    const vaultStateEnd = vaultStatesEnd[i];
-
-    if (
-      !totalSupply ||
-      !decimals ||
-      !numeraireToken ||
-      !vaultStateStart ||
-      !vaultStateEnd
-    ) {
-      continue;
+    const vault = vaults[i].address;
+    const single = vaults[i].single;
+    // Single-depositor vaults are not share tokens, so totalSupply and decimals revert.
+    // A multi-depositor vault that reverts here is a failed read.
+    if (feeCalculators[i] == null || (!single && (totalSupplies[i] == null || decimalsArray[i] == null))) {
+      if (single) continue;
+      throw new Error(`aera-v3: ${chain} vault ${vault} supply, decimals, or fee calculator call failed`);
     }
 
-    // Skip paused vaults — pricing can be frozen or invalid
+    const totalSupply = single ? 0n : BigInt(totalSupplies[i]);
+    const feeCalculator = String(feeCalculators[i]).toLowerCase();
+    // An empty multi-depositor vault, or a calculator set to the zero address, has nothing to accrue.
+    if (feeCalculator === ADDRESSES.null || (!single && totalSupply === 0n)) continue;
+
+    const wideStart = wideStatesStart[i];
+    const wideEnd = wideStatesEnd[i];
+    const narrowStart = narrowStatesStart[i];
+    const narrowEnd = narrowStatesEnd[i];
+    const wideSides = Number(wideStart != null) + Number(wideEnd != null);
+    const narrowSides = Number(narrowStart != null) + Number(narrowEnd != null);
+    const wideOk = wideSides === 2;
+    const narrowOk = narrowSides === 2;
+    // version() is "2.0" only on the 18-word calculator. Read it at both ends of the window.
+    const versionStart = versionsStart[i] == null ? null : String(versionsStart[i]);
+    const versionEnd = versionsEnd[i] == null ? null : String(versionsEnd[i]);
+    if (versionStart !== versionEnd) {
+      throw new Error(`aera-v3: ${chain} vault ${vault} fee calculator version changed`);
+    }
+    if (versionStart != null && versionStart !== '2.0') {
+      throw new Error(`aera-v3: ${chain} vault ${vault} fee calculator version ${versionStart} is unknown`);
+    }
+    const isWide = versionStart === '2.0';
+    const sides = isWide ? wideSides : narrowSides;
+    // The 18-word return also decodes as 15 words, so a wide success without version() is the wrong shape.
+    if (!isWide && wideOk) {
+      throw new Error(`aera-v3: ${chain} vault ${vault} fee state is 18 words but version() is absent`);
+    }
+    if (sides === 1) {
+      throw new Error(`aera-v3: ${chain} vault ${vault} fee state decoded on only one side of the window`);
+    }
+    if (!(isWide ? wideOk : narrowOk)) {
+      // DelayedFeeCalculator, used by some single-depositor vaults, has no getVaultState.
+      if (single) continue;
+      throw new Error(`aera-v3: ${chain} vault ${vault} fee state did not decode`);
+    }
+
+    const numeraireToken = numeraireTokens[i];
+    if (numeraireToken == null) {
+      throw new Error(`aera-v3: ${chain} vault ${vault} numeraire call failed`);
+    }
+
+    const vaultStateStart = isWide ? wideStart : narrowStart;
+    const vaultStateEnd = isWide ? wideEnd : narrowEnd;
+
+    // Skip paused vaults. Pricing can be frozen or invalid.
     const isPausedStart = Boolean(Number(vaultStateStart[0]));
     const isPausedEnd = Boolean(Number(vaultStateEnd[0]));
+    if (isPausedStart || isPausedEnd) continue;
 
-    if (isPausedStart || isPausedEnd) {
-      continue;
+    const priceIndex = isWide ? WIDE_PRICE : NARROW_PRICE;
+    const feeIndex = isWide ? WIDE_VAULT_FEE : NARROW_VAULT_FEE;
+    const protocolIndex = isWide ? WIDE_PROTOCOL_FEE : NARROW_PROTOCOL_FEE;
+
+    // Share price is net of fees still owed to the curator and the protocol.
+    // Depositor yield is the price change alone. Fees are the unclaimed balance change
+    // plus amounts claimed in this log range, and they sit on top of depositor yield.
+    // A single-depositor vault has no share supply, so only the fees are booked.
+    if (!single) {
+      const decimals = BigInt(decimalsArray[i]);
+      const unitPriceDelta = BigInt(vaultStateEnd[priceIndex]) - BigInt(vaultStateStart[priceIndex]);
+      const depositorYield = (totalSupply * unitPriceDelta) / (10n ** decimals);
+      dailyFees.add(numeraireToken, depositorYield, METRIC.ASSETS_YIELDS);
+      dailySupplySideRevenue.add(numeraireToken, depositorYield, METRIC.ASSETS_YIELDS);
     }
-
-    const priceIndex = isWide[i] ? WIDE_UNIT_PRICE_INDEX : UNIT_PRICE_INDEX;
-    const unitPriceStart = BigInt(vaultStateStart[priceIndex]);
-    const unitPriceEnd = BigInt(vaultStateEnd[priceIndex]);
-
-    const unitPriceDelta = unitPriceEnd - unitPriceStart;
-
-    // Yield is computed purely from unitPrice changes:
-    // yield = totalSupply × (unitPriceEnd - unitPriceStart)
-    // This isolates performance from deposits/withdrawals
-    const yieldAmount =
-      (BigInt(totalSupply) * unitPriceDelta) / BigInt(10 ** decimals);
-
-    // dailyFees represents net vault yield (can be positive or negative)
-    dailyFees.add(numeraireToken, yieldAmount, METRIC.ASSETS_YIELDS);
-
-    // Protocol revenue is always a fixed share of yield, including negative days
-    // This prevents inflating protocol revenue by excluding loss days
+    const curatorClaimed = claimedInWindow(curatorClaimLogs[i], 'fees');
+    const protocolClaimed = claimedInWindow(protocolClaimLogs[i], 'protocolEarnedFees');
+    const curatorFee =
+      BigInt(vaultStateEnd[feeIndex]) - BigInt(vaultStateStart[feeIndex]) + curatorClaimed;
     const protocolFee =
-      (yieldAmount * BigInt(Math.floor(PROTOCOL_FEE_RATIO * 1e18))) /
-      BigInt(1e18);
-    const guardianFee = yieldAmount - protocolFee;
+      BigInt(vaultStateEnd[protocolIndex]) - BigInt(vaultStateStart[protocolIndex]) + protocolClaimed;
 
-    dailyProtocolRevenue.add(
-      numeraireToken,
-      protocolFee,
-      METRIC.MANAGEMENT_FEES
-    );
-    dailyRevenue.add(numeraireToken, protocolFee, METRIC.MANAGEMENT_FEES);
-
-    dailySupplySideRevenue.add(
-      numeraireToken,
-      guardianFee,
-      METRIC.ASSETS_YIELDS
-    );
+    dailyFees.add(numeraireToken, curatorFee, METRIC.CURATORS_FEES);
+    dailySupplySideRevenue.add(numeraireToken, curatorFee, METRIC.CURATORS_FEES);
+    dailyFees.add(numeraireToken, protocolFee, METRIC.PROTOCOL_FEES);
+    dailyRevenue.add(numeraireToken, protocolFee, METRIC.PROTOCOL_FEES);
+    dailyProtocolRevenue.add(numeraireToken, protocolFee, METRIC.PROTOCOL_FEES);
   }
 
   return {
@@ -219,27 +283,34 @@ const fetch = async (options: FetchOptions) => {
 
 const breakdownMethodology = {
   Fees: {
-    [METRIC.ASSETS_YIELDS]: 'Yields earned on vault deposits',
-    [METRIC.MANAGEMENT_FEES]: 'Management fees occurred on fee-enabled vaults',
+    [METRIC.ASSETS_YIELDS]: "Change in the value of depositors' shares.",
+    [METRIC.CURATORS_FEES]:
+      'Fees accrued to the curator. Each vault sets its own rate, from 0 to 100 bps a year of vault value and from 0 to 20 percent of gains.',
+    [METRIC.PROTOCOL_FEES]:
+      "Protocol fee accrued on vault value and on gains. No protocol fee is charged, so this is zero until Aera sets one.",
   },
   Revenue: {
-    [METRIC.MANAGEMENT_FEES]: 'Management fees occurred on fee-enabled vaults',
+    [METRIC.PROTOCOL_FEES]:
+      "Protocol fee accrued on vault value and on gains. No protocol fee is charged, so this is zero until Aera sets one.",
   },
   SupplySideRevenue: {
-    [METRIC.ASSETS_YIELDS]: 'Yields earned on vault deposits',
+    [METRIC.ASSETS_YIELDS]: "Change in the value of depositors' shares.",
+    [METRIC.CURATORS_FEES]: "Fees accrued to the curator and paid to that vault's fee recipient.",
   },
   ProtocolRevenue: {
-    [METRIC.MANAGEMENT_FEES]: 'Management fees occurred on fee-enabled vaults',
+    [METRIC.PROTOCOL_FEES]:
+      "Protocol fee accrued on vault value and on gains. No protocol fee is charged, so this is zero until Aera sets one.",
   },
 };
 
 const methodology = {
-  Fees: 'Fees reflect the daily gains or losses generated by vault assets.',
-  Revenue: "Revenue represents Aera's share of vault performance.",
+  Fees: "Yield on assets in Aera vaults: the change in what depositors' shares are worth, plus fees accrued to the curator and to the protocol.",
+  Revenue:
+    "The protocol's fee on Aera vaults. No protocol fee is charged, so this is zero until Aera sets one.",
   ProtocolRevenue:
-    "Protocol revenue is Aera's share of vault performance, including both gains and losses.",
+    "The protocol's fee on Aera vaults. No protocol fee is charged, so this is zero until Aera sets one.",
   SupplySideRevenue:
-    'Supply-side revenue represents the remaining share of vault performance attributed to vault managers and users.',
+    "The change in what depositors' shares are worth, plus fees accrued to the curator. Curator fees are set on each vault at 0 to 100 bps a year of vault value and 0 to 20 percent of gains.",
 };
 
 const adapter: SimpleAdapter = {
@@ -252,7 +323,7 @@ const adapter: SimpleAdapter = {
     [CHAIN.MORPH]: { start: '2026-06-26' },
     [CHAIN.ARBITRUM]: { start: '2025-09-13' },
   },
-  allowNegativeValue: true,
+  allowNegativeValue: true, // share price can fall, so depositor yield can be negative
   methodology,
   breakdownMethodology,
 };
