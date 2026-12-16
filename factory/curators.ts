@@ -205,9 +205,10 @@ const configs: Record<string, CuratorConfig> = {
       [CHAIN.ETHEREUM]: {
         morphoVaultOwners: ['0xf7D44D5a28d5AF27a7F9c8fc6eFe0129e554d7c4', '0x2566f66f68ed438726AD904524FB306A03FdB80B', '0x17e7bB9fe7983947FdCf02c1E3d8e6C92C21da54'],
       },
-      [CHAIN.BASE]: {
-        morphoVaultOwners: ['0x17e7bB9fe7983947FdCf02c1E3d8e6C92C21da54'],
-      },
+      // Base disabled: the vaults of 0x17e7bB9f there are Moonwell's, counted in moonwell-vaults and now curated by Anthias
+      // [CHAIN.BASE]: {
+      //   morphoVaultOwners: ['0x17e7bB9fe7983947FdCf02c1E3d8e6C92C21da54'],
+      // },
     },
   },
   'bitwise': {
