@@ -1,22 +1,31 @@
+import ADDRESSES from "../helpers/coreAssets.json";
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { fetchBuilderCodeDataV2 } from "../helpers/hyperliquid-v2";
-import { fetchLighterPartnerStats } from "../helpers/lighter";
-import { httpGet } from "../utils/fetchURL";
+import { getLogsSplitAtCap } from "../helpers/logs";
+import fetchURL, { httpGet } from "../utils/fetchURL";
 
 // Hyperliquid HIP-3 builder address (verifiable in the builder field of Vesper orders and the public builder_fills archive)
 const HL_BUILDER_ADDRESS = "0x0ee49cd701e9575d683e409e23750a487e521053";
 
 // Lighter on Robinhood Chain partner account index (verifiable via api.rh.lighter.xyz/api/v1/partnerStats?account_index=5887)
+const LIGHTER_RH_PARTNER_STATS_URL = "https://api.rh.lighter.xyz/api/v1/partnerStats";
 const LIGHTER_RH_PARTNER_ACCOUNT = "5887";
 
-// RISEx FeeManager contract on RISE Chain; topics[1] = builder_id (5), data = accrued builder fee scaled by 1e18
+// RISEx FeeManager contract on RISE Chain (see fees/risex-perps.ts); builderId = 5 is Vesper's registered builder
+const RISE_USDC = ADDRESSES.rise.USDC;
 const RISEX_FEE_MANAGER = "0x11541dc387b9c307043ea732127df92b80bab52b";
-const RISEX_ACCRUE_TOPIC = "0x9d815aafa55dba13763c918f5c3ee0623d0494fe91f130462eff307742155115";
+const RISEX_BUILDER_EVENT_ABI = "event CollectedBuilderFees(uint16 indexed builderId, address indexed token, uint256 amount)";
+const RISEX_BUILDER_EVENT_TOPIC = "0x9d815aafa55dba13763c918f5c3ee0623d0494fe91f130462eff307742155115";
 const RISEX_BUILDER_ID_TOPIC = "0x0000000000000000000000000000000000000000000000000000000000000005";
-// Vesper sets a fixed 0.5 bps (50 ppm) builder fee rate for builder_id = 5 on RISEx
-const RISEX_BUILDER_FEE_RATE = 0.00005;
+// FeeManager logs use 18 decimals (WAD), RISE USDC uses 6 decimals
+const WAD_TO_USDC = 10n ** 12n;
+// Vesper sets a fixed 0.5 bps (50 ppm, i.e. 1 / 20,000) builder fee rate for builder_id = 5 on RISEx
+const RISEX_NOTIONAL_MULTIPLIER = 20_000n;
 
+// On-chain / venue references for API-backed closed UTC daily feeds:
+// PopDEX Morph Tachyon Builder precompile (see helpers/popdex.ts): 0x0000000000000000000000000000000000001012
+// Imperial Solana perp program (see dexs/imperial/index.ts): ARmavNtb6xs7SpH3geahw434fwTrVw5BSvJf36CAbWKB
 const FEED_BASE = "https://sypherscore.com/static/defillama";
 const NON_NEGATIVE_NUM = /^\d+(\.\d+)?$/;
 
@@ -69,57 +78,42 @@ async function fetchHyperliquid(options: FetchOptions) {
   return { dailyVolume, dailyFees, dailyRevenue: dailyFees.clone(), dailyProtocolRevenue: dailyFees.clone() };
 }
 
+// Lighter partnerStats returns total_taker_volume separately from total_maker_volume; use taker volume only
+// to avoid double-counting fills where Vesper participates on both sides, while keeping actual partner fees.
 async function fetchLighterRh(options: FetchOptions) {
-  const { dailyVolume, dailyFees: partnerFees } = await fetchLighterPartnerStats(options, [LIGHTER_RH_PARTNER_ACCOUNT]);
+  const url = `${LIGHTER_RH_PARTNER_STATS_URL}?account_index=${LIGHTER_RH_PARTNER_ACCOUNT}&start_timestamp=${options.startTimestamp * 1000}&end_timestamp=${options.endTimestamp * 1000 - 1}`;
+  const res = await fetchURL(url);
+  if (res?.code !== 200 || res.total_taker_volume == null || res.total_fees_earned == null) {
+    throw new Error(`Lighter partnerStats failed for account ${LIGHTER_RH_PARTNER_ACCOUNT} on ${options.chain}: ${JSON.stringify(res)}`);
+  }
+  const takerVolume = parseNonNegative(res.total_taker_volume, "total_taker_volume", "Lighter RH", options.dateString);
+  const partnerFees = parseNonNegative(res.total_fees_earned, "total_fees_earned", "Lighter RH", options.dateString);
+  const dailyVolume = options.createBalances();
   const dailyFees = options.createBalances();
-  dailyFees.add(partnerFees, LABELS.LIGHTER_RH);
+  dailyVolume.addUSDValue(takerVolume);
+  dailyFees.addUSDValue(partnerFees, LABELS.LIGHTER_RH);
   return { dailyVolume, dailyFees, dailyRevenue: dailyFees.clone(), dailyProtocolRevenue: dailyFees.clone() };
 }
 
-const RISEX_LOG_STEP = 10000;
-const RISEX_LOG_CAP = 1000;
-
-async function fetchRisexRange(options: FetchOptions, fromBlock: number, toBlock: number): Promise<bigint> {
-  const logs = await options.getLogs({
-    target: RISEX_FEE_MANAGER,
-    topics: [RISEX_ACCRUE_TOPIC, RISEX_BUILDER_ID_TOPIC],
-    fromBlock,
-    toBlock,
-    entireLog: true,
-    parseLog: false,
-    skipCacheRead: true,
-    skipIndexer: true,
-  });
-  // RISE RPC silently caps single getLogs responses at 1,000 events; bisect if saturated
-  if (logs.length >= RISEX_LOG_CAP && fromBlock < toBlock) {
-    const mid = Math.floor((fromBlock + toBlock) / 2);
-    const left = await fetchRisexRange(options, fromBlock, mid);
-    const right = await fetchRisexRange(options, mid + 1, toBlock);
-    return left + right;
-  }
-  let sum = 0n;
-  for (const log of logs) {
-    const raw = (log as any)?.data;
-    if (typeof raw === "string" && raw.startsWith("0x")) {
-      sum += BigInt(raw);
-    }
-  }
-  return sum;
-}
-
 async function fetchRisex(options: FetchOptions) {
-  const [fromBlock, toBlock] = await Promise.all([options.getFromBlock(), options.getToBlock()]);
+  const getLogs = getLogsSplitAtCap(options, 1000);
+  const logs = await getLogs({
+    target: RISEX_FEE_MANAGER,
+    eventAbi: RISEX_BUILDER_EVENT_ABI,
+    topics: [RISEX_BUILDER_EVENT_TOPIC, RISEX_BUILDER_ID_TOPIC],
+  });
   let totalRaw = 0n;
-  for (let start = fromBlock; start <= toBlock; start += RISEX_LOG_STEP) {
-    const end = Math.min(toBlock, start + RISEX_LOG_STEP - 1);
-    totalRaw += await fetchRisexRange(options, start, end);
+  for (const log of logs) {
+    totalRaw += BigInt((log as any).amount);
   }
-  const feesUsd = Number(totalRaw) / 1e18;
-  const volumeUsd = feesUsd / RISEX_BUILDER_FEE_RATE;
+  const feesUsdc = totalRaw / WAD_TO_USDC;
+  const volumeUsdc = (totalRaw * RISEX_NOTIONAL_MULTIPLIER) / WAD_TO_USDC;
+  const dailyVolume = options.createBalances();
   const dailyFees = options.createBalances();
-  dailyFees.addUSDValue(feesUsd, LABELS.RISEX);
+  dailyVolume.add(RISE_USDC, volumeUsdc);
+  dailyFees.add(RISE_USDC, feesUsdc, LABELS.RISEX);
   return {
-    dailyVolume: volumeUsd,
+    dailyVolume,
     dailyFees,
     dailyRevenue: dailyFees.clone(),
     dailyProtocolRevenue: dailyFees.clone(),
@@ -138,7 +132,8 @@ const adapter: SimpleAdapter = {
     [CHAIN.ROBINHOOD]: { fetch: fetchLighterRh, start: "2026-08-21" },
     [CHAIN.RISE]: { fetch: fetchRisex, start: "2026-08-01" },
     [CHAIN.MORPH_TACHYON]: {
-      // Closed UTC daily totals from PopDEX /fills records tagged with Vesper's builderWalletId 0x0ee49cd7...
+      // Closed UTC daily totals from PopDEX /fills tagged with Vesper's builderWalletId 0x0ee49cd7...
+      // On-chain Builder precompile: 0x0000000000000000000000000000000000001012 (see helpers/popdex.ts)
       fetch: makeDailyFeedFetcher("popdex", "PopDEX", LABELS.POPDEX),
       start: "2026-11-03",
     },
@@ -149,13 +144,14 @@ const adapter: SimpleAdapter = {
     },
     [CHAIN.SOLANA]: {
       // Closed UTC daily totals from Imperial perp fills tagged with Vesper's builderCode "VESPER" (0.3 bps)
+      // On-chain Imperial Solana perp program: ARmavNtb6xs7SpH3geahw434fwTrVw5BSvJf36CAbWKB (see dexs/imperial/index.ts)
       fetch: makeDailyFeedFetcher("imperial", "Imperial", LABELS.IMPERIAL),
       start: "2026-11-23",
     },
   },
   doublecounted: true,
   methodology: {
-    Volume: "Notional value of perpetual trades placed by the Vesper market-making bot for its users across Hyperliquid (HIP-3 markets), Ondo Perps, Lighter (Robinhood Chain), RISEx, PopDEX, TxFlow, and Imperial, counting only fills attributed to Vesper's builder or partner code on each venue.",
+    Volume: "Notional value of perpetual trades placed by the Vesper market-making bot for its users across Hyperliquid (HIP-3 markets), Ondo Perps, Lighter (Robinhood Chain, taker volume only), RISEx, PopDEX, TxFlow, and Imperial, counting only fills attributed to Vesper's builder or partner code on each venue.",
     Fees: "Builder and partner fees paid by users to Vesper on top of each venue's own trading fees across Hyperliquid, Ondo Perps, Lighter (Robinhood Chain), RISEx, PopDEX, TxFlow, and Imperial; excludes exchange trading fees and HIP-3 deployer fees.",
     Revenue: "All builder and partner fees from Vesper trades across supported venues, kept by Vesper.",
     ProtocolRevenue: "All builder and partner fees from Vesper trades across supported venues, received by Vesper.",
@@ -165,7 +161,7 @@ const adapter: SimpleAdapter = {
       [LABELS.HYPERLIQUID]: "Builder code fees paid by users on Hyperliquid perpetual trades placed through Vesper.",
       [LABELS.ONDO]: "Builder code fees paid by users on Ondo Perps trades placed through Vesper, from Ondo's daily builder code report.",
       [LABELS.LIGHTER_RH]: "Partner fees paid by users on Lighter (Robinhood Chain) trades routed through Vesper partner account 5887.",
-      [LABELS.RISEX]: "On-chain builder code fees (0.5 bps, builder_id 5) accrued to Vesper on RISEx FeeManager.",
+      [LABELS.RISEX]: "On-chain builder code fees (0.5 bps, builderId 5) accrued to Vesper on RISEx FeeManager.",
       [LABELS.POPDEX]: "Builder code fees (0.3 bps) paid by users on PopDEX fills attributed to Vesper's builder wallet.",
       [LABELS.TXFLOW]: "Builder code fees (0.3 bps) paid by users on TxFlow fills attributed to Vesper's builder wallet.",
       [LABELS.IMPERIAL]: "Builder code fees (0.3 bps) paid by users on Imperial Solana perp fills carrying Vesper's VESPER builder code.",
