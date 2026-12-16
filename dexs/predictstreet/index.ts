@@ -7,7 +7,13 @@ import { METRIC } from "../../helpers/metrics";
 // 0x0a3EDDe878fa0f5a9A8c95C8054283Ffb2fb0df2.
 const CTF = "0x90EA87493E208A14011EC700Ac9cbAf4d064acc0";
 const NEGRISK = "0x79ACbb874dd01044FA38a89c1478E60FaAB40D00";
-const EXCHANGES = [CTF, NEGRISK];
+// Gen2 upgradeable proxies deployed 2026-11-19 (blocks 2011397 / 2011402), wired in
+// MigrationVaultFactory 0xA8C1aebF3179b1A3fd32d311772C4652f03c3A9e.
+const CTF_GEN2 = "0x636467B389aF2D0A8cce63d19204B215D9a2Fae3";
+const NEGRISK_GEN2 = "0x8F5A0317fd6371101221f47b8b1594859F8024A2";
+const GEN1_EXCHANGES = [CTF, NEGRISK];
+const EXCHANGES = [CTF, NEGRISK, CTF_GEN2, NEGRISK_GEN2];
+const GEN2_DEPLOYED_AT = Date.UTC(2026, 10, 19, 2, 28, 52) / 1000;
 
 const OrderFilled =
   "event OrderFilled(uint64 seq, uint64 batchPosition, bytes32 indexed orderHash, address indexed maker, address indexed taker, uint256 makerAssetId, uint256 takerAssetId, uint256 makerAmountFilled, uint256 takerAmountFilled, uint256 fee, uint256 remainingAfter)";
@@ -44,7 +50,7 @@ const fetch = async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
 
   const logs = await options.getLogs({
-    targets: EXCHANGES,
+    targets: options.endTimestamp >= GEN2_DEPLOYED_AT ? EXCHANGES : GEN1_EXCHANGES,
     eventAbi: OrderFilled,
     flatten: true,
     entireLog: true,
@@ -53,7 +59,7 @@ const fetch = async (options: FetchOptions) => {
     maxBlockRange: 500,
   });
 
-  // Every leg of a match shares a batchPosition. The two exchanges number their
+  // Every leg of a match shares a batchPosition. Each exchange numbers its
   // batches independently, so the emitter is part of the key.
   const matches = new Map<string, any[]>();
   for (const log of logs) {
