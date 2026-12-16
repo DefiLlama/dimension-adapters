@@ -40,3 +40,19 @@ test("a mismatched label without a matching sibling still refuses", async t => {
   txs[spent] = {...txs[B], hash:spent, inputs:[nft,lone]};
   await assert.rejects(appliedPayment(txs[spent], lone as never), /metadata mismatch/);
 });
+
+test("an applied borrow cannot silently discard a payment labelled for an unproven repayment", async t => {
+  mock(t);
+  const warnings: string[] = [];
+  t.mock.method(console, "warn", (...args: unknown[]) => warnings.push(args.join(" ")));
+  // The same immutable parent is observed whether the other order is pending,
+  // eventually cancelled, or applied in a different window.
+  assert.equal(await appliedPayment(txs[B], b as never), undefined);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /unresolved service payment/);
+  assert.ok(warnings[0].includes(H + ":1"));
+  assert.ok(warnings[0].includes(H + ":0"));
+  assert.ok(warnings[0].includes(H + ":2"));
+  assert.equal((await appliedPayment(txs[R], r as never))?.service, 1000000n);
+  assert.equal(warnings.length, 1);
+});

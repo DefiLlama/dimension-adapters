@@ -86,12 +86,18 @@ async function candidate(tx: Tx, order: Output) {
   const classify = () => {
     if (!matches(identity)) {
       if (processor) return;
-      // A single labelled fee can accompany a second order applied later.
-      // Leave that fee to the labelled order's own application. A lone
-      // mismatch, missing label or ambiguous payment still fails the day.
-      if (tx.outputs.filter(o => !o.collateral && o.address === account).length === 1 &&
-          tx.outputs.filter(o => !o.collateral && o.address !== account &&
-            o.output_index !== order.output_index && matches(orderIdentity(o))).length === 1) return;
+      // A different application window may prove the labelled order, or it
+      // may never settle. Record the mismatch without assuming future execution.
+      const fees = tx.outputs.filter(o => !o.collateral && o.address === account);
+      const labelled = tx.outputs.filter(o => !o.collateral && o.address !== account &&
+        o.output_index !== order.output_index && matches(orderIdentity(o)));
+      if (fees.length === 1 && labelled.length === 1) {
+        payment(fees[0], account);
+        console.warn("Surf Lending: unresolved service payment " + tx.hash + ":" + fees[0].output_index +
+          " labelled for " + tx.hash + ":" + labelled[0].output_index +
+          " excluded from applied order " + tx.hash + ":" + order.output_index);
+        return;
+      }
       throw Error("Surf Lending: verified order metadata mismatch");
     }
     const unique = (address: string | undefined) => {
