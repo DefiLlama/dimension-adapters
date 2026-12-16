@@ -58,9 +58,9 @@ async function fetch(options: FetchOptions): Promise<FetchResultFees> {
 
 const methodology = {
   Fees: "Yield the Spark Liquidity Layer earns on the USDS it borrows from Sky (its parent ecosystem) and deploys into lending markets, vaults and pools, after each venue's own cut (for SparkLend, its reserve factor).",
-  Revenue: "That yield minus the base rate Spark pays Sky for the borrowed USDS, plus the monthly rebate on idle USDS.",
-  ProtocolRevenue: "Yield on the USDS borrowed from Sky minus the base rate paid to Sky for it, plus the monthly rebate on idle USDS, all kept by Spark.",
-  SupplySideRevenue: "The base rate Spark pays Sky, its parent ecosystem, for the USDS it deploys.",
+  Revenue: "That yield minus funding costs, plus the monthly rebate on idle USDS. Excludes gains and losses from Spark's own stablecoin swaps.",
+  ProtocolRevenue: "The portion of revenue retained by Spark.",
+  SupplySideRevenue: "Funding costs Spark reports for its deployed capital, including Sky's base rate, Spark Savings V2 borrow costs, and boost costs.",
 }
 
 const breakdownMethodology = {
