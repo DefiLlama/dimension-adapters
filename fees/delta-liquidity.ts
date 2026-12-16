@@ -48,7 +48,7 @@ const chainConfig: Record<string, ChainConfig> = {
     ],
     v3Npm: "0x7b8A01B39D58278b5DE7e48c8449c9f4F5170613",
     v4Posm: "0x7A4a5c919aE2541AeD11041A1AEeE68f1287f95b",
-    start: "2026-10-22",
+    start: "2026-10-23",
     wrappedNative: ADDRESSES.bsc.WBNB,
     holdersRevenue: false,
   },
