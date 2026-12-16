@@ -79,12 +79,19 @@ async function candidate(tx: Tx, order: Output) {
   const data = label?.data;
   const kind = data?.type;
   const pid = Array.isArray(data?.poolId) ? data.poolId.join("") : data?.poolId;
-  const matches = opening ? kind === "Borrow" || kind === "Leveraged Borrow" :
-    kind === (processor ? "Repay With Collateral" : "Repay");
+  const matches = (id: ReturnType<typeof orderIdentity>) => id && pid === id.market.poolId && (id.opening
+    ? kind === "Borrow" || kind === "Leveraged Borrow"
+    : kind === (id.processor ? "Repay With Collateral" : "Repay"));
   // A key-address output alone cannot prove a processor payment.
   const classify = () => {
-    if (!matches || pid !== market.poolId) {
+    if (!matches(identity)) {
       if (processor) return;
+      // A single labelled fee can accompany a second order applied later.
+      // Leave that fee to the labelled order's own application. A lone
+      // mismatch, missing label or ambiguous payment still fails the day.
+      if (tx.outputs.filter(o => !o.collateral && o.address === account).length === 1 &&
+          tx.outputs.filter(o => !o.collateral && o.address !== account &&
+            o.output_index !== order.output_index && matches(orderIdentity(o))).length === 1) return;
       throw Error("Surf Lending: verified order metadata mismatch");
     }
     const unique = (address: string | undefined) => {
