@@ -93,6 +93,7 @@ const adapter: SimpleAdapter = {
   fetch,
   chains: [CHAIN.SOLANA],
   runAtCurrTime: true,
+  doublecounted: true, // fees/project-0 counts this group's banks too, from P0's API
   methodology: {
     Fees: "Interest paid by borrowers across every bank in the marginfi main lending group.",
     Revenue: "The spread marginfi keeps, the interest borrowers pay less the interest credited to depositors.",
