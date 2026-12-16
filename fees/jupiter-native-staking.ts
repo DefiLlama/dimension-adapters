@@ -5,9 +5,13 @@ import { getJupiterStatsRevenue } from "../helpers/jupiter-stats"
 // Jupiter's stats API. Vote accounts CatzoSMUkTRidT5DwBxAC2pEtnwMBTpkCepHkFgZDiqb and E5Y8uSQ8SWHH7GynZqMGirckAybkWXH5QcxtZ6tLezbn;
 // priority fees land in FuRJUnsrqrp9yqnvn8wpKSMv8LbgpJME6g8R73T2Cz1C. Native stake only: JupSOL's stake is on the Jupiter
 // Staked SOL listing. Stakers' inflation rewards are not counted.
+// In late November 2026 the API moved this series from the Validator subproduct "native_staking" to "other" and kept
+// "native_staking" for a remainder of under $1 a day, so both are counted.
+const LABELS = { fees: "Native Staking Fees", revenue: "Native Staking Fees To Jupiter", supplySide: "Native Staking Fees To Stakers And Partners" }
 const fetch = async (options: FetchOptions) => {
   const { dailyFees, dailyRevenue, dailySupplySideRevenue } = await getJupiterStatsRevenue(options, {
-    native_staking: { fees: "Native Staking Fees", revenue: "Native Staking Fees To Jupiter", supplySide: "Native Staking Fees To Stakers And Partners" },
+    native_staking: LABELS,
+    'Validator/other': LABELS,
   })
   return { dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue, dailySupplySideRevenue }
 }

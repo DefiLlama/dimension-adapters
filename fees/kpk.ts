@@ -13,8 +13,8 @@ const curatorConfig: CuratorConfig = {
       // CreateVaultV2 owner is its per-vault creation owner, which was later
       // transferred to the shared Security Council Safe; owner-based discovery
       // would match none of them. The helper reads gross yield from share-price
-      // growth for every listed vault. KPK charges a 0% curator fee on Morpho, so
-      // these contribute Fees and SupplySideRevenue only, never Revenue.
+      // growth for every listed vault. KPK charges a 0% curator fee on the vaults
+      // under `morpho`, so they contribute Fees and SupplySideRevenue only.
       morpho: [
         // V1 (legacy, winding down)
         "0xe108fbc04852B5df72f9E44d7C29F47e7A993aDd", // USDC Prime
@@ -34,6 +34,11 @@ const curatorConfig: CuratorConfig = {
         "0x7a72bcD2c3F7F7e4D6679170a0625bAB15D7DDa1", // USDC Yield RWA, created at block 25624050
         "0xb5ce3CA2C774b72955C25875022FdD91f7a7B938", // wARS Yield, created at block 25626450
         "0x7873F890A3Eec30909Bdb2cF65C4FA70DB905aac", // wBRL Yield, created at block 26254368
+      ],
+      // V2 vaults with a fee: the helper reads performanceFee() and managementFee()
+      // and books them as Revenue.
+      morphoV2: [
+        "0x355A1c6A3f1946d4DbD7cE932492925AB9F261a7", // YO Ecosystem Vault (5% performance fee), created at block 26134954
       ],
       // Euler: KPK earns its 5% interestFee on the UNDERLYING eVaults (borrow
       // markets), not on the Euler Earn aggregator (0% fee, no interestFee). These
@@ -124,7 +129,7 @@ for (const [chain, chainCfg] of Object.entries(baseAdapter.adapter ?? {})) {
       (morphoResult.dailySupplySideRevenue as Balances) ?? options.createBalances();
 
     // Carry forward the curator revenue the helper already computed (Euler 5%
-    // interestFee). Morpho contributes none (KPK charges 0% on Morpho).
+    // interestFee) and the Morpho V2 performance fee of the YO Ecosystem Vault.
     const dailyRevenue: Balances =
       (morphoResult.dailyRevenue as Balances) ?? options.createBalances();
 
@@ -201,7 +206,7 @@ for (const [chain, chainCfg] of Object.entries(baseAdapter.adapter ?? {})) {
 // Methodology
 baseAdapter.methodology = {
   Fees: "Gross interest/yield from KPK-curated Morpho and Euler vaults, plus realized Gearbox TreasurySplitter inflows.",
-  Revenue: "Curator's cut: Euler 5% interestFee on KPK's underlying markets + 50% of Gearbox TreasurySplitter inflows. Morpho is excluded (KPK charges a 0% curator fee on Morpho).",
+  Revenue: "Curator's cut: Euler 5% interestFee on KPK's underlying markets + the 5% performance fee of the YO Ecosystem Morpho vault + 50% of Gearbox TreasurySplitter inflows. KPK's other Morpho vaults charge a 0% curator fee.",
   ProtocolRevenue: "Same as Revenue.",
   SupplySideRevenue: "Interest/yield distributed to vault depositors (Morpho and Euler), plus the half of Gearbox TreasurySplitter inflows that goes to the second recipient.",
 };

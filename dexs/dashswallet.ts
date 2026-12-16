@@ -131,16 +131,19 @@ const chainConfig: Record<string, { contracts: string[]; start: string }> = {
 
 const breakdownMethodology = {
     Fees: {
-        "Swap Surplus": "Difference between actual swap output and the user's minimum accepted amount across DashsWallet swaps.",
+        "Swap Surplus": "Swap output above the expected amount (the user's minimum on earlier contracts; the better of the quote and the oracle price since the v11 contracts of October 2026).",
+        "Execution Fee": "Fee charged on the swap output by the v11 contracts, live since October 2026.",
     },
     Revenue: {
-        "Swap Surplus To Treasury": "Portion of surplus retained by the DashsWallet treasury after deducting cashback.",
+        "Swap Surplus To Treasury": "Portion of the swap surplus kept by the DashsWallet treasury.",
+        "Execution Fee To Treasury": "Execution fees of the v11 contracts, kept in full by the DashsWallet treasury.",
     },
     SupplySideRevenue: {
-        "Swap Surplus Cashback To User": "Portion of surplus returned to the swap-initiating user as cashback.",
+        "Swap Surplus Cashback To User": "Portion of the swap surplus returned to the user as cashback.",
     },
     ProtocolRevenue: {
-        "Swap Surplus To Treasury": "Portion of surplus retained by the DashsWallet treasury after deducting cashback (the treasury is the protocol; no holder split).",
+        "Swap Surplus To Treasury": "Portion of the swap surplus kept by the DashsWallet treasury.",
+        "Execution Fee To Treasury": "Execution fees of the v11 contracts, kept in full by the DashsWallet treasury.",
     },
 };
 
@@ -178,10 +181,18 @@ const fetch = async (options: FetchOptions) => {
     });
 
     for (const log of logs) {
+        // protocolFee is everything the treasury takes. Up to v10 that is only its share of the surplus
+        // (surplus = protocolFee + cashback); v11 adds an execution fee on top, which the event does not report separately.
+        const treasurySurplus = BigInt(log.surplus) - BigInt(log.cashback);
+        const executionFee = BigInt(log.protocolFee) - treasurySurplus;
+
         dailyVolume.add(log.srcToken, log.srcAmount);
         dailyFees.add(log.destToken, log.surplus, "Swap Surplus");
-        dailyRevenue.add(log.destToken, log.protocolFee, "Swap Surplus To Treasury");
-        dailyProtocolRevenue.add(log.destToken, log.protocolFee, "Swap Surplus To Treasury");
+        dailyFees.add(log.destToken, executionFee, "Execution Fee");
+        for (const revenue of [dailyRevenue, dailyProtocolRevenue]) {
+            revenue.add(log.destToken, treasurySurplus, "Swap Surplus To Treasury");
+            revenue.add(log.destToken, executionFee, "Execution Fee To Treasury");
+        }
         dailySupplySideRevenue.add(log.destToken, log.cashback, "Swap Surplus Cashback To User");
     }
 
@@ -194,11 +205,11 @@ const adapter: SimpleAdapter = {
     fetch,
     adapter: chainConfig,
     methodology: {
-        Volume: "Sell-side value of each swap executed through DashsWallet collateral, debt, repay, compound and morpho swap adapters across 7 chains, denominated in the source token.",
-        Fees: "Total surplus captured on DashsWallet swaps — difference between actual swap output and the user's minimum accepted amount.",
-        Revenue: "Portion of surplus retained by the DashsWallet treasury after deducting cashback.",
-        ProtocolRevenue: "Portion of surplus retained by the DashsWallet treasury after deducting cashback (the treasury is the protocol; no holder split).",
-        SupplySideRevenue: "Portion of surplus returned to the swap-initiating user as cashback.",
+        Volume: "Value sold in the collateral, debt and repay swaps users make on their Aave, Venus (and other Compound V2 markets) and Morpho positions through DashsWallet. Excludes regular token swaps, which are tracked separately.",
+        Fees: "Surplus on DashsWallet lending position swaps (output above the expected amount), plus an execution fee on the swap output since October 2026.",
+        Revenue: "The treasury's share of the swap surplus, plus all execution fees since October 2026.",
+        ProtocolRevenue: "The treasury's share of the swap surplus, plus all execution fees since October 2026, all kept by the DashsWallet treasury.",
+        SupplySideRevenue: "Portion of the swap surplus returned to the user as cashback.",
     },
     breakdownMethodology,
 };

@@ -2,6 +2,7 @@ import ADDRESSES from '../helpers/coreAssets.json';
 import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { queryDuneSql } from "../helpers/dune";
+import { SOLANA_FLAT_TRANSFER_LAMPORTS } from "../helpers/solana";
 
 const chainConfig = {
   [CHAIN.SOLANA]: {
@@ -33,6 +34,7 @@ const fetch: any = async (options: FetchOptions) => {
         AND CONTAINS(account_keys, '${feeWallet}')
         AND account_keys[i] = '${feeWallet}'
         AND post_balances[i] > pre_balances[i]
+        AND post_balances[i] - pre_balances[i] NOT IN (${SOLANA_FLAT_TRANSFER_LAMPORTS})
     ),
     bot_trades AS (
       SELECT

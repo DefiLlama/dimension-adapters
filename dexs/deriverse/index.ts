@@ -43,24 +43,24 @@ const getDailyVolume = (response: VolumeResponse, context: string) => {
   return dailyVolume;
 };
 
-const fetchRangeVolume = async (options: FetchOptions, bucketStartTimestamp: number) => {
+const fetchRangeVolume = async (bucketStartTimestamp: number, bucketEndTimestamp: number) => {
   const response: VolumeResponse = await httpGet(
-    `${API_URL}?period=range&startTimestamp=${bucketStartTimestamp}&endTimestamp=${options.endTimestamp}&market=${MARKET}`
+    `${API_URL}?period=range&startTimestamp=${bucketStartTimestamp}&endTimestamp=${bucketEndTimestamp}&market=${MARKET}`
   );
 
   if (response.period !== "range" || response.market !== MARKET) {
-    throw new Error(`Unexpected Deriverse volume API response for ${bucketStartTimestamp}-${options.endTimestamp}`);
+    throw new Error(`Unexpected Deriverse volume API response for ${bucketStartTimestamp}-${bucketEndTimestamp}`);
   }
 
   const expectedWindowStart = new Date(bucketStartTimestamp * 1000).toISOString();
-  const expectedWindowEnd = new Date(options.endTimestamp * 1000).toISOString();
+  const expectedWindowEnd = new Date(bucketEndTimestamp * 1000).toISOString();
   if (response.windowStart !== expectedWindowStart || response.windowEnd !== expectedWindowEnd) {
     throw new Error(
       `Deriverse volume API returned window ${response.windowStart}-${response.windowEnd}, expected ${expectedWindowStart}-${expectedWindowEnd}`
     );
   }
 
-  return { dailyVolume: getDailyVolume(response, `${bucketStartTimestamp}-${options.endTimestamp}`) };
+  return { dailyVolume: getDailyVolume(response, `${bucketStartTimestamp}-${bucketEndTimestamp}`) };
 };
 
 const fetchDailyBackfillVolume = async (options: FetchOptions) => {
@@ -83,14 +83,17 @@ const fetchDailyBackfillVolume = async (options: FetchOptions) => {
 };
 
 const fetch = async (options: FetchOptions) => {
-  const bucketStartTimestamp = options.endTimestamp - HOUR_SECONDS;
+  // Hourly slices end at HH:59:59 or HH+1:00:00, and the API only counts one-minute buckets that lie wholly inside
+  // the range, so a request ending HH:59:59 leaves out minute HH:59: ask for whole UTC hours instead.
+  const bucketStartTimestamp = Math.ceil(options.startTimestamp / HOUR_SECONDS) * HOUR_SECONDS;
+  const bucketEndTimestamp = Math.ceil(options.endTimestamp / HOUR_SECONDS) * HOUR_SECONDS;
 
   if (bucketStartTimestamp >= HOURLY_START_TIMESTAMP) {
-    return fetchRangeVolume(options, bucketStartTimestamp);
+    return fetchRangeVolume(bucketStartTimestamp, bucketEndTimestamp);
   }
 
-  const matchesWindowStart = bucketStartTimestamp === options.startTimestamp;
-  if (!matchesWindowStart || bucketStartTimestamp % DAY_SECONDS !== 0) {
+  // Before HOURLY_START_TIMESTAMP the API has day totals only: book the day in its 00:00 slice
+  if (bucketStartTimestamp % DAY_SECONDS !== 0) {
     return { dailyVolume: 0 };
   }
 

@@ -34,6 +34,8 @@ const LIDO_EXCLUSIONS = [
   "0x40ec5b33f54e0e8a33a975908c5ba1c14e5bbbdf",
   "0xa3a7b6f88361f48403514059f1f16c8e78d60eec",
   "0x99c9fc46f92e8a1c0dec1b1747d010903e884be1",
+  // OTC treasury diversification sale (Dragonfly 10M LDO DAI->vested LDO, 2022-08-19)
+  "0xa9b2f5ce3aae7374a62313473a74c98baa7fa70e",
   ZERO_ADDRESS,
 ];
 
@@ -513,14 +515,18 @@ const configs: Record<string, TokenTransferProtocolConfig> = {
             token: "0x090185f2135308bad17527004364ebcc2d37e5f6", // SPELL
             excludeTo: [
               "0x090185f2135308bad17527004364ebcc2d37e5f6", // burn / self
-              "0x5a7c5505f3cfb9a0d9a8493ec41bf27ee48c406d", // team wallet
+              "0x5a7c5505f3cfb9a0d9a8493ec41bf27ee48c406d", // team wallet (legacy, until 2022-03-09)
+              "0xdf2c270f610dc35d8ffda5b453e74db5471e126b", // treasury multisig (replaced team wallet on 2022-03-16)
               "0x8a7f7c5b556b1298a74c0e89df46eba117a2f6c1", // IDO wallet
             ],
             label: "SPELL Emissions",
           }),
           {
             token: "0x090185f2135308bad17527004364ebcc2d37e5f6", // SPELL
-            from: "0x5a7c5505f3cfb9a0d9a8493ec41bf27ee48c406d", // team wallet
+            from: [
+              "0x5a7c5505f3cfb9a0d9a8493ec41bf27ee48c406d", // team wallet
+              "0xdf2c270f610dc35d8ffda5b453e74db5471e126b", // treasury multisig
+            ],
             to: [
               "0xd8b712d29381748db89c36bca0138d7c75866ddf", // Curve MIM pool
               "0x7893bbb46613d7a4fbcc31dab4c9b823ffee1026", // Curve gauge bridge
@@ -617,7 +623,10 @@ const configs: Record<string, TokenTransferProtocolConfig> = {
           {
             token: "0x4e3fbd56cd56c3e72c1403e103b45db9da5b9d2b", // CVX
             from: "0x5f465e9fcffc217c5849906216581a657cd60605", // MasterChef
-            excludeTo: ["0x973c2f122dbfa2867e6f7a05d329414bff43eaea"], // ChefRewardHook -> CvxDistribution
+            excludeTo: [
+              "0x973c2f122dbfa2867e6f7a05d329414bff43eaea", // ChefRewardHook -> CvxDistribution
+              "0x5e2706946c2be55b038f4a0475cb7b19f5a67897", // ChefRewardHook -> TreasuryFunds sweep (2022-04-28)
+            ],
             label: "MasterChef LP Farming",
           },
         ],

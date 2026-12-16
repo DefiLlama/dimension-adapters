@@ -75,6 +75,7 @@ const SECONDS_PER_YEAR = 365 * 24 * 60 * 60;
 const MAX_REASONABLE_SUPPLY_APR = 10; // 1000% APR
 const HIGH_RESERVE_FACTOR = 0.99;
 const FULL_UTILIZATION = 0.99;
+const MAX_READ_BLOCK_DRIFT_SECONDS = 60 * 60; // a block lookup can land a few minutes late, more on chains with sparse blocks; a read at the chain head is hours or more later
 
 export { parseStuckReserveSymbols };
 
@@ -139,6 +140,33 @@ export async function getPoolFees(pool: AaveLendingPoolConfig, options: FetchOpt
       }
     })
     if (matched.size !== wanted.size) {
+      // The cache names reserves as they are now. On a past day a named reserve may not be listed
+      // on the pool yet, or may have had another symbol, so look the unmatched symbols up on the
+      // pool as it is now and go by address: a reserve that is in this window's list is dropped,
+      // one that is not in it yet has nothing to drop. A symbol the pool does not have now
+      // either still skips the whole pool.
+      const unmatched = new Set([...wanted].filter(symbol => !matched.has(symbol)))
+      const currentApi = new sdk.ChainApi({ chain: options.chain })
+      const currentReservesList: Array<string> = await currentApi.call({
+        target: pool.lendingPoolProxy,
+        abi: pool.version === 1 ? AaveAbis.getReserves : AaveAbis.getReservesList,
+        permitFailure: true,
+      }) ?? []
+      const currentSymbols: Array<string | null> = await currentApi.multiCall({
+        abi: 'string:symbol',
+        calls: currentReservesList,
+        permitFailure: true,
+      })
+      const reserveIndexes = new Map(reservesList.map((reserve, index) => [reserve.toLowerCase(), index]))
+      currentSymbols.forEach((symbol, index) => {
+        const normalised = typeof symbol === 'string' ? symbol.trim().toLowerCase() : ''
+        if (!normalised || !unmatched.has(normalised)) return
+        matched.add(normalised)
+        const reserveIndex = reserveIndexes.get(currentReservesList[index].toLowerCase())
+        if (reserveIndex !== undefined) skipReserveIndexes.add(reserveIndex)
+      })
+    }
+    if (matched.size !== wanted.size) {
       const unmatched = [...wanted].filter(symbol => !matched.has(symbol))
       sdk.log(`aave: ${options.chain} ${pool.lendingPoolProxy} could not match stuck reserve symbol(s) ${unmatched.join(', ')}, skipping the whole pool`)
       return
@@ -171,6 +199,15 @@ export async function getPoolFees(pool: AaveLendingPoolConfig, options: FetchOpt
     calls: reservesList,
     permitFailure: true,
   })
+
+  // a reserve updated after the block it was read at means the rpc answered at the chain head (defillama-sdk#306)
+  const throwIfReadAtHead = (reserveData: Array<any>, readTimestamp: number) => {
+    const lastUpdate = Math.max(...reserveData.map(data => Number(data?.lastUpdateTimestamp ?? 0)))
+    if (lastUpdate > readTimestamp + MAX_READ_BLOCK_DRIFT_SECONDS)
+      throw new Error(`aave: reserve data of ${pool.lendingPoolProxy} on ${options.chain} read for ${readTimestamp} was updated at ${lastUpdate}`)
+  }
+  throwIfReadAtHead(reserveDataBefore, options.fromTimestamp)
+  throwIfReadAtHead(reserveDataAfter, options.toTimestamp)
 
   const highReserveFactorIndexes = pool.version === 1 ? [] : reserveFactors
     .map((reserveFactor, reserveIndex) => ({ reserveFactor: reserveFactor / PercentageMathDecimals, reserveIndex }))
@@ -456,13 +493,22 @@ export function aaveExport(exportConfig: {[key: string]: AaveAdapterExportConfig
         const aaveInsolventMarketsCacheKey = `tvl-adapter-cache/cache/insolvent-markets/aave.json`;
         const insolventMarketsDetails = await cache.readCache(aaveInsolventMarketsCacheKey, { readFromR2Cache: true });
         // Keyed by lowercased pool address, value is the cache's reason string.
+        // The cache records when it first saw a pool in each list. Days before that keep their
+        // fees, as helpers/curators does with the same field; with no date recorded the entry
+        // applies to every day, as before.
+        const appliesOnThisDay = (section: string, poolAddress: string) => {
+          const firstSeen = insolventMarketsDetails.firstSeen?.[section]?.[options.chain] ?? {};
+          const key = Object.keys(firstSeen).find(item => item.toLowerCase() === poolAddress.toLowerCase());
+          const firstSeenTs = key === undefined ? undefined : firstSeen[key];
+          return !firstSeenTs || options.dateString >= new Date(firstSeenTs * 1000).toISOString().split('T')[0];
+        };
         const stuckReasons: Record<string, unknown> = {};
         for (const [poolAddress, reason] of Object.entries((insolventMarketsDetails.stuck ?? {})?.[options.chain] ?? {})) {
-          stuckReasons[poolAddress.toLowerCase()] = reason;
+          if (appliesOnThisDay('stuck', poolAddress)) stuckReasons[poolAddress.toLowerCase()] = reason;
         }
         const insolventReasons: Record<string, unknown> = {};
         for (const [poolAddress, reason] of Object.entries((insolventMarketsDetails.insolvent ?? {})?.[options.chain] ?? {})) {
-          insolventReasons[poolAddress.toLowerCase()] = reason;
+          if (appliesOnThisDay('insolvent', poolAddress)) insolventReasons[poolAddress.toLowerCase()] = reason;
         }
 
         for (const pool of config.pools) {

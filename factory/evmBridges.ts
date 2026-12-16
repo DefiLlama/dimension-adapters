@@ -769,6 +769,7 @@ const configs: Record<string, { [chain: string]: BridgeChainConfig | boolean | R
     [CHAIN.ETHEREUM]: alcorBridge("0x3e447d533321ad6a8412f97034ac295a9ff8d858", "2026-09-29"),
     [CHAIN.BSC]: alcorBridge("0x53F18eaa8Bf8099b5bA21Bb7E11ed311b677690e", "2026-10-03"),
     [CHAIN.POLYGON]: alcorBridge("0x15bbd21148f98c4daeb30450eb05666f7859993d", "2026-10-07"),
+    [CHAIN.BASE]: alcorBridge("0x94Dc60Fe5074dCCecDB01cE14BcD79a27B25B995", "2026-11-30"),
   },
   // one-sided (destinationChain: aurora)
   // Sky's native USDS/sUSDS bridge, addresses from https://chainlog.skyeco.com/api/mainnet/active.json

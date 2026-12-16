@@ -7,6 +7,14 @@ import { METRIC } from '../helpers/metrics';
 const WBETH = ADDRESSES.bsc.wBETH
 const ETH_ON_BSC = ADDRESSES.bsc.ETH
 
+// rawCommissionFeeRate from
+// https://www.binance.com/bapi/earn/v1/public/pos/cftoken/project/getPurchasableProject
+// The API only returns the current rate. Each date is the first archived capture showing that value.
+const COMMISSION_FROM: [number, number][] = [
+  [Date.parse('2026-08-28T00:00:00Z') / 1000, 0.075],
+  [Date.parse('2025-10-14T00:00:00Z') / 1000, 0.05],
+]
+
 async function fetch(options: FetchOptions): Promise<FetchResultV2> {
   const dailyFees = options.createBalances()
 
@@ -23,16 +31,16 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
     abi: 'uint256:totalSupply',
   })
 
-  // fees distributed to WBETH holders are deducted by 10% protocol fees
-  // it was 90% of total rewards earned from ETH staking
-  const df = totalSupply * (exchangeRateAfter - exchangeRateBefore) / 0.9 / 1e18
+  // exchangeRate() is Binance's published net rate, so gross it up by the commission at the window start
+  const commission = COMMISSION_FROM.find(([from]) => options.startTimestamp >= from)?.[1] ?? 0.1
+  const df = totalSupply * (exchangeRateAfter - exchangeRateBefore) / (1 - commission) / 1e18
 
   let token = options.chain === CHAIN.BSC ? ETH_ON_BSC : ZeroAddress
 
   dailyFees.add(token, df, METRIC.STAKING_REWARDS)
 
-  const dailyProtocolRevenue = dailyFees.clone(0.1, METRIC.PROTOCOL_FEES)
-  const dailySupplySideRevenue = dailyFees.clone(0.9, METRIC.STAKING_REWARDS)
+  const dailyProtocolRevenue = dailyFees.clone(commission, METRIC.PROTOCOL_FEES)
+  const dailySupplySideRevenue = dailyFees.clone(1 - commission, METRIC.STAKING_REWARDS)
 
   return {
     dailyFees,
@@ -45,24 +53,24 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
 // docs from Binance: https://www.binance.com/en/earn/ethereum-staking
 // fees data from source: https://defirate.com/staking
 const methodology = {
-  Fees: 'Total validators fees and rewards from staked ETH.',
-  Revenue: '10% staking rewards are charged by Binance.',
-  ProtocolRevenue: '10% staking rewards are charged by Binance.',
-  SupplySideRevenue: '90% staking rewards are distributed to WBETH holders.',
+  Fees: "Staking rewards on WBETH before Binance's commission: the WBETH exchange-rate growth paid to holders, grossed up by Binance's published commission rate.",
+  Revenue: "Binance's commission on staking rewards: 10% until 2025-10-13, 5% from 2025-10-14, 7.5% from 2026-08-28 (switch dates approximate, from archived copies of Binance's published rate).",
+  ProtocolRevenue: "Binance's commission on staking rewards: 10% until 2025-10-13, 5% from 2025-10-14, 7.5% from 2026-08-28 (switch dates approximate, from archived copies of Binance's published rate).",
+  SupplySideRevenue: "Staking rewards distributed to WBETH holders: 90% until 2025-10-13, 95% from 2025-10-14, 92.5% from 2026-08-28 (switch dates approximate, from archived copies of Binance's published rate).",
 }
 
 const breakdownMethodology = {
   Fees: {
-    [METRIC.STAKING_REWARDS]: 'Total ETH staking rewards from validators on the Binance Staked ETH (WBETH) contract. These rewards are split as 90% to supply-side and 10% to protocol.',
+    [METRIC.STAKING_REWARDS]: "Staking rewards on WBETH before Binance's commission, rebuilt from the WBETH exchange-rate growth paid to holders and Binance's published commission rate. Binance's commission on staking rewards: 10% until 2025-10-13, 5% from 2025-10-14, 7.5% from 2026-08-28 (switch dates approximate, from archived copies of Binance's published rate). The rest is distributed to WBETH holders.",
   },
   Revenue: {
-    [METRIC.PROTOCOL_FEES]: '10% staking rewards are charged by Binance.',
+    [METRIC.PROTOCOL_FEES]: "Binance's commission on staking rewards: 10% until 2025-10-13, 5% from 2025-10-14, 7.5% from 2026-08-28 (switch dates approximate, from archived copies of Binance's published rate).",
   },
   ProtocolRevenue: {
-    [METRIC.PROTOCOL_FEES]: '10% staking rewards are charged by Binance.',
+    [METRIC.PROTOCOL_FEES]: "Binance's commission on staking rewards: 10% until 2025-10-13, 5% from 2025-10-14, 7.5% from 2026-08-28 (switch dates approximate, from archived copies of Binance's published rate).",
   },
   SupplySideRevenue: {
-    [METRIC.STAKING_REWARDS]: '90% staking rewards are distributed to WBETH holders.',
+    [METRIC.STAKING_REWARDS]: "Staking rewards distributed to WBETH holders: 90% until 2025-10-13, 95% from 2025-10-14, 92.5% from 2026-08-28 (switch dates approximate, from archived copies of Binance's published rate).",
   },
 }
 

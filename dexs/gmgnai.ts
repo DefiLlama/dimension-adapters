@@ -2,6 +2,7 @@ import ADDRESSES from '../helpers/coreAssets.json';
 import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { queryDuneSql } from "../helpers/dune";
+import { SOLANA_FLAT_TRANSFER_LAMPORTS } from "../helpers/solana";
 
 // duneName is unset for chains Dune doesn't index; their volume comes from GMGN's router logs (see ELYSIUM_ROUTERS)
 const chainConfig: Record<string, { duneName?: string, start: string }> = {
@@ -87,6 +88,9 @@ const SOLANA_FEE_WALLETS = [
   'dBhdrmwBkRa66XxBuAK4WZeZnsZ6bHeHCCLXa3a8bTJ',
   '6TxjC5wJzuuZgTtnTMipwwULEbMPx5JPW3QwWkdTGnrn',
 ];
+// GMGN's relayer: it signs and pays gas for SwapSponsored swaps, where the user pays in USDC, and
+// dex_solana.trades gives some of their hops this trader_id instead of the user's
+const SOLANA_SPONSOR = '5dCnoS4muwRs7zugBwfBsgQFk8yTjYBdDWq1WZtmsvcm';
 
 // GMGN takes its fee in the native gas token and in the chain's main stablecoin - the same assets
 // fees/gmgnai.ts books as fees. Matching the fee asset by contract address means a token someone
@@ -124,7 +128,9 @@ const assertIndexed = (options: FetchOptions) => {
 // 2026-10-03..11-01 at most 557 of 3.63M multi-row EVM transactions pay more than 1.05% of the row
 // kept, which is what merging separate swaps would look like. Solana keeps one row per
 // (tx_id, trader_id), the SOL leg if there is one, because a decoded non-SOL row can be far larger
-// than the swap itself.
+// than the swap itself. A sponsored swap shows up under the relayer and the user, so it keeps one
+// row per transaction. The fee wallets take SOL or USDC: a USDC fee leaves their SOL balance
+// unchanged, so those transactions come from the USDC transfers into them, as in fees/gmgnai.ts.
 async function prefetch(options: FetchOptions) {
   assertIndexed(options);
   const wallets = sqlList(SOLANA_FEE_WALLETS);
@@ -138,7 +144,12 @@ async function prefetch(options: FetchOptions) {
     sol_fee_txs AS (
       SELECT DISTINCT tx_id
       FROM solana.account_activity
-      WHERE TIME_RANGE AND tx_success AND balance_change > 0 AND address IN (${wallets})
+      WHERE TIME_RANGE AND tx_success AND balance_change > 0 AND balance_change NOT IN (${SOLANA_FLAT_TRANSFER_LAMPORTS}) AND address IN (${wallets})
+      UNION
+      SELECT tx_id
+      FROM tokens_solana.transfers
+      WHERE TIME_RANGE AND action = 'transfer'
+        AND token_mint_address = '${ADDRESSES.solana.USDC}' AND to_owner IN (${wallets})
     ),
     evm_swaps AS (
       SELECT t.blockchain, t.tx_hash, MAX(t.amount_usd) AS amount_usd
@@ -149,6 +160,8 @@ async function prefetch(options: FetchOptions) {
     ),
     sol_hops AS (
       SELECT
+        t.tx_id,
+        t.trader_id,
         t.amount_usd,
         ROW_NUMBER() OVER (
           PARTITION BY t.tx_id, t.trader_id
@@ -160,14 +173,20 @@ async function prefetch(options: FetchOptions) {
       FROM dex_solana.trades t
       INNER JOIN sol_fee_txs f ON f.tx_id = t.tx_id
       WHERE TIME_RANGE AND t.trader_id NOT IN (${wallets})
+    ),
+    sol_swaps AS (
+      SELECT
+        CASE WHEN COUNT_IF(trader_id = '${SOLANA_SPONSOR}') > 0 THEN MAX(amount_usd) ELSE SUM(amount_usd) END AS amount_usd
+      FROM sol_hops
+      WHERE row_num = 1
+      GROUP BY tx_id
     )
     SELECT blockchain, SUM(amount_usd) AS daily_volume
     FROM evm_swaps
     GROUP BY 1
     UNION ALL
     SELECT 'solana' AS blockchain, SUM(amount_usd) AS daily_volume
-    FROM sol_hops
-    WHERE row_num = 1
+    FROM sol_swaps
     GROUP BY 1
   `;
   const queryResults = await queryDuneSql(options, query)
@@ -196,7 +215,7 @@ const adapter: SimpleAdapter = {
   isExpensiveAdapter: true,
   doublecounted: true,
   methodology: {
-    Volume: "US-dollar value of the token swaps people make through GMGN, taken from Dune's decoded dex trades and restricted to the transactions that pay a GMGN fee collector, counting each swap once even when it is routed through several pools. Swaps routed through venues Dune has not decoded are not included, so the figure is a floor. Elysium, which Dune does not index, counts the HYPE or USDC side of each swap logged by GMGN's router there.",
+    Volume: "US-dollar value of the token swaps people make through GMGN, taken from Dune's decoded dex trades and restricted to the transactions that pay a GMGN fee collector (not swaps made elsewhere that only send it a tiny flat SOL amount), counting each swap once even when it is routed through several pools. Swaps routed through venues Dune has not decoded are not included, so the figure is a floor. Elysium, which Dune does not index, counts the HYPE or USDC side of each swap logged by GMGN's router there.",
   },
 };
 

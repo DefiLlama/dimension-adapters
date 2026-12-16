@@ -16,6 +16,8 @@ const chainConfig: Record<string, { start: number | string; deadFrom?: string; v
   [CHAIN.BASE]: { start: 25970577 },
   [CHAIN.XLAYER]: { start: 61994385 },
   [CHAIN.ROBINHOOD]: { start: 60423 },
+  [CHAIN.MONAD]: { start: '2026-04-24' },
+  [CHAIN.MORPH]: { start: '2026-06-26' },
 };
 
 const RFQ_TRADE_EVENT = 'event RFQTrade(address recipient, address sellerToken, address buyerToken, uint256 sellerTokenAmount, uint256 buyerTokenAmount, bytes16 quoteId, address signer)';

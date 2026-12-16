@@ -343,9 +343,12 @@ const fetchSolanaV3 = async (options: FetchOptions) => {
     dailyVolume.addUSDValue(volume);
     dailyFees.addUSDValue(fee);
     
-    const protocolRevenueRatio = getProtocolRevenueRatio(feeRate);
-    const holdersRevenueRatio = getHolderRevenueRatio(feeRate);
-    const revenueRatio = protocolRevenueRatio + holdersRevenueRatio;
+    // Solana CLMM takes one protocol cut per AmmConfig, on every fee tier (160000 / 1e6 = 16% since 2025-06-13):
+    // half to CAKE burn, half to treasury: https://docs.pancake.xyz/earn/pancake-pools ("Trading fees (Solana)")
+    if (pool.config?.protocolFeeRate === undefined || pool.config?.fundFeeRate === undefined) throw new Error(`pancakeswap-v3 solana: no fee config for pool ${pool.id}`);
+    const revenueRatio = (Number(pool.config.protocolFeeRate) + Number(pool.config.fundFeeRate)) / 1e6;
+    const protocolRevenueRatio = revenueRatio / 2;
+    const holdersRevenueRatio = revenueRatio / 2;
     const supplySideRevenueRatio = 1 - revenueRatio;
 
     dailyRevenue.addUSDValue(fee * revenueRatio);
@@ -414,7 +417,7 @@ const methodology = {
   Revenue: "Pancakeswap collects amount of swap fees for Treasury and buy back CAKE.",
   SupplySideRevenue: "Fees distributed to LPs",
   ProtocolRevenue: "Swap fees collected by Pancakeswap - distribute to Treasury",
-  HoldersRevenue: "Swap fees collected to buyback and burn CAKE: 15% fees in 0.01%, 0.05% tier pools, 23% fees in 0.25%, 1% tier pools while a pool runs its default protocol fee; pools moved to the 12% protocol fee by The Flip (from November 2026) send it all to Treasury",
+  HoldersRevenue: "Swap fees collected to buyback and burn CAKE: 15% fees in 0.01%, 0.05% tier pools, 23% fees in 0.25%, 1% tier pools while a pool runs its default protocol fee; pools moved to the 12% protocol fee by The Flip (from November 2026) send it all to Treasury. On Solana every fee tier sends 8% of fees to CAKE burn and 8% to Treasury",
 }
 
 const breakdownMethodology = {
@@ -423,7 +426,7 @@ const breakdownMethodology = {
   },
   Revenue: {
     [METRIC.PROTOCOL_REVENUE]: 'Swap fees collected by Pancakeswap - distribute to Treasury',
-    [METRIC.HOLDERS_REVENUE]: 'Swap fees collected to buyback and burn CAKE: 15% fees in 0.01%, 0.05% tier pools, 23% fees in 0.25%, 1% tier pools while a pool runs its default protocol fee; pools moved to the 12% protocol fee by The Flip (from November 2026) send it all to Treasury',
+    [METRIC.HOLDERS_REVENUE]: 'Swap fees collected to buyback and burn CAKE: 15% fees in 0.01%, 0.05% tier pools, 23% fees in 0.25%, 1% tier pools while a pool runs its default protocol fee; pools moved to the 12% protocol fee by The Flip (from November 2026) send it all to Treasury. On Solana every fee tier sends 8% of fees to CAKE burn',
   },
   ProtocolRevenue: {
     [METRIC.PROTOCOL_REVENUE]: 'Swap fees collected by Pancakeswap - distribute to Treasury',
@@ -432,7 +435,7 @@ const breakdownMethodology = {
     [METRIC.LP_REVENUE]: 'Fees distributed to LPs',
   },
   HoldersRevenue: {
-    [METRIC.BUY_BACK_AND_BURN]: 'Swap fees collected to buyback and burn CAKE: 15% fees in 0.01%, 0.05% tier pools, 23% fees in 0.25%, 1% tier pools while a pool runs its default protocol fee; pools moved to the 12% protocol fee by The Flip (from November 2026) send it all to Treasury',
+    [METRIC.BUY_BACK_AND_BURN]: 'Swap fees collected to buyback and burn CAKE: 15% fees in 0.01%, 0.05% tier pools, 23% fees in 0.25%, 1% tier pools while a pool runs its default protocol fee; pools moved to the 12% protocol fee by The Flip (from November 2026) send it all to Treasury. On Solana every fee tier sends 8% of fees to CAKE burn',
   },
 }
 

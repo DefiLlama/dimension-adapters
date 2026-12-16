@@ -4,7 +4,8 @@ import { createFactoryExports } from "./registry";
 import { getEnv } from "../helpers/env";
 import { httpGet } from "../utils/fetchURL";
 
-const PERP_SEGMENTS = ['linear_perp', 'inverse_perp'];
+// TEMPORARY backward compatibility: linear_perp / inverse_perp are the old segment names, remove after the API rename.
+const PERP_SEGMENTS = ['usd_perp', 'coin_perp', 'linear_perp', 'inverse_perp'];
 const LIVE_RUN_LAG = 12 * 60 * 60;
 const MAX_SNAPSHOT_AGE = 24 * 60 * 60;
 
@@ -12,9 +13,8 @@ const asDate = (timestamp?: number) => timestamp ? new Date(timestamp * 1000).to
 
 async function get(slug: string, file: string, { allow404 = false } = {}) {
   const apiKey = getEnv('INTERNAL_API_KEY');
-  const base = getEnv('MARKETS_API');
-  if (!apiKey || !base) throw new Error('INTERNAL_API_KEY and MARKETS_API must be set');
-  return httpGet(`${base.replace('{key}', apiKey)}/${slug}/${file}`).catch((e: any) => {
+  if (!apiKey) throw new Error('INTERNAL_API_KEY must be set');
+  return httpGet(`https://pro-api.llama.fi/${apiKey}/exchanges/v1/exchange/${slug}/${file}`).catch((e: any) => {
     const message = String(e?.message ?? 'request failed').split(apiKey).join('<key>');
     if (allow404 && (e?.axiosError === 'Not found' || message.includes('404'))) return null;
     throw new Error(`${slug}: ${file} - ${message}`);
@@ -22,7 +22,8 @@ async function get(slug: string, file: string, { allow404 = false } = {}) {
 }
 
 async function fromHistory(slug: string, startOfDay: number) {
-  const data = await get(slug, 'series/all.json', { allow404: true });
+  // The venue's summary carries its whole daily history
+  const data = (await get(slug, 'summary.json', { allow404: true }))?.history;
   if (!data) return { day: null, coverage: 'no history file' };
 
   const { first_day, last_day, stale } = data.freshness ?? {};
@@ -49,7 +50,7 @@ async function fromHistory(slug: string, startOfDay: number) {
 }
 
 async function fromSnapshot(slug: string) {
-  const data = await get(slug, 'index.json');
+  const data = await get(slug, 'markets.json');
 
   const now = Math.trunc(Date.now() / 1000);
   for (const metric of ['volume', 'depth']) {
@@ -128,8 +129,19 @@ const protocols = {
   'perpl': normalizedVolumeAdapter('perpl', CHAIN.MONAD, '2026-06-22', 2),
   'derive': normalizedVolumeAdapter('derive', CHAIN.LYRA, '2026-07-22'),
   'gum': normalizedVolumeAdapter('gum', CHAIN.JUPNET, '2026-07-01'),
+  // keys and chains below match each venue's dexs adapter, start = first day of markets API history
+  'ondo-perps': normalizedVolumeAdapter('ondo', CHAIN.OFF_CHAIN, '2026-07-22'),
+  'qfex': normalizedVolumeAdapter('qfex', CHAIN.OFF_CHAIN, '2026-07-22'),
+  'lighter-rh': normalizedVolumeAdapter('lighter-robinhood', CHAIN.ROBINHOOD, '2026-11-06'),
+  'polymarket-perps': normalizedVolumeAdapter('polymarket-perps', CHAIN.OFF_CHAIN, '2026-09-16'),
+  'txflow-perps': normalizedVolumeAdapter('txflow', CHAIN.TXFLOW, '2026-10-05'),
+  'bulk-trade': normalizedVolumeAdapter('bulk', CHAIN.BULK, '2026-09-28'),
+  'aevo': normalizedVolumeAdapter('aevo', CHAIN.ETHEREUM, '2026-10-22'),
+  'reya-dex': normalizedVolumeAdapter('reya', CHAIN.REYA, '2026-11-18'),
+  'orderly': normalizedVolumeAdapter('orderly', CHAIN.ORDERLY, '2026-10-15'),
+  // history also has 2026-12-01, then nothing until 2026-12-10
+  'popdex-perp': normalizedVolumeAdapter('popdex', CHAIN.MORPH_TACHYON, '2026-12-10'),
   // 'edgeX': normalizedVolumeAdapter('edgex', CHAIN.EDGEX, '2026-05-28'),
-  // 'orderly': normalizedVolumeAdapter('orderly', CHAIN.ORDERLY, '2026-05-28'),
 } as const;
 
 export const { protocolList, getAdapter } = createFactoryExports(protocols);

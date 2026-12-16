@@ -34,6 +34,9 @@ const fetchEchoStakingStats: FetchV2 = async ({
 const adapter: Adapter = {
   version: 2,
   pullHourly: true,
+  // the API reported 0 from 2026-08-21 on (last day $3) and vault.echo-protocol.xyz has answered Cloudflare 522
+  // (origin down) since 2026-12-02
+  deadFrom: '2026-08-21',
   adapter: {
     [CHAIN.APTOS]: {
       fetch: fetchEchoStakingStats,

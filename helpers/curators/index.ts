@@ -51,6 +51,7 @@ export const METRICS = {
   SiloYieldsToSuppliers: 'Silo Yields Distributed To Suppliers',
   SiloPerformanceFee: 'Silo Performance Fees',
   SpectraProtocolFees: 'Spectra Protocol Fees',
+  FeesToExternalCurators: 'Vault Fees To External Curators',
 }
 
 const MORPHO_LABELS = { yields: METRICS.MorphoYields, fee: METRICS.MorphoPerformanceFee, toSuppliers: METRICS.MorphoYieldsToSuppliers }
@@ -61,10 +62,13 @@ export interface CuratorConfig {
   breakdownFees?: boolean;
   doublecounted?: boolean;
   pullHourly?: boolean;
+  // the vault fees go to curators outside the protocol, so they are a cost and not revenue
+  externalCurators?: boolean;
   vaults: {
     // chain => 
     [key: string]: {
       start?: string;
+      deadFrom?: string;
       morpho?: Array<string>;
       morphoV2?: Array<string>;
       euler?: Array<string>;
@@ -905,6 +909,7 @@ export function getCuratorExport(curatorConfig: CuratorConfig): SimpleAdapter {
       [METRICS.LagoonProtocolFees]: "Lagoon protocol's share of the curated Lagoon vault fees, minted to Lagoon's fee receiver",
       [METRICS.SiloYieldsToSuppliers]: 'Interest yields from curated Silo vaults distributed to suppliers after the performance fee',
       [METRICS.SpectraProtocolFees]: "Spectra's share of the performance fees paid by curated Spectra MetaVaults",
+      [METRICS.FeesToExternalCurators]: 'Vault fees paid to the external curators that manage the vaults',
     },
   }
   const exportObject: BaseAdapter = {}
@@ -981,6 +986,10 @@ export function getCuratorExport(curatorConfig: CuratorConfig): SimpleAdapter {
         if (vaults.upshiftApiVaults && vaults.upshiftApiVaults.length > 0) {
           await getUpshiftApiVaultFee(options, { dailyFees, dailyRevenue, dailySupplySideRevenue }, vaults.upshiftApiVaults, curatorConfig.breakdownFees)
         }
+        if (curatorConfig.externalCurators) {
+          dailySupplySideRevenue.addBalances(dailyRevenue, METRICS.FeesToExternalCurators)
+          dailyRevenue = options.createBalances()
+        }
 
         const blacklistedTokensForChain = blacklistedTokens[options.chain]?.filter(token => options.dateString >= token.from)?.map(token => token.token) ?? []
 
@@ -1000,6 +1009,7 @@ export function getCuratorExport(curatorConfig: CuratorConfig): SimpleAdapter {
         }
       }),
       start: vaults.start,
+      deadFrom: vaults.deadFrom,
     }
   })
 

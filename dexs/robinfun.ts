@@ -8,6 +8,11 @@ const FACTORIES = [
   "0x9A4a94Bd3aF6acF5567A3B22f264E08B0962B8c8", // V3
   "0xD69A9fDee44a42c8E614128FEda486128cB27222", // V2
   "0xD952A74C85a2221a7DaB185c62cfD7EBa8C94AFC", // V1
+  // same owner() and treasury() 0xf94a68b1 as V5, same Buy/Sell/FeeCollected events
+  "0x653a69c1fc844bf6596a322a05e07151e36f46f4", // first factory, trading from 2026-07-01
+  "0x4f85392eefcc26775da9d9bec36f07d1b26e434b", // trading from 2026-08-16
+  "0x1bf83b71aaa0d8bc05884c8494e86a3e1f9f0c28",
+  "0x5383a6f2bf7c516a143aa501dd0dee63262e9b3f",
 ];
 
 const BUY_EVENT =
@@ -28,7 +33,7 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  const tokenGraduatedLogs = await options.getLogs({ targets: FACTORIES, eventAbi: TOKEN_GRADUATED_EVENT, fromBlock: 1116283, cacheInCloud: true })
+  const tokenGraduatedLogs = await options.getLogs({ targets: FACTORIES, eventAbi: TOKEN_GRADUATED_EVENT, fromBlock: 917852, cacheInCloud: true })
   const graduatedTokens = tokenGraduatedLogs.map((log) => log.token)
 
   const buyLogs = await options.getLogs({ targets: FACTORIES, eventAbi: BUY_EVENT });
@@ -68,7 +73,7 @@ const adapter: Adapter = {
   adapter: {
     [CHAIN.ROBINHOOD]: {
       fetch,
-      start: "2026-07-02",
+      start: "2026-07-01",
     },
   },
   methodology: {

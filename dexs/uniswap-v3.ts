@@ -95,10 +95,11 @@ async function fetchWashPools(blockchains: string[], options: FetchOptions): Pro
 // probably truncated, so we bail and let each chain query its own slice.
 const DUNE_ROW_LIMIT = 32000;
 
+type DuneWindow = { byChain: Record<string, any[]> | null; washPools: Record<string, Set<string>> };
+
 // Pull every Dune chain in one query so a run makes a single Dune call instead
-// of ~24. Result is grouped per chain and handed to each fetch via
-// options.preFetchedResults. Returns null (→ per-chain fallback) if truncated.
-const prefetch: any = async (options: FetchOptions) => {
+// of ~24, grouped per chain. byChain is null (→ per-chain fallback) if truncated.
+async function queryAllDuneChains(options: FetchOptions): Promise<DuneWindow> {
   const blockchains = Object.values(chainConfig)
     .filter((c) => c.fetch === fetchFromDune)
     .map((c) => c.blockchain);
@@ -107,7 +108,7 @@ const prefetch: any = async (options: FetchOptions) => {
     fetchWashPools(blockchains, options),
   ]);
   if (rows.length >= DUNE_ROW_LIMIT) {
-    console.error(`uniswap-v3: prefetch returned ${rows.length} rows (>= ${DUNE_ROW_LIMIT} cap), falling back to per-chain queries`);
+    console.error(`uniswap-v3: combined query returned ${rows.length} rows (>= ${DUNE_ROW_LIMIT} cap), falling back to per-chain queries`);
     // null byChain sends each chain to its own query; the wash list still applies
     return { byChain: null, washPools };
   }
@@ -119,13 +120,21 @@ const prefetch: any = async (options: FetchOptions) => {
   return { byChain, washPools };
 }
 
+// Called by the Dune chains' fetches instead of a `prefetch`, so they share one query
+// per window and runs of log/Oku chains alone (e.g. a zora refill) never pay for it.
+let duneWindow: { key: string; result: Promise<DuneWindow> } | undefined;
+function getDuneWindow(options: FetchOptions): Promise<DuneWindow> {
+  const key = `${options.startTimestamp}-${options.endTimestamp}`;
+  if (duneWindow?.key !== key) duneWindow = { key, result: queryAllDuneChains(options) };
+  return duneWindow.result;
+}
+
 async function fetchFromDune(options: FetchOptions) {
   const dailyVolume = options.createBalances();
   const dailyFees = options.createBalances();
 
   const { blockchain } = chainConfig[options.chain];
-  // use the prefetched all-chains result when present, else query just this chain
-  const byChain = options.preFetchedResults?.byChain;
+  const { byChain, washPools: washPoolsByChain } = await getDuneWindow(options);
   const rows: any[] = byChain
     ? (byChain[blockchain] ?? [])
     : await queryDune('3996608', { fullQuery: buildQuery([blockchain], options) }, options);
@@ -142,7 +151,7 @@ async function fetchFromDune(options: FetchOptions) {
   // drop wash pools, except ones where both sides are established (core asset
   // or CoinGecko-listed) - see getEstablishedTokens. Done after grouping
   // because it needs both sides; one batched price lookup for all flagged pools.
-  const washPools: Set<string> = options.preFetchedResults?.washPools?.[blockchain] ?? new Set();
+  const washPools: Set<string> = washPoolsByChain[blockchain] ?? new Set();
   const flagged = Object.keys(byPool).filter((pool) => washPools.has(pool.toLowerCase()));
   if (flagged.length) {
     const established = await getEstablishedTokens(options.chain, flagged.flatMap((pool) => byPool[pool].tokens));
@@ -214,6 +223,8 @@ const factoryConfig: Record<string, string> ={
   [CHAIN.FILECOIN]: "0xB4C47eD546Fc31E26470a186eC2C5F19eF09BA41",
   // owner() is the UniswapWormholeMessageReceiver from https://gov.uniswap.org/t/rfc-deploy-uniswap-v3-on-xdc-network/25489
   [CHAIN.XDC]: "0xcb2436774C3e191c85056d248EF4260ce5f27A9D",
+  // https://docs.uniswap.org/contracts/v3/reference/deployments/zora-deployments
+  [CHAIN.ZORA]: "0x7145F8aeef1f6510E92164038E1B6F8cB2c42Cbb",
 }
 
 async function getPoolsFromSwapLogs(options: FetchOptions, factory: string): Promise<string[]> {
@@ -271,7 +282,8 @@ const chainConfig: Record<string, { blockchain: string; start: string; fetch: Fe
   [CHAIN.LINEA]: { blockchain: 'linea', start: '2023-11-11', fetch: fetchFromDune },
   [CHAIN.XDAI]: { blockchain: 'gnosis', start: '2023-11-28', fetch: fetchFromDune },
   [CHAIN.BLAST]: { blockchain: 'blast', start: '2024-03-05', fetch: fetchFromLogs },
-  [CHAIN.ZORA]: { blockchain: 'zora', start: '2024-03-26', fetch: fetchFromDune },
+  // Dune has no zora rows after 2025-10-08; no PoolCreated cache for its factory
+  [CHAIN.ZORA]: { blockchain: 'zora', start: '2024-03-03', fetch: fetchFromLogs, poolsFromSwapLogs: true },
   [CHAIN.MANTLE]: { blockchain: 'mantle', start: '2024-05-16', fetch: fetchFromDune },
   [CHAIN.WC]: { blockchain: 'worldchain', start: '2024-08-28', fetch: fetchFromDune },
   [CHAIN.INK]: { blockchain: 'ink', start: '2024-12-20', fetch: fetchFromDune },
@@ -330,7 +342,6 @@ const adapter: SimpleAdapter = {
   methodology,
   breakdownMethodology,
   adapter: chainConfig,
-  prefetch,
   // burns land in lumps (2,000-4,000 UNI per release), so the burn share of an hourly window can exceed its swap fees and push supply side negative
   allowNegativeValue: true,
 }

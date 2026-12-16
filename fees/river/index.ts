@@ -1,4 +1,5 @@
 import { FetchOptions, FetchResultV2 } from "../../adapters/types";
+import { ChainApi } from "@defillama/sdk";
 import { CHAIN } from "../../helpers/chains";
 import { config } from "./config"
 
@@ -21,28 +22,31 @@ const NymWithdrawalScheduledEvent = 'event WithdrawalScheduled(address asset, ad
 const NymDebtTokenForAssetSwappedEvent = 'event DebtTokenForAssetSwapped(address caller, address receiver, address asset, uint256 debtTokenBurnt, uint256 stableOut, uint256 fee)'
 
 const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
-    const { createBalances, getLogs, api, chain } = options
+    const { createBalances, getLogs, chain } = options
     const dailyFees = createBalances()
     const dailyRevenue = createBalances()
     const dailySupplySideRevenue = createBalances()
 
     const cfg = config[chain]
 
+    // The trove manager list only grows and a manager's collateral token never changes, so both are read at the chain
+    // head. A past-block read fails on chains whose public RPCs prune state (bitlayer keeps under 2,500 blocks).
+    const api = new ChainApi({ chain })
     const count = await api.call({
         target: cfg.satoshiXapp,
         abi: 'function troveManagerCount() view returns (uint256)',
-        permitFailure: true
     })
 
     const calls = Array.from({ length: Number(count) }, (_, i) => ({
         target: cfg.satoshiXapp,
         params: [i]
     }))
-    const troveManagers = await api.multiCall({
+    const troveManagerResults: Array<string | null> = await api.multiCall({
         abi: 'function troveManagers(uint256) view returns (address)',
         calls,
         permitFailure: true
     })
+    const troveManagers = troveManagerResults.filter((tm): tm is string => !!tm)
     const collateralTokens = await api.multiCall({
         abi: 'address:collateralToken',
         calls: troveManagers,
@@ -55,16 +59,11 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
         }
     })
 
-    const redemptionLogsArrays = await Promise.all(
-        troveManagers.map((tm: string) =>
-            getLogs({
-                target: tm,
-                eventAbi: RiverRedemptionEvent,
-                onlyArgs: false,
-            })
-        )
-    )
-    const redemptionLogs = redemptionLogsArrays.flat()
+    const redemptionLogs = troveManagers.length ? await getLogs({
+        targets: troveManagers,
+        eventAbi: RiverRedemptionEvent,
+        onlyArgs: false,
+    }) : []
 
     const liquidationLogs = await getLogs({
         target: cfg.satoshiXapp,

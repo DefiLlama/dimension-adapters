@@ -10,6 +10,7 @@ const config: Record<string, { factories: string[], start: string }> = {
       "0x2f5CAc28cf80D465d7C8D67a49c8e36710a4B83B",
       "0x4927Ce3402035b801A1bEdDC498b7fb2fe9eA181",
       "0x9f1EB2be7b6a7e611c270bbdb0A3358786769518",
+      "0x8731e1caf2b8159C9dbcd496C07211A20B5f277A", // collateral fixed-term factory (BIMA vaults)
     ],
     start: "2025-11-27",
   },
@@ -88,13 +89,16 @@ const config: Record<string, { factories: string[], start: string }> = {
   },
 };
 
-// aHYPER Looping Vault (vault 0x23b148d8f389C5821739381f1FF87bB7e1162566) is
-// EOA-deployed rather than created by a registered factory, so enumeration
-// cannot reach it. Excluded from fee tracking: it's a hidden, still-in-testing
-// vault whose configured 10% performanceFee/50% managerSplit is not actually
-// being charged, so booking fees off its share-price growth would overstate
-// protocol revenue. Re-add once fee collection is live for it. The TVL
-// adapter carries the EOA-deployed exception separately and is unaffected.
+// The two looping vaults on monad are EOA-deployed, so enumeration does not reach
+// them, and they are deliberately NOT added here:
+//   aHYPER Looping Vault    vault 0x23b148d8f389C5821739381f1FF87bB7e1162566, strategy 0xE19b272b2fe4a54103A41F9B1c65dB3D2F6d886D
+//   aHyperBTC Looping Vault vault 0x721928108fA84aE8A13545BFEe3e6958626Cee60, strategy 0x3d60d5786Fbe59B8cD5370c6280bE65B572EcA3b
+// Each one loops the shares of an Accountable vault this adapter already tracks
+// (aHYPER = Hyperithm Delta Neutral Vault, aHyperBTC = Hyperithm Delta Neutral
+// cbBTC Vault) as Morpho collateral. Their yield is that vault's yield on the
+// looped shares, already booked under it, net of the Morpho borrow cost, so
+// counting them here would double count. They charge no fee of their own either:
+// neither strategy has minted fee shares since deployment.
 const EXTRA_STRATEGIES: Record<string, { address: string, deployedOn: string }[]> = {};
 
 const abis = {
@@ -413,7 +417,8 @@ const fetch = async (options: FetchOptions) => {
     // just rates — every crystallization mints vault shares straight to the
     // recipient (FeeSharesMinted), so it has to be read from that event
     // rather than estimated off accrued interest. Confirmed on monad
-    // 2026-09-09: aHYPER's FeeManager switched that day from a
+    // 2026-09-08: the Hyperithm Delta Neutral Vault's (strategy
+    // 0xD0943c76ee287793559c1dF82E5B2B858Dd01Ef3) FeeManager switched that day from a
     // performanceFee-only config to management-fee-only, and its strategy
     // minted FeeSharesMinted for the very first time in the SAME transaction —
     // a one-off catch-up of months of previously-accrued, not-yet-crystallized
@@ -443,7 +448,7 @@ const fetch = async (options: FetchOptions) => {
     // A contract upgrade (UUPS `Upgraded`) can bundle, in the SAME transaction,
     // a one-off mint that migrates value already accrued and reported under
     // the OLD fee model — not fresh income earned today. Confirmed on monad
-    // 2026-09-08: aHYPER's Upgraded + Initialized(v3) + Initialized(v4) +
+    // 2026-09-08: Hyperithm Delta Neutral's Upgraded + Initialized(v3) + Initialized(v4) +
     // FeeStructureSet + both FeeSharesMinted events (400,699.82 to the manager,
     // 133,566.61 to treasury) all fired in one execTransaction. That value was
     // already recognized day by day under the prior performanceFee formula
@@ -466,7 +471,7 @@ const fetch = async (options: FetchOptions) => {
 
     // Grouped by (strategy, recipient): the recipient is the ground truth for
     // manager-vs-protocol attribution. A split ratio read at the end of the
-    // window is not — aHYPER's very first mint paid out under the OLD split,
+    // window is not — Hyperithm Delta Neutral's very first mint paid out under the OLD split,
     // in the same transaction that changed the split to the new one.
     const mintedByRecipient: Record<string, Record<string, bigint>> = {};
     for (const log of mintLogs || []) {
@@ -527,8 +532,8 @@ const fetch = async (options: FetchOptions) => {
         const protocol = (mintedValue * protocolShares) / totalShares;
         const manager = mintedValue - protocol;
         // Gross stays the window's own interest, full stop — a mint can
-        // crystallize months of prior accrual in one shot (the aHYPER
-        // catch-up above), and `book()`'s depositors leg is what absorbs that:
+        // crystallize months of prior accrual in one shot (the Hyperithm
+        // Delta Neutral catch-up above), and `book()`'s depositors leg is what absorbs that:
         // it can go negative on such a day rather than being floored at zero.
         // `allowNegativeValue` is set for exactly this.
         book(token, a.interest, manager, protocol, METRIC.BORROW_INTEREST);

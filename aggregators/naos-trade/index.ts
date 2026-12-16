@@ -51,9 +51,13 @@ const fetch = async (options: FetchOptions) => {
     (targetsByTopic0[event] ??= []).push(address);
   }
 
+  // one scan per event over the window, kept to the Naos routers: a getLogs with targets is one request per
+  // router per block chunk, and a chain has up to 51 routers
   for (const [topic0, targets] of Object.entries(targetsByTopic0)) {
-    const logs = await options.getLogs({ targets, eventAbi: swapEventByTopic0[topic0] });
-    for (const log of logs) {
+    const routerSet = new Set(targets.map((address) => address.toLowerCase()));
+    const logs = await options.getLogs({ eventAbi: swapEventByTopic0[topic0], noTarget: true, entireLog: true, parseLog: true });
+    for (const { address, args: log } of logs) {
+      if (!routerSet.has(String(address).toLowerCase())) continue;
       if (log.input.toLowerCase() === ADDRESSES.null) dailyVolume.add(ADDRESSES.null, log.spent);
       else addOneToken({ balances: dailyVolume, token0: log.input, amount0: log.spent, token1: log.output, amount1: log.received });
     }
