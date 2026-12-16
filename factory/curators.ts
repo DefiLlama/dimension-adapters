@@ -95,6 +95,7 @@ const configs: Record<string, CuratorConfig> = {
     },
   },
   'anthias': {
+    doublecounted: true, // also in moonwell-vaults
     vaults: {
       [CHAIN.BASE]: {
         // Anthias Labs, verified curator on api.morpho.org.
