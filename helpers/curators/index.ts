@@ -65,6 +65,7 @@ export interface CuratorConfig {
     // chain => 
     [key: string]: {
       start?: string;
+      deadFrom?: string;
       morpho?: Array<string>;
       morphoV2?: Array<string>;
       euler?: Array<string>;
@@ -1000,6 +1001,7 @@ export function getCuratorExport(curatorConfig: CuratorConfig): SimpleAdapter {
         }
       }),
       start: vaults.start,
+      deadFrom: vaults.deadFrom,
     }
   })
 
