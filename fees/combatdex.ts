@@ -31,7 +31,7 @@ const fetch = async (options: FetchOptions) => {
   await getETHReceived({
     options,
     targets: [EVM_FEE_COLLECTOR],
-    fromSenders: [VELORA_FEE_VAULT],,
+    fromSenders: [VELORA_FEE_VAULT],
     balances: claimedBalances,
   });
 
