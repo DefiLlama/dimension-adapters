@@ -57,9 +57,7 @@ export const configs: any = {
 };
 
 const liquidationIncomeType = 1;
-// ProtocolShareReserve income schemas: PROTOCOL_RESERVES holds the borrow-interest reserves and
-// ADDITIONAL_REVENUE holds the liquidation income.
-// https://github.com/VenusProtocol/protocol-reserve/blob/main/contracts/ProtocolReserve/ProtocolShareReserve.sol
+// ProtocolShareReserve schemas, 0 = borrow-interest reserves, 1 = liquidation income: https://github.com/VenusProtocol/protocol-reserve/blob/main/contracts/ProtocolReserve/ProtocolShareReserve.sol
 const protocolReservesSchema = 0;
 const additionalRevenueSchema = 1;
 
@@ -71,13 +69,8 @@ const protocolShareReserveABI = {
   buybackDestination: "address:DESTINATION",
 };
 
-// The destinations that pay XVS holders: the XVSVaultTreasury funding the XVS staking vault and the
-// PrimeLiquidityProvider funding the Prime rewards that XVS stakers earn. Everything else the reserve
-// funds, the treasury, the RiskFundV2 shortfall reserve and the WBNB burn governance ran on BNB Chain
-// between June 2025 and January 2026, is revenue the protocol directs, so it counts as protocol
-// revenue. Converters and buyback contracts registered in distributionTargets are resolved on-chain
-// to the address they forward to, so only the ends of those chains need naming.
-// Treasuries and Prime: https://github.com/VenusProtocol/venus-protocol/tree/develop/deployments
+// Destinations paying XVS stakers; every other target (treasury, risk fund, WBNB burn) is protocol revenue.
+// Prime: https://github.com/VenusProtocol/venus-protocol/tree/develop/deployments
 // XVS vault treasuries: https://github.com/VenusProtocol/protocol-reserve/tree/main/deployments
 const holderDestinations = new Set([
   // XVSVaultTreasury
@@ -97,7 +90,7 @@ const holderDestinations = new Set([
 type ReserveSplit = { holders: bigint; denominator: bigint };
 type ReserveSplits = Record<number, ReserveSplit>;
 
-// Reserves taken before a market was wired to a ProtocolShareReserve were reduced to the treasury.
+// Markets not wired to a ProtocolShareReserve reduce reserves to the treasury.
 const treasuryOnlySplit: ReserveSplit = { holders: 0n, denominator: 1n };
 
 const fundedAddress = (address: any): string | undefined => {
@@ -105,10 +98,7 @@ const fundedAddress = (address: any): string | undefined => {
   return funded && funded !== ADDRESSES.null ? funded : undefined;
 };
 
-// A distribution target is either a final destination or a converter/buyback that forwards the income
-// on. permitFailure is needed because the forwarding getter a contract does not implement reverts: a
-// target that does not resolve to an XVS holder destination is left on the protocol side rather than
-// stopping the chain, so a new governance destination cannot halt the adapter.
+// Converters and buybacks count when they forward to a holder destination; a target lacking either getter reverts, hence permitFailure.
 const resolveHolderTargets = async (destinations: string[], api: sdk.ChainApi) => {
   const targets = [...new Set(destinations.map((destination: string) => destination.toLowerCase()))];
   const holders = new Set(targets.filter((target: string) => holderDestinations.has(target)));
@@ -126,20 +116,9 @@ const resolveHolderTargets = async (destinations: string[], api: sdk.ChainApi) =
   return holders;
 };
 
-// The share of each schema's income that reaches XVS holders is set per destination in the chain's
-// ProtocolShareReserve and governance has changed it repeatedly. Income already booked but not yet
-// released is split under whatever configuration is in force when releaseFunds runs, so the shares
-// are read at the start of the window rather than replayed against each accrual. A schema left at 0%
-// keeps its income in the reserve, which governance controls, so it stays on the protocol side.
+// Governance-set shares, read once at the window end.
 const readReserveSplits = async (protocolShareReserve: string, api: sdk.ChainApi): Promise<ReserveSplits> => {
-  const maxPercent = await api.call({ target: protocolShareReserve, abi: protocolShareReserveABI.maxPercent, permitFailure: true });
-  if (maxPercent === null || maxPercent === undefined) {
-    // A reserve deployed inside the window has no state at its opening block; its income stays protocol revenue.
-    const bytecode = await api.provider.getCode(protocolShareReserve, api.block);
-    if (bytecode && bytecode.length > 2) throw new Error(`maxPercent of ${protocolShareReserve} failed at ${api.chain} block ${api.block}`);
-    return { [protocolReservesSchema]: treasuryOnlySplit, [additionalRevenueSchema]: treasuryOnlySplit };
-  }
-  const denominator = BigInt(maxPercent);
+  const denominator = BigInt(await api.call({ target: protocolShareReserve, abi: protocolShareReserveABI.maxPercent }));
   const count = Number(await api.call({ target: protocolShareReserve, abi: protocolShareReserveABI.totalDistributions }));
   const targets = count === 0 ? [] : await api.multiCall({
     target: protocolShareReserve,
@@ -181,25 +160,20 @@ const borrowInterest = async (comptroller: string, options: FetchOptions, loadRe
   const markets = await latestApi.call({ target: comptroller, abi: comptrollerABI.getAllMarkets });
   const underlyings = await latestApi.multiCall({ calls: markets, abi: comptrollerABI.underlying, permitFailure: true });
   const reserveFactors = await options.api.multiCall({ calls: markets, abi: comptrollerABI.reserveFactor, permitFailure: true });
-  // Each market names the ProtocolShareReserve its reserves are reduced to. permitFailure is needed
-  // because markets older than that integration have no getter: on BNB Chain the core pool only got
-  // it on 2023-11-02, before which reserves were reduced to the treasury.
-  const marketReserves = await options.fromApi.multiCall({ calls: markets, abi: comptrollerABI.protocolShareReserve, permitFailure: true });
+  // Markets not yet upgraded to the ProtocolShareReserve have no getter, hence permitFailure.
+  const marketReserves = await options.api.multiCall({ calls: markets, abi: comptrollerABI.protocolShareReserve, permitFailure: true });
   const marketsMissingReserve = markets
     .map((_market: string, index: number) => index)
     .filter((index: number) => !fundedAddress(marketReserves[index]));
-  // vBNB holds native BNB and cannot name a reserve itself: reduceReserves pays its admin, the
-  // VBNBAdmin contract, which wraps the BNB and forwards it to the ProtocolShareReserve. BNB Chain is
-  // the only chain with such a market, so the admin lookup stays there; the legacy vCAN/vUST/vLUNA
-  // markets have neither getter and keep the treasury-only split.
+  // vBNB reduces reserves to its admin (VBNBAdmin), which forwards them to the ProtocolShareReserve.
   if (options.chain === CHAIN.BSC && marketsMissingReserve.length) {
-    const admins = await options.fromApi.multiCall({
+    const admins = await options.api.multiCall({
       calls: marketsMissingReserve.map((index: number) => markets[index]),
       abi: comptrollerABI.admin,
       permitFailure: true,
     });
     const adminTargets = [...new Set(admins.map(fundedAddress).filter((admin): admin is string => Boolean(admin)))];
-    const adminReserves = adminTargets.length ? await options.fromApi.multiCall({
+    const adminReserves = adminTargets.length ? await options.api.multiCall({
       calls: adminTargets,
       abi: comptrollerABI.protocolShareReserve,
       permitFailure: true,
@@ -263,8 +237,6 @@ const borrowInterest = async (comptroller: string, options: FetchOptions, loadRe
     const holders = revenue * split.holders / split.denominator;
     dailyFees.add(underlying, interest, METRIC.BORROW_INTEREST);
     dailyRevenue.add(underlying, revenue, METRIC.BORROW_INTEREST);
-    // Whatever the reserve does not route to XVS holders is revenue the protocol directs, so the two
-    // shares always add back up to the reserve share.
     dailyProtocolRevenue.add(underlying, revenue - holders, METRIC.BORROW_INTEREST);
     dailyHoldersRevenue.add(underlying, holders, METRIC.BORROW_INTEREST);
   });
@@ -309,7 +281,7 @@ const liquidationIncome = async (protocolShareReserve: string, options: FetchOpt
 };
 
 const fetch = async (options: FetchOptions) => {
-  const loadReserveSplits = reserveSplitLoader(options.fromApi);
+  const loadReserveSplits = reserveSplitLoader(options.api);
   const { dailyFees, dailyRevenue, dailyProtocolRevenue, dailyHoldersRevenue } = await borrowInterest(configs[options.chain].comptroller, options, loadReserveSplits);
   const dailySupplySideRevenue = options.createBalances();
   
@@ -335,8 +307,8 @@ export default {
   methodology: {
     Fees: "Total interest paid by borrowers and liquidation income received by ProtocolShareReserve.",
     Revenue: "The reserve share of borrow interest that Venus keeps instead of paying to lenders, plus the liquidation income received by ProtocolShareReserve.",
-    ProtocolRevenue: "The reserve share not allocated to XVS holders, including the treasury, risk fund and 2025-06-19 to 2026-01-29 WBNB burn allocations: 60% of the borrow interest reserves and 80% of the liquidation income on BNB Chain since 2024-07-02, and all of it on Base, opBNB, Optimism, Unichain and zkSync Era.",
-    HoldersRevenue: "The reserve share that funds the XVS staking vault and Prime rewards, which only XVS stakers earn, read per destination from each chain's ProtocolShareReserve: nothing on BNB Chain before 2024-02-05, then 20% of the borrow interest reserves and 10% of the liquidation income, and 40% and 20% since 2024-07-02.",
+    ProtocolRevenue: "Venus reserves not paid to XVS stakers, kept by the treasury and risk fund or, on BNB Chain from 2025-06-19 to 2026-01-29, spent on a WBNB burn.",
+    HoldersRevenue: "Venus reserves paid to XVS stakers through the XVS vault and Prime rewards: on BNB Chain 20% of borrow-interest reserves and 10% of liquidation income from 2024-02-05, 40% and 20% since 2024-07-02; 40% and 20% on Ethereum from 2024-06-22 to 2026-02-01 and on Arbitrum from 2024-12-02 to 2026-02-02; nothing on other chains.",
     SupplySideRevenue: "Interest paid to lenders in liquidity pools.",
   },
   breakdownMethodology: {
@@ -349,12 +321,12 @@ export default {
       [METRIC.LIQUIDATION_FEES]: "Liquidation income tracked from ProtocolShareReserve AssetsReservesUpdated events.",
     },
     ProtocolRevenue: {
-      [METRIC.BORROW_INTEREST]: "The borrow interest reserves that do not go to XVS holders, 60% on BNB Chain since 2024-07-02 and all of them on chains whose reserve only funds the treasury.",
-      [METRIC.LIQUIDATION_FEES]: "The liquidation income that does not go to XVS holders, 80% on BNB Chain since 2024-07-02.",
+      [METRIC.BORROW_INTEREST]: "Borrow-interest reserves not paid to XVS stakers (treasury, risk fund, WBNB burn).",
+      [METRIC.LIQUIDATION_FEES]: "Liquidation income not paid to XVS stakers (treasury, risk fund, WBNB burn).",
     },
     HoldersRevenue: {
-      [METRIC.BORROW_INTEREST]: "The borrow interest reserves funding the XVS vault and Prime rewards, 40% on BNB Chain since 2024-07-02 and 0 on Base, opBNB, Optimism, Unichain and zkSync Era.",
-      [METRIC.LIQUIDATION_FEES]: "The liquidation income funding the XVS vault and Prime rewards, 20% on BNB Chain since 2024-07-02.",
+      [METRIC.BORROW_INTEREST]: "Borrow-interest reserves the ProtocolShareReserve routes to the XVS vault and Prime rewards.",
+      [METRIC.LIQUIDATION_FEES]: "Liquidation income the ProtocolShareReserve routes to the XVS vault and Prime rewards.",
     },
     SupplySideRevenue: {
       [METRIC.BORROW_INTEREST]: "Borrow interest distributed to suppliers and lenders.",
