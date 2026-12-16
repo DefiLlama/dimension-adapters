@@ -4,7 +4,8 @@ import { CHAIN } from "../helpers/chains";
 // Stratos: power perpetuals on Robinhood Chain, settled in USDG by the clearinghouse against each coin's pool.
 // Events and the fee paths are in the Stratos repo: contracts/src/core/modules/StratosClearinghouseSpread.sol
 // (`PoolEarned`), contracts/src/core/ledger/LedgerPositions.sol (`_setAside`, `_liquidateAt`) and
-// contracts/src/core/modules/ClearinghouseGroups.sol (`liquidateAccount`).
+// contracts/src/core/modules/ClearinghouseGroups.sol (`liquidateAccount`) and contracts/src/core/pool/StratosPool.sol
+// (`strikeProfitFee`).
 const USDG = "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168"; // 6 decimals
 
 // The production clearinghouse since block 136219050 (2026-12-12 09:15 UTC), and the ledger it replaced. Both are read
@@ -14,6 +15,9 @@ const OLD_CLEARINGHOUSE = "0x36ed60Df0D038fbE54De9aFaaB29C91CA3a9c9Ab";
 // The old ledger emitted PoolEarned from this block (2026-12-01 05:21 UTC). Before it, a charge (SpreadPaid /
 // LaunchFeePaid, $2.35 in all) has no split on-chain and is counted to the pool, which took the spread by default.
 const POOL_EARNED_FROM = 127100020;
+// Each pool's LP door (StratosPool), which mints the protocol's performance fee: pid 0 (ETH and BTC) and pid 1 (HYPE).
+// Both are registered on the clearinghouse (poolOfDoor) and served the old ledger too; pools() is 2.
+const POOL_DOORS = ["0xABff41c12E8A2495933A87736117F9BECdC31215", "0xB642337a68248379917544995063F68dC182E4E6"];
 
 // Every charge a fill pays, as the ledger paid it out: kind 0 is the spread, 1 the trader profit fee. toPool went to the
 // coin's pool (its LPs), toTeam to the protocol's bucket, toFiller to the keeper that filled the order. A referrer's
@@ -22,6 +26,9 @@ const POOL_EARNED = "event PoolEarned(uint32 indexed pid, bytes32 indexed coin, 
 const FEE_SHARED = "event FeeShared(uint256 indexed id, address indexed account, address indexed referrer, uint256 amount)";
 const SPREAD_PAID = "event SpreadPaid(uint256 indexed id, bytes32 indexed coin, uint256 amount, uint256 hPpm, uint256 price)";
 const LAUNCH_FEE_PAID = "event LaunchFeePaid(uint256 indexed id, uint256 amount, uint256 ppm)";
+// The pool's performance fee: profitFeeBps (2000 now) of the rise in NAV per share above the high-water mark, at most once
+// a period (7 days), minted to the protocol as new pool shares. `fee` is that value in USDG (6 decimals) at the strike.
+const PROFIT_FEE_STRUCK = "event ProfitFeeStruck(uint256 nps, uint256 fee, uint256 shares, uint256 hwm)";
 const LIQUIDATED = "event Liquidated(uint256 indexed id, address indexed liquidator, address indexed account, uint32 market, int256 equity, uint256 reward, uint256 badDebt, uint256 price, uint256 notional, uint256 fee)";
 const ACCOUNT_LIQUIDATED = "event AccountLiquidated(address indexed account, uint256 indexed sub, address indexed liquidator, uint256 fraction, int256 equity, uint256 maintenance, uint256 fee)";
 // The LPs' share of the non-liquidator half of a liquidation fee (LedgerMath._lpShare): 63%. Set to 6300 bps by
@@ -45,6 +52,8 @@ const L = {
   liquidationLiquidators: "Liquidation Fees To Liquidators",
   liquidationLps: "Liquidation Fees To LPs",
   liquidationProtocol: "Liquidation Fees To Protocol",
+  performance: "Pool Performance Fees",
+  performanceProtocol: "Pool Performance Fees To Protocol",
 };
 
 const fetch = async (options: FetchOptions) => {
@@ -54,11 +63,12 @@ const fetch = async (options: FetchOptions) => {
   const targets = [CLEARINGHOUSE, OLD_CLEARINGHOUSE];
   const fromBlock = await options.getFromBlock();
 
-  const [earned, shared, liquidated, accountLiquidated] = await Promise.all([
+  const [earned, shared, liquidated, accountLiquidated, performance] = await Promise.all([
     options.getLogs({ targets, eventAbi: POOL_EARNED, onlyArgs: false }),
     options.getLogs({ targets, eventAbi: FEE_SHARED, onlyArgs: false }),
     options.getLogs({ targets, eventAbi: LIQUIDATED }),
     options.getLogs({ targets, eventAbi: ACCOUNT_LIQUIDATED }),
+    options.getLogs({ targets: POOL_DOORS, eventAbi: PROFIT_FEE_STRUCK }),
   ]);
 
   // the charge each position paid in each transaction, to tell a referrer's share of a spread from one of a profit fee
@@ -118,9 +128,19 @@ const fetch = async (options: FetchOptions) => {
     for (const l of accountLiquidated) addLiquidation(BigInt(l.fee), BigInt(l.fee) / 2n);
   }
 
+  // everything above is paid by traders; the performance fee below is paid by the pools' LPs
+  const dailyUserFees = dailyFees.clone();
+
+  // The pools' performance fee, a cut of LP profit (most of which is traders' losses, not counted as fees), paid to the
+  // protocol in new pool shares. A strike under the high-water mark emits fee 0.
+  for (const l of performance) {
+    dailyFees.add(USDG, l.fee, L.performance);
+    dailyRevenue.add(USDG, l.fee, L.performanceProtocol);
+  }
+
   return {
     dailyFees,
-    dailyUserFees: dailyFees.clone(),
+    dailyUserFees,
     dailyRevenue,
     dailyProtocolRevenue: dailyRevenue.clone(),
     dailySupplySideRevenue,
@@ -128,10 +148,10 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "Everything traders pay on Stratos: the spread charged on each fill, the fee on a winning knock-out's profit, and liquidation fees. Funding is not counted: it is settled inside each position's value between traders and the pool. Price impact charges are not counted either: they stay with the pool as a budget for rebates to trades that reduce its risk.",
+  Fees: "Everything traders pay on Stratos (the spread charged on each fill, the fee on a winning knock-out's profit, and liquidation fees), plus the performance fee each pool pays the protocol out of its LPs' profit. Funding is not counted: it is settled inside each position's value between traders and the pool. Price impact charges are not counted either: they stay with the pool as a budget for rebates to trades that reduce its risk.",
   UserFees: "Everything traders pay on Stratos: trading spread, profit fees and liquidation fees.",
-  Revenue: "The part of trading spread, profit fees and liquidation fees that the Stratos protocol keeps.",
-  ProtocolRevenue: "The part of trading spread, profit fees and liquidation fees that goes to the Stratos protocol's own fee bucket.",
+  Revenue: "What the Stratos protocol keeps: its share of trading spread, profit fees and liquidation fees, and the pools' performance fee (20% of each pool's gain in value per share above its high-water mark, taken weekly as new pool shares).",
+  ProtocolRevenue: "All revenue goes to the Stratos protocol (there is no token): its share of trading spread, profit fees and liquidation fees, and the pools' performance fee.",
   SupplySideRevenue: "The part of trading spread, profit fees and liquidation fees paid to the pools' liquidity providers, to the keepers who fill orders and liquidate positions, and to referrers.",
 };
 
@@ -140,6 +160,7 @@ const breakdownMethodology = {
     [L.spread]: "Spread charged on every open and close, set by the size of the trade and the market's volatility.",
     [L.profit]: "Fee on the profit of a winning knock-out position when it closes.",
     [L.liquidation]: "Fee taken from a position (or a cross-margin account) when it is liquidated.",
+    [L.performance]: "Performance fee each pool pays the protocol: 20% of the rise in its value per share above the high-water mark, taken at most weekly as new pool shares and valued in USDG when taken.",
   },
   UserFees: {
     [L.spread]: "Spread charged on every open and close, set by the size of the trade and the market's volatility.",
@@ -160,11 +181,13 @@ const breakdownMethodology = {
     [L.spreadProtocol]: "Part of the trading spread kept by the Stratos protocol.",
     [L.profitProtocol]: "Part of profit fees kept by the Stratos protocol.",
     [L.liquidationProtocol]: "The protocol's share of the non-liquidator half of each liquidation fee.",
+    [L.performanceProtocol]: "The pools' performance fee, all of it paid to the protocol in new pool shares.",
   },
   ProtocolRevenue: {
     [L.spreadProtocol]: "Part of the trading spread kept by the Stratos protocol.",
     [L.profitProtocol]: "Part of profit fees kept by the Stratos protocol.",
     [L.liquidationProtocol]: "The protocol's share of the non-liquidator half of each liquidation fee.",
+    [L.performanceProtocol]: "The pools' performance fee, all of it paid to the protocol in new pool shares.",
   },
 };
 
