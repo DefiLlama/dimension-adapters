@@ -49,6 +49,16 @@ test("processor custody and repayment receipts require exact authenticated vault
   });
   assert.equal(await receipt(), undefined);
   assert.equal((await receipt(swap))?.service, 1000000n);
+  const moved = "77".repeat(32);
+  const shifted = {...funding,output_index:4};
+  txs.set(moved,{hash:moved,inputs:[shifted,collected],outputs:[]});
+  const payment = {...output(account,charge,null,false),output_index:3};
+  const movedReceipt = (spender: string, extra: typeof payment[] = []) => serviceFee({
+    hash:charge, inputs:[], outputs:[payment, {...shifted,consumed_by_tx:spender},...extra]
+  });
+  assert.equal((await movedReceipt(moved))?.service,1000000n);
+  assert.equal(await movedReceipt(swap),undefined); // same parent, wrong index
+  assert.equal(await movedReceipt(moved,[{...payment,output_index:2}]),undefined);
   assert.equal(await receipt(swap,order.replace(owner,"581c"+"99".repeat(28))), undefined);
   assert.equal(await receipt(swap,order.replace(id,id.replace("11","ff"))), undefined);
   for (const inputs of [[funding], [{...funding,reference:true},collected],

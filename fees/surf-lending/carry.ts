@@ -54,10 +54,10 @@ async function origin(p: Pool, address: string, ref: Ref) {
 }
 
 export async function processorPayment(p: Pool, hash: string, address: string,
-  spender: string, id: string, owner: string) {
+  spender: string, id: string, owner: string, index: number) {
   const tx = await historyTx(spender);
   const spent = tx.inputs.filter(i => !i.reference && !i.collateral && i.address === address);
-  if (!spent.some(i => i.tx_hash === hash && i.output_index === 0)) return false;
+  if (!spent.some(i => i.tx_hash === hash && i.output_index === index)) return false;
   const vault = spent.filter(i => token(i,p));
   if (vault.length !== 1 || vault[0].tx_hash === hash) return false;
   const original = await origin(p,address,vault[0]);

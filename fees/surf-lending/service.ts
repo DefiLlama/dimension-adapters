@@ -25,7 +25,22 @@ export async function serviceFee(tx: Tx) {
   if (tx.inputs.some(i => !i.reference && !i.collateral && i.address === account)) return;
   // Only the settlement transaction can establish a refund via its
   // processor change out-ref. Public wallet metadata cannot create one.
-  const order = tx.outputs.find(o => o.output_index === 0 && !o.collateral);
+  let result;
+  for (const order of tx.outputs) {
+    if (order.collateral || !order.inline_datum || order.address === account) continue;
+    const fee = await candidate(tx, order);
+    if (!fee) continue;
+    // Metadata fixes one pool and operation. Each candidate must independently
+    // match the same unique payment outputs. Count those outputs once even
+    // when a transaction includes several copies of the order datum.
+    if (result && (result.service !== fee.service || result.lp !== fee.lp || result.opening !== fee.opening))
+      throw Error("Surf Lending: conflicting service payments");
+    result = fee;
+  }
+  return result;
+}
+
+async function candidate(tx: Tx, order: Output) {
   if (!order?.inline_datum) return;
   // Anyone can send unrelated data to these public addresses. A non-Plutus
   // output cannot identify a service receipt, even if it pays the account.
@@ -64,17 +79,19 @@ export async function serviceFee(tx: Tx) {
       if (processor) return;
       throw Error("Surf Lending: verified order metadata mismatch");
     }
-    const output = (index: number) => tx.outputs.find(o => o.output_index === index);
-    const index = kind === "Leveraged Borrow" ? 2 : 1;
+    const unique = (address: string | undefined) => {
+      const rows = tx.outputs.filter(o => !o.collateral && o.address === address);
+      return rows.length === 1 ? rows[0] : undefined;
+    };
     if (processor) {
-      const o = output(index);
+      const o = unique(account);
       if (!o || o.address !== account || o.collateral || o.amount.length !== 1 ||
           o.amount[0].unit !== "lovelace" || !/^\d+$/.test(o.amount[0].quantity) ||
           BigInt(o.amount[0].quantity) < 1000000n) return;
     }
     if (opening && !market.feeAddress) throw Error("Surf Lending: new pool fee destination needs verification " + market.poolId);
-    const service = payment(output(index), account);
-    const lp = opening ? payment(output(index + 1), market.feeAddress) : 0n;
+    const service = payment(unique(account), account);
+    const lp = opening ? payment(unique(market.feeAddress), market.feeAddress) : 0n;
     // Both legs independently round and have a 1 ADA minimum. Exclude any
     // optional third-party output and the refundable swap budget.
     const proportional = (service * 3n + 3n) / 7n;
@@ -88,7 +105,7 @@ export async function serviceFee(tx: Tx) {
   if (receipt) {
     const fee = classify();
     if (!fee || !order.consumed_by_tx || !await processorPayment(market,tx.hash,order.address,
-        order.consumed_by_tx,receipt.id,receipt.owner)) return;
+        order.consumed_by_tx,receipt.id,receipt.owner,order.output_index)) return;
     return fee;
   }
   try { return classify(); } catch (reason) {
