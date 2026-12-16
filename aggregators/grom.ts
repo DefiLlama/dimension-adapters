@@ -18,6 +18,9 @@ const chains = [
   CHAIN.ARBITRUM,
   CHAIN.AVAX,
   CHAIN.BASE,
+  CHAIN.ROBINHOOD,
+  CHAIN.HYPERLIQUID,
+  CHAIN.MONAD,
 ]
 
 const fetch = async (options: FetchOptions): Promise<FetchResultVolume> => {
