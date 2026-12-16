@@ -95,6 +95,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const isRateLimitError = (e: unknown) => /429|too many requests|rate limit/i.test(String((e as Error)?.message ?? e));
 
+// Retries only on 429/rate-limit errors: up to 5 attempts, exponential backoff from 1s.
+// Public RPCs can rate-limit bursts of multiCall requests.
 const multiCallWithRetry = async (api: ChainApi, params: any) => {
   for (let attempt = 0; ; attempt++) {
     try {
@@ -124,6 +126,7 @@ const getPositionTokens = async (chain: string, config: ChainConfig, feeLogs: an
   }
   const blocks = [...new Set(firstBlockByPosition.values())];
 
+  // 10 concurrent block reads: balances speed against public RPC rate limits.
   const { errors } = await PromisePool
     .withConcurrency(10)
     .for(blocks)
