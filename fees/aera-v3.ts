@@ -87,16 +87,46 @@ const versionIsWide = (chain: string, vault: string, versionStart: any, versionE
   return start === '2.0';
 };
 
-// The new calculator can be deployed inside the window. version() then reverts at the
-// start block and returns its real string at the end, so the end version picks the shape.
-// A null getVaultState at the start is already counted as zero.
-const newCalculatorIsWide = (chain: string, vault: string, versionStart: any, versionEnd: any) => {
-  if (versionStart == null) {
-    const end = versionEnd == null ? null : String(versionEnd);
-    if (end == null || end === '2.0') return end === '2.0';
+// The new calculator can be deployed inside the window, so version() may revert at the
+// start block. A real start version still has to match the end. A null start version
+// takes the read that decodes: 18 words, else 15, else a zero start. That shape has to
+// match the end version. A null version with an 18-word return is the wrong shape.
+const newCalculatorSwap = (
+  chain: string,
+  vault: string,
+  versionStart: any,
+  versionEnd: any,
+  narrowStart: any,
+  narrowEnd: any,
+  wideStart: any,
+  wideEnd: any,
+) => {
+  if (versionStart != null) {
+    const wide = versionIsWide(chain, vault, versionStart, versionEnd);
+    return { wide, start: wide ? wideStart : narrowStart, end: wide ? wideEnd : narrowEnd };
+  }
+  const end = versionEnd == null ? null : String(versionEnd);
+  if (end != null && end !== '2.0') {
     throw new Error(`aera-v3: ${chain} vault ${vault} fee calculator version ${end} is unknown`);
   }
-  return versionIsWide(chain, vault, versionStart, versionEnd);
+  const endWide = end === '2.0';
+  // Same failure as the window-start calculator: null version() and an 18-word state.
+  if (!endWide && wideEnd != null) {
+    throw new Error(`aera-v3: ${chain} vault ${vault} fee state is 18 words but version() is absent`);
+  }
+  let startWide: boolean | null = null;
+  let start: any = null;
+  if (wideStart != null) {
+    startWide = true;
+    start = wideStart;
+  } else if (narrowStart != null) {
+    startWide = false;
+    start = narrowStart;
+  }
+  if (startWide != null && startWide !== endWide) {
+    throw new Error(`aera-v3: ${chain} vault ${vault} fee calculator shape changed`);
+  }
+  return { wide: endWide, start, end: endWide ? wideEnd : narrowEnd };
 };
 
 const feeWords = (state: any, wide: boolean) => ({
@@ -206,7 +236,7 @@ const fetch = async (options: FetchOptions) => {
   for (let i = 0; i < vaults.length; i++) {
     const start = feeCalculators[i] == null ? null : String(feeCalculators[i]).toLowerCase();
     const end = feeCalculatorsEnd[i] == null ? null : String(feeCalculatorsEnd[i]).toLowerCase();
-    // A missing start read used to fall out of this list and throw later as "swap was not read".
+    // Without this, a failed start read would skip the swap path.
     if (start == null && end != null) {
       throw new Error(`aera-v3: ${chain} vault ${vaults[i].address} fee calculator at window start was not read`);
     }
@@ -249,7 +279,7 @@ const fetch = async (options: FetchOptions) => {
       : [],
   ]);
 
-  // Both shapes of the new calculator, at both blocks. version() picks the shape.
+  // Both shapes of the new calculator, at both blocks. A null start version uses the read that decodes.
   const swapState = new Map<number, { wide: boolean; numeraire: any; start: any; end: any }>();
   const endStateCalls = swapVaults.map((i) => ({
     target: feeCalculatorsEnd[i],
@@ -264,12 +294,22 @@ const fetch = async (options: FetchOptions) => {
       toApi.multiCall({ abi: abis.getVaultStateWide, calls: endStateCalls, permitFailure: true }),
     ]);
     for (let s = 0; s < swapVaults.length; s++) {
-      const wide = newCalculatorIsWide(chain, vaults[swapVaults[s]].address, endVersionsStart[s], endVersionsEnd[s]);
+      const vault = vaults[swapVaults[s]].address;
+      const read = newCalculatorSwap(
+        chain,
+        vault,
+        endVersionsStart[s],
+        endVersionsEnd[s],
+        narrowStart[s],
+        narrowEnd[s],
+        wideStart[s],
+        wideEnd[s],
+      );
       swapState.set(swapVaults[s], {
-        wide,
+        wide: read.wide,
         numeraire: endNumeraires[s],
-        start: wide ? wideStart[s] : narrowStart[s],
-        end: wide ? wideEnd[s] : narrowEnd[s],
+        start: read.start,
+        end: read.end,
       });
     }
   })();
