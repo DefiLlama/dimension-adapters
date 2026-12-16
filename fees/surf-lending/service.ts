@@ -135,11 +135,17 @@ export async function appliedPayment(spend:Tx, input:Tx["inputs"][number]) {
   const result = await serviceFee({...parent, outputs:parent.outputs.map(o =>
     o === order ? {...o,consumed_by_tx:spend.hash} : o)});
   if (!result) return;
-  // A single payment cannot be allocated to orders consumed on different
-  // days. Refuse ambiguous bundles rather than count the same receipt twice.
-  if (parent.outputs.some(o => !o.collateral && o.address !== account && orderIdentity(o) &&
-    (o.address !== order.address || !spend.inputs.some(i => !i.reference && !i.collateral &&
-      i.tx_hash === parent.hash && i.output_index === o.output_index && i.address === o.address))))
-    throw Error("Surf Lending: ambiguous service payment allocation");
+  // The proven order already matched label 674. Only its pool and
+  // operation can claim this payment, even across different UTC days.
+  const proven = orderIdentity(order)!;
+  for (const sibling of parent.outputs) {
+    if (sibling === order || sibling.collateral || sibling.address === account) continue;
+    const other = orderIdentity(sibling);
+    if (!other || other.market.poolId !== proven.market.poolId ||
+        other.opening !== proven.opening || other.processor !== proven.processor) continue;
+    if (sibling.address !== order.address || !spend.inputs.some(i => !i.reference && !i.collateral &&
+        i.tx_hash === parent.hash && i.output_index === sibling.output_index && i.address === sibling.address))
+      throw Error("Surf Lending: ambiguous service payment allocation");
+  }
   return result;
 }
