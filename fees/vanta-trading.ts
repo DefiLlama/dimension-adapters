@@ -42,12 +42,12 @@ function parseCsvLine(line: string): string[] {
 
 async function fetchTraderPayoutsUsd(startTimestamp: number, endTimestamp: number): Promise<number> {
   const csv: string = await httpGet(PAYOUTS_CSV_URL);
-  if (typeof csv !== "string" || !csv.trim()) throw new Error("vanta-network: empty payouts.csv response");
+  if (typeof csv !== "string" || !csv.trim()) throw new Error("vanta-trading: empty payouts.csv response");
   const lines = csv.trim().split(/\r?\n/);
   const headers = parseCsvLine(lines[0]);
   const col = (name: string) => {
     const idx = headers.indexOf(name);
-    if (idx === -1) throw new Error(`vanta-network: missing column "${name}" in payouts.csv`);
+    if (idx === -1) throw new Error(`vanta-trading: missing column "${name}" in payouts.csv`);
     return idx;
   };
   const iDate = col("date_paid");
@@ -82,7 +82,7 @@ const fetch = async (options: FetchOptions) => {
   const { number: head } = await httpGet("https://portal.sqd.dev/datasets/bittensor/finalized-head");
   const [headBlock] = await portalStream("bittensor", { fromBlock: head, toBlock: head, includeAllBlocks: true, fields: { block: { timestamp: true } } });
   const headTime = headBlock.header.timestamp / 1000;
-  if (headTime < options.endTimestamp) throw new Error(`vanta-network: SQD portal head ${head} is behind ${options.endTimestamp}`);
+  if (headTime < options.endTimestamp) throw new Error(`vanta-trading: SQD portal head ${head} is behind ${options.endTimestamp}`);
 
   let rao = 0n;
   let fromBlock = Math.max(0, head - Math.ceil((headTime - options.startTimestamp) / EST_BLOCK_TIME));
