@@ -63,7 +63,8 @@ async function getBaDayData(path: string, options: FetchOptions, addedLater = fa
   const data = await fetchURL(`https://info-sky.blockanalitica.com/groups/${path}/historic/?days_ago=${daysAgo}&format=json`)
   const dayData = data.find((d: any) => d.date == options.dateString)
   if (!dayData && addedLater && data.length && data.every((d: any) => d.date > options.dateString)) return undefined
-  if (!dayData || dayData.revenue == null) throw new Error(`No Block Analitica ${path} data for ${options.dateString}`)
+  // revenue is null while a new group has no debt yet (obex's first 28 days), which counts as 0
+  if (!dayData || (dayData.revenue == null && Number(dayData.debt ?? NaN) !== 0)) throw new Error(`No Block Analitica ${path} data for ${options.dateString}`)
   return dayData
 }
 
