@@ -51,71 +51,46 @@ const TREASURY_YIELD_CURVE_URL = (year: number) => `https://home.treasury.gov/re
 const headers = {
     "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/90.0.4430.212 Safari/537.36"
 };
+const LIVE_SNAPSHOT_MAX_AGE = 2 * 24 * 60 * 60;
 
-//Rows are newest first and the Treasury only publishes on business days, so the first one is the
-//latest available rate. The previous year is the fallback for the first days of January, before
-//that year's file has any rows.
-async function get1MonthTBillYield(year: number): Promise<number> {
+//Rows are newest first, dated MM/DD/YYYY, and the Treasury only publishes on business days, so the
+//rate of a day is the first row dated on or before it. The previous year is the fallback for the
+//first days of January, before that year's first business day.
+async function get1MonthTBillYield(dateString: string): Promise<number> {
+    const year = Number(dateString.slice(0, 4));
     for (const y of [year, year - 1]) {
         const csv = await httpGet(TREASURY_YIELD_CURVE_URL(y), { headers, responseType: "text" });
         const rows = String(csv).split("\n").filter(row => row.trim());
         if (rows.length < 2) continue;
         const column = rows[0].split(",").map(name => name.trim().replace(/"/g, "")).indexOf("1 Mo");
         if (column < 0) continue;
-        const yieldPercent = Number(rows[1].split(",")[column]);
-        if (Number.isFinite(yieldPercent)) return yieldPercent;
+        const row = rows.slice(1).map(row => row.split(",")).find(([date]) => {
+            const [month, day, rowYear] = date.split("/");
+            return `${rowYear}-${month}-${day}` <= dateString;
+        });
+        if (!row) continue;
+        const yieldPercent = Number(row[column]);
+        if (!row[column] || !Number.isFinite(yieldPercent)) break;
+        return yieldPercent;
     }
     throw new Error("Could not read the 1 month yield from the treasury daily yield curve");
 }
 
 async function prefetch(options: FetchOptions): Promise<any> {
+    const isHistorical = Date.now() / 1e3 - options.endTimestamp > LIVE_SNAPSHOT_MAX_AGE;
     for (const [fund, fundDetails] of offChainData) {
-        //For backfilling , the day before which adapter was created
-        if (options.startOfDay <= 1765218600) {
-            const fetchHistoricNav = async (ticker: string, assetClass: string) => {
-                const result = await httpGet(`${NASDAQ_API_URL}/${ticker}/historical?assetclass=${assetClass}&fromdate=${options.dateString}&limit=1`, { headers });
-                if (!result || !result.data.tradesTable.rows || result.data.tradesTable.rows.length !== 1) {
-                    throw new Error("Fetching nasdaq historic data failed");
-                }
-                return +result.data.tradesTable.rows[0].close;
-            }
-            switch (fund) {
-                case "WTGXX":
-                    //fund started on 7th Nov 2023, so we assume 0 yield before
-                    if (options.startOfDay < 1699315200) {
-                        fundDetails.netYield = 0;
-                        fundDetails.expenseRatio = 0;
-                    }
-                    else {
-                        const yieldSinceInception = 4.7;
-                        fundDetails.netYield = yieldSinceInception
-                    }
-                    break;
-                case "SPXUX":
-                    const spxUXLatestNav = await fetchHistoricNav(fund, fundDetails.assetClass);
-                    fundDetails.nav = spxUXLatestNav;
-                    break;
-                case "TECHX":
-                    const techxLatestNav = await fetchHistoricNav(fund, fundDetails.assetClass);
-                    fundDetails.nav = techxLatestNav;
-                    break;
-                case "BTCW":
-                    //fund started on 11th Jan 2024, so we assume 0 aum and expense before
-                    if (options.startOfDay < 1704931200) {
-                        fundDetails.expenseRatio = 0;
-                        fundDetails.aum = 0;
-                    }
-                    else {
-                        const btcwLatestNav = await fetchHistoricNav(fund, fundDetails.assetClass);
-                        const outstandingShares = 1_500_000;
-                        fundDetails.aum = btcwLatestNav * outstandingShares;
-                    }
-                    break;
-                default:
-                    fundDetails.nav = 0;
+        if (isHistorical) {
+            if (fund === "WTGXX") {
+                //fund started on 7th Nov 2023, so we assume 0 yield before
+                if (options.startOfDay < 1699315200) {
+                    fundDetails.netYield = 0;
                     fundDetails.expenseRatio = 0;
-                    fundDetails.aum = 0;
-                    break;
+                }
+                else {
+                    //Money market yields are almost equivalent to tbill yields, so the past days use the same rate as the live ones
+                    fundDetails.expenseRatio = 0.25;
+                    fundDetails.netYield = await get1MonthTBillYield(options.dateString);
+                }
             }
         }
         else {
@@ -125,7 +100,7 @@ async function prefetch(options: FetchOptions): Promise<any> {
             }
             if (fundDetails.type === "yield") {
                 //Money market yeilds are almost equivalent to tbill yields
-                fundDetails.netYield = await get1MonthTBillYield(new Date(options.startOfDay * 1000).getUTCFullYear());
+                fundDetails.netYield = await get1MonthTBillYield(options.dateString);
             }
 
             if (fundDetails.type === "crypto") {
@@ -157,6 +132,8 @@ async function fetch(options: FetchOptions): Promise<FetchResult> {
     }
 
     if (options.chain === CHAIN.STELLAR) {
+        if (Date.now() / 1e3 - options.endTimestamp > LIVE_SNAPSHOT_MAX_AGE)
+            throw new Error(`Stellar supply is a live Horizon snapshot, ${options.dateString} can't be refilled`);
         for (const fundAddress of Object.keys(onchainData.stellar)) {
             const fundDetail = offChainData.get(onchainData.stellar[fundAddress]);
             if (!fundDetail) continue;
@@ -171,6 +148,8 @@ async function fetch(options: FetchOptions): Promise<FetchResult> {
         }
     }
     else if (options.chain === CHAIN.OFF_CHAIN) {
+        if (Date.now() / 1e3 - options.endTimestamp > LIVE_SNAPSHOT_MAX_AGE)
+            throw new Error(`BTCW market cap and Nasdaq NAV are live snapshots, ${options.dateString} can't be refilled`);
         [...offChainData.values()].filter(fundDetail => fundDetail.type === "crypto").forEach(fundDetail => {
             calculateFeeAndRevenue(fundDetail.aum!, fundDetail);
         });
@@ -212,7 +191,6 @@ const adapter: SimpleAdapter = {
         [CHAIN.ARBITRUM]: { start: '2025-01-28' }, [CHAIN.ETHEREUM]: { start: '2024-09-14' },
         [CHAIN.OFF_CHAIN]: { start: '2024-01-11' }, [CHAIN.PLUME]: { start: '2025-10-21' }, [CHAIN.STELLAR]: { start: '2023-01-19' }
     },
-    runAtCurrTime: true,
     methodology
 }
 
