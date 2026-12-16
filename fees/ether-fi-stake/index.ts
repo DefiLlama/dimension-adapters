@@ -17,56 +17,13 @@ const REDEMPTION_MANAGER = "0xDadEf1fFBFeaAB4f68A9fD181395F68b4e4E7Ae0";
 // Upgrade 0xc9c80e5bc8a3f2eedfca80030eba7a5531bcb23774ca9da3e29a591032570314 (2026-07-14): before it, the third
 // data word of Redeemed is the eETH net to the receiver, after it the stakers' part of the fee.
 const REDEEMED_UPGRADE_BLOCK = 25533308;
-// All 4,171 rebases between blocks 19425000 and 26616000 sit in a transaction whose direct target is
-// EtherFiAdmin.executeTasks on this address, one rebase per transaction.
-const ETHERFI_ADMIN = "0x0ef8fa4760db8f5cd4d993f3e3416f30f942d705";
-
-// Word indexes inside the OracleReport tuple head, which starts consensusVersion, refSlotFrom,
-// refSlotTo, refBlockFrom, refBlockTo, accruedRewards, protocolFees.
-const ORACLE_REPORT_ACCRUED_REWARDS_WORD = 5;
-const ORACLE_REPORT_PROTOCOL_FEES_WORD = 6;
-// EtherFiAdmin.executeTasks selectors over this adapter's history: five signatures have been used,
-// with different arguments around the OracleReport tuple, but accruedRewards is the sixth
-// head word in every version, at a tuple offset that is not constant (checked against all 4,171
-// reports between blocks 19425000 and 26616000). 0xd5fc3960 is the pre-upgrade layout, whose tuple
-// has no protocolFees field; it is the layout of every report before block 20916919 and of none
-// after it. An unknown selector is a sixth layout that could have moved the field, so it throws.
-const ORACLE_REPORT_HAS_PROTOCOL_FEES: Record<string, boolean> = {
-  "0xd5fc3960": false,
-  "0x25a79951": true,
-  "0xa5de84a4": true,
-  "0x39a20e42": true,
-  "0x2e03931e": true,
-};
-
-// Legacy EtherFiNodesManager. Its stakingRewardsSplit() returned (treasury 100000, nodeOperator 0,
-// tnft 815625, bnft 84375) out of 1e6 at every block from 19425000 up to 20916918, then (0, 0, 1e6,
-// 0) from block 20916919 (2024-10-07 23:17:47 UTC), the upgrade that also added protocolFees to the
-// oracle report. A pre-upgrade report's accruedRewards is the staker leg of that split, the T-NFT
-// plus B-NFT shares (900000 of 1e6), which is the same 90% staker share EFIP-4 describes, so gross
-// rewards are grossed back up by it and the treasury's 100000 of 1e6 sat outside accruedRewards.
-// EFIP-4 splits the other 10% as 5% to node operators and 5% to treasury. The manager's zero
-// nodeOperator field only means the operators were not paid out of that leg directly, not that they
-// were paid nothing, so the 10% is split in half: the operators' 5% is a validator commission, which
-// fees/AGENTS.md books as supply side, and only the treasury's 5% is revenue.
-// A later upgrade dropped the function (it reverts from block 23089686), so it is only read for
-// reports before the split change, where the staker share is below 1e6 and the gross-up is needed.
-// https://etherscan.io/address/0x8B71140AD2e5d1E7018d2a7f8a288BD3CD38916F#readProxyContract
-// https://github.com/etherfi-protocol/smart-contracts/blob/d43f42ff2a76b672be70f379240d9e8b8bde66bf/proposals/EFIP-4.md
-const LEGACY_NODES_MANAGER = "0x8b71140ad2e5d1e7018d2a7f8a288bd3cd38916f";
-const STAKING_REWARDS_SPLIT_ABI = "function stakingRewardsSplit() view returns (uint64 treasury, uint64 nodeOperator, uint64 tnft, uint64 bnft)";
-const SPLIT_UPGRADE_BLOCK = 20916919;
-const SPLIT_SCALE = 1000000n;
-const POST_UPGRADE_SPLIT = { treasury: 0n, tnft: SPLIT_SCALE, bnft: 0n };
-
-// The treasury's pre-upgrade 10% was not paid as it accrued: EFIP-4 asks for a catch-up payment for
-// the rewards accumulated before the upgrade, and one 2752.554050 eETH ProtocolFeePaid mint on
-// 2024-10-08 (block 20921808) made it, at 99.06% of its own report. It is close to a tenth of the
-// gross behind the 24790.932982 eETH of accruedRewards reported from 2024-03-13 to the split change
-// (24790.932982 / 9 = 2754.548109, so 1.994059 eETH above the payment) but not an exact match to it.
-// The reports themselves book the treasury's share as it accrued, so this catch-up payment is
-// skipped rather than counted a second time.
-const PRE_UPGRADE_FEE_CATCHUP_TX = "0x6325f7044e039e22c9725687ea081549dde8901e1f35f83895b9f95cd1208c04";
+// Before this block (2024-10-07) oracle reports carried only the stakers' 90% of rewards and no protocol fee.
+const PROTOCOL_FEE_UPGRADE_BLOCK = 20916919;
+// Paid the 10% accumulated before the upgrade in one mint, already counted daily as it accrued:
+// https://etherscan.io/tx/0x6325f7044e039e22c9725687ea081549dde8901e1f35f83895b9f95cd1208c04
+const FEE_CATCH_UP_BLOCK = 20921808;
+// Protocol treasury in October 2024, its transfers to the current treasury are fees already counted when minted.
+const FORMER_TREASURY = "0xfd0718999a120633f783f59821f3b643ab276677";
 
 const MetricLabels = {
   WITHDRAW_FEES: 'Vault Withdraw Fees',
@@ -180,137 +137,54 @@ const getInstantWithdrawalFees = async (options: FetchOptions) => {
   return { toTreasury, toStakers };
 }
 
-const reportTxHash = (log: any) => {
-  const txHash = log.transactionHash ?? log.transaction_hash;
-  if (!txHash) throw new Error("ether-fi-stake: liquidity pool log is missing its transaction hash");
-  return String(txHash).toLowerCase();
-}
-
-const reportBlock = (log: any) => {
-  const block = log.blockNumber ?? log.block_number;
-  if (block === undefined || block === null) throw new Error("ether-fi-stake: liquidity pool log is missing its block number");
-  return Number(block);
-}
-
-const decodeOracleReport = (input: string, hasProtocolFees: boolean) => {
-  const args = input.slice(10);
-  const word = (index: number) => {
-    const hex = args.slice(index * 64, (index + 1) * 64);
-    if (hex.length < 64) throw new Error(`ether-fi-stake: oracle report calldata ends before word ${index}`);
-    return BigInt(`0x${hex}`);
-  };
-  // the first argument word is the byte offset of the OracleReport tuple within the arguments
-  const tupleHead = Number(word(0)) / 32;
-  if (!Number.isInteger(tupleHead)) throw new Error("ether-fi-stake: oracle report tuple offset is not a word boundary");
+// EtherFiAdmin.executeTasks(OracleReport report, ...): the first word is the offset of the report, whose 6th and 7th fields
+// are accruedRewards and protocolFees. https://etherscan.io/address/0x0ef8fa4760db8f5cd4d993f3e3416f30f942d705#code
+const decodeOracleReport = (calldata: string) => {
+  const word = (index: number) => BigInt(`0x${calldata.slice(10 + index * 64, 74 + index * 64)}`);
+  const reportStart = Number(word(0)) / 32;
   return {
-    accruedRewards: BigInt.asIntN(128, word(tupleHead + ORACLE_REPORT_ACCRUED_REWARDS_WORD)),
-    protocolFees: hasProtocolFees ? word(tupleHead + ORACLE_REPORT_PROTOCOL_FEES_WORD) : null,
+    accruedRewards: BigInt.asIntN(128, word(reportStart + 5)),
+    protocolFees: word(reportStart + 6),
   };
 }
 
-// The split that applied to a report, read from the contract for the reports that predate the change.
-// It read (100000, 0, 815625, 84375) at every one of the 775 pre-upgrade report blocks, so one read at
-// the window's first pre-upgrade report block covers the window's other pre-upgrade reports.
-const getStakingRewardsSplits = async (options: FetchOptions, blocks: number[]) => {
-  const splits = new Map<number, typeof POST_UPGRADE_SPLIT>();
-  const legacyBlocks = blocks.filter((block) => block < SPLIT_UPGRADE_BLOCK);
-  let legacySplit: typeof POST_UPGRADE_SPLIT | undefined;
-  if (legacyBlocks.length) {
-    const api = new sdk.ChainApi({ chain: options.chain, block: Math.min(...legacyBlocks) });
-    const split = await api.call({ target: LEGACY_NODES_MANAGER, abi: STAKING_REWARDS_SPLIT_ABI });
-    legacySplit = { treasury: BigInt(split.treasury), tnft: BigInt(split.tnft), bnft: BigInt(split.bnft) };
-  }
-  for (const block of blocks) splits.set(block, block < SPLIT_UPGRADE_BLOCK ? legacySplit! : POST_UPGRADE_SPLIT);
-  return splits;
-}
-
-// Every leg of a period's core ETH staking rewards comes from the oracle report that drives the
-// rebase. LiquidityPool.rebase(int128 accruedRewards, uint128 protocolFees) credits accruedRewards to
-// totalValueOutOfLp, which lifts the eETH rate for holders, then mints protocolFees of eETH to
-// feeRecipient. EtherFiAdmin._validateProtocolFees names the sum of the two "total rewards", so from
-// the 2024-10-07 upgrade on, gross rewards = accruedRewards + protocolFees.
-// Before that upgrade the report had no fee field and accruedRewards was only the staker share of
-// the gross under EtherFiNodesManager.stakingRewardsSplit(), so it is grossed back up by that split.
-// Only the fee leg is logged (ProtocolFeePaid), so accruedRewards is read from the report calldata.
-// LiquidityPool https://etherscan.io/address/0x308861A430be4cce5502d0A12724771Fc6DaF216#code
-// EtherFiAdmin https://etherscan.io/address/0x0ef8fa4760db8f5cd4d993f3e3416f30f942d705#code
 const getEthStakingRewards = async (options: FetchOptions) => {
-  // Count each report tx once across both logs: reports before block 20918933 logged no fee. EtherFiAdmin
-  // 0x92c27ba5 (blocks 20916930 to 22131381) skipped the rebase on zero accrued rewards but could still
-  // pay a fee; the 20% fee cap from block 22131382 rules that out. No ProtocolFeePaid log between
-  // blocks 19425000 and 26617057 lacks a Rebase in the same transaction.
   const rebaseLogs = await options.getLogs({
     target: LIQUIDITY_POOL,
     eventAbi: "event Rebase(uint256 totalEthLocked, uint256 totalEEthShares)",
-    onlyArgs: false,
+    entireLog: true,
+    parseLog: true,
   });
   const feeLogs = await options.getLogs({
     target: LIQUIDITY_POOL,
     eventAbi: "event ProtocolFeePaid(uint128 protocolFees)",
-    onlyArgs: false,
   });
+  const reportTxs = await getTransactionsWithRetry(options.chain, rebaseLogs.map((log: any) => log.transactionHash));
 
-  const blockByTx = new Map<string, number>();
-  const feeByTx = new Map<string, bigint>();
-  for (const log of feeLogs) {
-    const txHash = reportTxHash(log);
-    feeByTx.set(txHash, (feeByTx.get(txHash) ?? 0n) + BigInt(log.args.protocolFees));
-    blockByTx.set(txHash, reportBlock(log));
-  }
-
-  // one rebase per report, so two in a transaction would make its calldata ambiguous
-  const rebaseTxs = new Set<string>();
-  for (const log of rebaseLogs) {
-    const txHash = reportTxHash(log);
-    if (rebaseTxs.has(txHash)) throw new Error(`ether-fi-stake: ${txHash} holds more than one rebase, its oracle report cannot be read from the calldata`);
-    rebaseTxs.add(txHash);
-    blockByTx.set(txHash, reportBlock(log));
-  }
-
-  const txHashes = [...blockByTx.keys()];
-  const reportTxs = await getTransactionsWithRetry(options.chain, txHashes);
-  const splits = await getStakingRewardsSplits(options, [...new Set(blockByTx.values())]);
-
-  let treasuryRewards = 0n;
-  let operatorRewards = 0n;
   let stakerRewards = 0n;
-  reportTxs.forEach((tx: any, index: number) => {
-    const txHash = txHashes[index];
-    if (!tx) throw new Error(`ether-fi-stake: could not load oracle report tx ${txHash}`);
-    if (tx.to?.toLowerCase() !== ETHERFI_ADMIN) throw new Error(`ether-fi-stake: rebase in ${txHash} did not come from EtherFiAdmin`);
-    const selector = tx.data.slice(0, 10).toLowerCase();
-    const hasProtocolFees = ORACLE_REPORT_HAS_PROTOCOL_FEES[selector];
-    if (hasProtocolFees === undefined) throw new Error(`ether-fi-stake: oracle report ${txHash} calls unknown EtherFiAdmin selector ${selector}, the OracleReport layout may have changed`);
-
-    const { accruedRewards, protocolFees } = decodeOracleReport(tx.data, hasProtocolFees);
-    const fee = feeByTx.get(txHash) ?? 0n;
-    // the layouts that carry the fee pin the decode: the word after accruedRewards must be the
-    // amount the same transaction logged, so a moved field cannot pass as a plausible number
-    if (protocolFees !== null) {
-      if (protocolFees !== fee) throw new Error(`ether-fi-stake: oracle report ${txHash} decodes a ${protocolFees} wei protocol fee but logged ${fee} wei, the OracleReport layout moved`);
-    } else if (fee > 0n) {
-      throw new Error(`ether-fi-stake: oracle report ${txHash} paid a protocol fee on a layout that has no protocolFees field`);
-    }
-
-    const split = splits.get(blockByTx.get(txHash)!)!;
-    // accruedRewards is the staker leg of the split, the T-NFT plus the B-NFT share. A report that
-    // accrued nothing has no gross to split, so the share is only needed when it accrued something.
-    const stakerShare = split.tnft + split.bnft;
-    if (accruedRewards !== 0n && stakerShare === 0n) throw new Error(`ether-fi-stake: EtherFiNodesManager gives stakers no share of staking rewards at block ${blockByTx.get(txHash)}`);
-    const gross = stakerShare === 0n ? 0n : accruedRewards * SPLIT_SCALE / stakerShare;
-
+  let protocolCut = 0n;
+  let reportedFees = 0n;
+  rebaseLogs.forEach(({ transactionHash, blockNumber }: any, index: number) => {
+    const reportTx = reportTxs[index];
+    if (!reportTx) throw new Error(`ether-fi-stake: oracle report tx ${transactionHash} not found`);
+    const { accruedRewards, protocolFees } = decodeOracleReport(reportTx.data);
     stakerRewards += accruedRewards;
-    // the treasury leg of the legacy split, 10% of gross, is the 5% to node operators plus the 5%
-    // to treasury that EFIP-4 allocates, so half of it is a validator commission and supply side
-    // https://github.com/etherfi-protocol/smart-contracts/blob/d43f42ff2a76b672be70f379240d9e8b8bde66bf/proposals/EFIP-4.md
-    const legacyProtocolCut = gross * split.treasury / SPLIT_SCALE;
-    const legacyOperatorCut = legacyProtocolCut / 2n;
-    operatorRewards += legacyOperatorCut;
-    treasuryRewards += legacyProtocolCut - legacyOperatorCut;
-    if (txHash !== PRE_UPGRADE_FEE_CATCHUP_TX) treasuryRewards += fee;
+
+    if (Number(blockNumber) < PROTOCOL_FEE_UPGRADE_BLOCK) {
+      protocolCut += accruedRewards / 9n;
+      return;
+    }
+    reportedFees += protocolFees;
+    if (Number(blockNumber) !== FEE_CATCH_UP_BLOCK) protocolCut += protocolFees;
   });
 
-  return { treasuryRewards, operatorRewards, stakerRewards };
+  const paidFees = feeLogs.reduce((acc: bigint, log: any) => acc + BigInt(log.protocolFees), 0n);
+  if (reportedFees !== paidFees) throw new Error(`ether-fi-stake: oracle reports show ${reportedFees} wei of fees but ${paidFees} wei was paid, the report layout may have changed`);
+
+  // EFIP-4 splits the protocol's cut equally between node operators and the treasury
+  // https://github.com/etherfi-protocol/smart-contracts/blob/d43f42ff2a76b672be70f379240d9e8b8bde66bf/proposals/EFIP-4.md
+  const operatorRewards = protocolCut / 2n;
+  return { stakerRewards, operatorRewards, treasuryRewards: protocolCut - operatorRewards };
 }
 
 const getMiscStakingRevenue = async (options: FetchOptions) => {
@@ -325,11 +199,8 @@ const getMiscStakingRevenue = async (options: FetchOptions) => {
     topics: ["0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef", null, ethers.zeroPadValue("0x0c83EAe1FE72c390A02E426572854931EefF93BA", 32)],
   });
 
-  // mints are the protocol fee already counted from ProtocolFeePaid; transfers from the redemption manager are counted from Redeemed;
-  // 0xfd07 is the treasury UpdatedTreasury named between blocks 20916930 and 21016651, so the 271.82 eETH it forwarded here on
-  // 2024-10-31 (block 21087103, tx 0x23395b4fba40e70dc97b8e1015043b72d32334492609f485c17316f27b26f714) is fee mints moving between the protocol's
-  // own wallets, already counted on the reports that paid them
-  const countedElsewhere = [ethers.ZeroAddress, REDEMPTION_MANAGER.toLowerCase(), "0xfd0718999a120633f783f59821f3b643ab276677"];
+  // mints are the protocol fee already counted from ProtocolFeePaid; transfers from the redemption manager are counted from Redeemed
+  const countedElsewhere = [ethers.ZeroAddress, REDEMPTION_MANAGER.toLowerCase(), FORMER_TREASURY];
   const wethRevenue = logs.reduce((acc: bigint, log: any) => countedElsewhere.includes(log.from.toLowerCase()) ? acc : acc + BigInt(log.value), 0n);
   const eigenRevenue = logs2.reduce((acc: bigint, log: any) => acc + BigInt(log.value), 0n);
   return { wethRevenue, eigenRevenue };
@@ -390,8 +261,7 @@ const getAdditionalRevenueStreams = async (options: FetchOptions) => {
  * EtherFi Staking Revenue Stream Categories:
  *
  * STAKING_REWARDS: Consolidated category including:
- *   - Core ETH staking rewards, split per oracle report (rewards to eETH holders, the report's fee, and
- *     before the 2024-10-07 upgrade the node-operator share of the legacy reward split)
+ *   - Core ETH staking rewards (~90% to stakers, rest split equally between node operators and the protocol)
  *   - Eigenlayer restaking rewards from L2 claims (~11% to protocol, rest to stakers)
  *   - Restaking rewards from stETH holdings in restaker contracts (protocol only)
  *   - Lido stETH rebasing rewards (2.5% to protocol, rest to stakers)
@@ -468,15 +338,7 @@ const fetch = async (options: FetchOptions) => {
   dailyRevenue.add(STETH, stethRevenue, MetricLabels.stETH_STAKING_REWARDS); // Protocol share (2.5%)
   dailySupplySideRevenue.add(STETH, stethFees, MetricLabels.stETH_STAKING_REWARDS); // Staker share (rebasing rewards)
 
-  // Core ETH staking rewards, split as the period's own oracle reports split them, instead of a flat
-  // 10x of the fee mint. That gross-up was wrong in both directions: on 2026-12-10 it booked 135.349
-  // eETH of fees against the reports' own 166.904, and on 2024-10-08 it booked 27601.156 against
-  // 174.180.
-  // accruedRewards is int128 and goes negative on a slashing report (EtherFiAdmin caps a single
-  // report's drop at 3 bps of TVL). The sign is kept rather than floored, so a slashing report
-  // lowers fees and supply side; allowNegativeValue below covers that case.
-  // Before the 2024-10-07 upgrade, EFIP-4's 5% node-operator share of gross rewards is a validator
-  // commission, so it is supply side and only the treasury's 5% is revenue.
+  // Core ETH staking rewards from oracle reports
   dailyFees.add(EETH, treasuryRewards + operatorRewards + stakerRewards, MetricLabels.ETH_STAKING_REWARDS);
   dailyRevenue.add(EETH, treasuryRewards, MetricLabels.ETH_STAKING_REWARDS_TO_TREASURY);
   dailySupplySideRevenue.add(EETH, stakerRewards, MetricLabels.ETH_STAKING_REWARDS_TO_HOLDERS);
@@ -497,19 +359,17 @@ const adapter: Adapter = {
   chains: [CHAIN.ETHEREUM],
   dependencies: [Dependencies.DUNE],
   start: '2024-03-13',
-  // a slashing report sets a negative accruedRewards, which is a real loss to eETH holders. The flag
-  // is adapter-wide, so it also lets a negative through on the stETH and miscellaneous legs
-  allowNegativeValue: true,
+  allowNegativeValue: true, // validator slashing makes an oracle report's staking rewards negative
   methodology: {
     Fees: "Total rewards generated from ether.fi staking services: ETH staking, Eigenlayer restaking, validator operations, plus eETH withdrawal fees",
-    Revenue: "Protocol's share of fees including the fee each oracle report charges on ETH staking rewards, the protocol's share of restaking and validator operations rewards, plus the treasury's part of eETH withdrawal fees; the node-operator commission on core ETH staking rewards before the 2024-10-07 upgrade is excluded and counted as supply side",
+    Revenue: "Protocol's share of fees including its half of the ~10% cut on ETH staking rewards, its share of restaking and validator operations rewards, plus the treasury's part of eETH withdrawal fees; excludes the half of the staking cut owed to node operators.",
     ProtocolRevenue: "ether.fi's share of staking, restaking and validator rewards, plus eETH withdrawal fees, all kept by the protocol treasury.",
-    SupplySideRevenue: "Portion of fees distributed to stakers, which for core ETH staking is the rewards each oracle report credits to the eETH exchange rate, plus the node-operator commission on reports before the 2024-10-07 upgrade.",
+    SupplySideRevenue: "Staking and restaking rewards passed on to eETH holders, the node operators' half of the ~10% cut on ETH staking rewards, and the part of instant withdrawal fees that goes to eETH holders.",
     HoldersRevenue: "ETHFI bought back on the open market by ether.fi's treasury, plus monthly off-chain buybacks from July 2024 to April 2025; excludes ETHFI bought since September 2026 to fund ether.fi Cash cashback, which the ether.fi Cash listing counts as a cost.",
   },
   breakdownMethodology: {
     Fees: {
-      [MetricLabels.ETH_STAKING_REWARDS]: 'Core staking rewards include the rewards credited to eETH holders and the fees for the same period, both read from each oracle report. On 2026-12-10 these were 153.369 ETH and 13.535 ETH. Before the 2024-10-07 upgrade the report carried no fee field, so the 10% of gross rewards the EtherFiNodesManager reward split kept outside the staker share stands in for the fee: on 2024-10-06 gross rewards were 172.880 ETH, of which 155.592 ETH went to eETH holders and 17.288 ETH did not.',
+      [MetricLabels.ETH_STAKING_REWARDS]: 'All rewards earned by ether.fi validators on staked ETH, before the ~10% cut for node operators and the treasury.',
       [MetricLabels.EIGEN_STAKING_REWARDS]: 'EigenLayer restaking rewards claimed weekly on Optimism (converted to daily), plus miscellaneous eETH/EIGEN transfers to the protocol treasury, excluding the core protocol fee mint and instant withdrawal fees.',
       [MetricLabels.stETH_STAKING_REWARDS]: 'Lido rebasing rewards accrued on the stETH/wstETH held by the EtherFiRestaker contract.',
       [MetricLabels.SSV_STAKING_REWARDS]: 'SSV token rewards earned for running SSV-based validators.',
@@ -518,7 +378,7 @@ const adapter: Adapter = {
       [MetricLabels.INSTANT_WITHDRAW_FEES]: 'Exit fees users pay on instant withdrawals through the redemption manager, treasury and staker parts together.',
     },
     Revenue: {
-      [MetricLabels.ETH_STAKING_REWARDS_TO_TREASURY]: 'The fee each oracle report charges on core ETH staking rewards and mints as eETH to the fee recipient. On 2026-12-10 that was 13.535 ETH against 153.369 ETH credited to eETH holders. Before the 2024-10-07 upgrade the report carried no fee. The legacy EtherFiNodesManager reward split kept 10% of gross outside the staker share, and EFIP-4 allocates half of that to the treasury and half to node operators, so only 5% of gross is revenue: on 2024-10-06 that was 8.644 ETH out of 172.880 ETH. We count it as rewards accrue and exclude the 2,752.554 eETH catch-up mint on 2024-10-08 to avoid double counting.',
+      [MetricLabels.ETH_STAKING_REWARDS_TO_TREASURY]: 'The treasury\'s half of the ~10% cut on ETH staking rewards; the cut built up before October 2024 is counted on the days it was earned, not when it was paid out on 2024-10-08.',
       [MetricLabels.EIGEN_STAKING_REWARDS]: 'Protocol keeps ~11% of EigenLayer restaking rewards, plus miscellaneous eETH/EIGEN transfers to the protocol treasury, excluding the core protocol fee mint and instant withdrawal fees.',
       [MetricLabels.stETH_STAKING_REWARDS]: 'Protocol keeps a 2.5% share of the stETH staking rewards.',
       [MetricLabels.SSV_STAKING_REWARDS]: 'SSV validator rewards are retained by the protocol.',
@@ -527,8 +387,8 @@ const adapter: Adapter = {
       [MetricLabels.INSTANT_WITHDRAW_FEES]: 'Part of instant withdrawal fees sent to the treasury.',
     },
     SupplySideRevenue: {
-      [MetricLabels.ETH_STAKING_REWARDS_TO_HOLDERS]: 'The core ETH staking rewards each oracle report credits to the eETH exchange rate, which is everything left after the fee for that report. On 2026-12-10 that was 153.369 ETH out of 166.904 ETH.',
-      [MetricLabels.ETH_STAKING_REWARDS_TO_OPERATORS]: 'The node-operator commission on core ETH staking rewards before the 2024-10-07 upgrade. EFIP-4 allocates 5% of gross rewards to node operators, half of the 10% the legacy EtherFiNodesManager reward split kept outside the staker share. On 2024-10-06 that was 8.644 ETH out of 172.880 ETH. From the upgrade on, each report charges one fee that varies by report and does not separate the node-operator part, so the whole fee stays revenue and this is zero from 2024-10-08.',
+      [MetricLabels.ETH_STAKING_REWARDS_TO_HOLDERS]: 'The ~90% of ETH staking rewards that raises the value of eETH for its holders.',
+      [MetricLabels.ETH_STAKING_REWARDS_TO_OPERATORS]: 'The node operators\' half of the ~10% cut on ETH staking rewards, paid for running the validators.',
       [MetricLabels.EIGEN_STAKING_REWARDS]: 'The ~89% of EigenLayer restaking rewards distributed to stakers.',
       [MetricLabels.stETH_STAKING_REWARDS]: 'stETH rebasing rewards passed on to stakers (everything above the 2.5% protocol share).',
       [MetricLabels.INSTANT_WITHDRAW_FEES_TO_STAKERS]: 'Part of instant withdrawal fees burned as eETH shares, which raises the rate for the remaining eETH holders.',
