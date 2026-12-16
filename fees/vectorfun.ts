@@ -66,9 +66,8 @@ const fetch: any = async (options: FetchOptions) => {
     `;
 
   const fees = await queryDuneSql(options, query);
-  if (!fees.length) throw new Error('vectorfun: Dune returned no rows')
-  // SUM over no rows is null: add nothing rather than a null amount
-  if (fees[0].fee !== null) dailyFees.add(ADDRESSES.solana.SOL, fees[0].fee);
+  if (!fees.length || fees[0].fee == null) throw new Error('vectorfun: Dune returned no fee data');
+  dailyFees.add(ADDRESSES.solana.SOL, fees[0].fee);
 
   return { dailyFees, dailyRevenue: dailyFees, dailyProtocolRevenue: dailyFees }
 }
