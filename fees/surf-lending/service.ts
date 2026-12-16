@@ -41,7 +41,7 @@ export async function serviceFee(tx: Tx) {
   return result;
 }
 
-async function candidate(tx: Tx, order: Output) {
+function orderIdentity(order: Output) {
   if (!order?.inline_datum) return;
   // Anyone can send unrelated data to these public addresses. A non-Plutus
   // output cannot identify a service receipt, even if it pays the account.
@@ -66,11 +66,18 @@ async function candidate(tx: Tx, order: Output) {
         typeof owner !== "string" || owner.length !== 56 || typeof time !== "bigint" || time < 0n) return;
     receipt = {id:loan.fields.join(":"),owner};
   }
+  return { market, processor, receipt, opening: datum.constructor === 2 };
+}
+
+async function candidate(tx: Tx, order: Output) {
+  if (!order.consumed_by_tx) return;
+  const identity = orderIdentity(order);
+  if (!identity) return;
+  const {market,processor,receipt,opening} = identity;
   const metadata = await cardano.getTxMetadata({ txHash: tx.hash });
   const label = metadata.find(m => String(m.label) === "674")?.json_metadata;
   const data = label?.data;
   const kind = data?.type;
-  const opening = datum.constructor === 2;
   const pid = Array.isArray(data?.poolId) ? data.poolId.join("") : data?.poolId;
   const matches = opening ? kind === "Borrow" || kind === "Leveraged Borrow" :
     kind === (processor ? "Repay With Collateral" : "Repay");
@@ -101,7 +108,6 @@ async function candidate(tx: Tx, order: Output) {
       throw Error("Surf Lending: opening split changed");
     return { service, lp, opening };
   };
-  if (!order.consumed_by_tx) return;
   if (receipt) {
     const fee = classify();
     if (!fee || !await processorPayment(market,tx.hash,order.address,
@@ -131,7 +137,7 @@ export async function appliedPayment(spend:Tx, input:Tx["inputs"][number]) {
   if (!result) return;
   // A single payment cannot be allocated to orders consumed on different
   // days. Refuse ambiguous bundles rather than count the same receipt twice.
-  if (parent.outputs.some(o => !o.collateral && o.inline_datum && o.address !== account &&
+  if (parent.outputs.some(o => !o.collateral && o.address !== account && orderIdentity(o) &&
     (o.address !== order.address || !spend.inputs.some(i => !i.reference && !i.collateral &&
       i.tx_hash === parent.hash && i.output_index === o.output_index && i.address === o.address))))
     throw Error("Surf Lending: ambiguous service payment allocation");

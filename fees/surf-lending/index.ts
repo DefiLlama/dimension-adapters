@@ -271,7 +271,7 @@ const adapter: SimpleAdapter = {
   start: "2026-10-01",
   fetch,
   methodology: {
-    Fees: "Liquidation charges plus loan interest adjusted by the change in outstanding interest. Adds ADA staking rewards by earned epoch. Includes applied order charges and verified service payments at application or processor settlement, excluding cancelled and unverified orders. Includes contractual prepaid interest at origination. Excludes external swap fees, excess refund change, residual vault deposits and unused repayment buffers.",
+    Fees: "Liquidation charges plus loan interest adjusted by the change in outstanding interest. Adds ADA staking rewards by earned epoch. Includes applied order charges and verified service payments at application or processor settlement, excluding cancelled and unverified orders even when their opening charge was retained. Includes contractual prepaid interest at origination. Excludes external swap fees, excess refund change, residual vault deposits and unused repayment buffers.",
     UserFees: "Liquidation charges, accrued borrower interest, order charges and loan service fees.",
     Revenue: "Collateral liquidation proceeds and reserve credits plus batcher and service charges before attribution to SURF stakers and treasury.",
     HoldersRevenue: "99% of fee-wallet service and liquidation income allocated to SURF stakers at source.",
