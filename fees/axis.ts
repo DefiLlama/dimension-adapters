@@ -81,15 +81,15 @@ const adapter: SimpleAdapter = {
   // day of the first reward funded into sUSDx
   start: '2026-08-05',
   methodology: {
-    Fees: 'USDx rewards paid to sUSDx stakers, measured on-chain from the growth of the sUSDx exchange rate, plus the fee on USDx redemptions. A cancelled redeem request lowers the exchange rate in its block without a loss; that block is left out, so the rewards vested in that one block are not counted. Axis funds the rewards at its discretion; the docs do not state how they relate to its trading result.',
-    UserFees: 'The fee on USDx redemptions: USDx burned less the collateral paid out. Mints are 1:1.',
+    Fees: 'USDx rewards paid to sUSDx stakers, plus the fee on USDx redemptions. Strategy earnings that Axis keeps in its reserves are not visible on-chain and are not included.',
+    UserFees: 'Fee paid on USDx redemptions: USDx burned minus the collateral paid out.',
   },
   breakdownMethodology: {
     Fees: {
-      [LABELS.stakingYield]: 'sUSDx shares x the growth of USDx per sUSDx share, with USDx valued at 1 USD. The shares are read at the start of the window and again at each cancelled redeem request. The rate change in the block of a cancel is left out: the step down moves value between stakers and is not a loss, and the rewards vested in that one block are not counted.',
-      [LABELS.redemptionFees]: 'USDx burned by the Redeem events of USDxMarket less the collateral paid out, counted in the collateral token.',
+      [LABELS.stakingYield]: 'USDx rewards earned by sUSDx stakers, from the growth of the sUSDx exchange rate (USDx valued at 1 USD).',
+      [LABELS.redemptionFees]: 'USDx burned on redemptions minus the collateral paid out.',
     },
-    UserFees: { [LABELS.redemptionFees]: 'USDx burned by the Redeem events of USDxMarket less the collateral paid out.' },
+    UserFees: { [LABELS.redemptionFees]: 'USDx burned on redemptions minus the collateral paid out.' },
   },
 };
 
