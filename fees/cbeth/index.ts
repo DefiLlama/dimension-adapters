@@ -7,7 +7,9 @@ import { METRIC } from "../../helpers/metrics";
 const cbETH = ADDRESSES.ethereum.cbETH;
 const MevFeeRecipient = "0x4675c7e5baafbffbca748158becba61ef3b0a263";
 
-const PROTOCOL_FEE = 0.10; // 10%
+// Coinbase's commission: 25% per the cbETH whitepaper (rewards x 0.75), 10% from the March 2025 cut.
+// https://resources.cryptocompare.com/asset-management/1707/1674464135407.pdf
+const COMMISSION_10_FROM = 1741651200; // 2025-03-11 00:00:00 UTC
 
 const ABIS = {
   exchangeRate: "uint256:exchangeRate",
@@ -29,8 +31,9 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
     abi:  ABIS.totalSupply,
   })
 
+  const protocolFee = options.startTimestamp >= COMMISSION_10_FROM ? 0.10 : 0.25;
   const netRewards = totalSupply * (rateAfter - rateBefore) / 1e18;
-  const grossRewards = netRewards / (1 - PROTOCOL_FEE);
+  const grossRewards = netRewards / (1 - protocolFee);
 
   // MEV rewards
   let mevRewards = 0;
@@ -50,12 +53,12 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
   const dfExcludeMev = grossRewards - mevRewards;
 
   dailyFees.addGasToken(dfExcludeMev, METRIC.STAKING_REWARDS);
-  dailyRevenue.addGasToken(dfExcludeMev * PROTOCOL_FEE, METRIC.STAKING_REWARDS);
-  dailySupplySideRevenue.addGasToken(dfExcludeMev * (1 - PROTOCOL_FEE), METRIC.STAKING_REWARDS);
+  dailyRevenue.addGasToken(dfExcludeMev * protocolFee, METRIC.STAKING_REWARDS);
+  dailySupplySideRevenue.addGasToken(dfExcludeMev * (1 - protocolFee), METRIC.STAKING_REWARDS);
 
   dailyFees.addGasToken(mevRewards, METRIC.MEV_REWARDS);
-  dailyRevenue.addGasToken(mevRewards * PROTOCOL_FEE, METRIC.MEV_REWARDS);
-  dailySupplySideRevenue.addGasToken(mevRewards * (1 - PROTOCOL_FEE), METRIC.MEV_REWARDS);
+  dailyRevenue.addGasToken(mevRewards * protocolFee, METRIC.MEV_REWARDS);
+  dailySupplySideRevenue.addGasToken(mevRewards * (1 - protocolFee), METRIC.MEV_REWARDS);
 
   return {
     dailyFees,
@@ -67,9 +70,9 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
 
 const methodology = {
   Fees: "Total validators and MEV rewards from staked ETH.",
-  SupplySideRevenue: "90% of rewards accrue to cbETH holders via exchange rate.",
-  ProtocolRevenue: "Coinbase takes a 10% staking service fee for ETH.",
-  Revenue: "Coinbase takes a 10% staking service fee for ETH.",
+  SupplySideRevenue: "cbETH holders' share of staking rewards: 75% until 11 March 2025, 90% from 11 March 2025.",
+  ProtocolRevenue: "Coinbase's commission on staking rewards: 25% until 11 March 2025, 10% from 11 March 2025.",
+  Revenue: "Coinbase's commission on staking rewards: 25% until 11 March 2025, 10% from 11 March 2025.",
 };
 
 const adapter: Adapter = {
@@ -88,16 +91,16 @@ const adapter: Adapter = {
       [METRIC.MEV_REWARDS]: "Execution-layer MEV tips sent to Coinbase validator fee recipient.",
     },
     Revenue: {
-      [METRIC.STAKING_REWARDS]: "10% commission on staking rewards kept by Coinbase.",
-      [METRIC.MEV_REWARDS]: "10% commission on MEV tips kept by Coinbase.",
+      [METRIC.STAKING_REWARDS]: "Coinbase's commission on staking rewards: 25% until 11 March 2025, 10% from 11 March 2025.",
+      [METRIC.MEV_REWARDS]: "Coinbase's commission on MEV rewards: 25% until 11 March 2025, 10% from 11 March 2025.",
     },
     ProtocolRevenue: {
-      [METRIC.STAKING_REWARDS]: "10% commission on staking rewards kept by Coinbase.",
-      [METRIC.MEV_REWARDS]: "10% commission on MEV tips kept by Coinbase.",
+      [METRIC.STAKING_REWARDS]: "Coinbase's commission on staking rewards: 25% until 11 March 2025, 10% from 11 March 2025.",
+      [METRIC.MEV_REWARDS]: "Coinbase's commission on MEV rewards: 25% until 11 March 2025, 10% from 11 March 2025.",
     },
     SupplySideRevenue: {
-      [METRIC.STAKING_REWARDS]: "90% of staking rewards accrue to cbETH holders.",
-      [METRIC.MEV_REWARDS]: "90% of MEV tips accrue to cbETH holders.",
+      [METRIC.STAKING_REWARDS]: "cbETH holders' share of staking rewards: 75% until 11 March 2025, 90% from 11 March 2025.",
+      [METRIC.MEV_REWARDS]: "cbETH holders' share of MEV rewards: 75% until 11 March 2025, 90% from 11 March 2025.",
     },
   },
 };
