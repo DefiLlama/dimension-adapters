@@ -57,13 +57,11 @@ async function fetch(options: FetchOptions): Promise<FetchResultFees> {
 }
 
 const methodology = {
-  Fees: "Yield the Spark Liquidity Layer earns on the USDS it borrows from Sky (its parent ecosystem) and deploys into lending markets, vaults and pools, after each venue's own cut (for SparkLend, its reserve factor).",
-  Revenue: "That yield minus funding costs, plus the monthly rebate on idle USDS. Excludes gains and losses from Spark's own stablecoin swaps.",
-  ProtocolRevenue: "The portion of revenue retained by Spark.",
-  SupplySideRevenue: "Funding costs Spark reports for its deployed capital, including Sky's base rate, Spark Savings V2 borrow costs, and boost costs.",
+  Fees: "Yield the Spark Liquidity Layer earns on the capital it deploys into lending markets, vaults and pools (USDS borrowed from Sky, its parent ecosystem, and Spark Savings deposits), after each venue's own cut (for SparkLend, its reserve factor).",
+  Revenue: "Yield the Spark Liquidity Layer earns minus what it pays for the capital it deploys, plus the monthly rebate on idle USDS. Excludes gains and losses on Spark's own stablecoin swaps.",
+  ProtocolRevenue: "Yield the Spark Liquidity Layer earns minus what it pays for the capital it deploys, plus the monthly rebate on idle USDS, all kept by Spark. Excludes gains and losses on Spark's own stablecoin swaps.",
+  SupplySideRevenue: "What Spark pays for the capital it deploys: the base rate to Sky, its parent ecosystem, on borrowed USDS, the savings rate to Spark Savings depositors, and boost costs on partner platforms such as CoinEx.",
 }
-
-const fundingCostComponents = "Includes Sky's base rate, Spark Savings V2 borrow costs, and boost costs where Spark reports them for this category."
 
 const breakdownMethodology = {
   Fees: {
@@ -77,24 +75,24 @@ const breakdownMethodology = {
     'Others Yields': 'Yield on capital deployed elsewhere.',
   },
   Revenue: {
-    'Paypal Yields To Spark': 'PYUSD rewards minus the associated funding costs.',
-    'Aave Yields To Spark': 'Aave yield minus the associated funding costs.',
-    'Anchorage Yields To Spark': 'Anchorage yield minus the associated funding costs.',
-    'Morpho Yields To Spark': 'Morpho yield minus the associated funding costs.',
-    'Curve Yields To Spark': 'Curve yield minus the associated funding costs.',
-    'Maple Yields To Spark': 'Maple yield minus the associated funding costs.',
-    'Sparklend Yields To Spark': "SparkLend yield, after SparkLend's reserve factor, minus the associated funding costs.",
-    'Others Yields To Spark': 'Other yield minus the associated funding costs.',
+    'Paypal Yields To Spark': 'PYUSD rewards minus the Sky base rate and Spark Savings rate on that capital.',
+    'Aave Yields To Spark': 'Aave yield minus the Sky base rate and Spark Savings rate on that capital.',
+    'Anchorage Yields To Spark': 'Anchorage yield minus the Sky base rate on that capital.',
+    'Morpho Yields To Spark': 'Morpho yield minus the Sky base rate and Spark Savings rate on that capital.',
+    'Curve Yields To Spark': 'Curve yield minus the Sky base rate on that capital.',
+    'Maple Yields To Spark': 'Maple yield minus the Sky base rate and Spark Savings rate on that capital.',
+    'Sparklend Yields To Spark': "SparkLend yield, after SparkLend's reserve factor, minus the Sky base rate and Spark Savings rate on that capital.",
+    'Others Yields To Spark': 'Other yield minus the Sky base rate, Spark Savings rate and boost costs on capital deployed elsewhere or held idle.',
   },
   SupplySideRevenue: {
-    'Paypal Yields To Suppliers': `Funding costs on capital held as PYUSD. ${fundingCostComponents}`,
-    'Aave Yields To Suppliers': `Funding costs on capital deployed in Aave. ${fundingCostComponents}`,
-    'Anchorage Yields To Suppliers': `Funding costs on capital held at Anchorage. ${fundingCostComponents}`,
-    'Morpho Yields To Suppliers': `Funding costs on capital deployed in Morpho. ${fundingCostComponents}`,
-    'Curve Yields To Suppliers': `Funding costs on capital deployed in Curve. ${fundingCostComponents}`,
-    'Maple Yields To Suppliers': `Funding costs on capital deployed in Maple. ${fundingCostComponents}`,
-    'Sparklend Yields To Suppliers': `Funding costs on capital deployed in SparkLend. ${fundingCostComponents}`,
-    'Others Yields To Suppliers': `Funding costs Spark reports under other categories. ${fundingCostComponents}`,
+    'Paypal Yields To Suppliers': 'Sky base rate and Spark Savings rate paid on the capital held as PYUSD.',
+    'Aave Yields To Suppliers': 'Sky base rate and Spark Savings rate paid on the capital deployed in Aave.',
+    'Anchorage Yields To Suppliers': 'Sky base rate paid on the capital held at Anchorage.',
+    'Morpho Yields To Suppliers': 'Sky base rate and Spark Savings rate paid on the capital deployed in Morpho.',
+    'Curve Yields To Suppliers': 'Sky base rate paid on the capital deployed in Curve.',
+    'Maple Yields To Suppliers': 'Sky base rate and Spark Savings rate paid on the capital deployed in Maple.',
+    'Sparklend Yields To Suppliers': 'Sky base rate and Spark Savings rate paid on the capital deployed in SparkLend.',
+    'Others Yields To Suppliers': 'Sky base rate, Spark Savings rate and boost costs paid on capital deployed elsewhere or held idle.',
   },
 }
 
@@ -106,7 +104,7 @@ const adapter: SimpleAdapter = {
   dependencies: [Dependencies.DUNE],
   methodology,
   breakdownMethodology,
-  allowNegativeValue: true,
+  allowNegativeValue: true, // the cost of capital can exceed the yield earned
 }
 
 export default adapter
