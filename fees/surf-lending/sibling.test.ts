@@ -56,3 +56,21 @@ test("an applied borrow cannot silently discard a payment labelled for an unprov
   assert.equal((await appliedPayment(txs[R], r as never))?.service, 1000000n);
   assert.equal(warnings.length, 1);
 });
+
+for (const [id, name, payments, reason] of [
+  ["c6", "two candidate payments", [out(account, 1), out(account, 3)], /metadata mismatch/],
+  ["c7", "a payment below the minimum", [out(account, 1, null, {
+    amount: [{ unit: "lovelace", quantity: "999999" }],
+  })], /unverified service output/],
+] as const) {
+  test(`an unresolved sibling with ${name} refuses instead of warning`, async t => {
+    mock(t);
+    // Give every immutable fixture a different hash, including in the history cache.
+    const hash = id.repeat(32), spent = "cc".repeat(31) + id;
+    const borrowed = { ...b, tx_hash: hash };
+    txs[hash] = { hash, inputs: [], outputs: [r, ...payments, b]
+      .map(o => ({ ...o, tx_hash: hash })).sort((x, y) => x.output_index - y.output_index) };
+    txs[spent] = { ...txs[B], hash: spent, inputs: [nft, borrowed] };
+    await assert.rejects(appliedPayment(txs[spent], borrowed as never), reason);
+  });
+}
