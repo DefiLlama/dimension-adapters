@@ -108,12 +108,13 @@ const curatorConfig: CuratorConfig = {
       ],
       start: '2026-11-04',
     },
-    // Moolah (Morpho V1 fork), 10% performance fee
+    // Moolah (Morpho V1 fork), 10% performance fee.
+    // Only vGauntletUSDT is Gauntlet-managed (MANAGER/CURATOR moved to Gauntlet's Timelock on 2026-04-18,
+    // fees through 2026-08-07 reimbursed to Gauntlet's Safe 0x9240b818... on 2026-09-02, feeRecipient
+    // switched to 0x9240b818... on 2026-08-31). vGauntletUSD1, vGauntletBNB, and vGauntletU are
+    // Lista-managed with feeRecipient = Lista's LendingFeeRecipient (0x2E2Eed55...) and belong to fees/lista-lending.
     [CHAIN.BSC]: {
       morpho: [
-        '0xfa27f172e0b6ebcef9c51abf817e2cb142fbe627', // vGauntletUSD1
-        '0x57134a64b7cd9f9eb72f8255a671f5bf2fe3e2d0', // vGauntletBNB
-        '0x9a17fd5cb8efc25d11567e713ae795a89775a759', // vGauntletU
         '0x6d6783c146f2b0b2774c1725297f1845dc502525', // vGauntletUSDT
       ],
       start: '2026-04-27',
