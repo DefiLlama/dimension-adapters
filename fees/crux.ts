@@ -17,8 +17,11 @@ import { METRIC } from "../helpers/metrics";
  */
 
 const EVM_FEE_WALLET = "0x9DA02AcEace7d782496a0AA31b68a7170AA5312C";
-// Solana: fees go to this wallet (which also pays the network fees for Crux's users).
-const SOLANA_FEE_WALLETS = ["F2ZSVEaHRHpyB5qSeQVGufRDYPx2hF7yAX4LwwsGY8D9"];
+// Solana: fees go to the fee wallet, or to the wallet that pays Crux users' network fees while that one runs low.
+const SOLANA_FEE_WALLETS = [
+  "54drirH8v2r6WQqXesLTWfcBS9GbN3c2ckVDaKBo4jFC", // fee wallet
+  "F2ZSVEaHRHpyB5qSeQVGufRDYPx2hF7yAX4LwwsGY8D9", // network-fee wallet
+];
 
 // The cash token each chain's fees are paid in, and the first day Crux trading ran there.
 const chainConfig: Record<string, { start: string; cash?: string }> = {
