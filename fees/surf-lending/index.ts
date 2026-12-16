@@ -1,6 +1,6 @@
 import rewardAccounts from "./rewards.json";
 import { httpGet } from "../../utils/fetchURL";
-import { pendingDelta, Settlement } from "./carry";
+import { pendingDelta, Settlement, verifyPending } from "./carry";
 import { liquidation } from "./liquidation";
 import * as sdk from "@defillama/sdk";
 import PromisePool from "@supercharge/promise-pool";
@@ -94,6 +94,7 @@ export function matchesApply(kind: number, shares: bigint, debt: bigint) {
 }
 
 const fetch = async (options: FetchOptions) => {
+  // 2026-10-01 UTC, the first full month after the service wallet migration.
   if (options.startTimestamp < 1790812800) throw Error("Surf Lending: unsupported pre-migration window");
   // The historical registry through 9 December was checked independently.
   // A later outage or listing cannot invalidate those closed windows.
@@ -155,15 +156,14 @@ const fetch = async (options: FetchOptions) => {
 
   const usedRefunds = new Set<string>();
   const payouts = new Map<string, Settlement[]>();
-  if (to.number >= 13950001) {
-    const history = await cardano.getAddressTransactions({ address: account, from: from.number, to: to.number });
-    const hashes = new Set(history.filter(t => t.block_time >= options.startTimestamp && t.block_time < options.endTimestamp).map(t => t.tx_hash));
-    const charges = await PromisePool.withConcurrency(4).for([...hashes]).process(async txHash => {
-      const fee = await serviceFee(await cardano.getTxUtxos({ txHash }));
-      if (fee) charge(fee.opening ? OPEN : REPAY, fee.service, fee.lp);
-    });
-    if (charges.errors.length) throw charges.errors[0];
-  }
+  // Every supported day is after the fee wallet migration.
+  const history = await cardano.getAddressTransactions({ address: account, from: from.number, to: to.number });
+  const hashes = new Set(history.filter(t => t.block_time >= options.startTimestamp && t.block_time < options.endTimestamp).map(t => t.tx_hash));
+  const charges = await PromisePool.withConcurrency(4).for([...hashes]).process(async txHash => {
+    const fee = await serviceFee(await cardano.getTxUtxos({ txHash }));
+    if (fee) charge(fee.opening ? OPEN : REPAY, fee.service, fee.lp);
+  });
+  if (charges.errors.length) throw charges.errors[0];
 
   const realized = new Map<string, {interest: bigint; reserve: bigint; delta: bigint}>();
   const transactions = await PromisePool.withConcurrency(4).for([...marketsByTx]).process(async ([txHash, markets]) => {
@@ -234,7 +234,8 @@ const fetch = async (options: FetchOptions) => {
     if (!currentCount) {
       // Blockfrost may return 404 for an empty market. Confirm it on the NFT.
       const state = poolState(await cardano.getAddressUtxosByAsset({address: pool.address, asset: pool.nft}), pool);
-      if (!state || state.borrowed !== 0n) throw Error("Surf Lending: missing live vaults");
+      if (!state) throw Error("Surf Lending: missing live pool");
+      await verifyPending(pool,state.borrowed);
     }
     const settled = realized.get(pool.poolId) ?? { interest: 0n, reserve: 0n, delta: 0n };
     const carry = await pendingDelta(pool,events,payouts.get(pool.poolId) ?? [],options.startTimestamp);
@@ -285,7 +286,7 @@ const adapter: SimpleAdapter = {
       [METRIC.STAKING_REWARDS]: "ADA rewards prorated over the earned epoch.",
       [BATCHER]: "Actual charge on consumed orders.",
       [OPEN]: "Service and pool payments on standard and leveraged borrows.",
-      [REPAY]: "Repayment service payment with or without collateral.",
+      [REPAY]: "Repayment service payment. Collateral repayments require the funding output spent with the matching authenticated vault token.",
     },
     Revenue: {
       [METRIC.LIQUIDATION_FEES]: "Collateral fee from the processor refund.",

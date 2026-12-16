@@ -1,4 +1,4 @@
-import { historyTx } from "./history";
+import { BPS, YEAR_MS, historyTx, orderedReads } from "./history";
 import * as sdk from "@defillama/sdk";
 import { decodePlutusData } from "../../helpers/cardano";
 
@@ -25,10 +25,10 @@ function snapshot(pool: Market, outputs: Map<string, Output>, time: number): Sna
       throw Error("Surf Lending: invalid or duplicate loan");
     ids.add(loan.fields.join(":"));
     const elapsed = BigInt(time) * 1000n - start;
-    const fee = elapsed > 0n ? amount * (rate * elapsed / 31536000000n) / 10000n : 0n;
+    const fee = elapsed > 0n ? amount * (rate * elapsed / YEAR_MS) / BPS : 0n;
     principal += amount;
     interest += fee;
-    reserve += fee * BigInt(pool.reserveBps!) / 10000n;
+    reserve += fee * BigInt(pool.reserveBps!) / BPS;
   }
   return { principal, interest, reserve };
 }
@@ -71,9 +71,10 @@ export async function openInterest(pool: Market, start: number, end: number, fro
   const events: {tx: Awaited<ReturnType<typeof historyTx>>; time: number}[] = [];
   const inherited = {interest:0n,reserve:0n};
   let closing: Snapshot | undefined;
-  for (const row of rows) {
+  const transactions = await orderedReads(rows, row => historyTx(row.tx_hash));
+  for (const [i, row] of rows.entries()) {
     if (row.block_time < end && !closing) closing = snapshot(pool, utxos, end);
-    const tx = await historyTx(row.tx_hash);
+    const tx = transactions[i];
     if (row.block_time < end) {
       events.push({tx, time:row.block_time});
       // A migrated vault carries debt incurred before the reporting window.

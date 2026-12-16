@@ -1,5 +1,6 @@
 import * as sdk from "@defillama/sdk";
 import { decodePlutusData } from "../../helpers/cardano";
+import { processorPayment } from "./carry";
 import pools from "./pools.json";
 
 // Public receipts at https://cardanoscan.io/address/ followed by account below.
@@ -26,6 +27,8 @@ export async function serviceFee(tx: Tx) {
   // processor change out-ref. Public wallet metadata cannot create one.
   const order = tx.outputs.find(o => o.output_index === 0 && !o.collateral);
   if (!order?.inline_datum) return;
+  // Anyone can send unrelated data to these public addresses. A non-Plutus
+  // output cannot identify a service receipt, even if it pays the account.
   let datum;
   try { datum = decodePlutusData(order.inline_datum); } catch { return; }
   if (typeof datum !== "object" || !("fields" in datum) ||
@@ -38,12 +41,14 @@ export async function serviceFee(tx: Tx) {
   if (!market) return;
   const processor = order.address !== market.orderAddress;
   if (processor && (datum.constructor !== 3 || !/^addr1[qv]/.test(order.address))) return;
+  let receipt: {id:string; owner:string} | undefined;
   if (processor) {
     const [, fee, loan, owner, time] = datum.fields;
     if (typeof fee !== "bigint" || fee < 0n || typeof loan !== "object" || !("fields" in loan) ||
         loan.constructor !== 0 || loan.fields.length !== 2 || typeof loan.fields[0] !== "string" ||
         loan.fields[0].length !== 64 || typeof loan.fields[1] !== "bigint" || loan.fields[1] < 0n ||
         typeof owner !== "string" || owner.length !== 56 || typeof time !== "bigint" || time < 0n) return;
+    receipt = {id:loan.fields.join(":"),owner};
   }
   const metadata = await cardano.getTxMetadata({ txHash: tx.hash });
   const label = metadata.find(m => String(m.label) === "674")?.json_metadata;
@@ -78,6 +83,14 @@ export async function serviceFee(tx: Tx) {
       throw Error("Surf Lending: opening split changed");
     return { service, lp, opening };
   };
+  // Match the actual payment to a processor operation before recognizing
+  // it on the original charge date. Provider errors must propagate.
+  if (receipt) {
+    const fee = classify();
+    if (!fee || !order.consumed_by_tx || !await processorPayment(market,tx.hash,order.address,
+        order.consumed_by_tx,receipt.id,receipt.owner)) return;
+    return fee;
+  }
   try { return classify(); } catch (reason) {
     // Anyone can place an output at the order script. A mismatched receipt
     // becomes an accounting error only once the pool actually applies it.

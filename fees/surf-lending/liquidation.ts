@@ -1,3 +1,4 @@
+import { BPS, YEAR_MS, orderedReads } from "./history";
 import * as sdk from "@defillama/sdk";
 import { decodePlutusData } from "../../helpers/cardano";
 import { account } from "./service";
@@ -13,7 +14,7 @@ export async function liquidation(tx: Tx, pool: Market, principal: bigint, gross
   const hasToken = (i: Tx["inputs"][number]) => live(i) && i.amount.some(a => a.unit === pool.auth && a.quantity === "1");
   const sources = tx.inputs.filter(i => hasToken(i) && /^addr1[qv]/.test(i.address));
   // Ordinary repayments do not include a lender liquidation penalty.
-  if (gross * BigInt(pool.reserveBps!) / 10000n === reserve) return;
+  if (gross * BigInt(pool.reserveBps!) / BPS === reserve) return;
   if (sources.length !== 1) throw Error("Surf Lending: unresolved liquidation " + tx.hash);
   const processor = sources[0].address;
   const change = tx.outputs.filter(o => !o.collateral && o.address === processor);
@@ -26,8 +27,8 @@ export async function liquidation(tx: Tx, pool: Market, principal: bigint, gross
       if (row.tx_hash !== tx.hash) spenders.add(row.tx_hash);
   }
   const matched: Tx[] = [];
-  for (const txHash of spenders) {
-    const refund = await cardano.getTxUtxos({txHash});
+  const refunds = await orderedReads([...spenders], txHash => cardano.getTxUtxos({txHash}));
+  for (const refund of refunds) {
     if (!refund.inputs.some(i => live(i) && i.tx_hash === tx.hash && i.address === processor &&
         change.some(o => o.output_index === i.output_index))) continue;
     if (!refund.outputs.some(o => !o.collateral && o.output_index === 0 && o.address === account)) continue;
@@ -49,8 +50,8 @@ export async function liquidation(tx: Tx, pool: Market, principal: bigint, gross
   const {invalid_hereafter: slot, valid_contract: valid} = await cardano.blockfrost({path: "/txs/" + source.tx_hash});
   if (valid !== true || !/^\d+$/.test(slot)) throw Error("Surf Lending: missing liquidation cutoff");
   const elapsed = (BigInt(slot) + BigInt(cardano.SHELLEY_SLOT_OFFSET)) * 1000n - start;
-  const interest = principal * (rate * elapsed / 31536000000n) / 10000n;
-  if (elapsed < 0n || interest > gross || interest * BigInt(pool.reserveBps!) / 10000n !== reserve)
+  const interest = principal * (rate * elapsed / YEAR_MS) / BPS;
+  if (elapsed < 0n || interest > gross || interest * BigInt(pool.reserveBps!) / BPS !== reserve)
     throw Error("Surf Lending: liquidation interest mismatch");
   // Output zero is the staker charge. Ignore token min-ADA, admin swap
   // reimbursement, borrower refunds and any other change to the fee wallet.
