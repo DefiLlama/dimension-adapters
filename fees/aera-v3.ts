@@ -87,6 +87,18 @@ const versionIsWide = (chain: string, vault: string, versionStart: any, versionE
   return start === '2.0';
 };
 
+// The new calculator can be deployed inside the window. version() then reverts at the
+// start block and returns its real string at the end, so the end version picks the shape.
+// A null getVaultState at the start is already counted as zero.
+const newCalculatorIsWide = (chain: string, vault: string, versionStart: any, versionEnd: any) => {
+  if (versionStart == null) {
+    const end = versionEnd == null ? null : String(versionEnd);
+    if (end == null || end === '2.0') return end === '2.0';
+    throw new Error(`aera-v3: ${chain} vault ${vault} fee calculator version ${end} is unknown`);
+  }
+  return versionIsWide(chain, vault, versionStart, versionEnd);
+};
+
 const feeWords = (state: any, wide: boolean) => ({
   paused: Boolean(Number(state[0])),
   price: BigInt(state[wide ? WIDE_PRICE : NARROW_PRICE]),
@@ -194,6 +206,10 @@ const fetch = async (options: FetchOptions) => {
   for (let i = 0; i < vaults.length; i++) {
     const start = feeCalculators[i] == null ? null : String(feeCalculators[i]).toLowerCase();
     const end = feeCalculatorsEnd[i] == null ? null : String(feeCalculatorsEnd[i]).toLowerCase();
+    // A missing start read used to fall out of this list and throw later as "swap was not read".
+    if (start == null && end != null) {
+      throw new Error(`aera-v3: ${chain} vault ${vaults[i].address} fee calculator at window start was not read`);
+    }
     if (start && end && start !== end && start !== ADDRESSES.null && end !== ADDRESSES.null) swapVaults.push(i);
   }
   const endCalculatorCalls = swapVaults.map((i) => ({ target: feeCalculatorsEnd[i] }));
@@ -233,44 +249,27 @@ const fetch = async (options: FetchOptions) => {
       : [],
   ]);
 
-  // End calculator: version() at both blocks, then one getVaultState at each block.
+  // Both shapes of the new calculator, at both blocks. version() picks the shape.
   const swapState = new Map<number, { wide: boolean; numeraire: any; start: any; end: any }>();
+  const endStateCalls = swapVaults.map((i) => ({
+    target: feeCalculatorsEnd[i],
+    params: [vaults[i].address],
+  }));
   const readSwapStates = (async () => {
     if (!swapVaults.length) return;
-    const narrowSlots: number[] = [];
-    const wideSlots: number[] = [];
-    const wideFlags: boolean[] = [];
-    for (let s = 0; s < swapVaults.length; s++) {
-      const wide = versionIsWide(chain, vaults[swapVaults[s]].address, endVersionsStart[s], endVersionsEnd[s]);
-      wideFlags[s] = wide;
-      (wide ? wideSlots : narrowSlots).push(s);
-    }
-    const readShape = async (slots: number[], abi: string) => {
-      if (!slots.length) return { start: [] as any[], end: [] as any[] };
-      const calls = slots.map((s) => ({
-        target: feeCalculatorsEnd[swapVaults[s]],
-        params: [vaults[swapVaults[s]].address],
-      }));
-      const [start, end] = await Promise.all([
-        fromApi.multiCall({ abi, calls, permitFailure: true }),
-        toApi.multiCall({ abi, calls, permitFailure: true }),
-      ]);
-      return { start, end };
-    };
-    const [narrow, wide] = await Promise.all([
-      readShape(narrowSlots, abis.getVaultStateNarrow),
-      readShape(wideSlots, abis.getVaultStateWide),
+    const [narrowStart, narrowEnd, wideStart, wideEnd] = await Promise.all([
+      fromApi.multiCall({ abi: abis.getVaultStateNarrow, calls: endStateCalls, permitFailure: true }),
+      toApi.multiCall({ abi: abis.getVaultStateNarrow, calls: endStateCalls, permitFailure: true }),
+      fromApi.multiCall({ abi: abis.getVaultStateWide, calls: endStateCalls, permitFailure: true }),
+      toApi.multiCall({ abi: abis.getVaultStateWide, calls: endStateCalls, permitFailure: true }),
     ]);
-    const narrowAt = new Map(narrowSlots.map((s, j) => [s, j]));
-    const wideAt = new Map(wideSlots.map((s, j) => [s, j]));
     for (let s = 0; s < swapVaults.length; s++) {
-      const pack = wideFlags[s] ? wide : narrow;
-      const slot = (wideFlags[s] ? wideAt : narrowAt).get(s) as number;
+      const wide = newCalculatorIsWide(chain, vaults[swapVaults[s]].address, endVersionsStart[s], endVersionsEnd[s]);
       swapState.set(swapVaults[s], {
-        wide: wideFlags[s],
+        wide,
         numeraire: endNumeraires[s],
-        start: pack.start[slot],
-        end: pack.end[slot],
+        start: wide ? wideStart[s] : narrowStart[s],
+        end: wide ? wideEnd[s] : narrowEnd[s],
       });
     }
   })();
