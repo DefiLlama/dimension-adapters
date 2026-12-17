@@ -12,11 +12,11 @@ const HELIX_FEE_RECIPIENT = "inj1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3t5qxqh";
 const USD_QUOTE_DECIMALS = 6;
 const MARKETS_PER_REQUEST = 50;
 const TRADES_PAGE_SIZE = 100;
-// Bound the length of the derivative indexer's repeated marketIds query parameters.
+// Keep derivative market filters within a manageable URL length.
 const HISTORY_MARKETS_PER_REQUEST = 100;
-// The indexer returned full 1,000-fill pages in the historical replay.
+// Verified full pages of 1,000 fills in a historical replay.
 const HISTORY_PAGE_SIZE = 1000;
-// Bound the BigQuery wait before falling back and the wait for each indexer request.
+// Limit both the BigQuery wait before fallback and each indexer request.
 const HISTORY_TIMEOUT_MS = 30_000;
 
 interface VolumeConfig {
@@ -98,25 +98,26 @@ function createFeesAdapter(config: FeesConfig): SimpleAdapter {
 
 const MARKET_STATUSES = "marketStatuses=active&marketStatuses=paused&marketStatuses=expired&marketStatuses=demolished";
 
-type TradePage = (from: number, to: number, skip?: number) => Promise<any[]>;
+type TradePage = (from: number, to: number, skip: number) => Promise<any[]>;
 
 /** Page backwards by execution time, keeping the boundary millisecond on both pages. */
 async function collectTrades(trades: Map<string, any>, startTime: number, endTime: number, pageSize: number, getPage: TradePage) {
-  const readPage = async (from: number, to: number, skip?: number) => {
+  const readPage = async (from: number, to: number, skip = 0) => {
     const page = await getPage(from, to, skip);
+    let oldest = to;
     for (const trade of page) {
       const time = Number(trade.executedAt);
       if (!trade.tradeId || !Number.isSafeInteger(time) || time < from || time > to) {
         throw new Error(`Injective: invalid trade ${trade.tradeId} in ${from}–${to}`);
       }
       trades.set(trade.tradeId, trade);
+      oldest = Math.min(oldest, time);
     }
-    return page;
+    return { count: page.length, oldest };
   };
   while (endTime >= startTime) {
-    const page = await readPage(startTime, endTime);
-    if (page.length < pageSize) break;
-    const oldest = Math.min(...page.map(trade => Number(trade.executedAt)));
+    const { count, oldest } = await readPage(startTime, endTime);
+    if (count < pageSize) break;
     if (oldest < endTime) {
       endTime = oldest;
       continue;
@@ -124,7 +125,7 @@ async function collectTrades(trades: Map<string, any>, startTime: number, endTim
     // Offset paging is only needed when a full page falls in one millisecond.
     for (let skip = pageSize; ; skip += pageSize) {
       const previousSize = trades.size;
-      if ((await readPage(oldest, oldest, skip)).length < pageSize) break;
+      if ((await readPage(oldest, oldest, skip)).count < pageSize) break;
       if (trades.size === previousSize) throw new Error(`Injective: trade paging stalled at ${oldest}`);
     }
     endTime = oldest - 1;
@@ -143,7 +144,7 @@ async function fetchHelixTrades(api: string, options: FetchOptions) {
   const trades = new Map<string, any>();
   for (let i = 0; i < markets.length; i += MARKETS_PER_REQUEST) {
     const marketIds = markets.slice(i, i + MARKETS_PER_REQUEST).map((market: any) => `marketIds=${market.marketId}`).join("&");
-    await collectTrades(trades, startTime, endTime, TRADES_PAGE_SIZE, async (from, to, skip = 0) => {
+    await collectTrades(trades, startTime, endTime, TRADES_PAGE_SIZE, async (from, to, skip) => {
       const { trades: page = [] }: any = await httpGet(`${api}/v2/trades?${marketIds}&feeRecipient=${HELIX_FEE_RECIPIENT}&startTime=${from}&endTime=${to}&limit=${TRADES_PAGE_SIZE}&skip=${skip}`);
       return page;
     });
@@ -180,7 +181,7 @@ async function fetchDailyTradeVolume(kind: "spot" | "derivative", options: Fetch
   if (endTime >= Date.now()) throw new Error(`Injective: ${options.dateString} UTC has not ended`);
 
   const api = kind === "spot" ? INJECTIVE_SPOT_API : INJECTIVE_DERIVATIVE_API;
-  // Retry once after a short pause so a transient failure can recover without multiplying indexer load.
+  // One retry after a second to recover from transient indexer errors.
   const getHistory = (path: string) => retry(
     () => httpGet(`${api}${path}`, { timeout: HISTORY_TIMEOUT_MS }),
     { retries: 1, minTimeout: 1000 },
@@ -189,17 +190,16 @@ async function fetchDailyTradeVolume(kind: "spot" | "derivative", options: Fetch
   if (!Array.isArray(markets) || !markets.length) throw new Error(`Injective: missing ${kind} markets`);
   const quoteDenoms = new Map<string, string>(markets.map(market => [market.marketId, market.quoteDenom]));
   const marketIds = [...quoteDenoms.keys()];
-  // Spot accepts all markets in one search. Derivatives requires a market filter.
+  // Spot accepts all markets at once. Split derivative filters into sequential batches.
   const batches = kind === "spot" ? [[]] : Array.from({ length: Math.ceil(marketIds.length / HISTORY_MARKETS_PER_REQUEST) }, (_, i) =>
     marketIds.slice(i * HISTORY_MARKETS_PER_REQUEST, (i + 1) * HISTORY_MARKETS_PER_REQUEST));
   const dailyVolume = options.createBalances();
   let tradeCount = 0;
-  // Fetch one market batch at a time to limit concurrent requests to the public indexer.
   for (const batch of batches) {
     const requestedMarkets = new Set(batch);
     const marketFilter = batch.map(market => `&marketIds=${market}`).join("");
     const trades = new Map<string, any>();
-    await collectTrades(trades, startTime, endTime, HISTORY_PAGE_SIZE, async (from, to, skip = 0) => {
+    await collectTrades(trades, startTime, endTime, HISTORY_PAGE_SIZE, async (from, to, skip) => {
       const res: any = await getHistory(`/v2/trades?executionSide=taker&startTime=${from}&endTime=${to}&limit=${HISTORY_PAGE_SIZE}&skip=${skip}${marketFilter}`);
       if (Array.isArray(res?.trades)) return res.trades;
       if (res?.trades === undefined && res?.paging?.total === 0) return [];
