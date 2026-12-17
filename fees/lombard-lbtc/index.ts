@@ -85,20 +85,28 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
       performanceFeeRate = COVERED_CALL_PERFORMANCE_FEE_RATE
       yieldLabel = METRIC.ASSETS_YIELDS
       // getRate only changes on oracle updates; the fee is charged only when it passes its previous high
-      const [fromBlock, updates] = await Promise.all([
+      const [fromBlock, toBlock, updates] = await Promise.all([
         options.getFromBlock(),
+        options.getToBlock(),
         options.getLogs({ target: LBTC_ORACLE, eventAbi: RATIO_CHANGED, fromBlock: ORACLE_FROM_BLOCK, entireLog: true, parseLog: true, cacheInCloud: true }),
       ])
       if (!updates.length) throw new Error('No LBTC oracle ratio updates found')
+      // getRate keeps the previous ratio until switchTime, so compare switchTime with the blocks getRate is read at
+      const [startBlock, endBlock] = await Promise.all([fromBlock - 1, toBlock].map((block) => options.api.provider.getBlock(block)))
+      if (!startBlock || !endBlock) throw new Error('LBTC window blocks not found')
       let highBefore = 0n
       let highAfter = 0n
       let lastRate = 0n
-      for (const log of updates) {
+      for (const [i, log] of updates.entries()) {
+        // an update replaced before its switchTime never takes effect, and the next event's prevVal skips it
+        if (i + 1 < updates.length && BigInt(updates[i + 1].args.prevVal) !== BigInt(log.args.newVal)) continue
+        const switchTime = Number(log.args.switchTime)
+        if (switchTime > endBlock.timestamp) continue
         const ratio = BigInt(log.args.newVal)
         const rate = (10n ** 36n + ratio - 1n) / ratio // same rounding as the oracle's getRate
         lastRate = rate
         if (rate > highAfter) highAfter = rate
-        if (Number(log.blockNumber) < fromBlock && rate > highBefore) highBefore = rate
+        if (Number(log.blockNumber) < fromBlock && switchTime <= startBlock.timestamp && rate > highBefore) highBefore = rate
       }
       // a new oracle behind AssetRouter would stop these logs and silently zero the fee
       if (lastRate !== BigInt(exchangeRateAfter)) throw new Error('LBTC oracle rate does not match getRate')
