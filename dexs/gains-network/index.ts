@@ -3,8 +3,8 @@ import { CHAIN } from "../../helpers/chains";
 
 // GNSMultiCollatDiamond per chain (Gains docs, same addresses as open-interest/gains-network.ts)
 const chainConfig: Record<string, { diamond: string; start: string; deadFrom?: string }> = {
-  [CHAIN.ARBITRUM]: { diamond: "0xFF162c694eAA571f685030649814282eA457f169", start: "2024-05-17" },
-  [CHAIN.POLYGON]: { diamond: "0x209A9A01980377916851af2cA075C2b170452018", start: "2024-05-17" },
+  [CHAIN.ARBITRUM]: { diamond: "0xFF162c694eAA571f685030649814282eA457f169", start: "2023-05-25" },
+  [CHAIN.POLYGON]: { diamond: "0x209A9A01980377916851af2cA075C2b170452018", start: "2023-05-25" },
   [CHAIN.BASE]: { diamond: "0x6cD5aC19a07518A8092eEFfDA4f1174C72704eeb", start: "2024-09-26" },
   // gTrade dropped ApeChain from its trading-history API, the diamond holds dust and the RPC fails on past blocks since 2026-12-02
   [CHAIN.APECHAIN]: { diamond: "0x2BE5D7058AdBa14Bc38E4A83E94A81f7491b0163", start: "2024-11-19", deadFrom: "2026-12-02" },
