@@ -16,13 +16,11 @@ type Config = {
 
 const configs: Record<string, Config> = {
   "aurumlend": {
-    // Comptrollers: https://github.com/DefiLlama/DefiLlama-Adapters/blob/bd85a927412468ded9d1f409a81d2b8bb8631c86/registries/compound.js#L673-L675
-    // Interest and reserves: https://sourcify.dev/server/v2/contract/5042/0x17e542850464A612D8Fb7a6e6435B41E4C1C7346?fields=sources
-    // https://sourcify.dev/server/v2/contract/4663/0xFcB8D1A18717a3Bb2d9d6ebC27194ed4FF9A812c?fields=sources
-    // The split of reserves between protocol and holders is not documented.
+    // Comptrollers from the aurumlend TVL adapter (DefiLlama-Adapters registries/compound.js)
+    // No revenue ratios: the split of reserves between treasury and token holders is not documented.
     chains: {
-      [CHAIN.ARC]: { comptroller: "0x966168Ecd30bf368acB7d18f1c64afEE34941233" },
-      [CHAIN.ROBINHOOD]: { comptroller: "0xdbDB6Ae4ACEe87D30772d1c62954443Fc70dfF80" },
+      [CHAIN.ARC]: { comptroller: "0x966168Ecd30bf368acB7d18f1c64afEE34941233", start: '2026-10-26' },
+      [CHAIN.ROBINHOOD]: { comptroller: "0xdbDB6Ae4ACEe87D30772d1c62954443Fc70dfF80", start: '2026-12-03' },
     },
   },
   "benqi-lending": {
