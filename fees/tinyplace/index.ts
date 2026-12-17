@@ -2,69 +2,66 @@ import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types"
 import { CHAIN } from "../../helpers/chains";
 import ADDRESSES from "../../helpers/coreAssets.json";
 import { queryDuneSql } from "../../helpers/dune";
+import { assertDuneSolanaIndexed } from "../../helpers/duneSolanaDex";
 
-// CASH ($1 stablecoin SPL) mint used by tiny.place.
+// CASH ($1 stablecoin SPL) mint supported by tiny.place x402 payments alongside USDC.
 // Source: https://solscan.io/token/CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH
 const CASH = "CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH";
 
-// tiny.place Solana revenue/treasury wallet (publicly disclosed in the protocol's docs).
-// Source: https://solscan.io/account/2mcvxY5LXKDUoUxArMMduGET1gevWEvr8c1NBoGxZENM
-const REVENUE_WALLET = "2mcvxY5LXKDUoUxArMMduGET1gevWEvr8c1NBoGxZENM";
+// tiny.place does not publish its operational wallet addresses in its repository or docs;
+// each wallet below is linked on-chain through deployer 61KcG5aG... (referenced in
+// github.com/tinyhumansai/tiny.place tests and specs), which initialized 2mcvxY5L, tiny3UuV,
+// and escrow wallet tinyd6Ht on 2026-06-19.
+//
+// Fee-collection wallet where users pay x402 handle fees and escrow wallet tinyd6Ht forwards
+// its 5% platform fee on deposit (and the sole fee sender into sweep wallet 2mcvxY5L).
+// Source: https://solscan.io/account/tiny3UuVCZKwfY6CzeaLF7p3uW1uHdziaDvSTiXoFXN
+const FEE_COLLECTOR = "tiny3UuVCZKwfY6CzeaLF7p3uW1uHdziaDvSTiXoFXN";
 
-// SPL mint -> revenue-wallet token accounts (ATAs) that receive that mint.
-// Each account is the associated token account owned by REVENUE_WALLET for the given mint:
-//   USDC ATA: https://solscan.io/account/7ZuKVC1zWMmS8LG4wxXsZQSytZhUjUWRotR5bdXoxCQz
-//   CASH ATA: https://solscan.io/account/695awLr41LCP7T3cGh6bmPdQ5YRrZ74d9XLAL244YLvN
-// Native SOL has no token account; its inflows are counted separately from the wallet's
-// lamport balance changes (see native_sol_inflows below), so its list is intentionally empty.
-const REVENUE_TOKEN_ACCOUNTS = {
-  [ADDRESSES.solana.USDC]: ["7ZuKVC1zWMmS8LG4wxXsZQSytZhUjUWRotR5bdXoxCQz"],
-  [CASH]: ["695awLr41LCP7T3cGh6bmPdQ5YRrZ74d9XLAL244YLvN"],
-  [ADDRESSES.solana.SOL]: [],
-};
+// Downstream sweep wallet originally tracked by this adapter (receives sweeps from tiny3UuV).
+const TREASURY_WALLET = "2mcvxY5LXKDUoUxArMMduGET1gevWEvr8c1NBoGxZENM";
+
+// Non-fee senders excluded from fee-collector inflows:
+// - 61KcG5aG...: deployer wallet that initialized tiny3UuV on 2026-06-19 and sent 7.01 USDC of setup/test transfers
+// - EH6Xx1sg...: single-purpose wallet funded with 3,000 USDC from KuCoin hot wallet BmFdpraQ (tx 4sWqPe9V...)
+//                8m50s after 2mcvxY5L deposited 3,582.0001 USDC to KuCoin (tx gG5KnQt2... -> 5LLUuZdW...) on 2026-06-22,
+//                and immediately emptied back into tiny3UuV (2,000 + 1,000 USDC in HQWFk6d1..., GubK615i...)
+const EXCLUDED_SENDERS = [
+  FEE_COLLECTOR,
+  TREASURY_WALLET,
+  "61KcG5aGLqpnJz2fn4tujFKAdzqsdGR9XqiUeVoT3vPg",
+  "EH6Xx1sgdo7p1WFPFMoRnXfUWe158tpSgvmPxTSuF7UX",
+];
+
+// tiny.place x402 settlement supports SPL USDC and CASH only (native SOL/wSOL inflows to tiny3UuV
+// are same-second gas loans and USDC->SOL swap proceeds of already-collected fees).
+const SUPPORTED_MINTS = [
+  ADDRESSES.solana.USDC,
+  CASH,
+];
 
 const LABELS = {
   PLATFORM_REVENUE: "Platform revenue wallet inflows",
 };
 
-const tokenAccountValues = Object.entries(REVENUE_TOKEN_ACCOUNTS)
-  .flatMap(([mint, accounts]) => accounts.map((account) => `('${mint}', '${account}')`))
-  .join(",\n        ");
+const supportedMintsSql = SUPPORTED_MINTS.map((mint) => `'${mint}'`).join(", ");
+const excludedSendersSql = EXCLUDED_SENDERS.map((wallet) => `'${wallet}'`).join(", ");
 
 const fetch = async (options: FetchOptions) => {
+  assertDuneSolanaIndexed(options);
   const dailyFees = options.createBalances();
 
   const query = `
-    WITH token_accounts(token, account) AS (
-      VALUES
-        ${tokenAccountValues}
-    ),
-    spl_inflows AS (
-      SELECT
-        ta.token,
-        COALESCE(SUM(a.balance_change), 0) AS amount
-      FROM solana.account_activity a
-      JOIN token_accounts ta ON a.address = ta.account AND a.token_mint_address = ta.token
-      WHERE a.tx_success = true
-        AND a.balance_change > 0
-        AND TIME_RANGE
-      GROUP BY 1
-    ),
-    native_sol_inflows AS (
-      SELECT
-        '${ADDRESSES.solana.SOL}' AS token,
-        COALESCE(SUM(a.balance_change), 0) AS amount
-      FROM solana.account_activity a
-      WHERE a.tx_success = true
-        AND a.address = '${REVENUE_WALLET}'
-        AND a.balance_change > 0
-        AND a.token_mint_address IS NULL
-        AND TIME_RANGE
-      GROUP BY 1
-    )
-    SELECT * FROM spl_inflows
-    UNION ALL
-    SELECT * FROM native_sol_inflows
+    SELECT
+      token_mint_address AS token,
+      SUM(amount) AS amount
+    FROM tokens_solana.transfers
+    WHERE action = 'transfer'
+      AND to_owner = '${FEE_COLLECTOR}'
+      AND token_mint_address IN (${supportedMintsSql})
+      AND (from_owner IS NULL OR from_owner NOT IN (${excludedSendersSql}))
+      AND TIME_RANGE
+    GROUP BY 1
   `;
 
   const rows = await queryDuneSql(options, query);
@@ -90,19 +87,19 @@ const adapter: SimpleAdapter = {
   dependencies: [Dependencies.DUNE],
   isExpensiveAdapter: true,
   methodology: {
-    Fees: "All supported asset inflows to the tinyplace revenue wallet on Solana.",
-    Revenue: "All supported asset inflows to the tinyplace revenue wallet on Solana.",
-    ProtocolRevenue: "All supported asset inflows to the tinyplace revenue wallet on Solana are retained as protocol revenue.",
+    Fees: "USDC and CASH inflows to the tiny.place x402 fee-collection wallet on Solana (handle registration fees and 5% escrow fees), excluding deployer setup/test transfers and recycled protocol funds.",
+    Revenue: "USDC and CASH inflows to the tiny.place x402 fee-collection wallet on Solana (handle registration fees and 5% escrow fees), excluding deployer setup/test transfers and recycled protocol funds.",
+    ProtocolRevenue: "All USDC and CASH fees collected by the tiny.place x402 fee-collection wallet on Solana, excluding deployer setup/test transfers and recycled protocol funds, are retained as protocol revenue.",
   },
   breakdownMethodology: {
     Fees: {
-      [LABELS.PLATFORM_REVENUE]: "USDC, CASH, and native SOL inflows to the tinyplace revenue wallet on Solana.",
+      [LABELS.PLATFORM_REVENUE]: "USDC and CASH inflows to the tiny.place x402 fee-collection wallet on Solana (handle registration fees and 5% escrow fees), excluding deployer setup/test transfers and recycled protocol funds.",
     },
     Revenue: {
-      [LABELS.PLATFORM_REVENUE]: "USDC, CASH, and native SOL inflows to the tinyplace revenue wallet on Solana.",
+      [LABELS.PLATFORM_REVENUE]: "USDC and CASH inflows to the tiny.place x402 fee-collection wallet on Solana (handle registration fees and 5% escrow fees), excluding deployer setup/test transfers and recycled protocol funds.",
     },
     ProtocolRevenue: {
-      [LABELS.PLATFORM_REVENUE]: "USDC, CASH, and native SOL inflows to the tinyplace revenue wallet on Solana.",
+      [LABELS.PLATFORM_REVENUE]: "USDC and CASH inflows to the tiny.place x402 fee-collection wallet on Solana (handle registration fees and 5% escrow fees), excluding deployer setup/test transfers and recycled protocol funds.",
     },
   },
 };
