@@ -636,7 +636,8 @@ const builderConfigs: Record<string, BuilderConfig> = {
     addresses: ["0x71b09a08257078a4d642f7dd7315e656c837329a"],
     start: "2026-04-25",
     methodology: {
-      Fees: "Builder code fees (0.05%) paid by users on perpetual trades routed to Hyperliquid through Bloxwap.",
+      Volume: "Notional volume of Hyperliquid perpetual trades (including HIP-3 markets) routed through Bloxwap with its builder code.",
+      Fees: "Builder code fees paid by users on perpetual trades routed to Hyperliquid through Bloxwap (0.05% standard, 0.025% for Genesis; 0.10% / 0.05% from 2026-11-27 to 2026-12-02); excludes Hyperliquid's own trading fees and HIP-3 deployer fees.",
       Revenue: "Builder code fees collected by Bloxwap from Hyperliquid perps trades.",
       ProtocolRevenue: "Builder code fees collected by Bloxwap from Hyperliquid perps trades.",
     },

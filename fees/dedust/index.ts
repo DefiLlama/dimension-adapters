@@ -24,11 +24,22 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
     let lastVolume = 0;
     for (const poolRow of apiResponse.pool_rows) {
       for (const pool of poolRow.pools) {
-        const lpRatio = (Number(pool.lp_fee) / (Number(pool.protocol_fee) + Number(pool.lp_fee)));
+        const fees = Number(pool.fees_24h_usd);
+        if (!Number.isFinite(fees) || fees < 0) throw new Error(`DeDust: invalid swap fees for ${pool.address}`);
+        if (fees === 0) continue;
 
-        dailyFees.addUSDValue(Number(pool.fees_24h_usd), METRIC.SWAP_FEES);
-        dailyRevenue.addUSDValue(Number(pool.fees_24h_usd) * (1 - lpRatio), METRIC.PROTOCOL_FEES);
-        dailySupplySideRevenue.addUSDValue(Number(pool.fees_24h_usd) * lpRatio, METRIC.LP_FEES);
+        const lpFee = Number(pool.lp_fee);
+        const protocolFee = Number(pool.protocol_fee);
+        const creatorFee = Number(pool.creator_fee ?? 0);
+        const totalFee = lpFee + protocolFee + creatorFee;
+        if (totalFee === 0 || ![lpFee, protocolFee, creatorFee].every(fee => Number.isFinite(fee) && fee >= 0)) {
+          throw new Error(`DeDust: invalid fee split for ${pool.address}`);
+        }
+
+        dailyFees.addUSDValue(fees, METRIC.SWAP_FEES);
+        dailyRevenue.addUSDValue(fees * protocolFee / totalFee, METRIC.PROTOCOL_FEES);
+        dailySupplySideRevenue.addUSDValue(fees * lpFee / totalFee, METRIC.LP_FEES);
+        dailySupplySideRevenue.addUSDValue(fees * creatorFee / totalFee, METRIC.CREATOR_FEES);
       }
       lastVolume = Number(poolRow.volume_24h_usd);
     }
@@ -48,33 +59,30 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
 }
 
 const methodology = {
-  Fees: "Swap fees paid by users, ranging from 0.05% to 5% depending on the pool.",
-  UserFees: "User pays fee on each swap (depends on pool, 0.05% - 5%).",
-  Revenue: "Protocol receives 20%(stable and CPMM v1) and 30%(CPMM v2) of fees, it is distributed to DUST stakers.",
-  HoldersRevenue: "20% of fees(stable and CPMM v1) and 30% of fees(CPMM v2) are distributed among DUST token stakers.",
-  SupplySideRevenue: "80%(stable and CPMM v1) and 70%(CPMM v2) of user fees are distributed among LPs.",
+  Fees: "Swap fees paid by traders, at the rate configured for each pool.",
+  UserFees: "Swap fees paid by traders.",
+  Revenue: "The protocol's share of pool swap fees.",
+  SupplySideRevenue: "Swap fees paid to liquidity providers and pool creators.",
 }
 
 const breakdownMethodology = {
   Fees: {
-    [METRIC.SWAP_FEES]: "Fees paid by users on token swaps, ranging from 0.05% to 5% depending on the liquidity pool"
+    [METRIC.SWAP_FEES]: "Swap fees charged by each pool."
   },
   Revenue: {
-    [METRIC.STAKING_REWARDS]: "20% of swap fees(stable and CPMM v1) and 30% of swap fees(CPMM v2) distributed to DUST token stakers as protocol revenue"
-  },
-  HoldersRevenue: {
-    [METRIC.STAKING_REWARDS]: "20% of swap fees(stable and CPMM v1) and 30% of swap fees(CPMM v2) distributed to DUST token stakers as protocol revenue"
+    [METRIC.PROTOCOL_FEES]: "Swap fees allocated to the protocol by each pool."
   },
   SupplySideRevenue: {
-    [METRIC.LP_FEES]: "80% of swap fees(stable and CPMM v1) and 70% of swap fees(CPMM v2) distributed to liquidity providers who supply capital to pools"
+    [METRIC.LP_FEES]: "Swap fees earned by liquidity providers.",
+    [METRIC.CREATOR_FEES]: "Swap fees earned by CPMM v2 pool creators."
   }
 }
 
 export default {
   version: 2,
+  pullHourly: false, // The pool API returns rolling 24-hour totals.
   chains: [CHAIN.TON],
   fetch,
-  //start: '2023-11-14',
   methodology,
   breakdownMethodology,
   runAtCurrTime: true,
