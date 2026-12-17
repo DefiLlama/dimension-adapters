@@ -37,8 +37,7 @@ const fetch = async (options: FetchOptions) => {
     // same-chain swaps only; a refunded bridge reports its source chain as receiving chain
     if (sending.chainId !== lifiChainId || receiving.chainId !== lifiChainId || substatus === "REFUNDED") continue;
     const amountUSD = Number(sending.amountUSD);
-    if (amountUSD > MAX_TRANSFER_USD) continue; // corrupt amountUSD, same rule as the LI.FI listing
-    dailyVolume.addUSDValue(amountUSD);
+    if (amountUSD <= MAX_TRANSFER_USD) dailyVolume.addUSDValue(amountUSD); // skip corrupt amountUSD, same rule as the LI.FI listing
 
     for (const { feeSplit, token } of feeCosts ?? []) {
       if (!feeSplit || feeSplit.integratorFee === "0") continue;
