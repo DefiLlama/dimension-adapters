@@ -12,8 +12,11 @@ const HELIX_FEE_RECIPIENT = "inj1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3t5qxqh";
 const USD_QUOTE_DECIMALS = 6;
 const MARKETS_PER_REQUEST = 50;
 const TRADES_PAGE_SIZE = 100;
+// Bound the length of the derivative indexer's repeated marketIds query parameters.
 const HISTORY_MARKETS_PER_REQUEST = 100;
+// The indexer returned full 1,000-fill pages in the historical replay.
 const HISTORY_PAGE_SIZE = 1000;
+// Bound the BigQuery wait before falling back and the wait for each indexer request.
 const HISTORY_TIMEOUT_MS = 30_000;
 
 interface VolumeConfig {
@@ -177,6 +180,7 @@ async function fetchDailyTradeVolume(kind: "spot" | "derivative", options: Fetch
   if (endTime >= Date.now()) throw new Error(`Injective: ${options.dateString} UTC has not ended`);
 
   const api = kind === "spot" ? INJECTIVE_SPOT_API : INJECTIVE_DERIVATIVE_API;
+  // Retry once after a short pause so a transient failure can recover without multiplying indexer load.
   const getHistory = (path: string) => retry(
     () => httpGet(`${api}${path}`, { timeout: HISTORY_TIMEOUT_MS }),
     { retries: 1, minTimeout: 1000 },
@@ -190,6 +194,7 @@ async function fetchDailyTradeVolume(kind: "spot" | "derivative", options: Fetch
     marketIds.slice(i * HISTORY_MARKETS_PER_REQUEST, (i + 1) * HISTORY_MARKETS_PER_REQUEST));
   const dailyVolume = options.createBalances();
   let tradeCount = 0;
+  // Fetch one market batch at a time to limit concurrent requests to the public indexer.
   for (const batch of batches) {
     const requestedMarkets = new Set(batch);
     const marketFilter = batch.map(market => `&marketIds=${market}`).join("");
