@@ -170,10 +170,12 @@ const fetch = async (options: FetchOptions): Promise<FetchResult> => {
 };
 
 const feesDescription = "Fees collected by Ave routers from swaps and filled orders. On Solana, fees are measured in the token paid to the fee account.";
+const revenueDescription = "Fees from swaps and filled orders collected and kept by Ave.";
 
 const methodology = {
   Fees: feesDescription,
-  Revenue: "All fees are collected by the protocol.",
+  Revenue: revenueDescription,
+  ProtocolRevenue: revenueDescription,
 };
 
 const breakdownMethodology = {
@@ -181,7 +183,10 @@ const breakdownMethodology = {
     [METRIC.TRADING_FEES]: feesDescription,
   },
   Revenue: {
-    [METRIC.TRADING_FEES]: "All fees are collected by the protocol.",
+    [METRIC.TRADING_FEES]: revenueDescription,
+  },
+  ProtocolRevenue: {
+    [METRIC.TRADING_FEES]: revenueDescription,
   },
 };
 
