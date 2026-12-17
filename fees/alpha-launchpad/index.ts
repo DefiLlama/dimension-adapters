@@ -25,7 +25,7 @@ const FEES_TO_OPERATIONS = "Protocol Fees To Operations";
 const FEES_TO_BUYBACK = "Protocol Fees Released To ALPHA Buyback And Burn";
 
 // Ethereum, Base, BSC, Robinhood and Arc have two ALPHA deployments: the first one (retired between 2026-10-28 and 2026-11-01,
-// its markets still trade) and the current one. Monad, Avalanche, Arbitrum and Polygon have only the current one.
+// its markets still trade) and the current one. Monad, Avalanche, Arbitrum, Polygon, OP Mainnet and Unichain have only the current one.
 // factory: LaunchFactory, block: a block at or before the factory's first launch, hook: LaunchTradingHookV1,
 // splitter: ProtocolRevenueSplitter. Addresses: ALPHA mainnet release records (indexer manifests).
 type Deployment = { factory: string; block: number; hook: string; splitter: string };
@@ -95,6 +95,19 @@ const chainConfig: Record<string, { deployments: Deployment[]; start: string }> 
       { factory: "0xB2Aa70bF167AEc63DBC49f14F12d4301E5a3c2A8", block: 97230966, hook: "0xE161860d4387CD72d183E8d544aCF09d92B820CC", splitter: "0x48E9f6E30E83037643Ff0614D2b5d79b1FFbcE45" },
     ],
     start: "2026-11-13",
+  },
+  // OP Mainnet and Unichain have one deployment each (2026-11-14), with the same factory and splitter address as Polygon.
+  [CHAIN.OPTIMISM]: {
+    deployments: [
+      { factory: "0xB2Aa70bF167AEc63DBC49f14F12d4301E5a3c2A8", block: 159550833, hook: "0xD95C94b9F9c3A70aB4215E148463A9ae9ee960CC", splitter: "0x48E9f6E30E83037643Ff0614D2b5d79b1FFbcE45" },
+    ],
+    start: "2026-11-14",
+  },
+  [CHAIN.UNICHAIN]: {
+    deployments: [
+      { factory: "0xB2Aa70bF167AEc63DBC49f14F12d4301E5a3c2A8", block: 63952253, hook: "0xd133f06ca00360FE864D190fFaa90297895960CC", splitter: "0x48E9f6E30E83037643Ff0614D2b5d79b1FFbcE45" },
+    ],
+    start: "2026-11-14",
   },
 };
 
