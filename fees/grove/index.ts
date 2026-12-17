@@ -1,5 +1,6 @@
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { Balances, ChainApi } from "@defillama/sdk";
+import { ethers } from "ethers";
 import { CHAIN } from "../../helpers/chains";
 import ADDRESSES from "../../helpers/coreAssets.json";
 
@@ -71,7 +72,18 @@ const chainConfig = {
                 vaultDecimals: 18,
                 assetDecimals: 6,
             },
-        ]
+        ],
+        // Uniswap V3 LP positions in Grove's address registry:
+        // https://github.com/grove-labs/grove-address-registry/blob/master/src/Ethereum.sol#L96-L122
+        uniswapV3: {
+            // first NFPM position (tokenId 1192575) minted to ALM_PROXY on 2026-02-04: 0xee66dafd5221f119789a1c0454c8defd618e314082e18b3bfe1b395073b7c255
+            start: '2026-02-04',
+            nfpm: "0xC36442b4a4522E871399CD717aBDD847Ab11FE88",
+            owners: [
+                "0x491EDFB0B8b608044e227225C715981a30F3A44E", // ALM_PROXY
+                "0x0DcD9298e163dFD3c0B5b00F0d9093C36e40A153", // PAU_PROXY
+            ],
+        },
     },
     [CHAIN.AVAX]: {
         start: '2025-07-24',
@@ -341,6 +353,242 @@ async function addUsdgRewards(options: FetchOptions, dailyFees: Balances) {
     dailyFees.add(usdgRewards.token, accrued, 'Assets Yields - USDG Rewards');
 }
 
+const UNI_V3_ABI = {
+    balanceOf: "function balanceOf(address owner) view returns (uint256)",
+    tokenOfOwnerByIndex: "function tokenOfOwnerByIndex(address owner, uint256 index) view returns (uint256)",
+    positions: "function positions(uint256 tokenId) view returns (uint96 nonce, address operator, address token0, address token1, uint24 fee, int24 tickLower, int24 tickUpper, uint128 liquidity, uint256 feeGrowthInside0LastX128, uint256 feeGrowthInside1LastX128, uint128 tokensOwed0, uint128 tokensOwed1)",
+    factory: "function factory() view returns (address)",
+    getPool: "function getPool(address tokenA, address tokenB, uint24 fee) view returns (address)",
+    slot0: "function slot0() view returns (uint160 sqrtPriceX96, int24 tick, uint16 observationIndex, uint16 observationCardinality, uint16 observationCardinalityNext, uint8 feeProtocol, bool unlocked)",
+    feeGrowthGlobal0X128: "function feeGrowthGlobal0X128() view returns (uint256)",
+    feeGrowthGlobal1X128: "function feeGrowthGlobal1X128() view returns (uint256)",
+    ticks: "function ticks(int24 tick) view returns (uint128 liquidityGross, int128 liquidityNet, uint256 feeGrowthOutside0X128, uint256 feeGrowthOutside1X128, int56 tickCumulativeOutside, uint160 secondsPerLiquidityOutsideX128, uint32 secondsOutside, bool initialized)",
+    collect: "event Collect(uint256 indexed tokenId, address recipient, uint256 amount0, uint256 amount1)",
+    increaseLiquidity: "event IncreaseLiquidity(uint256 indexed tokenId, uint128 liquidity, uint256 amount0, uint256 amount1)",
+    decreaseLiquidity: "event DecreaseLiquidity(uint256 indexed tokenId, uint128 liquidity, uint256 amount0, uint256 amount1)",
+    swap: "event Swap(address indexed sender, address indexed recipient, int256 amount0, int256 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick)",
+};
+
+const UNI_V3_TOPICS = {
+    collect: ethers.id("Collect(uint256,address,uint256,uint256)"),
+    increaseLiquidity: ethers.id("IncreaseLiquidity(uint256,uint128,uint256,uint256)"),
+    decreaseLiquidity: ethers.id("DecreaseLiquidity(uint256,uint128,uint256,uint256)"),
+    swap: ethers.id("Swap(address,address,int256,int256,uint160,uint128,int24)"),
+};
+
+const Q128 = 2n ** 128n;
+const U256 = 2n ** 256n;
+const wrapU256 = (x: bigint) => ((x % U256) + U256) % U256;
+
+type UniV3Position = {
+    token0: string;
+    token1: string;
+    fee: bigint;
+    tickLower: number;
+    tickUpper: number;
+    liquidity: bigint;
+    last: [bigint, bigint];
+    owed: [bigint, bigint];
+};
+
+async function getOwnedTokenIds(api: ChainApi, nfpm: string, owners: string[]): Promise<string[]> {
+    const counts = await api.multiCall({ abi: UNI_V3_ABI.balanceOf, target: nfpm, calls: owners });
+    const calls: { params: [string, number] }[] = [];
+    owners.forEach((owner, i) => {
+        for (let idx = 0; idx < Number(counts[i]); idx++) calls.push({ params: [owner, idx] });
+    });
+    if (!calls.length) return [];
+    return (await api.multiCall({ abi: UNI_V3_ABI.tokenOfOwnerByIndex, target: nfpm, calls })).map(String);
+}
+
+async function readUniV3Positions(api: ChainApi, nfpm: string, ids: string[]): Promise<Record<string, UniV3Position>> {
+    if (!ids.length) return {};
+    const raw = await api.multiCall({ abi: UNI_V3_ABI.positions, target: nfpm, calls: ids });
+    const out: Record<string, UniV3Position> = {};
+    ids.forEach((id, i) => {
+        const p = raw[i];
+        out[id] = {
+            token0: p.token0,
+            token1: p.token1,
+            fee: BigInt(p.fee),
+            tickLower: Number(p.tickLower),
+            tickUpper: Number(p.tickUpper),
+            liquidity: BigInt(p.liquidity),
+            last: [BigInt(p.feeGrowthInside0LastX128), BigInt(p.feeGrowthInside1LastX128)],
+            owed: [BigInt(p.tokensOwed0), BigInt(p.tokensOwed1)],
+        };
+    });
+    return out;
+}
+
+async function owedAt(api: ChainApi, positions: Record<string, UniV3Position>, poolOf: Record<string, string>) {
+    const result: Record<string, [bigint, bigint]> = {};
+    const activeIds: string[] = [];
+    for (const [id, p] of Object.entries(positions)) {
+        if (p.liquidity === 0n) result[id] = [p.owed[0], p.owed[1]];
+        else activeIds.push(id);
+    }
+    if (!activeIds.length) return result;
+
+    const uniquePools = [...new Set(activeIds.map(id => poolOf[id]))];
+    const [slot0s, global0, global1, lowers, uppers] = await Promise.all([
+        api.multiCall({ abi: UNI_V3_ABI.slot0, calls: uniquePools }),
+        api.multiCall({ abi: UNI_V3_ABI.feeGrowthGlobal0X128, calls: uniquePools }),
+        api.multiCall({ abi: UNI_V3_ABI.feeGrowthGlobal1X128, calls: uniquePools }),
+        api.multiCall({ abi: UNI_V3_ABI.ticks, calls: activeIds.map(id => ({ target: poolOf[id], params: [positions[id].tickLower] })) }),
+        api.multiCall({ abi: UNI_V3_ABI.ticks, calls: activeIds.map(id => ({ target: poolOf[id], params: [positions[id].tickUpper] })) }),
+    ]);
+    const state: Record<string, { tick: number; global: [bigint, bigint] }> = {};
+    uniquePools.forEach((pool, k) => {
+        state[pool] = { tick: Number(slot0s[k].tick), global: [BigInt(global0[k]), BigInt(global1[k])] };
+    });
+
+    activeIds.forEach((id, j) => {
+        const p = positions[id];
+        const { tick, global } = state[poolOf[id]];
+        const outsideLower = [BigInt(lowers[j].feeGrowthOutside0X128), BigInt(lowers[j].feeGrowthOutside1X128)];
+        const outsideUpper = [BigInt(uppers[j].feeGrowthOutside0X128), BigInt(uppers[j].feeGrowthOutside1X128)];
+        result[id] = [0, 1].map(k => {
+            const below = tick >= p.tickLower ? outsideLower[k] : wrapU256(global[k] - outsideLower[k]);
+            const above = tick < p.tickUpper ? outsideUpper[k] : wrapU256(global[k] - outsideUpper[k]);
+            const inside = wrapU256(global[k] - below - above);
+            return p.owed[k] + (p.liquidity * wrapU256(inside - p.last[k])) / Q128;
+        }) as [bigint, bigint];
+    });
+    return result;
+}
+
+// Uniswap V3 LP fees accrued by Grove's Ethereum ALM and PAU proxies:
+// (collectable at end - collectable at start) + Collect - DecreaseLiquidity,
+// minus Grove's LP share of swap fees paid by swaps routed to Grove's own proxies (self-paid fees are not yield).
+async function addUniswapV3Yields(options: FetchOptions, dailyFees: Balances) {
+    const { uniswapV3 } = chainConfig[CHAIN.ETHEREUM];
+    if (options.dateString < uniswapV3.start) return;
+
+    const [idsBefore, idsAfter] = await Promise.all([
+        getOwnedTokenIds(options.fromApi, uniswapV3.nfpm, uniswapV3.owners),
+        getOwnedTokenIds(options.toApi, uniswapV3.nfpm, uniswapV3.owners),
+    ]);
+    const ids = [...new Set([...idsBefore, ...idsAfter])];
+    if (!ids.length) return;
+
+    const [posBefore, posAfter, factory] = await Promise.all([
+        readUniV3Positions(options.fromApi, uniswapV3.nfpm, idsBefore),
+        readUniV3Positions(options.toApi, uniswapV3.nfpm, idsAfter),
+        options.toApi.call({ abi: UNI_V3_ABI.factory, target: uniswapV3.nfpm }),
+    ]);
+    const pools = await options.toApi.multiCall({
+        abi: UNI_V3_ABI.getPool,
+        target: factory,
+        calls: ids.map(id => {
+            const p = posAfter[id] ?? posBefore[id];
+            return { params: [p.token0, p.token1, String(p.fee)] };
+        }),
+    });
+    const poolOf: Record<string, string> = {};
+    const poolMeta: Record<string, { token0: string; token1: string; fee: bigint }> = {};
+    ids.forEach((id, i) => {
+        const pool = String(pools[i]).toLowerCase();
+        const p = posAfter[id] ?? posBefore[id];
+        poolOf[id] = pool;
+        poolMeta[pool] = { token0: p.token0, token1: p.token1, fee: p.fee };
+    });
+
+    const idTopics = ids.map(id => ethers.zeroPadValue(ethers.toBeHex(BigInt(id)), 32));
+    const activePools = [...new Set(ids.filter(id => (posBefore[id]?.liquidity ?? 0n) > 0n || (posAfter[id]?.liquidity ?? 0n) > 0n).map(id => poolOf[id]))];
+    const ownerSet = new Set(uniswapV3.owners.map(owner => owner.toLowerCase()));
+    const ownerTopics = uniswapV3.owners.map(owner => ethers.zeroPadValue(owner, 32));
+
+    const [owedBefore, owedAfter, collects, decreases, selfSwaps] = await Promise.all([
+        owedAt(options.fromApi, posBefore, poolOf),
+        owedAt(options.toApi, posAfter, poolOf),
+        options.getLogs({ target: uniswapV3.nfpm, eventAbi: UNI_V3_ABI.collect, topics: [UNI_V3_TOPICS.collect, idTopics] as any }),
+        options.getLogs({ target: uniswapV3.nfpm, eventAbi: UNI_V3_ABI.decreaseLiquidity, topics: [UNI_V3_TOPICS.decreaseLiquidity, idTopics] as any, entireLog: true, parseLog: true }),
+        activePools.length
+            ? options.getLogs({ targets: activePools, eventAbi: UNI_V3_ABI.swap, topics: [UNI_V3_TOPICS.swap, null as any, ownerTopics] as any, entireLog: true, parseLog: true })
+            : Promise.resolve([]),
+    ]);
+
+    const earnedByPool: Record<string, [bigint, bigint]> = {};
+    const addPool = (pool: string, d0: bigint, d1: bigint) => {
+        if (!earnedByPool[pool]) earnedByPool[pool] = [0n, 0n];
+        earnedByPool[pool][0] += d0;
+        earnedByPool[pool][1] += d1;
+    };
+    for (const id of ids) {
+        const b = owedBefore[id] ?? [0n, 0n];
+        const a = owedAfter[id] ?? [0n, 0n];
+        addPool(poolOf[id], a[0] - b[0], a[1] - b[1]);
+    }
+    for (const l of collects) {
+        const pool = poolOf[String(l.tokenId)];
+        if (pool) addPool(pool, BigInt(l.amount0), BigInt(l.amount1));
+    }
+    for (const l of decreases) {
+        const pool = poolOf[String(l.args.tokenId)];
+        if (pool) addPool(pool, -BigInt(l.args.amount0), -BigInt(l.args.amount1));
+    }
+
+    const groveSwaps = selfSwaps.filter((l: any) => ownerSet.has(String(l.args.recipient).toLowerCase()));
+    if (groveSwaps.length) {
+        const swapPools = [...new Set(groveSwaps.map((l: any) => String(l.address).toLowerCase()))];
+        const [increases, swapSlot0s] = await Promise.all([
+            options.getLogs({ target: uniswapV3.nfpm, eventAbi: UNI_V3_ABI.increaseLiquidity, topics: [UNI_V3_TOPICS.increaseLiquidity, idTopics] as any, entireLog: true, parseLog: true }),
+            options.toApi.multiCall({ abi: UNI_V3_ABI.slot0, calls: swapPools }),
+        ]);
+        const feeProtocolByPool: Record<string, number> = {};
+        swapPools.forEach((pool, i) => { feeProtocolByPool[pool] = Number(swapSlot0s[i].feeProtocol); });
+
+        const posKey = (l: any) => [Number(l.blockNumber), Number(l.logIndex ?? l.index ?? 0)] as const;
+        const cmp = (a: readonly [number, number], b: readonly [number, number]) => a[0] - b[0] || a[1] - b[1];
+        const liqChanges = [
+            ...increases.map((l: any) => ({ key: posKey(l), id: String(l.args.tokenId), delta: BigInt(l.args.liquidity) })),
+            ...decreases.map((l: any) => ({ key: posKey(l), id: String(l.args.tokenId), delta: -BigInt(l.args.liquidity) })),
+        ].sort((a, b) => cmp(a.key, b.key));
+        const sortedSwaps = [...groveSwaps].sort((a: any, b: any) => cmp(posKey(a), posKey(b)));
+
+        const curLiq: Record<string, bigint> = {};
+        for (const id of ids) curLiq[id] = posBefore[id]?.liquidity ?? 0n;
+        let liqIdx = 0;
+
+        for (const swap of sortedSwaps) {
+            const swapKey = posKey(swap);
+            while (liqIdx < liqChanges.length && cmp(liqChanges[liqIdx].key, swapKey) < 0) {
+                curLiq[liqChanges[liqIdx].id] = (curLiq[liqChanges[liqIdx].id] ?? 0n) + liqChanges[liqIdx].delta;
+                liqIdx++;
+            }
+            const pool = String(swap.address).toLowerCase();
+            const tick = Number(swap.args.tick);
+            const swapLiq = BigInt(swap.args.liquidity);
+            if (swapLiq === 0n) continue;
+            let inRangeLiq = 0n;
+            for (const id of ids) {
+                if (poolOf[id] !== pool) continue;
+                const p = posAfter[id] ?? posBefore[id];
+                if (p.tickLower <= tick && tick < p.tickUpper) inRangeLiq += curLiq[id];
+            }
+            if (inRangeLiq <= 0n) continue;
+            const a0 = BigInt(swap.args.amount0);
+            const a1 = BigInt(swap.args.amount1);
+            const k = a0 > 0n ? 0 : 1;
+            const amountIn = k === 0 ? a0 : a1;
+            if (amountIn <= 0n) continue;
+            const fpByte = feeProtocolByPool[pool];
+            const fp = k === 0 ? (fpByte & 0x0f) : (fpByte >> 4);
+            const totalFee = (amountIn * poolMeta[pool].fee) / 1_000_000n;
+            const lpFee = fp > 0 ? totalFee - totalFee / BigInt(fp) : totalFee;
+            const share = inRangeLiq < swapLiq ? inRangeLiq : swapLiq;
+            earnedByPool[pool][k] -= (lpFee * share) / swapLiq;
+        }
+    }
+
+    for (const [pool, [amt0, amt1]] of Object.entries(earnedByPool)) {
+        const { token0, token1 } = poolMeta[pool];
+        if (amt0 !== 0n) dailyFees.add(token0, amt0, 'Assets Yields - Uniswap V3');
+        if (amt1 !== 0n) dailyFees.add(token1, amt1, 'Assets Yields - Uniswap V3');
+    }
+}
+
 async function fetch(options: FetchOptions) {
 
     const dailyFees = options.createBalances();
@@ -361,6 +609,10 @@ async function fetch(options: FetchOptions) {
         await addMorphoYields(options, dailyFees);
     }
 
+    if (options.chain === CHAIN.ETHEREUM) {
+        await addUniswapV3Yields(options, dailyFees);
+    }
+
     if (options.chain === CHAIN.ROBINHOOD) {
         await addUsdgRewards(options, dailyFees);
     }
@@ -374,7 +626,7 @@ async function fetch(options: FetchOptions) {
 }
 
 const methodology = {
-    Fees: "Includes all the yields earned by allocating assets into various defi protocols, and the rewards accrued on USDG held directly by Grove's ALM proxy on Robinhood Chain",
+    Fees: "Includes all the yields earned by allocating assets into various defi protocols (including third-party swap fees accrued on Uniswap V3 LP positions held by Grove's Ethereum ALM and PAU proxies), and the rewards accrued on USDG held directly by Grove's ALM proxy on Robinhood Chain",
     Revenue: "No revenue",
     SupplySideRevenue: "All the yields go to investors"
 }
@@ -385,6 +637,7 @@ const breakdownMethodology = {
         'Assets Yields - Aave Horizon': 'Yields earned by allocating assets into aave horizon vaults',
         'Assets Yields - Securitize': 'Yields earned by allocating assets into securitize vaults',
         'Assets Yields - Morpho': 'Yields earned by allocating assets into morpho vaults',
+        'Assets Yields - Uniswap V3': "Third-party swap fees accrued by Uniswap V3 LP positions held by Grove's Ethereum ALM and PAU proxies, net of Uniswap's protocol fee and excluding fees paid by swaps routed to Grove's own proxies",
         'Assets Yields - USDG Rewards': "Rewards accrued on USDG held directly by Grove's ALM proxy on Robinhood Chain",
     },
     SupplySideRevenue: {
@@ -392,6 +645,7 @@ const breakdownMethodology = {
         'Assets Yields - Aave Horizon': 'Yields earned by allocating assets into aave horizon vaults',
         'Assets Yields - Securitize': 'Yields earned by allocating assets into securitize vaults',
         'Assets Yields - Morpho': 'Yields earned by allocating assets into morpho vaults',
+        'Assets Yields - Uniswap V3': "Third-party swap fees accrued by Uniswap V3 LP positions held by Grove's Ethereum ALM and PAU proxies, net of Uniswap's protocol fee and excluding fees paid by swaps routed to Grove's own proxies",
         'Assets Yields - USDG Rewards': "Rewards accrued on USDG held directly by Grove's ALM proxy on Robinhood Chain",
     }
 }
