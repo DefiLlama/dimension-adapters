@@ -16,8 +16,26 @@ import { METRIC } from "../helpers/metrics";
  * Deducted from exchange rate rather than paid directly by lenders.
  */
 
-const TOTAL_FEE_BPS = 50; // 0.50% = 50 bps
 const BPS_DENOMINATOR = 10000;
+
+// Stablecoin Yield Vaults: the Platform Fee (0.20%) and Liquidity Fee (0.20%) are paid to the platform
+// provider Open Trade Technology Ltd, the Advisor Fee (0.10%) to the investment advisor Five Sigma Finance Ltd
+// https://docs.opentrade.io/stablecoin-yield-vaults/product-overview/interest-rate-and-fees
+const FEE_BPS = { protocol: 40, advisor: 10 };
+
+// Stablecoin Staking Yield Vaults charge 1.10%: Platform Fee 0.50% to Open Trade Technology Ltd,
+// Advisor Fee 0.60% to AWR Capital https://docs.opentrade.io/stablecoin-staking-vaults/how-it-works/fees
+// https://docs.opentrade.io/stablecoin-staking-vaults/introduction
+const STAKING_FEE_BPS = { protocol: 50, advisor: 60 };
+const STAKING_VAULTS: Record<string, string[]> = {
+  [CHAIN.AVAX]: [
+    "0x27c3c978e3cbf383ed715d313a2e97c052fbbee0", // xSOLY
+  ],
+  [CHAIN.ETHEREUM]: [
+    "0xe1b1252652a2ff0cc3a4214ee73d9fed1fea5b4f", // xSOLY
+    "0x5a2a810560784407485164ba7120684577d1655c", // xSSY-USDTEth, USDT Stablecoin Staking Yield Vault
+  ],
+};
 
 // Underlying assets per chain
 const USDC: Record<string, string> = {
@@ -221,6 +239,7 @@ const fetch = async (options: FetchOptions) => {
 
   const vaults = await getVaults(options);
   const vaultAddresses = vaults.map((v) => v.address);
+  const stakingVaults = new Set(STAKING_VAULTS[options.chain] ?? []);
 
   // Calculate period as fraction of year (using 252 trading days)
   const periodInYears = (options.toTimestamp - options.fromTimestamp) / (365 * 24 * 60 * 60);
@@ -260,18 +279,21 @@ const fetch = async (options: FetchOptions) => {
       continue;
     }
 
-    // Management fee: 0.50% p.a. applied to total collateral value
-    // Daily fee = Total Assets * (0.50% / 365)
-    const managementFee =
-      Number(assets) * (TOTAL_FEE_BPS / BPS_DENOMINATOR) * periodInYears;
+    // Management fee applied to total collateral value: Total Assets * bps p.a. * period
+    const feeBps = stakingVaults.has(vault.address.toLowerCase()) ? STAKING_FEE_BPS : FEE_BPS;
+    const protocolFee =
+      Number(assets) * (feeBps.protocol / BPS_DENOMINATOR) * periodInYears;
+    const advisorFee =
+      Number(assets) * (feeBps.advisor / BPS_DENOMINATOR) * periodInYears;
 
     // Net yield distributed to depositors (after fees already deducted from exchange rate)
     const rateDelta = Number(rateAfter) - Number(rateBefore);
     const netYield = rateDelta > 0 ? (rateDelta * Number(supply)) / 1e18 : 0;
 
     // Total fees = management fees (applied to total collateral)
-    dailyFees.add(vault.asset, managementFee, METRIC.MANAGEMENT_FEES);
-    dailyRevenue.add(vault.asset, managementFee, METRIC.MANAGEMENT_FEES);
+    dailyFees.add(vault.asset, protocolFee + advisorFee, METRIC.MANAGEMENT_FEES);
+    dailyRevenue.add(vault.asset, protocolFee, METRIC.MANAGEMENT_FEES);
+    dailySupplySideRevenue.add(vault.asset, advisorFee, METRIC.CURATORS_FEES);
 
     // Yields distributed to depositors
     if (netYield > 0) {
@@ -289,30 +311,33 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "Includes yields on all vaults and management fees (0.50% p.a. on total collateral).",
+  Fees: "Yields on all vaults plus management fees on total collateral: 0.50% p.a. on Stablecoin Yield Vaults and 1.10% p.a. on Stablecoin Staking Yield Vaults (xSOLY and xSSY-USDTEth).",
   Revenue:
-    "Management fees (0.50% p.a.): Advisor 0.10% + Platform 0.20% + Liquidity 0.20%, applied to total collateral value.",
+    "Platform and liquidity fees paid to Open Trade Technology Ltd: 0.40% p.a. of total collateral on Stablecoin Yield Vaults (Platform 0.20% + Liquidity 0.20%) and 0.50% p.a. on Stablecoin Staking Yield Vaults xSOLY and xSSY-USDTEth (Platform 0.50%).",
   ProtocolRevenue:
-    "Same as Revenue - management fees collected by OpenTrade protocol.",
+    "Platform and liquidity fees kept by Open Trade Technology Ltd: 0.40% p.a. of total collateral on Stablecoin Yield Vaults and 0.50% p.a. on Stablecoin Staking Yield Vaults (xSOLY and xSSY-USDTEth).",
   SupplySideRevenue:
-    "Net yield distributed to vault depositors after protocol fees.",
+    "Net yield distributed to vault depositors after all fees, plus advisor fees paid to the independent investment advisors: 0.10% p.a. of total collateral to Five Sigma Finance on Stablecoin Yield Vaults and 0.60% p.a. to AWR Capital on Stablecoin Staking Yield Vaults (xSOLY and xSSY-USDTEth).",
 };
 
 const breakdownMethodology = {
   Fees: {
     [METRIC.ASSETS_YIELDS]: "Yields on vaults distributed to depositors.",
     [METRIC.MANAGEMENT_FEES]:
-      "Management fees (0.50% p.a.) applied to total collateral value.",
+      "Management fees on total collateral: 0.50% p.a. on Stablecoin Yield Vaults (Advisor 0.10% + Platform 0.20% + Liquidity 0.20%) and 1.10% p.a. on Stablecoin Staking Yield Vaults xSOLY and xSSY-USDTEth (Advisor 0.60% + Platform 0.50%).",
   },
   Revenue: {
     [METRIC.MANAGEMENT_FEES]:
-      "Management fees (0.50% p.a.) applied to total collateral value.",
+      "Platform and liquidity fees paid to Open Trade Technology Ltd: 0.40% p.a. of total collateral on Stablecoin Yield Vaults and 0.50% p.a. on Stablecoin Staking Yield Vaults (xSOLY and xSSY-USDTEth).",
   },
   SupplySideRevenue: {
     [METRIC.ASSETS_YIELDS]: "Yields on vaults distributed to depositors.",
+    [METRIC.CURATORS_FEES]:
+      "Advisor fees paid to the independent investment advisors: 0.10% p.a. of total collateral to Five Sigma Finance on Stablecoin Yield Vaults and 0.60% p.a. to AWR Capital on Stablecoin Staking Yield Vaults (xSOLY and xSSY-USDTEth).",
   },
   ProtocolRevenue: {
-    [METRIC.MANAGEMENT_FEES]: "Management fees going to protocol treasury.",
+    [METRIC.MANAGEMENT_FEES]:
+      "Platform and liquidity fees kept by Open Trade Technology Ltd: 0.40% p.a. of total collateral on Stablecoin Yield Vaults and 0.50% p.a. on Stablecoin Staking Yield Vaults (xSOLY and xSSY-USDTEth).",
   },
 };
 
