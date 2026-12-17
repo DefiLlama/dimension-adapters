@@ -51,10 +51,10 @@ const adapter: SimpleAdapter = {
   dependencies: [Dependencies.ALLIUM],
   isExpensiveAdapter: true,
   methodology: {
-    Fees: "1% fee on the SOL side of every buy and sell on MintTerminal bonding curves, paid to the MintTerminal treasury.",
-    UserFees: "Traders pay the full 1% bonding-curve trading fee.",
-    Revenue: "The whole trading fee goes to the MintTerminal treasury.",
-    ProtocolRevenue: "The whole trading fee goes to the MintTerminal treasury.",
+    Fees: "1% fee on the SOL side of every buy and sell on MintTerminal bonding curves, initially collected by the MintTerminal treasury wallet (excludes graduation transactions signed by the treasury).",
+    UserFees: "Traders pay the 1% bonding-curve trading fee (eligible traders may later claim 10% cashback of the fee via off-chain attributed payouts).",
+    Revenue: "Gross 1% trading fees collected on-chain by the treasury wallet. MintTerminal distributes claimable creator (20%), referral (30%), and trader cashback (10%) shares out of the treasury, but those payouts currently execute as unmemo'd plain SOL transfers from the same wallet used for gas and graduation costs, so they are not deducted on-chain yet.",
+    ProtocolRevenue: "Gross 1% trading fees collected on-chain by the treasury wallet pending on-chain tagging of claim payouts (creator/referral/cashback).",
   },
   breakdownMethodology: {
     Fees: {
@@ -64,12 +64,13 @@ const adapter: SimpleAdapter = {
       [BONDING_CURVE_FEES]: "1% of the SOL paid in on buys and paid out on sells on MintTerminal bonding curves.",
     },
     Revenue: {
-      [BONDING_CURVE_FEES]: "Bonding-curve trading fees kept by the MintTerminal treasury.",
+      [BONDING_CURVE_FEES]: "Bonding-curve trading fees collected into the MintTerminal treasury wallet (claimable creator, referral, and cashback payouts are not yet memo-tagged on-chain for automated deduction).",
     },
     ProtocolRevenue: {
-      [BONDING_CURVE_FEES]: "Bonding-curve trading fees kept by the MintTerminal treasury.",
+      [BONDING_CURVE_FEES]: "Bonding-curve trading fees collected into the MintTerminal treasury wallet pending on-chain payout tagging.",
     },
   },
+
 };
 
 export default adapter;
