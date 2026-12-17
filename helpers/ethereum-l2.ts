@@ -38,11 +38,8 @@ export async function getFees(options: FetchOptions, { feeVaults, gasToken, with
   return balances
 }
 
-// Same total as getFees without Withdrawal logs, for chains whose RPC rejects useful getLogs ranges:
-// every OP-stack FeeVault keeps totalProcessed(), the running sum of its withdrawals, so the fees the
-// vaults accrued are the change in balance + totalProcessed. Needs archive state only. The opening
-// state is read at the block before getFromBlock() (the previous window's last block) so hourly
-// windows tile without gaps. `CGToken` prices the gas token when the sdk has no mapping for the chain.
+// Use archive vault state when the RPC cannot serve Withdrawal logs reliably.
+// CGToken supplies a price for gas tokens without an SDK mapping.
 export async function getFeesFromVaultCounters(options: FetchOptions, { feeVaults, CGToken }: { feeVaults: string[], CGToken?: string }) {
   const accrued = await getVaultCountersAccruedWei(options, feeVaults)
   const balances = options.createBalances()
@@ -51,7 +48,7 @@ export async function getFeesFromVaultCounters(options: FetchOptions, { feeVault
   return balances
 }
 
-/** Returns the fees accrued between two historical vault snapshots in wei. */
+/** Return the change in (vault balance + cumulative withdrawals), in wei. */
 export async function getVaultCountersAccruedWei(options: FetchOptions, feeVaults: string[]): Promise<bigint> {
   const { chain } = options
   const firstBlock = await options.getFromBlock()
@@ -60,13 +57,17 @@ export async function getVaultCountersAccruedWei(options: FetchOptions, feeVault
   if (!Number.isSafeInteger(firstBlock) || firstBlock < 1 || !Number.isSafeInteger(toBlock) || toBlock < firstBlock - 1)
     throw new Error(`${chain}: invalid fee vault block range (first block ${firstBlock}, last block ${toBlock})`)
 
+  // Start at the previous window's last block to include the first block's fees.
   const fromBlock = firstBlock - 1
-  if (toBlock === fromBlock) return 0n // No blocks were produced during the window.
+  if (toBlock === fromBlock) return 0n
 
   const accruedAt = async (block: number) => {
     const { output: vaultBalances } = await sdk.api2.eth.getBalances({ targets: feeVaults, chain, block })
     const processed = await sdk.api2.abi.multiCall({ abi: 'uint256:totalProcessed', calls: feeVaults, chain, block })
-    return [...vaultBalances.map((b: any) => b.balance), ...processed].reduce((sum: bigint, value: any) => sum + BigInt(value), 0n)
+    let total = 0n
+    for (const { balance } of vaultBalances) total += BigInt(balance)
+    for (const value of processed) total += BigInt(value)
+    return total
   }
   const accrued = (await accruedAt(toBlock)) - (await accruedAt(fromBlock))
   // balance + totalProcessed never decreases, a negative delta means a bad block lookup
