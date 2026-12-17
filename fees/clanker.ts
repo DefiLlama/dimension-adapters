@@ -61,6 +61,8 @@ const CHAIN_CONFIG: Record<string, { feeWallets?: string[]; tokens?: string[]; t
     // base and unichain. Deployed 2026-07-08 at block 4570632.
     feeWallets: ['0xD3f2cC1731b7Fd17f28798835C2E02f0a1839A94'],
     tokens: [CoreAddresses.robinhood.WETH],
+    // Clanker v5 hook, deployed 2026-11-05 at block 106650212
+    taxHook: '0x565189a6780D1a50FC1792F64db8e4881119AaCC',
     start: "2026-07-08",
   },
   [CHAIN.BSC]: {
@@ -151,33 +153,33 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "Total swap fees paid by traders in Clanker-deployed Uniswap v4 pools (creator fee + Clanker's 20% of creator fee). On Base, BNB Chain, Monad and Elysium (Clanker v5), the buy and sell tax paid on every swap in a launch's pool, including the anti-snipe surcharge of its first seconds of trading; the part of the tax that is burned in the launched token is excluded.",
-  Revenue: "Clanker protocol's cut: 20% of the creator LP fee charged on top of each swap. On Base, BNB Chain, Monad and Elysium (Clanker v5), the protocol's share of each swap's tax (10% of the tax, at least 0.5% and at most 1% of the trade), the anti-snipe surcharge, and dividend shares redirected to Clanker while no holder qualifies.",
-  ProtocolRevenue: "Clanker protocol's cut of swap fees (on Base, BNB Chain, Monad and Elysium also the anti-snipe surcharge and redirected dividend shares), minus the amount spent buying back CLANKER (negative when a buyback exceeds the period's revenue).",
+  Fees: "Total swap fees paid by traders in Clanker-deployed Uniswap v4 pools (creator fee + Clanker's 20% of creator fee). On Base, BNB Chain, Monad, Robinhood Chain and Elysium (Clanker v5), the buy and sell tax paid on every swap in a launch's pool, including the anti-snipe surcharge of its first seconds of trading; the part of the tax that is burned in the launched token is excluded.",
+  Revenue: "Clanker protocol's cut: 20% of the creator LP fee charged on top of each swap. On Base, BNB Chain, Monad, Robinhood Chain and Elysium (Clanker v5), the protocol's share of each swap's tax (10% of the tax, at least 0.5% and at most 1% of the trade), the anti-snipe surcharge, and dividend shares redirected to Clanker while no holder qualifies.",
+  ProtocolRevenue: "Clanker protocol's cut of swap fees (on Base, BNB Chain, Monad, Robinhood Chain and Elysium also the anti-snipe surcharge and redirected dividend shares), minus the amount spent buying back CLANKER (negative when a buyback exceeds the period's revenue).",
   HoldersRevenue: "CLANKER tokens bought on the market with protocol revenue and sent to the buyback wallets.",
-  SupplySideRevenue: "Token creator's LP rewards, claimable from the initial single-sided Uniswap v4 position. On Base, BNB Chain, Monad and Elysium (Clanker v5), the creators' and integrators' shares of each swap's tax and the dividend share paid to holders of the launched token.",
+  SupplySideRevenue: "Token creator's LP rewards, claimable from the initial single-sided Uniswap v4 position. On Base, BNB Chain, Monad, Robinhood Chain and Elysium (Clanker v5), the creators' and integrators' shares of each swap's tax and the dividend share paid to holders of the launched token.",
 };
 
 const breakdownMethodology = {
   Fees: {
-    "Swap Fees": "Total trading fees accrued in Clanker-deployed Uniswap v4 pools. On Base, BNB Chain, Monad and Elysium, the Clanker v5 tax on each swap in the pool's quote currency, from the hook's credit events.",
-    "Anti-Snipe Fees": "Surcharge on top of the normal Clanker v5 tax on swaps in the first 20 seconds of a launch's trading (Base, BNB Chain, Monad and Elysium).",
+    "Swap Fees": "Total trading fees accrued in Clanker-deployed Uniswap v4 pools. On Base, BNB Chain, Monad, Robinhood Chain and Elysium, the Clanker v5 tax on each swap in the pool's quote currency, from the hook's credit events.",
+    "Anti-Snipe Fees": "Surcharge on top of the normal Clanker v5 tax on swaps in the first 20 seconds of a launch's trading (Base, BNB Chain, Monad, Robinhood Chain and Elysium).",
   },
   Revenue: {
-    "Swap Fees To Protocol": "Clanker protocol's 20% cut of LP fees, tracked via WETH (WBNB and USDT on BNB Chain, WMON and HST on Monad) received by Clanker fee wallets. On Base, BNB Chain, Monad and Elysium, the protocol's share of the Clanker v5 tax plus dividend shares redirected to the protocol (ProtocolFeeCredited and DividendTaxRedirected events).",
-    "Anti-Snipe Fees To Protocol": "All Clanker v5 anti-snipe surcharges, credited to Clanker's protocol fee recipient (Base, BNB Chain, Monad and Elysium).",
+    "Swap Fees To Protocol": "Clanker protocol's 20% cut of LP fees, tracked via WETH (WBNB and USDT on BNB Chain, WMON and HST on Monad) received by Clanker fee wallets. On Base, BNB Chain, Monad, Robinhood Chain and Elysium, the protocol's share of the Clanker v5 tax plus dividend shares redirected to the protocol (ProtocolFeeCredited and DividendTaxRedirected events).",
+    "Anti-Snipe Fees To Protocol": "All Clanker v5 anti-snipe surcharges, credited to Clanker's protocol fee recipient (Base, BNB Chain, Monad, Robinhood Chain and Elysium).",
   },
   ProtocolRevenue: {
-    "Swap Fees To Protocol": "Clanker protocol's 20% cut of LP fees, tracked via WETH (WBNB and USDT on BNB Chain, WMON and HST on Monad) received by Clanker fee wallets. On Base, BNB Chain, Monad and Elysium, the protocol's share of the Clanker v5 tax plus dividend shares redirected to the protocol (ProtocolFeeCredited and DividendTaxRedirected events).",
-    "Anti-Snipe Fees To Protocol": "All Clanker v5 anti-snipe surcharges, credited to Clanker's protocol fee recipient (Base, BNB Chain, Monad and Elysium).",
+    "Swap Fees To Protocol": "Clanker protocol's 20% cut of LP fees, tracked via WETH (WBNB and USDT on BNB Chain, WMON and HST on Monad) received by Clanker fee wallets. On Base, BNB Chain, Monad, Robinhood Chain and Elysium, the protocol's share of the Clanker v5 tax plus dividend shares redirected to the protocol (ProtocolFeeCredited and DividendTaxRedirected events).",
+    "Anti-Snipe Fees To Protocol": "All Clanker v5 anti-snipe surcharges, credited to Clanker's protocol fee recipient (Base, BNB Chain, Monad, Robinhood Chain and Elysium).",
   },
   HoldersRevenue: {
     "Token Buy Back": "CLANKER tokens bought back and sent to the buyback wallet (a Safe from 2026-04-02).",
   },
   SupplySideRevenue: {
-    "Swap Fees To Creators": "Token creator's LP rewards, claimable from the initial single-sided Uniswap v4 position. On Base, BNB Chain, Monad and Elysium, the creator reward slots' share of the Clanker v5 tax (CreatorTaxCredited events).",
-    "Swap Fees To Holder Dividends": "The dividend share of the Clanker v5 tax, paid through each launch's dividend contract to holders of that launched token, not CLANKER (Base, BNB Chain, Monad and Elysium).",
-    "Swap Fees To Integrators": "The integrator share of the Clanker v5 tax, credited to the integrator's fee recipient (IntegratorTaxCredited events, Base, BNB Chain, Monad and Elysium).",
+    "Swap Fees To Creators": "Token creator's LP rewards, claimable from the initial single-sided Uniswap v4 position. On Base, BNB Chain, Monad, Robinhood Chain and Elysium, the creator reward slots' share of the Clanker v5 tax (CreatorTaxCredited events).",
+    "Swap Fees To Holder Dividends": "The dividend share of the Clanker v5 tax, paid through each launch's dividend contract to holders of that launched token, not CLANKER (Base, BNB Chain, Monad, Robinhood Chain and Elysium).",
+    "Swap Fees To Integrators": "The integrator share of the Clanker v5 tax, credited to the integrator's fee recipient (IntegratorTaxCredited events, Base, BNB Chain, Monad, Robinhood Chain and Elysium).",
   },
 };
 
