@@ -25,6 +25,28 @@ const CONTRACTS = {
   ]
 };
 
+// Yield-bearing markets (CTFExchange 0x6bEb5a40, NegRiskCtfExchange 0x8A289d45) hold their USDT collateral as Venus vUSDT
+// in these two contracts; Predict keeps a 10% management fee on the yield and pays the rest to position holders
+// (https://docs.predict.fun/the-basics/yields)
+const VUSDT = "0xfD5840Cd36d94D7229439859C0112a4185BC0255";
+const YIELD_BEARING_CONTRACTS = [
+  "0x9400F8Ad57e9e0F352345935d6D3175975eb1d9F", // YieldBearingConditionalTokens
+  "0xCfb9beF5F7B748aC72311F057f3a888BC73334D9", // YieldBearingWrappedCollateral
+];
+const YIELD_START = Date.UTC(2025, 10, 25) / 1e3; // first vUSDT deposit, block 69434680 (2025-11-25 13:29 UTC)
+
+// Venus interest on the collateral: the contracts' vUSDT (average of window start and end) times the growth of vUSDT's exchange rate
+const getCollateralYield = async (options: FetchOptions) => {
+  const read = async (api: FetchOptions["fromApi"]) => {
+    const balances = await api.multiCall({ target: VUSDT, abi: "erc20:balanceOf", calls: YIELD_BEARING_CONTRACTS });
+    const rate = await api.call({ target: VUSDT, abi: "uint256:exchangeRateStored" });
+    return { vTokens: balances.reduce((sum: bigint, b: any) => sum + BigInt(b), 0n), rate: BigInt(rate) };
+  };
+  const start = await read(options.fromApi);
+  const end = await read(options.toApi);
+  return (start.vTokens + end.vTokens) * (end.rate - start.rate) / 2n / BigInt(1e18);
+};
+
 const EVENTS = {
   FEE_REFUNDED_OLD: "event FeeRefunded(bytes32 indexed orderHash, address indexed to, uint256 id, uint256 refund, uint256 indexed feeCharged)",
   FEE_REFUNDED_NEW: "event FeeRefunded(bytes32 indexed orderHash, address indexed to, uint256 id, uint256 refund, uint256 feeCharged)",
@@ -123,6 +145,14 @@ const fetch = async (options: FetchOptions) => {
 
   const dailyRevenue = revenue.clone(1, "Trading Fees to Protocol");
 
+  if (options.endTimestamp > YIELD_START) {
+    const collateralYield = await getCollateralYield(options);
+    const managementFee = collateralYield / 10n; // Predict's 10% management fee
+    dailyFees.add(USDT_BSC, collateralYield, "Yield On Market Collateral");
+    dailySupplySideRevenue.add(USDT_BSC, collateralYield - managementFee, "Yield To Position Holders");
+    dailyRevenue.add(USDT_BSC, managementFee, "Yield Management Fee");
+  }
+
   return {
     dailyFees,
     dailyRevenue,
@@ -132,25 +162,29 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "Trading fees paid on prediction market trades: the fee charged on each filled order minus the part the fee module refunds to the same order in the same transaction. Fees are collected in the taker token; non-USDT tokens are converted to USD using the trade price at the relevant hour.",
-  Revenue: "Trading fees retained by the protocol after maker rebates and referral fees are distributed to the supply side.",
-  ProtocolRevenue: "Trading fees retained by the protocol after maker rebates and referral fees are distributed to the supply side.",
-  SupplySideRevenue: "Trading fees distributed as maker rebates and referral fees."
+  Fees: "Trading fees paid on prediction market trades: the fee charged on each filled order minus the part the fee module refunds to the same order in the same transaction. Fees are collected in the taker token; non-USDT tokens are converted to USD using the trade price at the relevant hour. Also the Venus interest earned on the USDT collateral of yield-bearing markets.",
+  Revenue: "Trading fees retained by the protocol after maker rebates and referral fees are distributed to the supply side, plus Predict's 10% management fee on the interest earned on yield-bearing market collateral.",
+  ProtocolRevenue: "Trading fees retained by the protocol after maker rebates and referral fees are distributed to the supply side, plus Predict's 10% management fee on the interest earned on yield-bearing market collateral.",
+  SupplySideRevenue: "Trading fees distributed as maker rebates and referral fees, and the 90% of the interest on yield-bearing market collateral paid to holders of open positions."
 };
 
 const breakdownMethodology = {
   Fees: {
     [METRIC.TRADING_FEES]: "Trading fees paid on prediction market trades, net of the fee refunded to the same order in the same transaction. Fees are collected in the taker token; non-USDT tokens are converted to USD using the trade price at the relevant hour.",
+    "Yield On Market Collateral": "Venus interest earned on the USDT collateral of yield-bearing markets, held as vUSDT: the vUSDT held times the growth of its exchange rate.",
   },
   Revenue: {
     "Trading Fees to Protocol": "Trading fees retained by the protocol after maker rebates and referral fees are distributed to the supply side.",
+    "Yield Management Fee": "Predict's 10% management fee on the Venus interest earned on yield-bearing market collateral.",
   },
   ProtocolRevenue: {
     "Trading Fees to Protocol": "Trading fees retained by the protocol after maker rebates and referral fees are distributed to the supply side.",
+    "Yield Management Fee": "Predict's 10% management fee on the Venus interest earned on yield-bearing market collateral.",
   },
   SupplySideRevenue: {
     "Maker Rebate": "Maker rebates distributed to makers",
     "Referral Fee": "Referral fees distributed to referrers",
+    "Yield To Position Holders": "90% of the Venus interest on yield-bearing market collateral, paid weekly in USDT to holders of open positions.",
   }
 };
 
