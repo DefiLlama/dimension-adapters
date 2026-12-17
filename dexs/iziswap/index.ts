@@ -42,10 +42,10 @@ const fetch = async (options: FetchOptions) => {
 
   // noTarget + factory check (not `targets`): factories hold up to ~650 pools per chain, and iZiSwap forks
   // on the same chains emit the same Swap event, so a pool only counts when an iZiSwap factory registered it
-  const swaps: { pool: string, args: any }[] = []
+  const swaps: { tx: string, pool: string, args: any }[] = []
   for (const eventAbi of swapEvents) {
     const logs = await options.getLogs({ noTarget: true, eventAbi, onlyArgs: false })
-    logs.forEach((log: any) => swaps.push({ pool: String(log.address ?? log.source).toLowerCase(), args: log.args }))
+    logs.forEach((log: any) => swaps.push({ tx: log.transactionHash, pool: String(log.address ?? log.source).toLowerCase(), args: log.args }))
   }
   if (!swaps.length) return { dailyVolume, dailyFees, dailyRevenue, dailySupplySideRevenue, dailyProtocolRevenue: dailyRevenue.clone() }
 
@@ -70,9 +70,14 @@ const fetch = async (options: FetchOptions) => {
   const protocolShare: Record<string, number> = {}
   chargedPools.forEach((pool, i) => protocolShare[pool] = Number(chargePercents[i]) / 100)
 
+  // a tx that swaps one pool both ways is a loop logging phantom amounts, not trading volume
+  const directionsByTxPool: Record<string, Set<boolean>> = {}
+  swaps.forEach(({ tx, pool, args }) => (directionsByTxPool[tx + pool] ??= new Set()).add(args.sellXEarnY))
+
   const blacklistedTokens = new Set(getDefaultDexTokensBlacklisted(options.chain))
-  swaps.forEach(({ pool, args }) => {
+  swaps.forEach(({ tx, pool, args }) => {
     if (!iziPools.has(pool)) return
+    if (directionsByTxPool[tx + pool].size > 1) return
     if (blacklistedTokens.has(args.tokenX.toLowerCase()) || blacklistedTokens.has(args.tokenY.toLowerCase())) return
     const feeRate = Number(args.fee) / 1e6
     addOneToken({ chain: options.chain, balances: dailyVolume, token0: args.tokenX, amount0: args.amountX, token1: args.tokenY, amount1: args.amountY })
