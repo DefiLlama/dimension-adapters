@@ -4,8 +4,6 @@ import { queryAllium } from "../../helpers/allium";
 import { METRIC } from "../../helpers/metrics";
 import { timeFilter, u64 } from "../../helpers/alliumSolanaEvents";
 
-// Unstaked wYLDS earns the baseline YLDS yield, posted once a month as a Merkle reward epoch that holders claim later
-// (staked wYLDS stops earning it). The epoch's declared total is booked on the day it is posted.
 const UNSTAKED_YIELD = "Unstaked wYLDS Yield";
 
 // --- Solana ---
@@ -17,7 +15,7 @@ const VAULT_STAKE_ACCOUNTS: Record<string, string> = {
     "HRpRWaGHqNWYuwP2r9vwjJKZmV5uf2DDoMX2amh5AVjW": "32KSgvTw4NtTFD462bfbEu9tMoQr2JZ9Vf6BWRzzJsvq", // SMB
 };
 const VAULT_MINT_PROGRAM = "9WUyNREiPDMgwMh5Gt81Fd3JpiCKxpjZ5Dpq9Bo1RhMV";
-// create_rewards_epoch(index: u64, merkle_root: [u8; 32], total: u64); called through a Squads multisig from 2026-08
+// create_rewards_epoch(index: u64, merkle_root: [u8; 32], total: u64); also called as an inner instruction (Squads)
 const CREATE_REWARDS_EPOCH = "40c3541cf7a7842e";
 
 // --- Ethereum ---
@@ -116,7 +114,8 @@ const breakdownMethodology = {
 };
 
 const adapter: SimpleAdapter = {
-    version: 2,
+    // v1: the Solana query throws until Allium has indexed past the window end (10-40 min lag), which most hourly runs would hit
+    version: 1,
     adapter: {
       [CHAIN.SOLANA]: { start: '2025-11-21', fetch: fetchSolana},
       [CHAIN.ETHEREUM]: { start: '2026-04-17', fetch: fetchEthereum},
@@ -125,7 +124,6 @@ const adapter: SimpleAdapter = {
     dependencies: [Dependencies.ALLIUM],
     methodology,
     breakdownMethodology,
-    pullHourly: true,
 };
 
 export default adapter;
