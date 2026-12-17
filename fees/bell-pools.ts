@@ -113,7 +113,7 @@ const adapter: SimpleAdapter = {
   },
   breakdownMethodology: {
     Fees: {
-      [METRIC.SWAP_FEES]: "LP fee on each swap, from the fee field of the Swap event.",
+      [METRIC.SWAP_FEES]: "LP fees come from the fee field of each Swap event. Uniswap v4 also reports eligible v7.1 swaps on Robinhood Chain's canonical PoolManager. This overlap excludes legacy swaps, pool creation fees and Upstairs block fees.",
       [POOL_SERVICE]: "Flat 49 USDG paid to create a pool.",
       [BLOCK_FEES]: "Fee on Upstairs block settlements.",
     },
