@@ -28,6 +28,20 @@ const chainConfig: Record<string, { useApi?: boolean; start: string }> = {
   [CHAIN.ETHEREUM]: { start: "2026-11-26" },
   [CHAIN.AVAX]: { start: "2026-11-26" },
   [CHAIN.POLYGON]: { start: "2026-11-26" },
+  // Public launch of APEX Swap on these eight chains: 2026-12-14.
+  // Mantle is in LIFI_API_CHAINS, so it uses the LI.FI analytics API like Cronos.
+  // The others have a LifiDiamonds address and use the getLogs path.
+  [CHAIN.OPTIMISM]: { start: "2026-12-14" },
+  [CHAIN.SONIC]: { start: "2026-12-14" },
+  [CHAIN.HYPERLIQUID]: { start: "2026-12-14" },
+  [CHAIN.LINEA]: { start: "2026-12-14" },
+  [CHAIN.UNICHAIN]: { start: "2026-12-14" },
+  [CHAIN.SCROLL]: { start: "2026-12-14" },
+  [CHAIN.MANTLE]: { useApi: true, start: "2026-12-14" },
+  [CHAIN.XDAI]: { start: "2026-12-14" },
+  // Solana same-chain and two-way trading went live on APEX Swap: 2026-12-17.
+  // Solana is in LIFI_API_CHAINS, so it uses the LI.FI analytics API.
+  [CHAIN.SOLANA]: { useApi: true, start: "2026-12-17" },
 };
 
 const fetch = async (options: FetchOptions) => {
@@ -68,7 +82,7 @@ const adapter: SimpleAdapter = {
   doublecounted: true, // lifi
   methodology: {
     Volume:
-      "USD value of completed same-chain swaps routed through LI.FI with integrator apex-swap. Cronos: taken from the LI.FI analytics API (sending.amountUSD). Base, BSC, Robinhood, Arbitrum, Ethereum, Avalanche, and Polygon: every LiFiGenericSwapCompleted log on the LI.FI diamond carrying that integrator, counted at the input amount, or at the output amount when the input is the native coin.",
+      "USD value of completed same-chain swaps routed through LI.FI with integrator apex-swap. Cronos, Mantle, and Solana: taken from the LI.FI analytics API (sending.amountUSD). Base, BSC, Robinhood, Arbitrum, Ethereum, Avalanche, Polygon, OP Mainnet, Sonic, HyperEVM, Linea, Unichain, Scroll, and Gnosis: every LiFiGenericSwapCompleted log on the LI.FI diamond carrying that integrator, counted at the input amount, or at the output amount when the input is the native coin.",
   },
 };
 
