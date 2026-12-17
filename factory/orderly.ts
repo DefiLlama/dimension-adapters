@@ -118,15 +118,6 @@ const feesConfigs: Record<string, Config> = {
       ProtocolRevenue: "All the revenue goes to the protocol",
     },
   },
-  "perptools": {
-    broker_id: "dextools",
-    start: "2025-11-25",
-    methodology: {
-      Fees: "Builder Fees collected from Orderly Network",
-      Revenue: "All the fees collected",
-      ProtocolRevenue: "All the revenue goes to the protocol",
-    },
-  },
   "nexus-trading-labs": {
     broker_id: "nexus_trading",
     start: "2026-03-23",
