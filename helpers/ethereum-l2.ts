@@ -61,6 +61,8 @@ export async function getVaultCountersAccruedWei(options: FetchOptions, feeVault
     throw new Error(`${chain}: invalid fee vault block range (first block ${firstBlock}, last block ${toBlock})`)
 
   const fromBlock = firstBlock - 1
+  if (toBlock === fromBlock) return 0n // No blocks were produced during the window.
+
   const accruedAt = async (block: number) => {
     const { output: vaultBalances } = await sdk.api2.eth.getBalances({ targets: feeVaults, chain, block })
     const processed = await sdk.api2.abi.multiCall({ abi: 'uint256:totalProcessed', calls: feeVaults, chain, block })

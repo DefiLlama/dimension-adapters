@@ -49,11 +49,12 @@ test('reads fees between the block before the first block and the closing block'
   assert.deepEqual(multiCall.mock.calls.map(({ arguments: [params] }) => params.block), [102, 99])
 })
 
-test('allows an empty window with matching snapshots at block zero', async (t) => {
+test('skips vault reads for empty windows, including at genesis', async (t) => {
   const getBalances = t.mock.method(sdk.api2.eth, 'getBalances', async () => ({ output: [{ balance: '100' }] }))
   const multiCall = t.mock.method(sdk.api2.abi, 'multiCall', async () => ['20'])
 
   assert.equal(await getVaultCountersAccruedWei(blockOptions(1, 0), feeVaults), 0n)
-  assert.deepEqual(getBalances.mock.calls.map(({ arguments: [params] }) => params?.block), [0, 0])
-  assert.deepEqual(multiCall.mock.calls.map(({ arguments: [params] }) => params?.block), [0, 0])
+  assert.equal(await getVaultCountersAccruedWei(blockOptions(100, 99), feeVaults), 0n)
+  assert.equal(getBalances.mock.callCount(), 0)
+  assert.equal(multiCall.mock.callCount(), 0)
 })
