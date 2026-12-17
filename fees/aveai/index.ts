@@ -166,11 +166,12 @@ const fetchSolana = async (options: FetchOptions) => {
 
 const fetch = async (options: FetchOptions): Promise<FetchResult> => {
   const dailyFees = options.chain === CHAIN.SOLANA ? await fetchSolana(options) : await fetchEVM(options);
-  return { dailyFees, dailyRevenue: dailyFees, dailyProtocolRevenue: dailyFees, };
+  return { dailyFees, dailyRevenue: dailyFees, dailyProtocolRevenue: dailyFees };
 };
 
-const feesDescription = "Fees collected by Ave routers from swaps and filled orders. On Solana, fees are measured in the token paid to the fee account.";
-const revenueDescription = "Fees from swaps and filled orders collected and kept by Ave.";
+const feesDescription = "Fees paid on swaps and filled orders through Ave. Solana fees are counted in the token paid.";
+const revenueDescription = "Swap and order fees kept by Ave.";
+const revenueBreakdown = { [METRIC.TRADING_FEES]: revenueDescription };
 
 const methodology = {
   Fees: feesDescription,
@@ -182,12 +183,8 @@ const breakdownMethodology = {
   Fees: {
     [METRIC.TRADING_FEES]: feesDescription,
   },
-  Revenue: {
-    [METRIC.TRADING_FEES]: revenueDescription,
-  },
-  ProtocolRevenue: {
-    [METRIC.TRADING_FEES]: revenueDescription,
-  },
+  Revenue: revenueBreakdown,
+  ProtocolRevenue: revenueBreakdown,
 };
 
 const adapter: SimpleAdapter = {
