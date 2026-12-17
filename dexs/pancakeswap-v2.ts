@@ -177,11 +177,15 @@ const buildDiscoverPairsSql = (chainId: number, factory: string, paddedTokens: s
     AND has(whitelist, topic2)
 `;
 
-// Sum amount0Out / amount1Out per pair from the Swap event payload. The data
-// field is "0x" + four uint256 (amount0In, amount1In, amount0Out, amount1Out),
-// so amount0Out occupies hex chars 131..194 (1-indexed substring(data, 131, 64))
-// and amount1Out occupies 195..258. EVM packs uint256 big-endian, so reverse
-// the bytes before reinterpretAsUInt256 (which reads little-endian).
+// Aggregate Swap event amounts per pair. The data field is "0x" + four uint256
+// (amount0In, amount1In, amount0Out, amount1Out) occupying 1-indexed hex chars
+// 3..66, 67..130, 131..194 and 195..258. EVM packs uint256 big-endian, so
+// reverse the bytes before reinterpretAsUInt256 (which reads little-endian).
+//
+// Group by (address, transaction_hash) first to flag same-transaction round
+// trips through a single pair (same 1% rule as getPhantomSwapKeys in
+// helpers/uniswap.ts): flagged groups are excluded from volume and returned
+// separately so fees book only the net tokens retained by the pool.
 //
 // PREWHERE matches the `logs_fast_lookup` projection layout
 // (chain, short_address, short_topic0, ...) so the engine prunes granules
@@ -197,23 +201,61 @@ const buildSwapAggSql = (
   fromBlock: number,
   toBlock: number,
 ): string => `
+  WITH tx_swaps AS (
+    SELECT
+      address AS pair,
+      transaction_hash,
+      COUNT(*) AS swap_count,
+      SUM(reinterpretAsUInt256(reverse(unhex(substring(data, 3, 64))))) AS a0_in,
+      SUM(reinterpretAsUInt256(reverse(unhex(substring(data, 67, 64))))) AS a1_in,
+      SUM(reinterpretAsUInt256(reverse(unhex(substring(data, 131, 64))))) AS a0_out,
+      SUM(reinterpretAsUInt256(reverse(unhex(substring(data, 195, 64))))) AS a1_out
+    FROM evm_indexer.logs
+    PREWHERE chain = ${chainId}
+      AND short_address IN (${hexListSql(shortAddresses, 8)})
+      AND short_topic0 = '${SWAP_SHORT_TOPIC0}'
+      AND address IN (${hexListSql(addresses, 40)})
+      AND topic0 = '${SWAP_TOPIC0}'
+      AND block_number >= ${fromBlock}
+      AND block_number <= ${toBlock}
+    GROUP BY address, transaction_hash
+  )
   SELECT
-    address AS pair,
-    toString(SUM(reinterpretAsUInt256(reverse(unhex(substring(data, 131, 64)))))) AS amount0_out,
-    toString(SUM(reinterpretAsUInt256(reverse(unhex(substring(data, 195, 64)))))) AS amount1_out
-  FROM evm_indexer.logs
-  PREWHERE chain = ${chainId}
-    AND short_address IN (${hexListSql(shortAddresses, 8)})
-    AND short_topic0 = '${SWAP_SHORT_TOPIC0}'
-    AND address IN (${hexListSql(addresses, 40)})
-    AND topic0 = '${SWAP_TOPIC0}'
-    AND block_number >= ${fromBlock}
-    AND block_number <= ${toBlock}
-  GROUP BY address
+    pair,
+    toString(SUM(if(is_rt, toUInt256(0), a0_out))) AS amount0_out,
+    toString(SUM(if(is_rt, toUInt256(0), a1_out))) AS amount1_out,
+    toString(SUM(if(is_rt, a0_in, toUInt256(0)))) AS rt_amount0_in,
+    toString(SUM(if(is_rt, a1_in, toUInt256(0)))) AS rt_amount1_in,
+    toString(SUM(if(is_rt, a0_out, toUInt256(0)))) AS rt_amount0_out,
+    toString(SUM(if(is_rt, a1_out, toUInt256(0)))) AS rt_amount1_out
+  FROM (
+    SELECT
+      pair,
+      a0_in,
+      a1_in,
+      a0_out,
+      a1_out,
+      (
+        swap_count >= 2
+        AND a0_in > 0 AND a0_out > 0 AND a1_in > 0 AND a1_out > 0
+        AND abs(toFloat64(a0_in) - toFloat64(a0_out)) * 100 <= toFloat64(a0_in) + toFloat64(a0_out)
+        AND abs(toFloat64(a1_in) - toFloat64(a1_out)) * 100 <= toFloat64(a1_in) + toFloat64(a1_out)
+      ) AS is_rt
+    FROM tx_swaps
+  )
+  GROUP BY pair
 `;
 
 type PairRow = Row & { pair: string; token0_padded: string; token1_padded: string };
-type SwapAggRow = Row & { pair: string; amount0_out: string; amount1_out: string };
+type SwapAggRow = Row & {
+  pair: string;
+  amount0_out: string;
+  amount1_out: string;
+  rt_amount0_in: string;
+  rt_amount1_in: string;
+  rt_amount0_out: string;
+  rt_amount1_out: string;
+};
 
 const unpadTopic = (t: string) => '0x' + String(t).slice(-40).toLowerCase();
 
@@ -229,10 +271,69 @@ const addBscVolume = (balances: sdk.Balances, token: string, amount: string) => 
   else balances.add(token, amount);
 };
 
+type RoundTripPair = {
+  token0: string;
+  token1: string;
+  in0: string;
+  in1: string;
+  out0: string;
+  out1: string;
+};
+
+const priceKeyFor = (chain: string, token: string) =>
+  chain === CHAIN.BSC && BSC_STABLECOIN_CG_IDS[token]
+    ? `coingecko:${BSC_STABLECOIN_CG_IDS[token]}`
+    : `${chain}:${token}`;
+
+const tokenPriceFor = (
+  chain: string,
+  token: string,
+  prices: Record<string, { price: number; decimals?: number }>,
+): { price: number; decimals: number } | undefined => {
+  const entry = prices[priceKeyFor(chain, token)];
+  if (!entry || !(entry.price > 0)) return undefined;
+  const decimals = chain === CHAIN.BSC && BSC_STABLECOIN_CG_IDS[token] ? 18 : entry.decimals;
+  if (decimals === undefined) return undefined;
+  return { price: entry.price, decimals };
+};
+
+async function addRoundTripRetainedFees(
+  options: FetchOptions,
+  result: ReturnType<typeof calculateFeesBalances>,
+  rtPairs: RoundTripPair[],
+) {
+  if (!rtPairs.length) return;
+  const keys = Array.from(
+    new Set(rtPairs.flatMap(({ token0, token1 }) => [priceKeyFor(options.chain, token0), priceKeyFor(options.chain, token1)])),
+  );
+  const prices = await sdk.coins.getPrices(keys, options.toTimestamp);
+  let rtRetainedUsd = 0;
+  for (const { token0, token1, in0, in1, out0, out1 } of rtPairs) {
+    const p0 = tokenPriceFor(options.chain, token0, prices);
+    const p1 = tokenPriceFor(options.chain, token1, prices);
+    if (!p0 || !p1) continue;
+    const net0Usd = (Number(BigInt(in0) - BigInt(out0)) / 10 ** p0.decimals) * p0.price;
+    const net1Usd = (Number(BigInt(in1) - BigInt(out1)) / 10 ** p1.decimals) * p1.price;
+    const rtOutUsd =
+      (Number(BigInt(out0)) / 10 ** p0.decimals) * p0.price +
+      (Number(BigInt(out1)) / 10 ** p1.decimals) * p1.price;
+    rtRetainedUsd += Math.max(0, Math.min(net0Usd + net1Usd, rtOutUsd * (FEE_CONFIG.Fees / 100)));
+  }
+  if (rtRetainedUsd > 0) {
+    const feeConfig = options.startTimestamp < CAKE_BURN_RATE_CHANGE_TIMESTAMP ? FEE_CONFIG_BEFORE_BURN_RATE_CHANGE : FEE_CONFIG;
+    result.dailyFees.addUSDValue(rtRetainedUsd);
+    result.dailyUserFees.addUSDValue(rtRetainedUsd);
+    result.dailySupplySideRevenue.addUSDValue(rtRetainedUsd * feeConfig.SupplySideRevenue / feeConfig.Fees);
+    result.dailyRevenue.addUSDValue(rtRetainedUsd * feeConfig.Revenue / feeConfig.Fees);
+    result.dailyProtocolRevenue.addUSDValue(rtRetainedUsd * feeConfig.ProtocolRevenue / feeConfig.Fees);
+    result.dailyHoldersRevenue.addUSDValue(rtRetainedUsd * feeConfig.HoldersRevenue / feeConfig.Fees);
+  }
+}
+
 async function getBscV2Data(options: FetchOptions): Promise<FetchResultV2> {
   const dailyVolume = options.createBalances()
 
-  const emptyResult = (): FetchResultV2 => ({
+  const emptyResult = () => ({
     dailyVolume,
     ...calculateFeesBalances(dailyVolume, options.startTimestamp),
   });
@@ -277,14 +378,28 @@ async function getBscV2Data(options: FetchOptions): Promise<FetchResultV2> {
     chSettings,
   );
 
+  const rtPairs: RoundTripPair[] = [];
   for (const row of swapRows) {
     const tokens = pairToTokens[String(row.pair).toLowerCase()];
     if (!tokens) continue;
     addBscVolume(dailyVolume, tokens.token0, row.amount0_out);
     addBscVolume(dailyVolume, tokens.token1, row.amount1_out);
+    if (row.rt_amount0_out !== '0' || row.rt_amount1_out !== '0') {
+      rtPairs.push({
+        token0: tokens.token0,
+        token1: tokens.token1,
+        in0: row.rt_amount0_in,
+        in1: row.rt_amount1_in,
+        out0: row.rt_amount0_out,
+        out1: row.rt_amount1_out,
+      });
+    }
   }
 
-  return emptyResult();
+  const result = emptyResult();
+  await addRoundTripRetainedFees(options, result, rtPairs);
+
+  return result;
 }
 
 // --- BSC: protocol fee from pairs outside the volume whitelist ---
@@ -363,7 +478,7 @@ async function addBscUnlistedPairsFeeShare(options: FetchOptions, v2Stats: any) 
 
 // --- Aptos V2 volume ---
 // https://github.com/pancakeswap/pancake-contracts-move — swap module on this account.
-// SwapEvent<X, Y> carries amount_*_out; one of the two outs is zero on a normal swap, so summing both is the output leg once.
+// SwapEvent<X, Y> carries amount_*_in and amount_*_out; group by (type, transaction_hash) first with the same 1% round-trip rule as BSC so round trips are excluded from volume and capped at net retained tokens for fees.
 
 const APTOS_SWAP_ACCOUNT = '0xc7efb4076dbe143cbcd98cfaaa929ecfc8f299203dfff63b95ccb6bfe19850fa';
 const APTOS_SWAP_EVENT = `${APTOS_SWAP_ACCOUNT}::swap::SwapEvent`;
@@ -383,36 +498,90 @@ const pairTokens = (eventType: string): [string, string] => {
   throw new Error(`Unparseable PancakeSwap Aptos swap type: ${eventType}`);
 };
 
+type AptosSwapAggRow = {
+  type: string;
+  amount_x_out: string;
+  amount_y_out: string;
+  rt_amount_x_in: string;
+  rt_amount_y_in: string;
+  rt_amount_x_out: string;
+  rt_amount_y_out: string;
+};
+
 const fetchAptosVolume: FetchV2 = async (options) => {
   const dailyVolume = options.createBalances();
-  const rows: { type: string; amount_x_out: string; amount_y_out: string }[] = await queryAllium(`
+  const rows: AptosSwapAggRow[] = await queryAllium(`
+    WITH tx_swaps AS (
+      SELECT
+        type,
+        transaction_hash,
+        COUNT(*) AS swap_count,
+        SUM(COALESCE(TRY_CAST(data:amount_x_in::STRING AS DECIMAL(38, 0)), 0)) AS ax_in,
+        SUM(COALESCE(TRY_CAST(data:amount_y_in::STRING AS DECIMAL(38, 0)), 0)) AS ay_in,
+        SUM(COALESCE(TRY_CAST(data:amount_x_out::STRING AS DECIMAL(38, 0)), 0)) AS ax_out,
+        SUM(COALESCE(TRY_CAST(data:amount_y_out::STRING AS DECIMAL(38, 0)), 0)) AS ay_out
+      FROM aptos.raw.events
+      WHERE block_timestamp >= TO_TIMESTAMP_NTZ(${options.fromTimestamp})
+        AND block_timestamp < TO_TIMESTAMP_NTZ(${options.toTimestamp})
+        AND account_address = '${APTOS_SWAP_ACCOUNT}'
+        AND type LIKE '${APTOS_SWAP_EVENT}<%'
+        AND transaction_success = TRUE
+      GROUP BY type, transaction_hash
+    )
     SELECT
       type,
-      CAST(SUM(TRY_CAST(data:amount_x_out::STRING AS DECIMAL(38, 0))) AS VARCHAR) AS amount_x_out,
-      CAST(SUM(TRY_CAST(data:amount_y_out::STRING AS DECIMAL(38, 0))) AS VARCHAR) AS amount_y_out
-    FROM aptos.raw.events
-    WHERE block_timestamp >= TO_TIMESTAMP_NTZ(${options.fromTimestamp})
-      AND block_timestamp < TO_TIMESTAMP_NTZ(${options.toTimestamp})
-      AND account_address = '${APTOS_SWAP_ACCOUNT}'
-      AND type LIKE '${APTOS_SWAP_EVENT}<%'
-      AND transaction_success = TRUE
-    GROUP BY 1
+      CAST(SUM(CASE WHEN is_rt THEN 0 ELSE ax_out END) AS VARCHAR) AS amount_x_out,
+      CAST(SUM(CASE WHEN is_rt THEN 0 ELSE ay_out END) AS VARCHAR) AS amount_y_out,
+      CAST(SUM(CASE WHEN is_rt THEN ax_in ELSE 0 END) AS VARCHAR) AS rt_amount_x_in,
+      CAST(SUM(CASE WHEN is_rt THEN ay_in ELSE 0 END) AS VARCHAR) AS rt_amount_y_in,
+      CAST(SUM(CASE WHEN is_rt THEN ax_out ELSE 0 END) AS VARCHAR) AS rt_amount_x_out,
+      CAST(SUM(CASE WHEN is_rt THEN ay_out ELSE 0 END) AS VARCHAR) AS rt_amount_y_out
+    FROM (
+      SELECT
+        type,
+        ax_in,
+        ay_in,
+        ax_out,
+        ay_out,
+        (
+          swap_count >= 2
+          AND ax_in > 0 AND ax_out > 0 AND ay_in > 0 AND ay_out > 0
+          AND ABS(ax_in - ax_out) * 100 <= ax_in + ax_out
+          AND ABS(ay_in - ay_out) * 100 <= ay_in + ay_out
+        ) AS is_rt
+      FROM tx_swaps
+    )
+    GROUP BY type
   `);
 
   if (!rows?.length) {
     throw new Error(`PancakeSwap v2 Aptos: no ${APTOS_SWAP_EVENT} rows for ${options.fromTimestamp}-${options.toTimestamp}`);
   }
 
+  const rtPairs: RoundTripPair[] = [];
   for (const row of rows) {
     const [tokenX, tokenY] = pairTokens(row.type);
     if (row.amount_x_out && row.amount_x_out !== '0') dailyVolume.add(tokenX, row.amount_x_out);
     if (row.amount_y_out && row.amount_y_out !== '0') dailyVolume.add(tokenY, row.amount_y_out);
+    if ((row.rt_amount_x_out && row.rt_amount_x_out !== '0') || (row.rt_amount_y_out && row.rt_amount_y_out !== '0')) {
+      rtPairs.push({
+        token0: tokenX,
+        token1: tokenY,
+        in0: row.rt_amount_x_in || '0',
+        in1: row.rt_amount_y_in || '0',
+        out0: row.rt_amount_x_out || '0',
+        out1: row.rt_amount_y_out || '0',
+      });
+    }
   }
 
-  return {
+  const result = {
     dailyVolume,
     ...calculateFeesBalances(dailyVolume, options.startTimestamp),
   };
+  await addRoundTripRetainedFees(options, result, rtPairs);
+
+  return result;
 };
 
 // --- Fee calculation helpers ---
@@ -484,33 +653,33 @@ const fetchV2 = async (options: FetchOptions) => {
 
 // --- Build adapter ---
 
-const BSC_UNLISTED_NOTE = " On BSC, pairs with a token outside the volume token lists are counted from the protocol's 0.08% share they pay, valued at the day's end; pairs whose liquidity mostly left that day are excluded.";
+const ROUND_TRIP_AND_UNLISTED_NOTES = " On BSC and Aptos, same-transaction round trips through a single pair are excluded from volume and their fees are capped at the net tokens retained by the pool. On BSC, pairs with a token outside the volume token lists are counted from the protocol's 0.08% share they pay, valued at the day's end; pairs whose liquidity mostly left that day are excluded.";
 
 const methodology = {
-  UserFees: "User pays 0.25% fees on each swap." + BSC_UNLISTED_NOTE,
-  ProtocolRevenue: "Treasury receives 0.0225% of each swap since 16 June 2022, 0.03% before." + BSC_UNLISTED_NOTE,
-  SupplySideRevenue: "LPs receive 0.17% of the fees." + BSC_UNLISTED_NOTE,
-  HoldersRevenue: "0.0575% of each swap is used to buy back and burn CAKE since 16 June 2022, 0.05% before." + BSC_UNLISTED_NOTE,
-  Revenue: "All revenue generated comes from user fees." + BSC_UNLISTED_NOTE,
-  Fees: "All fees comes from the user." + BSC_UNLISTED_NOTE,
+  UserFees: "User pays 0.25% fees on each swap." + ROUND_TRIP_AND_UNLISTED_NOTES,
+  ProtocolRevenue: "Treasury receives 0.0225% of each swap since 16 June 2022, 0.03% before." + ROUND_TRIP_AND_UNLISTED_NOTES,
+  SupplySideRevenue: "LPs receive 0.17% of the fees." + ROUND_TRIP_AND_UNLISTED_NOTES,
+  HoldersRevenue: "0.0575% of each swap is used to buy back and burn CAKE since 16 June 2022, 0.05% before." + ROUND_TRIP_AND_UNLISTED_NOTES,
+  Revenue: "All revenue generated comes from user fees." + ROUND_TRIP_AND_UNLISTED_NOTES,
+  Fees: "All fees comes from the user." + ROUND_TRIP_AND_UNLISTED_NOTES,
 }
 
 const breakdownMethodology = {
   Fees: {
-    [METRIC.SWAP_FEES]: 'User pays 0.25% fees on each swap.' + BSC_UNLISTED_NOTE,
+    [METRIC.SWAP_FEES]: 'User pays 0.25% fees on each swap.' + ROUND_TRIP_AND_UNLISTED_NOTES,
   },
   Revenue: {
-    [METRIC.PROTOCOL_REVENUE]: 'Treasury receives 0.0225% of each swap since 16 June 2022, 0.03% before.' + BSC_UNLISTED_NOTE,
-    [METRIC.HOLDERS_REVENUE]: '0.0575% of each swap is used to buy back and burn CAKE since 16 June 2022, 0.05% before.' + BSC_UNLISTED_NOTE,
+    [METRIC.PROTOCOL_REVENUE]: 'Treasury receives 0.0225% of each swap since 16 June 2022, 0.03% before.' + ROUND_TRIP_AND_UNLISTED_NOTES,
+    [METRIC.HOLDERS_REVENUE]: '0.0575% of each swap is used to buy back and burn CAKE since 16 June 2022, 0.05% before.' + ROUND_TRIP_AND_UNLISTED_NOTES,
   },
   ProtocolRevenue: {
-    [METRIC.PROTOCOL_REVENUE]: 'Treasury receives 0.0225% of each swap since 16 June 2022, 0.03% before.' + BSC_UNLISTED_NOTE,
+    [METRIC.PROTOCOL_REVENUE]: 'Treasury receives 0.0225% of each swap since 16 June 2022, 0.03% before.' + ROUND_TRIP_AND_UNLISTED_NOTES,
   },
   SupplySideRevenue: {
-    [METRIC.LP_REVENUE]: 'LPs receive 0.17% of the fees.' + BSC_UNLISTED_NOTE,
+    [METRIC.LP_REVENUE]: 'LPs receive 0.17% of the fees.' + ROUND_TRIP_AND_UNLISTED_NOTES,
   },
   HoldersRevenue: {
-    [METRIC.BUY_BACK_AND_BURN]: '0.0575% of each swap is used to buy back and burn CAKE since 16 June 2022, 0.05% before.' + BSC_UNLISTED_NOTE,
+    [METRIC.BUY_BACK_AND_BURN]: '0.0575% of each swap is used to buy back and burn CAKE since 16 June 2022, 0.05% before.' + ROUND_TRIP_AND_UNLISTED_NOTES,
   },
 }
 
