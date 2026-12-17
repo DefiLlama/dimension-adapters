@@ -1,5 +1,5 @@
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
-import { fetchTransfersFromLIFIAPI, LifiDiamonds, LifiTransfer, LIFI_UNSUPPORTED_CHAINS } from "../helpers/aggregators/lifi";
+import { fetchTransfersFromLIFIAPI, LifiDiamonds, LifiTransfer, LIFI_UNSUPPORTED_CHAINS, MAX_TRANSFER_USD } from "../helpers/aggregators/lifi";
 import { CHAIN } from "../helpers/chains";
 import ADDRESSES from "../helpers/coreAssets.json";
 
@@ -33,10 +33,12 @@ const fetch = async (options: FetchOptions) => {
   const { chainId, id } = LifiDiamonds[options.chain];
   const lifiChainId = Number(chainId ?? (id.startsWith("0x") ? options.api.chainId : id));
 
-  for (const { sending, receiving, feeCosts } of await getTransfers(options.startTimestamp, options.endTimestamp)) {
-    // same-chain swaps only
-    if (sending.chainId !== lifiChainId || receiving.chainId !== lifiChainId) continue;
-    dailyVolume.addUSDValue(Number(sending.amountUSD));
+  for (const { sending, receiving, substatus, feeCosts } of await getTransfers(options.startTimestamp, options.endTimestamp)) {
+    // same-chain swaps only; a refunded bridge reports its source chain as receiving chain
+    if (sending.chainId !== lifiChainId || receiving.chainId !== lifiChainId || substatus === "REFUNDED") continue;
+    const amountUSD = Number(sending.amountUSD);
+    if (amountUSD > MAX_TRANSFER_USD) continue; // corrupt amountUSD, same rule as the LI.FI listing
+    dailyVolume.addUSDValue(amountUSD);
 
     for (const { feeSplit, token } of feeCosts ?? []) {
       if (!feeSplit || feeSplit.integratorFee === "0") continue;

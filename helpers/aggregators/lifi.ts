@@ -686,7 +686,7 @@ export const LifiFeeCollectors: IContract = {
 // spiking the daily total from ~$0.6M to ~$100M. Drop single transfers above this ceiling; it
 // sits far above any legit single bridge on these chains (observed max ~$60k, daily totals $1-5M).
 // ponytail: blunt magnitude cap, catches the egregious 10^8-off errors, not subtle mispricing.
-const MAX_TRANSFER_USD = 50_000_000;
+export const MAX_TRANSFER_USD = 50_000_000;
 
 // li.quest 429s when every API-routed chain paginates at once, so all analytics requests from this
 // process go through a single queue with a gap between them. Retrying alone does not help: the
