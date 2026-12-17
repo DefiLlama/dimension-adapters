@@ -1,3 +1,4 @@
+import { ethers } from "ethers";
 import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { addTokensReceived, getETHReceived, getSolanaReceived } from "../helpers/token";
@@ -44,13 +45,26 @@ const fetchSolana = async (options: FetchOptions) => {
   return { dailyFees, dailyRevenue: dailyFees, dailyProtocolRevenue: dailyFees };
 };
 
-// Phantom uses Matcha to sell their tokens for ETH
-// we must exclude ETH transferred from Matcha Router contracts
+// Phantom sells its tokens for ETH through Matcha; those proceeds are not fees
 const matcha_routers = [
   '0x8331f9ACcE69b02C281F40a00706f758665ccE77',
   '0x07d889ebae9E9203a0443EdBa3cB5ca499c4ceF1',
 ];
 const token_excluded_senders = new Set([...eth_fee_wallet_addresses, ...matcha_routers].map(i => i.toLowerCase()));
+
+const ENTRY_POINT_V07 = '0x0000000071727De22E5E9d8BAf0edAc6f37da032';
+// Phantom's ERC-4337 paymaster: users' smart accounts repay the gas it sponsors to the fee wallets
+const PHANTOM_PAYMASTER = '0x2cc0c7981d846b9f2a16276556f6e8cb52bfb633';
+const USER_OPERATION_EVENT_TOPIC = '0x49628fd1471006c1482da88028e9ce4dbb080b815c9b0344d39e5a8e6ec1419f';
+
+const getGasRepayments = async (options: FetchOptions) => {
+  const sponsoredOps = await options.getLogs({
+    target: ENTRY_POINT_V07,
+    topics: [USER_OPERATION_EVENT_TOPIC, null, null, ethers.zeroPadValue(PHANTOM_PAYMASTER, 32)] as any,
+    entireLog: true,
+  });
+  return new Set(sponsoredOps.map((log: any) => `${log.transactionHash}-0x${log.topics[2].slice(26)}`.toLowerCase()));
+};
 
 // ETH fetch function for each chain
 const fetch = async (options: FetchOptions) => {
@@ -60,21 +74,20 @@ const fetch = async (options: FetchOptions) => {
     targets: eth_fee_wallet_addresses,
     notFromSenders: matcha_routers,
   });
-  // On a token swap the 0.85% fee is paid to the fee wallet in the swapped token, e.g. 0.025504 of 3.000562 USDC in
-  // tx 0x635da7062de4d433d8caea92126a2a8f1492a14659562a68de1dc645f828893a. Same exclusions as the native leg.
+  const gasRepayments = await getGasRepayments(options);
   await addTokensReceived({
     options,
     targets: eth_fee_wallet_addresses,
     balances: dailyFees,
-    logFilter: (log) => !token_excluded_senders.has(log.from),
+    logFilter: (log) => !token_excluded_senders.has(log.from) && !gasRepayments.has(`${log.transactionHash}-${log.from}`.toLowerCase()),
   });
   return { dailyFees, dailyRevenue: dailyFees, dailyProtocolRevenue: dailyFees };
 };
 
 const methodology = {
-  Fees: 'All fees paid by users for swapping, bridging in Phantom wallet. On EVM chains this is the native coin and the ERC-20 tokens Phantom\'s fee wallets receive: the swap fee, paid in the native coin or in the swapped token, and the tokens users\' smart accounts pay the fee wallet to cover gas that Phantom\'s paymaster sponsored (ERC-4337 gas recharges).',
-  Revenue: 'All fees collected by Phantom: swap and bridge fees, and on EVM chains the ERC-4337 gas recharges paid to its fee wallets.',
-  ProtocolRevenue: 'All fees collected by Phantom: swap and bridge fees, and on EVM chains the ERC-4337 gas recharges paid to its fee wallets.',
+  Fees: 'Swap and bridge fees users pay Phantom (0.85% on most swaps), received by its fee wallets in the native coin or, on EVM chains, in the swapped token. Excludes the gas users repay to Phantom\'s ERC-4337 paymaster.',
+  Revenue: 'Swap and bridge fees received by Phantom\'s fee wallets, all kept by Phantom.',
+  ProtocolRevenue: 'Swap and bridge fees received by Phantom\'s fee wallets, all kept by Phantom.',
 }
 
 const adapter: SimpleAdapter = {
@@ -87,7 +100,6 @@ const adapter: SimpleAdapter = {
     [CHAIN.ETHEREUM]: { fetch },
     [CHAIN.BASE]: { fetch },
     [CHAIN.POLYGON]: { fetch },
-    // Monad mainnet launched 2025-11-24; the token leg needs blocks, which the chain does not have before that
     [CHAIN.MONAD]: { fetch, start: '2025-11-24' },
   },
   isExpensiveAdapter: true
