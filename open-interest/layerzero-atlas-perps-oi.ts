@@ -1,11 +1,11 @@
 import { SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
-import { atlasRpc, mapMarkets } from "../helpers/layerzero-atlas";
+import { atlasRpc, mapPerpMarkets } from "../helpers/layerzero-atlas";
 
 const fetch = async () => {
   // Read every perp market by id: a market closed to new orders leaves the default atlas.getTickers list
   // but can still hold positions.
-  const tickers = await mapMarkets("perp", (marketId) => atlasRpc("atlas.getTicker", { marketId }));
+  const tickers = await mapPerpMarkets((marketId) => atlasRpc("atlas.getTicker", { marketId }));
 
   // openInterestValue = open contracts x mark price in USDT, each contract counted once (one-sided):
   // a market whose only open position came from a single fill reports that fill's size, not twice it
