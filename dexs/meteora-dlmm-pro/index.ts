@@ -88,9 +88,6 @@ const fetch = async (options: FetchOptions) => {
     GROUP BY 1, 2, 3
   `);
 
-  // DLMM Pro trades every day: an empty result means Dune has not decoded the window, not a day without swaps
-  if (!rows.length) throw new Error('meteora-dlmm-pro: no swap events on Dune for this window');
-
   const totalSwaps = rows.reduce((sum, row) => sum + Number(row.swaps), 0);
   const unmappedSwaps = rows.filter((row) => !row.token_x || !row.token_y).reduce((sum, row) => sum + Number(row.swaps), 0);
   if (unmappedSwaps > totalSwaps * MAX_SHARE_UNMAPPED)
