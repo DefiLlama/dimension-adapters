@@ -8,8 +8,7 @@ type IContract = {
     id: string;
     start: string;
     // numeric LI.FI chainId for the analytics API; needed when `id` is a contract address and the chain is
-    // read from the API: LIFI_API_CHAINS, and in the Jumper adapters every chain but JUMPER_GETLOGS_CHAINS.
-    // Falls back to `id`.
+    // read from the API: LIFI_API_CHAINS, and every chain in the Jumper adapters. Falls back to `id`.
     chainId?: string;
     deadFrom?: string;
   }
@@ -85,6 +84,7 @@ export const LifiDiamonds: IContract = {
   },
   [CHAIN.MOONRIVER]: {
     id: '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE',
+    chainId: '1285',
     start: '2023-10-18',
     deadFrom: '2026-01-06', // LI.FI dropped the chain (not in li.quest/v1/chains); last transfer on this day
   },
@@ -106,6 +106,7 @@ export const LifiDiamonds: IContract = {
   },
   [CHAIN.ABSTRACT]: {
     id: '0x4f8C9056bb8A3616693a76922FA35d53C056E5b3',
+    chainId: '2741',
     start: '2025-01-15'
   },
   [CHAIN.SONIC]: {
@@ -140,6 +141,7 @@ export const LifiDiamonds: IContract = {
   },
   [CHAIN.OP_BNB]: {
     id: '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE',
+    chainId: '204',
     start: '2023-10-24',
     deadFrom: '2026-10-14', // LI.FI dropped the chain (not in li.quest/v1/chains); last transfer on this day
   },
@@ -150,6 +152,7 @@ export const LifiDiamonds: IContract = {
   },
   [CHAIN.AURORA]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
+    chainId: '1313161554',
     start: '2022-10-21',
     deadFrom: '2026-01-07', // LI.FI dropped the chain (not in li.quest/v1/chains); last transfer on this day
   },
@@ -200,11 +203,13 @@ export const LifiDiamonds: IContract = {
   },
   [CHAIN.POLYGON_ZKEVM]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
+    chainId: '1101',
     start: '2023-06-01',
     deadFrom: '2026-01-07', // LI.FI dropped the chain (not in li.quest/v1/chains); last transfer on this day
   },
   [CHAIN.FANTOM]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
+    chainId: '250',
     start: '2022-10-18',
     deadFrom: '2025-11-11', // LI.FI dropped the chain (not in li.quest/v1/chains); last transfer on this day
   },
@@ -240,6 +245,7 @@ export const LifiDiamonds: IContract = {
   },
   [CHAIN.BLAST]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
+    chainId: '81457',
     start: '2024-05-17',
     deadFrom: '2026-10-14', // LI.FI dropped the chain (not in li.quest/v1/chains); last transfer on this day
   },
@@ -443,11 +449,6 @@ export const JUMPER_INTEGRATORS = [
   'jumperadvanced', 'jumperrwa', 'perps-widget', 'jumperperps',
 ]
 
-// The Jumper adapters read every chain from the LI.FI analytics API except these: LI.FI dropped them and the API
-// answers 400 for every period, including before deadFrom, so they keep their on-chain getLogs read and their history.
-export const JUMPER_GETLOGS_CHAINS: string[] = [
-  CHAIN.ABSTRACT, CHAIN.MOONRIVER, CHAIN.FANTOM, CHAIN.POLYGON_ZKEVM, CHAIN.AURORA, CHAIN.BLAST, CHAIN.OP_BNB,
-]
 
 // Chains whose volume is fetched via the LI.FI analytics API instead of on-chain getLogs
 // (non-EVM chains, or low-volume EVM chains not on the DefiLlama logs indexer whose public
@@ -839,10 +840,9 @@ const integratorVolumeCache = new Map<string, Promise<Map<number, ChainVolume>>>
 
 // Same-chain (swap) or cross-chain (bridge) USD volume that `integrators` sent from `chain` in [start, endTime).
 // One all-chain query per window with the integrator filter applied server-side, shared by every chain of the run,
-// so only these integrators' transfers are paged instead of every LI.FI transfer of every chain.
+// so only these integrators' transfers are paged instead of every LI.FI transfer of every chain. With no fromChain,
+// chains LI.FI dropped (which answer 400 as fromChain, see LIFI_UNSUPPORTED_CHAINS) still return their history.
 export const fetchIntegratorVolumeFromLIFIAPI = async (chain: Chain, start: number, endTime: number, integrators: string[], swapType: 'cross-chain' | 'same-chain'): Promise<number> => {
-  if (LIFI_UNSUPPORTED_CHAINS.includes(chain)) return 0;
-
   const key = `${start}-${endTime}-${integrators.join(',')}`;
   if (!integratorVolumeCache.has(key)) {
     if (integratorVolumeCache.size >= 24) integratorVolumeCache.delete(integratorVolumeCache.keys().next().value!);
