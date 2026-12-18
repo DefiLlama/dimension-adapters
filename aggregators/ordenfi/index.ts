@@ -10,6 +10,8 @@ const ORDENFI_ROUTER_V2 = "0x0123735279dbF2E327B7ac1071fB470bd72e9CA5";
 
 const ACTION_SWAP = "0x497a7733c30c446bed91d579fce5ede8c3e0fbcdbe90a491d0a07e91d5b88b71"; // keccak256("SWAP")
 const NATIVE = ADDRESSES.null;
+const PROTOCOL_SWAP_FEES = "Protocol Swap Fees";
+const PARTNER_FEES = "Partner Fees";
 
 const ORDENFI_ACTION_EVENT =
   "event OrdenFiAction(address indexed user, bytes32 indexed actionType, address indexed tokenIn, address recipient, uint256 amountIn, string tag)";
@@ -82,13 +84,13 @@ const fetch = async (options: FetchOptions) => {
     addSwapVolume(dailyVolume, options.chain, tokenIn, amountIn, tokenOut, grossOut);
 
     if (protocolFee > 0n) {
-      addTokenAmount(dailyFees, tokenOut, protocolFee, "Protocol Swap Fees");
-      addTokenAmount(dailyRevenue, tokenOut, protocolFee, "Protocol Swap Fees");
-      addTokenAmount(dailyProtocolRevenue, tokenOut, protocolFee, "Protocol Swap Fees");
+      addTokenAmount(dailyFees, tokenOut, protocolFee, PROTOCOL_SWAP_FEES);
+      addTokenAmount(dailyRevenue, tokenOut, protocolFee, PROTOCOL_SWAP_FEES);
+      addTokenAmount(dailyProtocolRevenue, tokenOut, protocolFee, PROTOCOL_SWAP_FEES);
     }
     if (partnerFee > 0n) {
-      addTokenAmount(dailyFees, tokenOut, partnerFee, "Partner Fees");
-      addTokenAmount(dailySupplySideRevenue, tokenOut, partnerFee, "Partner Fees");
+      addTokenAmount(dailyFees, tokenOut, partnerFee, PARTNER_FEES);
+      addTokenAmount(dailySupplySideRevenue, tokenOut, partnerFee, PARTNER_FEES);
     }
   }
 
@@ -99,6 +101,27 @@ const fetch = async (options: FetchOptions) => {
     dailyProtocolRevenue,
     dailySupplySideRevenue,
   };
+};
+
+const breakdownMethodology = {
+  Fees: {
+    [PROTOCOL_SWAP_FEES]:
+      "Optional protocol fee deducted from swap output on OrdenFiRouterV2 and sent to the OrdenFi treasury.",
+    [PARTNER_FEES]:
+      "Optional Developer API partner integrator fee (0-100 bps) deducted from swap output and paid directly to partner recipients.",
+  },
+  Revenue: {
+    [PROTOCOL_SWAP_FEES]:
+      "Protocol swap fees retained by the OrdenFi treasury.",
+  },
+  ProtocolRevenue: {
+    [PROTOCOL_SWAP_FEES]:
+      "Protocol swap fees retained by the OrdenFi treasury.",
+  },
+  SupplySideRevenue: {
+    [PARTNER_FEES]:
+      "Integrator fees paid directly on-chain to Developer API partner recipients.",
+  },
 };
 
 const adapter: SimpleAdapter = {
@@ -120,6 +143,7 @@ const adapter: SimpleAdapter = {
     SupplySideRevenue:
       "Optional integrator fees paid directly to Developer API partner recipients.",
   },
+  breakdownMethodology,
 };
 
 export default adapter;
