@@ -7,8 +7,8 @@ type IContract = {
   [c: string | Chain]: {
     id: string;
     start: string;
-    // numeric LI.FI chainId for the analytics API; set only when `id` is a contract
-    // address but the chain is API-routed (see LIFI_API_CHAINS). Falls back to `id`.
+    // numeric LI.FI chainId for the analytics API; set whenever `id` is a contract address, since the
+    // Jumper adapters API-route every chain (and the LI.FI ones route LIFI_API_CHAINS). Falls back to `id`.
     chainId?: string;
     deadFrom?: string;
   }
@@ -84,6 +84,7 @@ export const LifiDiamonds: IContract = {
   },
   [CHAIN.MOONRIVER]: {
     id: '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE',
+    chainId: '1285',
     start: '2023-10-18',
     deadFrom: '2026-01-06', // LI.FI dropped the chain (not in li.quest/v1/chains); last transfer on this day
   },
@@ -105,14 +106,17 @@ export const LifiDiamonds: IContract = {
   },
   [CHAIN.ABSTRACT]: {
     id: '0x4f8C9056bb8A3616693a76922FA35d53C056E5b3',
+    chainId: '2741',
     start: '2025-01-15'
   },
   [CHAIN.SONIC]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
+    chainId: '146',
     start: '2025-01-22'
   },
   [CHAIN.UNICHAIN]: {
     id: '0x864b314D4C5a0399368609581d3E8933a63b9232',
+    chainId: '130',
     start: '2025-02-12'
   },
   // [CHAIN.VELAS]: {
@@ -126,6 +130,7 @@ export const LifiDiamonds: IContract = {
   },
   [CHAIN.BERACHAIN]: {
     id: '0xf909c4Ae16622898b885B89d7F839E0244851c66',
+    chainId: '80094',
     start: '2025-02-12'
   },
   [CHAIN.INK]: {
@@ -136,44 +141,54 @@ export const LifiDiamonds: IContract = {
   },
   [CHAIN.OP_BNB]: {
     id: '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE',
+    chainId: '204',
     start: '2023-10-24',
     deadFrom: '2026-10-14', // LI.FI dropped the chain (not in li.quest/v1/chains); last transfer on this day
   },
   [CHAIN.SONEIUM]: {
     id: '0x864b314D4C5a0399368609581d3E8933a63b9232',
+    chainId: '1868',
     start: '2025-02-17'
   },
   [CHAIN.AURORA]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
+    chainId: '1313161554',
     start: '2022-10-21',
     deadFrom: '2026-01-07', // LI.FI dropped the chain (not in li.quest/v1/chains); last transfer on this day
   },
   [CHAIN.ARBITRUM]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
+    chainId: '42161',
     start: '2023-08-21'
   },
   [CHAIN.OPTIMISM]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
+    chainId: '10',
     start: '2023-07-25'
   },
   [CHAIN.BASE]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
+    chainId: '8453',
     start: '2023-08-15'
   },
   [CHAIN.ETHEREUM]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
+    chainId: '1',
     start: '2023-07-27'
   },
   [CHAIN.AVAX]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
+    chainId: '43114',
     start: '2022-10-18'
   },
   [CHAIN.BSC]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
+    chainId: '56',
     start: '2023-07-21',
   },
   [CHAIN.LINEA]: {
     id: '0xDE1E598b81620773454588B85D6b5D4eEC32573e',
+    chainId: '59144',
     start: '2023-08-28'
   },
   [CHAIN.MANTLE]: {
@@ -183,28 +198,34 @@ export const LifiDiamonds: IContract = {
   },
   [CHAIN.POLYGON]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
+    chainId: '137',
     start: '2023-07-20'
   },
   [CHAIN.POLYGON_ZKEVM]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
+    chainId: '1101',
     start: '2023-06-01',
     deadFrom: '2026-01-07', // LI.FI dropped the chain (not in li.quest/v1/chains); last transfer on this day
   },
   [CHAIN.FANTOM]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
+    chainId: '250',
     start: '2022-10-18',
     deadFrom: '2025-11-11', // LI.FI dropped the chain (not in li.quest/v1/chains); last transfer on this day
   },
   [CHAIN.MODE]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
+    chainId: '34443',
     start: '2024-04-15'
   },
   [CHAIN.SCROLL]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
+    chainId: '534352',
     start: '2024-02-06'
   },
   [CHAIN.ERA]: {
     id: '0x341e94069f53234fe6dabef707ad424830525715',
+    chainId: '324',
     start: '2023-07-13'
   },
   [CHAIN.METIS]: {
@@ -214,6 +235,7 @@ export const LifiDiamonds: IContract = {
   },
   [CHAIN.XDAI]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
+    chainId: '100',
     start: '2023-07-24'
   },
   [CHAIN.TAIKO]: {
@@ -223,6 +245,7 @@ export const LifiDiamonds: IContract = {
   },
   [CHAIN.BLAST]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
+    chainId: '81457',
     start: '2024-05-17',
     deadFrom: '2026-10-14', // LI.FI dropped the chain (not in li.quest/v1/chains); last transfer on this day
   },
@@ -249,11 +272,13 @@ export const LifiDiamonds: IContract = {
   },
   [CHAIN.KATANA]: {
     id: '0xC59fe32C9549e3E8B5dCcdAbC45BD287Bd5bA2bc',
+    chainId: '747474',
     start: '2025-07-01'
   },
   // DefiLlama does not differentiate HyperEVM from Hyperliquid; this uses the HyperEVM diamond deployment
   [CHAIN.HYPERLIQUID]: {
     id: '0x0a0758d937d1059c356D4714e57F5df0239bce1A',
+    chainId: '999',
     start: '2025-05-19'
   },
   [CHAIN.KLAYTN]: {
@@ -268,10 +293,12 @@ export const LifiDiamonds: IContract = {
   },
   [CHAIN.ROBINHOOD]: {
     id: '0xB477751B76CF82d00a686A1232f5fCD772414Af3',
+    chainId: '4663',
     start: '2026-05-11'
   },
   [CHAIN.MONAD]: {
     id: '0x026F252016A7C47CDEf1F05a3Fc9E20C92a49C37',
+    chainId: '143',
     start: '2025-10-02'
   },
   // deployments/arc.json; start is Arc's public launch, the first day of sustained swaps.
@@ -300,6 +327,7 @@ export const LifiDiamonds: IContract = {
   },
   [CHAIN.XLAYER]: {
     id: '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE',
+    chainId: '196',
     start: '2024-09-23'
   },
   [CHAIN.WC]: {
@@ -414,6 +442,13 @@ export const LifiDiamonds: IContract = {
   }
 }
 
+// Integrator tags under the Jumper umbrella: the main app, legacy transferto.xyz, the gas/gasless flows and the
+// Advanced, RWA and Perps products. Shared by the Jumper swap and bridge adapters so the two cannot drift apart.
+export const JUMPER_INTEGRATORS = [
+  'jumper.exchange', 'transferto.xyz', 'jumper.exchange.gas', 'lifi-gasless-jumper',
+  'jumperadvanced', 'jumperrwa', 'perps-widget', 'jumperperps',
+]
+
 // Chains whose volume is fetched via the LI.FI analytics API instead of on-chain getLogs
 // (non-EVM chains, or low-volume EVM chains not on the DefiLlama logs indexer whose public
 // RPCs don't serve a full day of eth_getLogs reliably). For every chain here, the API fromChain
@@ -435,6 +470,9 @@ export const LIFI_API_CHAINS = [
 // LIFI_API_CHAINS so their history is preserved and getLogs (unreliable on all four) is not used.
 export const LIFI_UNSUPPORTED_CHAINS: string[] = [
   CHAIN.TAIKO, CHAIN.SWELLCHAIN, CHAIN.SUPERPOSITION, CHAIN.SOPHON,
+  // dropped by LI.FI too; listed so the Jumper adapters (which API-route every chain) get 0 instead of a 400.
+  // The LI.FI adapters still read it via getLogs, so this does not affect them.
+  CHAIN.ABSTRACT,
 ]
 
 export const LifiFeeCollectors: IContract = {
