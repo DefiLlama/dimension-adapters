@@ -15,8 +15,8 @@ const FULFILLED = `event FulfilledOrder(${ORDER} order, bytes32 orderId, uint256
 // earlier DlnDestination versions, without actualFulfillAmount; filled exactly takeAmount
 const FULFILLED_LEGACY = `event FulfilledOrder(${ORDER} order, bytes32 orderId, address sender, address unlockAuthority)`;
 
-// start dates from fees/dln (per-chain DLN launch dates); Arc, MegaETH and Tempo are not listed there, so no start
-const chainConfig: Record<string, { start?: string }> = {
+// start dates match fees/dln (per-chain DLN launch dates)
+const chainConfig: Record<string, { start: string }> = {
   [CHAIN.ETHEREUM]: { start: '2023-03-31' },
   [CHAIN.BSC]: { start: '2023-03-31' },
   [CHAIN.POLYGON]: { start: '2023-03-31' },
@@ -43,9 +43,9 @@ const chainConfig: Record<string, { start?: string }> = {
   [CHAIN.MONAD]: { start: '2025-11-24' },
   [CHAIN.CRONOS]: { start: '2025-12-17' },
   [CHAIN.ROBINHOOD]: { start: '2026-07-13' },
-  [CHAIN.ARC]: {},
-  [CHAIN.MEGAETH]: {},
-  [CHAIN.TEMPO]: {},
+  [CHAIN.MEGAETH]: { start: '2026-02-09' },
+  [CHAIN.ARC]: { start: '2026-09-16' },
+  [CHAIN.TEMPO]: { start: '2026-11-25' },
   // not tracked: zkSync-based chains (Abstract, Cronos zkEVM, Sophon) deploy DLN at different addresses, Neon has no RPC,
   // the SDK disables getLogs on Sei, and Injective EVM block lookups fail
 };
