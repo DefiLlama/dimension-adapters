@@ -879,6 +879,16 @@ const builderConfigs: Record<string, BuilderConfig> = {
       ProtocolRevenue: "Fees collected by OneKey from Hyperliquid Perps as Builder Revenue.",
     },
   },
+  "banos-tools": {
+    // Banos Tools (https://banostools.com): automated market-making sessions on Hyperliquid HIP-4 outcome markets.
+    // Every order a session places carries this builder code.
+    // First day with fills in the builder_fills archive for this address:
+    // https://stats-data.hyperliquid.xyz/Mainnet/builder_fills/0x502819965c05c8e7247b292cb6b2954ed524e6d6/20261027.csv.lz4
+    addresses: ["0x502819965c05c8e7247b292cb6b2954ed524e6d6"],
+    start: "2026-10-27",
+    market: "outcome",
+    breakdownFees: true,
+  },
   "outcome-xyz": {
     addresses: ["0xab5dbc057628bc18523c4cdfc0e1e2ebdbecb704"],
     start: "2026-05-02",
