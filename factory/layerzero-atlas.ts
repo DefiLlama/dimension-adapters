@@ -46,21 +46,25 @@ const getFills = (from: number, to: number) => fillsCache[`${from}-${to}`] ??= (
   return fills;
 })();
 
-const exportBuilderAdapter = ({ name, builderId, start }: BuilderConfig): SimpleAdapter => {
+// Perp market ids are sequential from 2^32 + 1, spot market ids are below 2^32 (ZRO/USDT is 1), see helpers/layerzero-atlas.ts
+const isPerpMarket = (marketId: number) => marketId > 2 ** 32;
+
+const exportBuilderAdapter = ({ name, builderId, start }: BuilderConfig, market: "perp" | "spot"): SimpleAdapter => {
+  const markets = market === "perp" ? "perpetual" : "spot";
   const fetch = async (options: FetchOptions) => {
     const fills = await getFills(options.startTimestamp * 1000, options.endTimestamp * 1000); // from inclusive, to exclusive
     const dailyVolume = options.createBalances();
     const dailyFees = options.createBalances();
     for (const fill of fills) {
-      if (fill.builderId !== builderId) continue;
+      if (fill.builderId !== builderId || isPerpMarket(fill.marketId) !== (market === "perp")) continue;
       dailyVolume.addUSDValue(Number(fill.size) * Number(fill.price)); // USDT
       dailyFees.addUSDValue(Number(fill.builderFee), BUILDER_FEES);
     }
     return { dailyVolume, dailyFees, dailyUserFees: dailyFees, dailyRevenue: dailyFees, dailyProtocolRevenue: dailyFees };
   };
 
-  const fees = `Builder fees paid by users on LayerZero ATLAS trades placed through ${name}; excludes the ATLAS trading fee and the builder rebate ATLAS pays out of it.`;
-  const revenue = `Builder fees on LayerZero ATLAS trades placed through ${name}, all kept by ${name}.`;
+  const fees = `Builder fees paid by users on LayerZero ATLAS ${markets} trades placed through ${name}; excludes the ATLAS trading fee and the builder rebate ATLAS pays out of it.`;
+  const revenue = `Builder fees on LayerZero ATLAS ${markets} trades placed through ${name}, all kept by ${name}.`;
   return {
     version: 2,
     pullHourly: true,
@@ -69,7 +73,7 @@ const exportBuilderAdapter = ({ name, builderId, start }: BuilderConfig): Simple
     chains: [CHAIN.LAYERZERO_ZERO],
     start,
     methodology: {
-      Volume: `Notional volume of LayerZero ATLAS fills from orders placed through ${name}, which carry its Builder ID.`,
+      Volume: `Notional volume of LayerZero ATLAS ${markets} fills from orders placed through ${name}, which carry its Builder ID.`,
       Fees: fees,
       UserFees: fees,
       Revenue: revenue,
@@ -85,6 +89,10 @@ const exportBuilderAdapter = ({ name, builderId, start }: BuilderConfig): Simple
 };
 
 const protocols: Record<string, SimpleAdapter> = {};
-for (const [slug, config] of Object.entries(configs)) protocols[slug] = exportBuilderAdapter(config);
+// Perps and spot are separate listings: <slug> for perps, <slug>-spot for spot.
+for (const [slug, config] of Object.entries(configs)) {
+  protocols[slug] = exportBuilderAdapter(config, "perp");
+  protocols[`${slug}-spot`] = exportBuilderAdapter(config, "spot");
+}
 
 export const { protocolList, getAdapter } = createFactoryExports(protocols);
