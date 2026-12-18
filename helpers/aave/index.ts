@@ -440,22 +440,21 @@ export async function getPoolFees(pool: AaveLendingPoolConfig, options: FetchOpt
            * The math calculation for liquidation fees
            * 
            * where:
-           * e - collateral amount emitted from the event
+           * e - collateral amount emitted from the event (net of the protocol fee)
            * x - liquidation bonus rate
            * y - liquidation protocol fee rate
-           * a - liquidated collateral amount
+           * c - gross collateral seized from the borrower
            * b - liquidation bonus
            * b2 - liquidation bonus fees for protocol
            * 
-           * 1. b2 = yb
+           * 1. b = c - c / x
            * 
-           * 2. e = a + b
+           * 2. b2 = yb
            * 
-           * 3. b = xa
+           * 3. e = c - b2
            * 
            * from 1, 2, 3:
-           * b = (e - e / x)
-           * b2 = b * y
+           * c = e / (1 - y + y / x)
            * 
            */
     
@@ -464,7 +463,8 @@ export async function getPoolFees(pool: AaveLendingPoolConfig, options: FetchOpt
           const y = reserveLiquidationConfigs[sdk.util.normalizeAddress(event.collateralAsset)].protocolFee / PercentageMathDecimals
 
           // protocol fees from liquidation bonus, if no bonus (x = 0), expect b = b2
-          const b = x > 0 ? (e - e / x) : 0
+          const c = x > 0 ? e / (1 - y + y / x) : e
+          const b = x > 0 ? (c - c / x) : 0
           const b2 = x > 0 ? b * y : b
           
           // count liquidation bonus as fees
