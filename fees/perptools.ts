@@ -33,7 +33,7 @@ export async function fetchDay(market: "perps" | "spot", dateString: string) {
 export async function fetchAtlasSpot({ dateString }: FetchOptions) {
   const { atlas } = await fetchDay("spot", dateString);
   return {
-    volume: usd(atlas?.volume_usd, "spot volume_usd", dateString),
+    takerVolume: usd(atlas?.taker_volume_usd, "spot taker_volume_usd", dateString),
     fees: usd(atlas?.app_fee_usd, "spot app_fee_usd", dateString),
   };
 }
@@ -41,7 +41,7 @@ export async function fetchAtlasSpot({ dateString }: FetchOptions) {
 async function fetchAtlasPerp({ dateString }: FetchOptions) {
   const { atlas } = await fetchDay("perps", dateString);
   return {
-    volume: usd(atlas?.volume_usd, "perp volume_usd", dateString),
+    takerVolume: usd(atlas?.taker_volume_usd, "perp taker_volume_usd", dateString),
     liquidations: usd(atlas?.liquidation_volume_usd, "perp liquidation_volume_usd", dateString),
     fees: usd(atlas?.app_fee_usd, "perp app_fee_usd", dateString),
   };
@@ -65,8 +65,9 @@ async function fetchAtlas(options: FetchOptions) {
   dailyFees.addUSDValue(perp.fees, ATLAS_PERP_FEES);
   dailyFees.addUSDValue(spot.fees, ATLAS_SPOT_FEES);
   return {
-    // Liquidation fills are part of the API's volume and are not perp volume.
-    dailyVolume: perp.volume - perp.liquidations,
+    // Taker volume only. The API does not split liquidation fills by side, so all of them are taken off:
+    // the figure can only come out lower, never higher.
+    dailyVolume: Math.max(perp.takerVolume - perp.liquidations, 0),
     dailyFees,
     dailyRevenue: dailyFees.clone(),
     dailyProtocolRevenue: dailyFees.clone(),
@@ -87,7 +88,7 @@ const adapter: SimpleAdapter = {
   },
   doublecounted: true,
   methodology: {
-    Volume: "Perp volume of trades placed through PERPTools: maker and taker volume under its Orderly broker id, and fills carrying its Builder ID on LayerZero ATLAS, liquidations excluded.",
+    Volume: "Perp volume of trades placed through PERPTools: maker and taker volume under its Orderly broker id, and taker volume of fills carrying its Builder ID on LayerZero ATLAS, liquidations excluded.",
     Fees: "Builder fees PERPTools charges on top of the venue's fees: the Orderly builder fee, and the ATLAS Builder Fee on perp and spot fills.",
     Revenue: "All builder fees.",
     ProtocolRevenue: "All builder fees go to the protocol.",

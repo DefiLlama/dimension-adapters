@@ -5,7 +5,7 @@ import { ATLAS_START, fetchAtlasSpot } from "../fees/perptools";
 // Spot builder fees are counted in fees/perptools.ts.
 const fetch = async (options: FetchOptions) => {
   const spot = await fetchAtlasSpot(options);
-  return { dailyVolume: spot.volume };
+  return { dailyVolume: spot.takerVolume };
 };
 
 const adapter: SimpleAdapter = {
@@ -15,7 +15,7 @@ const adapter: SimpleAdapter = {
   start: ATLAS_START,
   doublecounted: true,
   methodology: {
-    Volume: "Spot volume of fills carrying the PERPTools Builder ID on the LayerZero ATLAS order book.",
+    Volume: "Taker volume of spot fills carrying the PERPTools Builder ID on the LayerZero ATLAS order book.",
   },
 };
 
