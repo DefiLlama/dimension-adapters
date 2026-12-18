@@ -2,6 +2,7 @@ import { formatUnits, Interface } from "ethers";
 import { FetchGetLogsOptions, FetchOptions, SimpleAdapter } from "../adapters/types";
 import { chainConfig as feeChains, DEFAULT_MAX_BLOCK_RANGE, ZERO } from "../fees/o1-launchpad/config";
 import { events, lower } from "../fees/o1-launchpad/events";
+import { getCache, setCache } from "../helpers/cache";
 import { CHAIN } from "../helpers/chains";
 import { getPhantomSwapKeys, phantomSwapKey } from "../helpers/uniswap";
 
@@ -13,37 +14,71 @@ const ConvertToAssets = "function convertToAssets(uint256 shares) view returns (
 // The Base pre-atomic rehearsal has on-chain fee history but is excluded from public Launchpad activity.
 const baseRehearsalFactory = "0xb9e5910043353717af54d8dd34b6ee57ffe49c35";
 
-// The Launchpad hooks are installed on these chain-specific Uniswap v4 PoolManagers.
-const poolManagers: Record<string, string> = {
-  [CHAIN.BASE]: "0x498581ff718922c3f8e6a244956af099b2652b2b",
-  [CHAIN.ROBINHOOD]: "0x8366a39cc670b4001a1121b8f6a443a643e40951",
-  [CHAIN.BSC]: "0x28e2ea090877bf75740558f6bfb36a5ffee9e9df",
-  [CHAIN.ARC]: "0x8366a39cc670b4001a1121b8f6a443a643e40951",
-  [CHAIN.XLAYER]: "0x360e68faccca8ca495c1b759fd9eee466db9fb32",
-  [CHAIN.MONAD]: "0x188d586ddcf52439676ca21a244753fa19f9ea8e",
-  [CHAIN.ELYSIUM]: "0xe2e105d3f7209a9da11f83ccf3e7398a753823f1",
-};
-
 type Deployment = { factory: string; hook: string; firstBlock: number; burnsQuote?: boolean };
-
-// Volume also covers the retired Tax v1 deployment, PADS, and the wstO launch factories.
-// Deployment addresses and first blocks come from the o1 Launchpad contract registry.
-const extraDeployments: Record<string, Deployment[]> = {
-  [CHAIN.BASE]: [
-    { factory: "0x29cad997f3cf1aa9ca51e12be29c09e3e00f119a", hook: "0x0f519cb7c904063914c9440cba55deebeb0e6acc", firstBlock: 51657963 },
-    { factory: "0xac7bd3254d7182a32ae3ce7fcd0ab86c88fcd91f", hook: "0xaa4b4fabf41754e759338778e6031a156eea6acc", firstBlock: 52196234, burnsQuote: true },
-    { factory: "0xff6ff1dfa6938707db8dd78d7e74999e8177126f", hook: "0xfe97d6f3f59ec48f2953c702e55e0ca199392acc", firstBlock: 52233994 },
-  ],
-  [CHAIN.ROBINHOOD]: [
-    { factory: "0xac7bd3254d7182a32ae3ce7fcd0ab86c88fcd91f", hook: "0x96268d6832bf2c552bb30c5fd6ea92228d816acc", firstBlock: 81837838, burnsQuote: true },
-    { factory: "0xff6ff1dfa6938707db8dd78d7e74999e8177126f", hook: "0xa72db329ad404afc85e07dfbf125be9f977f2acc", firstBlock: 83656230 },
-  ],
+type ChainConfig = {
+  start: string;
+  poolManager: string;
+  deployments: Deployment[];
+  maxBlockRange?: number;
+  wsto?: string;
 };
 
-// These are ERC-4626 shares of O in the respective chain's vault (staking.o1.exchange).
-const wsto: Record<string, string> = {
-  [CHAIN.BASE]: "0x80c6bae89b636c6ee96fe8f198c0d6926c2c91df",
-  [CHAIN.ROBINHOOD]: "0xe92bd1c05e4e308792003c8205127a6fa662b4d4",
+// Public launches use the fee adapter's deployment registry, plus retired Tax v1, PADS
+// and wstO factories. PoolManagers and ERC-4626 vaults are from the o1 contract registry.
+const chainConfig: Record<string, ChainConfig> = {
+  [CHAIN.BASE]: {
+    start: "2026-07-08",
+    poolManager: "0x498581ff718922c3f8e6a244956af099b2652b2b",
+    wsto: "0x80c6bae89b636c6ee96fe8f198c0d6926c2c91df",
+    deployments: [
+      ...feeChains[CHAIN.BASE].suites.filter(d => d.factory !== baseRehearsalFactory),
+      { factory: "0x29cad997f3cf1aa9ca51e12be29c09e3e00f119a", hook: "0x0f519cb7c904063914c9440cba55deebeb0e6acc", firstBlock: 51657963 },
+      { factory: "0xac7bd3254d7182a32ae3ce7fcd0ab86c88fcd91f", hook: "0xaa4b4fabf41754e759338778e6031a156eea6acc", firstBlock: 52196234, burnsQuote: true },
+      { factory: "0xff6ff1dfa6938707db8dd78d7e74999e8177126f", hook: "0xfe97d6f3f59ec48f2953c702e55e0ca199392acc", firstBlock: 52233994 },
+    ],
+    maxBlockRange: feeChains[CHAIN.BASE].maxBlockRange,
+  },
+  [CHAIN.ROBINHOOD]: {
+    start: "2026-07-03",
+    poolManager: "0x8366a39cc670b4001a1121b8f6a443a643e40951",
+    wsto: "0xe92bd1c05e4e308792003c8205127a6fa662b4d4",
+    deployments: [
+      ...feeChains[CHAIN.ROBINHOOD].suites,
+      { factory: "0xac7bd3254d7182a32ae3ce7fcd0ab86c88fcd91f", hook: "0x96268d6832bf2c552bb30c5fd6ea92228d816acc", firstBlock: 81837838, burnsQuote: true },
+      { factory: "0xff6ff1dfa6938707db8dd78d7e74999e8177126f", hook: "0xa72db329ad404afc85e07dfbf125be9f977f2acc", firstBlock: 83656230 },
+    ],
+    maxBlockRange: feeChains[CHAIN.ROBINHOOD].maxBlockRange,
+  },
+  [CHAIN.BSC]: {
+    start: feeChains[CHAIN.BSC].start,
+    poolManager: "0x28e2ea090877bf75740558f6bfb36a5ffee9e9df",
+    deployments: feeChains[CHAIN.BSC].suites,
+    maxBlockRange: feeChains[CHAIN.BSC].maxBlockRange,
+  },
+  [CHAIN.ARC]: {
+    start: feeChains[CHAIN.ARC].start,
+    poolManager: "0x8366a39cc670b4001a1121b8f6a443a643e40951",
+    deployments: feeChains[CHAIN.ARC].suites,
+    maxBlockRange: feeChains[CHAIN.ARC].maxBlockRange,
+  },
+  [CHAIN.XLAYER]: {
+    start: feeChains[CHAIN.XLAYER].start,
+    poolManager: "0x360e68faccca8ca495c1b759fd9eee466db9fb32",
+    deployments: feeChains[CHAIN.XLAYER].suites,
+    maxBlockRange: feeChains[CHAIN.XLAYER].maxBlockRange,
+  },
+  [CHAIN.MONAD]: {
+    start: feeChains[CHAIN.MONAD].start,
+    poolManager: "0x188d586ddcf52439676ca21a244753fa19f9ea8e",
+    deployments: feeChains[CHAIN.MONAD].suites,
+    maxBlockRange: feeChains[CHAIN.MONAD].maxBlockRange,
+  },
+  [CHAIN.ELYSIUM]: {
+    start: feeChains[CHAIN.ELYSIUM].start,
+    poolManager: "0xe2e105d3f7209a9da11f83ccf3e7398a753823f1",
+    deployments: feeChains[CHAIN.ELYSIUM].suites,
+    maxBlockRange: feeChains[CHAIN.ELYSIUM].maxBlockRange,
+  },
 };
 
 type ChainLog = {
@@ -53,6 +88,11 @@ type ChainLog = {
   logIndex: number;
   args: Record<string, any>;
 };
+
+// Keep concurrent hourly runs in this process from overwriting a newer checkpoint.
+const registrySyncs = new Map<string, Promise<void>>();
+// Persist after 64 SDK ranges, balancing restart work against rewriting the pool list.
+const rangesPerCheckpoint = 64;
 
 const fetch = async (options: FetchOptions) => {
   const chain = options.chain;
@@ -64,24 +104,24 @@ const fetch = async (options: FetchOptions) => {
     throw new Error(`Invalid o1 Launchpad block interval on ${chain}`);
   if (fromBlock > toBlock) return { dailyVolume };
 
-  const { suites, maxBlockRange = DEFAULT_MAX_BLOCK_RANGE } = feeChains[chain];
-  const deployments: Deployment[] = [...suites, ...(extraDeployments[chain] ?? [])]
-    .filter(({ factory, firstBlock }) => firstBlock <= toBlock && (chain !== CHAIN.BASE || factory !== baseRehearsalFactory));
-  if (!deployments.length) return { dailyVolume };
+  const { deployments, poolManager, wsto, maxBlockRange = DEFAULT_MAX_BLOCK_RANGE } = chainConfig[chain];
+  const firstLaunchBlock = Math.min(...deployments.map(d => d.firstBlock));
+  if (toBlock < firstLaunchBlock) return { dailyVolume };
+
+  // SDK 5.0.255 pads by 10 blocks per side and compares the exclusive block span.
+  const launchRange = maxBlockRange - 21;
 
   async function readLogs(
     eventAbi: string, targets: string[], first: number,
-    { cacheInCloud = false, topics }: Pick<FetchGetLogsOptions, "cacheInCloud" | "topics"> = {},
+    topics?: FetchGetLogsOptions["topics"], last = toBlock,
   ): Promise<ChainLog[]> {
     if (targets.length === 0) return [];
     const logs = await options.getLogs({
-      targets, eventAbi, fromBlock: first === toBlock ? first - 1 : first, toBlock,
-      onlyArgs: false, entireLog: true, parseLog: true, cacheInCloud, topics, skipCache: !cacheInCloud,
+      targets, eventAbi, fromBlock: first === last ? first - 1 : first, toBlock: last,
+      onlyArgs: false, entireLog: true, parseLog: true, topics, skipCache: true,
       // The indexer expands topic alternatives into separate queries. RPC handles the filter in one request.
       skipIndexer: Boolean(topics),
-      // Keep factory history in a single cached range per emitter. Apply the chain's
-      // window-query limit to swaps and fees only, so cached history is read once.
-      maxBlockRange: cacheInCloud ? undefined : maxBlockRange,
+      maxBlockRange: eventAbi === events.launch ? launchRange : maxBlockRange,
     });
     const unique = new Map<string, ChainLog>();
     for (const log of logs) {
@@ -91,27 +131,54 @@ const fetch = async (options: FetchOptions) => {
       const address = log.address ?? log.source;
       if (!Number.isInteger(blockNumber) || !Number.isInteger(logIndex) || !hash || !address || !log.args)
         throw new Error(`Missing on-chain position for o1 Launchpad event on ${chain}`);
-      if (blockNumber < first || blockNumber > toBlock) continue;
+      if (blockNumber < first || blockNumber > last) continue;
       const transactionHash = lower(hash);
       unique.set(`${transactionHash}:${logIndex}`, { address: lower(address), transactionHash, blockNumber, logIndex, args: log.args });
     }
     return [...unique.values()];
   }
 
-  // Factory Launched events identify the o1-owned curve and its quote token, including launches
-  // earlier than this window and swaps in the launch transaction itself.
-  const factories = new Map(deployments.map(deployment => [deployment.factory, deployment]));
-  const launches = await readLogs(events.launch, [...factories.keys()], Math.min(...deployments.map(d => d.firstBlock)), { cacheInCloud: true });
-  const pools = new Map(launches.map(({ address, args }) => [lower(args.poolId), {
-    quote: lower(args.quote), tokenIsCurrency0: lower(args.token) < lower(args.quote), deployment: factories.get(address)!,
-  }]));
+  // The SDK splits before reading its event cache. Cache the compact registry once
+  // per chain instead, then apply the RPC range limit only to the unscanned tail.
+  const factories = new Map(deployments.map(d => [d.factory, d]));
+  const registryKey = "o1-launchpad-volume-pools";
+  const sources = deployments.map(d => d.factory + ":" + d.firstBlock).join(",");
+  type Pool = { id: string; factory: string; block: number; quote: string; tokenIsCurrency0: boolean };
+  async function syncRegistry() {
+    const cached: { sources?: string; through?: number; pools?: Pool[] } = await getCache(registryKey, chain);
+    const reuse = cached.sources === sources && cached.through !== undefined && Array.isArray(cached.pools);
+    const registry = reuse ? cached.pools! : [];
+    let nextBlock = reuse ? cached.through! + 1 : firstLaunchBlock;
+    while (nextBlock <= toBlock) {
+      const last = Math.min(toBlock, nextBlock + launchRange * rangesPerCheckpoint - 1);
+      const targets = deployments.filter(d => d.firstBlock <= last).map(d => d.factory);
+      const launches = await readLogs(events.launch, targets, nextBlock, undefined, last);
+      for (const { address, blockNumber, args } of launches) {
+        registry.push({ id: lower(args.poolId), factory: address, block: blockNumber,
+          quote: lower(args.quote), tokenIsCurrency0: lower(args.token) < lower(args.quote) });
+      }
+      // Commit the cursor with the pools only after the entire inclusive range succeeds.
+      await setCache(registryKey, chain, { sources, through: last, pools: registry });
+      nextBlock = last + 1;
+    }
+    return registry;
+  }
+
+  const sync = (registrySyncs.get(chain) ?? Promise.resolve()).then(syncRegistry);
+  // Propagate errors to this fetch while allowing the next run to resume.
+  registrySyncs.set(chain, sync.then(() => {}, () => {}));
+  const registry = await sync;
+  // Backfills can run out of order. Never use a launch from a later window.
+  const pools = new Map(registry.filter(p => p.block <= toBlock).map(p => [
+    p.id, { quote: p.quote, tokenIsCurrency0: p.tokenIsCurrency0, deployment: factories.get(p.factory)! },
+  ]));
   if (!pools.size) return { dailyVolume };
 
   // For small registries, filter on indexed pool IDs so unrelated PoolManager traffic does not
   // fill RPC responses. Larger registries use a single manager scan with local membership checks.
   // The SDK accepts topic alternatives, although FetchGetLogsOptions types only scalar topics.
   const topics = pools.size <= 256 ? [SwapTopic, [...pools.keys()]] as unknown as FetchGetLogsOptions["topics"] : undefined;
-  const swaps = await readLogs(Swap, [poolManagers[chain]], fromBlock, { topics });
+  const swaps = await readLogs(Swap, [poolManager], fromBlock, topics);
   const launchSwaps = swaps.filter(log => pools.has(lower(log.args.id)));
   // Liquidity is locked by the launch hook. Also exclude near-net-zero same-pool round trips.
   const phantom = getPhantomSwapKeys(launchSwaps, []);
@@ -164,7 +231,7 @@ const fetch = async (options: FetchOptions) => {
 
   for (const [quote, amount] of volume) {
     if (quote === ZERO) dailyVolume.addGasToken(amount);
-    else if (quote === wsto[chain]) {
+    else if (quote === wsto) {
       const assets = await options.api.call({ target: quote, abi: ConvertToAssets, params: [amount.toString()] });
       dailyVolume.addCGToken("o1-exchange", Number(formatUnits(assets, 18)));
     } else dailyVolume.add(quote, amount);
@@ -172,19 +239,11 @@ const fetch = async (options: FetchOptions) => {
   return { dailyVolume };
 };
 
-// First UTC days with public Launchpad volume in the historical replay.
-const volumeStarts: Partial<Record<string, string>> = {
-  [CHAIN.BASE]: "2026-07-08",
-  [CHAIN.ROBINHOOD]: "2026-07-03",
-};
-
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
   fetch,
-  adapter: Object.fromEntries(Object.entries(feeChains).map(([chain, { start }]) => [
-    chain, { start: volumeStarts[chain] ?? start },
-  ])),
+  adapter: chainConfig,
   methodology: {
     Volume: "Gross quote-side volume of swaps on public o1 Launchpad curves, including quote fees paid by buyers and swaps on wstO curves, with wstO valued at its historical redemption rate into O.",
   },
