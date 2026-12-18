@@ -72,6 +72,8 @@ export interface CuratorConfig {
       morpho?: Array<string>;
       morphoV2?: Array<string>;
       euler?: Array<string>;
+      // Morpho V1 vaults whose performance fee goes to an outside curator: booked as supply side, not revenue
+      externalCuratorMorpho?: Array<string>;
 
       // initial owner of morpho vaults
       morphoVaultOwners?: Array<string>;
@@ -924,34 +926,47 @@ export function getCuratorExport(curatorConfig: CuratorConfig): SimpleAdapter {
         const morpho = await getMorphoVaults(options, vaults.morpho, vaults.morphoVaultOwners)
         const morphoV2 = await getMorphoVaultsV2(options, vaults.morphoV2, vaults.morphoVaultV2Owners)
         const euler = await getEulerVaults(options, vaults.euler, vaults.eulerVaultOwners)
-        const excluded = morpho.length || morphoV2.length || euler.length
+        const externalCuratorMorpho = vaults.externalCuratorMorpho ?? []
+        const excluded = morpho.length || morphoV2.length || euler.length || externalCuratorMorpho.length
           ? await getBlacklistedVaultsForChain(options)
           : new Set<string>()
         const isIncluded = (vault: string) => !excluded.has(vault.toLowerCase())
         const morphoVaults = morpho.filter(isIncluded)
         const morphoVaultsV2 = morphoV2.filter(isIncluded)
+        const externalCuratorMorphoVaults = externalCuratorMorpho.filter(isIncluded)
         const eulerVaults = euler.filter(isIncluded)
 
-        if (morphoVaults.length || morphoVaultsV2.length) {
-          const morphoBalances = {
+        const getMorphoBalances = async (v1Vaults: Array<string>, v2Vaults: Array<string> = []) => {
+          const balances = {
             dailyFees: options.createBalances(),
             dailyRevenue: options.createBalances(),
             dailySupplySideRevenue: options.createBalances(),
           }
-          if (morphoVaults.length > 0) {
-            await getMorphoVaultFee(options, morphoBalances, morphoVaults, curatorConfig.breakdownFees)
+          if (v1Vaults.length > 0) {
+            await getMorphoVaultFee(options, balances, v1Vaults, curatorConfig.breakdownFees)
           }
-          if (morphoVaultsV2.length > 0) {
-            await getMorphoVaultV2Fee(options, morphoBalances, morphoVaultsV2, curatorConfig.breakdownFees)
+          if (v2Vaults.length > 0) {
+            await getMorphoVaultV2Fee(options, balances, v2Vaults, curatorConfig.breakdownFees)
           }
           for (const token of await getExcludedAssets(options.chain, options.dateString)) {
-            morphoBalances.dailyFees.removeTokenBalance(token)
-            morphoBalances.dailyRevenue.removeTokenBalance(token)
-            morphoBalances.dailySupplySideRevenue.removeTokenBalance(token)
+            balances.dailyFees.removeTokenBalance(token)
+            balances.dailyRevenue.removeTokenBalance(token)
+            balances.dailySupplySideRevenue.removeTokenBalance(token)
           }
+          return balances
+        }
+
+        if (morphoVaults.length || morphoVaultsV2.length) {
+          const morphoBalances = await getMorphoBalances(morphoVaults, morphoVaultsV2)
           dailyFees.addBalances(morphoBalances.dailyFees)
           dailyRevenue.addBalances(morphoBalances.dailyRevenue)
           dailySupplySideRevenue.addBalances(morphoBalances.dailySupplySideRevenue)
+        }
+        if (externalCuratorMorphoVaults.length > 0) {
+          const externalBalances = await getMorphoBalances(externalCuratorMorphoVaults)
+          dailyFees.addBalances(externalBalances.dailyFees)
+          dailySupplySideRevenue.addBalances(externalBalances.dailySupplySideRevenue)
+          dailySupplySideRevenue.addBalances(externalBalances.dailyRevenue, METRICS.FeesToExternalCurators)
         }
 
         if (eulerVaults.length > 0) {
