@@ -41,13 +41,6 @@ const builderConfigs: Record<string, BuilderConfig> = {
     methodology: {
       Volume: "Notional volume of Hyperliquid perpetual fills tagged with GTE's builder code, including HIP-3 markets. Excludes Atlas perps, spot swaps, and fills without the builder code.",
     },
-    // The public builder series does not break out GTE's referral share per fill.
-    // https://docs.gte.xyz/fees#referrals
-    extraReturnFields: {
-      dailyFees: undefined,
-      dailyRevenue: undefined,
-      dailyProtocolRevenue: undefined,
-    },
   },
   "coinbase-wallet-perps": {
     // Coinbase Wallet (https://www.coinbase.com/wallet) in-app perps trading on Hyperliquid. Orders carry this builder
