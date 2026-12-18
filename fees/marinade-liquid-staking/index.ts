@@ -2,7 +2,7 @@ import ADDRESSES from '../../helpers/coreAssets.json'
 import fetchURL from "../../utils/fetchURL"
 import { FetchOptions, FetchResult, SimpleAdapter } from "../../adapters/types"
 import { CHAIN } from "../../helpers/chains"
-import { SAM_HOLDERS_REVENUE_METHODOLOGY, SAM_MNDE_BUYBACK_SHARE } from "../../helpers/marinade"
+import { getSamMndeBuybackShare, SAM_HOLDERS_REVENUE_METHODOLOGY } from "../../helpers/marinade"
 
 interface MarinadeAmounts {
   dailyFees: string;
@@ -12,7 +12,7 @@ interface MarinadeAmounts {
   dailySupplySideRevenue: string;
 }
 
-const fetch = async ({ createBalances }: FetchOptions) => {
+const fetch = async ({ createBalances, dateString }: FetchOptions) => {
   // Amounts in SOL lamports
   const amounts: MarinadeAmounts = (await fetchURL('https://stats-api.marinade.finance/v1/integrations/defillama/fees')).liquid
   const coin = ADDRESSES.solana.SOL
@@ -26,13 +26,15 @@ const fetch = async ({ createBalances }: FetchOptions) => {
   dailyRevenue.add(coin, amounts.dailyRevenue);
   dailySupplySideRevenue.add(coin, amounts.dailySupplySideRevenue);
 
+  const buybackShare = getSamMndeBuybackShare(dateString)
+
   return {
     dailyFees,
     dailyUserFees,
     dailyRevenue,
-    dailyProtocolRevenue: dailyRevenue.clone(1 - SAM_MNDE_BUYBACK_SHARE),
+    dailyProtocolRevenue: dailyRevenue.clone(1 - buybackShare),
     dailySupplySideRevenue,
-    dailyHoldersRevenue: dailyRevenue.clone(SAM_MNDE_BUYBACK_SHARE),
+    dailyHoldersRevenue: dailyRevenue.clone(buybackShare),
   }
 }
 
