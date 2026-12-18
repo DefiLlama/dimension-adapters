@@ -4,40 +4,27 @@ import ADDRESSES from "../helpers/coreAssets.json";
 import { addTokensReceived, getSolanaReceived } from "../helpers/token";
 import { METRIC } from "../helpers/metrics";
 
-/**
- * Crux (https://cruxprotocol.xyz): a trading terminal and launchpad. One account trades coins on Solana, Base,
- * BNB Chain, Robinhood Chain and Elysium from a single cash balance.
- *
- * Crux charges 0.5% of each trade (0.15% on major tokens), at least $0.05, never above 5%, always in the cash
- * token (USDC, or USDT on BNB Chain, USDG on Robinhood Chain), inside the trade's own transaction:
- *  - EVM chains: KyberSwap's fee receiver in each swap, and a direct transfer on Crux's own pools, both paid to the
- *    Crux fee wallet 0x9DA02AcEace7d782496a0AA31b68a7170AA5312C (the same address on every EVM chain).
- *  - Solana: a USDC transfer to the Crux fee wallet in the same transaction as the Jupiter swap.
- * All fees are kept by Crux: there are no referral, cashback or holder payouts.
- */
-
+// Same wallet on every EVM chain, sample fee tx on Base: 0xc778e77155197d9e1d2cc9ceb0fe95cebf7e2d02a9f54c10df1d3b624aa14dfc
 const EVM_FEE_WALLET = "0x9DA02AcEace7d782496a0AA31b68a7170AA5312C";
-// Solana: fees go to the fee wallet, or to the wallet that pays Crux users' network fees while that one runs low.
-const SOLANA_FEE_WALLETS = [
-  "54drirH8v2r6WQqXesLTWfcBS9GbN3c2ckVDaKBo4jFC", // fee wallet
-  "F2ZSVEaHRHpyB5qSeQVGufRDYPx2hF7yAX4LwwsGY8D9", // network-fee wallet
-];
+// Solana fees land in the wallet that pays users' network fees, sample fee tx: 3dHTKz6rBmrNA24Drq78d67Sh5MfrEnphdYKnmu5Vi9657NuqLDhUGhHpzVWStLeQSer58o3oyNsCnVZ61oVFuaC
+const SOLANA_FEE_WALLET = "F2ZSVEaHRHpyB5qSeQVGufRDYPx2hF7yAX4LwwsGY8D9";
+// Crux's Solana cash wallet: receives top-ups and sweeps from the fee wallet, no trade fees
+const SOLANA_CASH_WALLET = "54drirH8v2r6WQqXesLTWfcBS9GbN3c2ckVDaKBo4jFC";
 
-// The cash token each chain's fees are paid in, and the first day Crux trading ran there.
 const chainConfig: Record<string, { start: string; cash?: string }> = {
-  [CHAIN.SOLANA]: { start: "2026-11-20" },
+  [CHAIN.SOLANA]: { start: "2026-11-16" },
   [CHAIN.BASE]: { start: "2026-11-19", cash: ADDRESSES.base.USDC },
   [CHAIN.BSC]: { start: "2026-11-17", cash: ADDRESSES.bsc.USDT },
   [CHAIN.ROBINHOOD]: { start: "2026-12-02", cash: "0x5fc5360d0400a0fd4f2af552add042d716f1d168" }, // USDG
-  [CHAIN.ELYSIUM]: { start: "2026-12-16", cash: "0xb47c4c8f73f009cc0c0d3f92b388d13e293f0b65" }, // USDC
+  [CHAIN.ELYSIUM]: { start: "2026-12-16", cash: ADDRESSES.elysium.USDC },
 };
 
 async function fetch(options: FetchOptions) {
   const dailyFees = options.createBalances();
   if (options.chain === CHAIN.SOLANA) {
-    await getSolanaReceived({ options, balances: dailyFees, targets: SOLANA_FEE_WALLETS, mints: [ADDRESSES.solana.USDC] });
+    await getSolanaReceived({ options, balances: dailyFees, target: SOLANA_FEE_WALLET, mints: [ADDRESSES.solana.USDC], blacklists: [SOLANA_CASH_WALLET] });
   } else {
-    // Only the cash token: the fee wallet also holds gas coins, which are not fees.
+    // cash token only: the wallet also receives gas top-ups
     await addTokensReceived({ options, balances: dailyFees, target: EVM_FEE_WALLET, tokens: [chainConfig[options.chain].cash!] });
   }
   const fees = dailyFees.clone(1, METRIC.TRADING_FEES);
