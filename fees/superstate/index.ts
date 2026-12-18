@@ -26,7 +26,6 @@ async function getPrices(timestamp: number): Promise<number> {
   return price[1] / 1e6;
 }
 
-// Solana supply at the window's end: the last balance of every token account of the mint
 async function getSolanaSupply(endTimestamp: number): Promise<number> {
   const rows = await queryAllium(`
     WITH checks AS (
@@ -85,11 +84,10 @@ const methodology = {
   Revenue: "0.15% Annual Management fee collected by Invesco",
 };
 
-// no pullHourly: NAV comes from a once-a-day oracle print and intra-day negative prints are netted
-// in a daily window but fail (negative value) in an hourly one, inflating the hourly sum ~15%
+// daily: the Allium Solana balance scan takes minutes per run, and NAV is a once-a-day oracle print
+// whose intra-day negative prints net out in a daily window but fail in an hourly one
 const adapter: SimpleAdapter = {
-  version: 2,
-  pullHourly: false,
+  version: 1,
   methodology,
   fetch,
   chains: [CHAIN.ETHEREUM, CHAIN.PLUME, [CHAIN.SOLANA, { start: SOLANA_MINT_CREATED }]],
