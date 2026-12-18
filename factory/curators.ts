@@ -939,8 +939,14 @@ const configs: Record<string, CuratorConfig> = {
       [CHAIN.PHAROS]: {
         // "RockawayX USDC" (roxUSDC), Morpho V2, performanceFee 15%. Its curator safe
         // 0x8747...d846 is 2-of-3 with 0xBDa6...f9e5, the sole owner of the Base deployer safe
-        // 0x22d4...676a above. Morpho's API does not cover Pharos, so it is listed by address.
-        morphoV2: ['0x047cd0a91e9b92ed979189a6c8a120bf280f02e5'],
+        // 0x22d4...676a above. Morpho's API does not cover Pharos, so its vaults are listed by address.
+        // "RockawayX Reservoir Ecosystem" (deployed 2026-10-29), Morpho V2, performanceFee 15%,
+        // managementFee 0%, same owner and curator safe 0x8747...d846 as roxUSDC. Before its
+        // deployment the vault calls fail and getVaultERC4626Info skips it.
+        morphoV2: [
+          '0x047cd0a91e9b92ed979189a6c8a120bf280f02e5', // RockawayX USDC (roxUSDC)
+          '0x1275671ccbff43d9a0676f70c22d99a9328a5842', // RockawayX Reservoir Ecosystem
+        ],
         start: '2026-07-14',
       },
       [CHAIN.MONAD]: {
