@@ -1,16 +1,23 @@
 import { FetchOptions } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
+import ADDRESSES from "../../helpers/coreAssets.json";
 
 const abis = {
   "Trade": "event Trade(address indexed owner, address sellToken, address buyToken, uint256 sellAmount, uint256 buyAmount, uint256 feeAmount, bytes orderUid)", // gnosis
 }
+
+const NATIVE = new Set([
+  ADDRESSES.null.toLowerCase(),
+  ADDRESSES.GAS_TOKEN_2.toLowerCase(),
+]);
 
 const fetch = async ({ createBalances, getLogs, }: FetchOptions) => {
   const dailyVolume = createBalances()
 
   const logs = await getLogs({ target: '0x9008d19f58aabd9ed0d60971565aa8510560ab41', eventAbi: abis.Trade, })
   logs.forEach((log: any) => {
-    dailyVolume.add(log.buyToken, log.buyAmount)
+    if (NATIVE.has(log.buyToken.toLowerCase())) dailyVolume.addGasToken(log.buyAmount)
+    else dailyVolume.add(log.buyToken, log.buyAmount)
   })
   return { dailyVolume }
 };
