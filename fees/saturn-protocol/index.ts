@@ -135,25 +135,30 @@ const fetch = async (options: FetchOptions) => {
         }),
     ])
 
-    const [strcDataBefore, strcDataAfter] = await Promise.all([
-        options.fromApi.call({
-            target: STRC_ORACLE,
-            abi: ABI.getPrice,
-        }),
-        options.toApi.call({
-            target: STRC_ORACLE,
-            abi: ABI.getPrice,
-        }),
-    ])
-
-    const strcPriceBefore = Number(strcDataBefore.price) / (10 ** Number(strcDataBefore.priceDecimals));
-    const strcPriceAfter = Number(strcDataAfter.price) / (10 ** Number(strcDataAfter.priceDecimals));
-
-    const strcPriceDelta = (strcPriceAfter - strcPriceBefore);
     const strcBalance = strcBalanceBackingSUSDat / (10 ** BALANCE_DECIMALS)
 
-    dailyFees.addUSDValue(strcPriceDelta * strcBalance, METRICS.STRC_PRICE_FLUCTUATIONS);
-    dailySupplySideRevenue.addUSDValue(strcPriceDelta * strcBalance, METRICS.STRC_PRICE_FLUCTUATIONS);
+    // the STRC oracle reverts on a stale weekend price; read it only when there is STRC to value
+    if (strcBalance > 0 || strcRewardLogs.length) {
+        const strcDataBefore = await options.fromApi.call({ target: STRC_ORACLE, abi: ABI.getPrice });
+        const strcDataAfter = await options.toApi.call({ target: STRC_ORACLE, abi: ABI.getPrice });
+        const strcPriceBefore = Number(strcDataBefore.price) / (10 ** Number(strcDataBefore.priceDecimals));
+        const strcPriceAfter = Number(strcDataAfter.price) / (10 ** Number(strcDataAfter.priceDecimals));
+
+        const strcValueDelta = (strcPriceAfter - strcPriceBefore) * strcBalance;
+        dailyFees.addUSDValue(strcValueDelta, METRICS.STRC_PRICE_FLUCTUATIONS);
+        dailySupplySideRevenue.addUSDValue(strcValueDelta, METRICS.STRC_PRICE_FLUCTUATIONS);
+
+        strcRewardLogs.forEach((log: any) => {
+            // `amount` is the raw STRC reward (6 dec) passed to transferInRewards(strcAmount).
+            const strcYield = (Number(log.amount) / 10 ** BALANCE_DECIMALS) * (strcPriceAfter);
+            // 10% performance fee on gross yield (Saturn docs); mirror the USDat block below.
+            const protocolFee = strcYield * PERFORMANCE_FEE_BPS / BPS;
+
+            dailyFees.addUSDValue(strcYield, 'Asset yields - STRC');
+            dailyRevenue.addUSDValue(protocolFee, METRICS.STRC_PERFORMANCE_FEE);
+            dailySupplySideRevenue.addUSDValue(strcYield - protocolFee, METRICS.STRC_YIELD_TO_STAKERS);
+        })
+    }
 
     if (postMigration) {
         const strconBalance = await options.api.call({ target: STRCON_MODULE, abi: 'uint256:balance' })
@@ -171,17 +176,6 @@ const fetch = async (options: FetchOptions) => {
             dailySupplySideRevenue.addUSDValue(strconValueDelta, METRICS.STRC_PRICE_FLUCTUATIONS);
         }
     }
-
-    strcRewardLogs.forEach((log: any) => {
-        // `amount` is the raw STRC reward (6 dec) passed to transferInRewards(strcAmount).
-        const strcYield = (Number(log.amount) / 10 ** BALANCE_DECIMALS) * (strcPriceAfter);
-        // 10% performance fee on gross yield (Saturn docs); mirror the USDat block below.
-        const protocolFee = strcYield * PERFORMANCE_FEE_BPS / BPS;
-
-        dailyFees.addUSDValue(strcYield, 'Asset yields - STRC');
-        dailyRevenue.addUSDValue(protocolFee, METRICS.STRC_PERFORMANCE_FEE);
-        dailySupplySideRevenue.addUSDValue(strcYield - protocolFee, METRICS.STRC_YIELD_TO_STAKERS);
-    })
 
     const usdatYieldRatioToStakers = usdatTotalSupply ? usdatBalanceBackingSUSDat / usdatTotalSupply : 0;
 
