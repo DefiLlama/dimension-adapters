@@ -1765,6 +1765,19 @@ const builderConfigs: Record<string, BuilderConfig> = {
     },
     breakdownFees: true,
   },
+  "kurai-perps": {
+    // Kurai (https://kurai.trade), a self-custodial Hyperliquid trading terminal in the browser. Builder fee 0.025%.
+    addresses: ["0x3de3b696fbb835d573d69e29f4050f6a987748ff"],
+    // first day with a builder_fills file for this address
+    start: "2026-11-12",
+    methodology: {
+      Volume: "Notional volume of Hyperliquid perpetual trades placed through Kurai with its builder code.",
+      Fees: "Builder code fees paid by users on Hyperliquid perpetual trades placed through Kurai; excludes Hyperliquid's own trading fees.",
+      Revenue: "Builder code fees on Hyperliquid perpetual trades placed through Kurai, paid to Kurai's builder address.",
+      ProtocolRevenue: "Builder code fees on Hyperliquid perpetual trades placed through Kurai, paid to Kurai's builder address.",
+    },
+    breakdownFees: true,
+  },
 };
 
 
