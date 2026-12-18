@@ -124,20 +124,13 @@ const fetch = async (options: FetchOptions) => {
     folioFeeLogs: logs
   }));
 
-  const priceResult = await Promise.allSettled(indexFoliosList.map(async (folio: any) => fetchURL(`${RESERVE_ENDPOINT}address=${folio}&chainId=${chainId}`)
-  ));
+  const feeFolios = indexFoliosList.filter((_, i) => allProtocolFeeLogs[i].length || allFolioFeeLogs[i].length);
+  const prices = await Promise.all(feeFolios.map((folio) => fetchURL(`${RESERVE_ENDPOINT}address=${folio}&chainId=${chainId}`)));
 
   const folioPriceMap = new Map();
-
-  indexFoliosList.forEach((folio, i) => {
-    let price = 0;
-    if (priceResult[i].status === "fulfilled")
-      price = (priceResult[i]?.value?.price) ?? 0;
-    const hasFees = [...protocolFeeResults[i].protocolFeeLogs, ...folioFeeResults[i].folioFeeLogs]
-      .some((log: any) => Number(log.amount) > 0);
-    if (hasFees && (!Number.isFinite(Number(price)) || Number(price) <= 0))
-      throw new Error(`Missing or invalid Reserve price for ${folio} on ${options.chain}`);
-    folioPriceMap.set(folio, hasFees ? Number(price) : 0);
+  feeFolios.forEach((folio, i) => {
+    if (!(prices[i]?.price > 0)) throw new Error(`No Reserve price for ${folio} on ${options.chain}`);
+    folioPriceMap.set(folio, prices[i].price);
   });
 
   protocolFeeResults.forEach((result: any) => {
