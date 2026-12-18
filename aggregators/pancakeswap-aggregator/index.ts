@@ -2,6 +2,7 @@ import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import ADDRESSES from "../../helpers/coreAssets.json";
 import { addOneToken } from "../../helpers/prices";
+import { getDefaultDexTokensBlacklisted } from "../../helpers/lists";
 
 // PancakeSwap Aggregator (PCS Hub) routers, verified on-chain. 0x2f68... is a CREATE2 beacon proxy
 // with the same address on BSC/Ethereum/Base (deployed 2026-08-25: BSC block 117927703, Ethereum
@@ -48,6 +49,7 @@ const LEGACY_ORDER_RECORD_EVENT = "event OrderRecord(address inputToken, address
 
 const fetch = async (options: FetchOptions) => {
   const dailyVolume = options.createBalances();
+  const blacklistedTokens = new Set(getDefaultDexTokensBlacklisted(options.chain));
   const { routers, legacyRouters, wrappedNative } = chainConfig[options.chain];
 
   const logs = [
@@ -59,6 +61,8 @@ const fetch = async (options: FetchOptions) => {
   const toWrapped = (token: string) => token.toLowerCase() === ADDRESSES.null ? wrappedNative : token;
 
   logs.forEach((log: any) => {
+    if (blacklistedTokens.has(log.inputToken.toLowerCase())) return;
+
     addOneToken({
       chain: options.chain,
       balances: dailyVolume,
@@ -78,7 +82,7 @@ const adapter: SimpleAdapter = {
   fetch,
   adapter: chainConfig,
   methodology: {
-    Volume: "Value of every swap settled through the PancakeSwap Aggregator routers, read from their OrderRecord events. Each swap is counted on its core-asset side (input or output) when either token is a core asset, otherwise on the output token.",
+    Volume: "Value of every swap settled through the PancakeSwap Aggregator routers, read from their OrderRecord events, excluding swaps whose input token is on DefiLlama's default DEX blacklist. Each swap is counted on its core-asset side (input or output) when either token is a core asset, otherwise on the output token.",
   },
 };
 
