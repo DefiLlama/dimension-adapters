@@ -29,7 +29,7 @@ const adapter: SimpleAdapter = {
   pullHourly: false, // A wallet active across hours must count once per UTC day.
   fetch,
   chains: [CHAIN.BSC],
-  start: "2026-08-07",
+  start: "2026-08-08", // First UTC day with a successful check-in.
   methodology: {
     ActiveUsers: "Distinct wallets that successfully check in on DI per UTC day.",
     TransactionsCount: "Distinct transactions containing a successful DI check-in, which carries no protocol fee.",

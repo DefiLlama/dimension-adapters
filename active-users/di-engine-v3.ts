@@ -14,10 +14,15 @@ const fetch = async (options: FetchOptions) => {
   if (options.endTimestamp > launch) {
     const fromBlock = options.startTimestamp <= launch ? firstBlock : await options.getFromBlock();
     if (!Number.isSafeInteger(fromBlock) || fromBlock < firstBlock) throw new Error("Invalid BSC window start");
+    const treasury = await options.toApi.call({ target, abi: "address:treasury" });
+    if (typeof treasury !== "string" || !/^0x[0-9a-f]{40}$/i.test(treasury) || /^0x0{40}$/i.test(treasury))
+      throw new Error("Invalid DI Engine treasury");
+    const recipient = treasury.toLowerCase();
     const logs = await options.getLogs({ target, eventAbi, fromBlock, onlyArgs: false });
     for (const log of logs) {
-      if (BigInt(log.args.feeWei) === 0n) continue;
-      users.add(log.args.payer.toLowerCase());
+      const payer = log.args.payer.toLowerCase();
+      if (payer === recipient || BigInt(log.args.feeWei) === 0n) continue;
+      users.add(payer);
       transactions.add(log.transactionHash.toLowerCase());
     }
   }
@@ -32,8 +37,8 @@ const adapter: SimpleAdapter = {
   chains: [CHAIN.BSC],
   start: "2026-12-17",
   methodology: {
-    ActiveUsers: "Distinct wallets paying a positive BNB fee to submit DI Engine V3 tasks per UTC day.",
-    TransactionsCount: "Distinct transactions with at least one paid DI Engine V3 task submission, excluding report anchoring.",
+    ActiveUsers: "Distinct wallets paying a positive BNB fee to submit DI Engine V3 tasks per UTC day, excluding treasury self-payments.",
+    TransactionsCount: "Distinct transactions with at least one paid DI Engine V3 task submission, excluding treasury self-payments and report anchoring.",
   },
 };
 

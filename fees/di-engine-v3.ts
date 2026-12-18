@@ -13,9 +13,17 @@ const fetch = async (options: FetchOptions) => {
   if (options.endTimestamp > launch) {
     const fromBlock = options.startTimestamp <= launch ? firstBlock : await options.getFromBlock();
     if (!Number.isSafeInteger(fromBlock) || fromBlock < firstBlock) throw new Error("Invalid BSC window start");
+    const treasury = await options.toApi.call({ target, abi: "address:treasury" });
+    if (typeof treasury !== "string" || !/^0x[0-9a-f]{40}$/i.test(treasury) || /^0x0{40}$/i.test(treasury))
+      throw new Error("Invalid DI Engine treasury");
+    const recipient = treasury.toLowerCase();
     const logs = await options.getLogs({ target, eventAbi, fromBlock });
     let total = 0n;
-    for (const log of logs) total += BigInt(log.feeWei);
+    for (const log of logs) {
+      const fee = BigInt(log.feeWei);
+      if (log.payer.toLowerCase() === recipient || fee === 0n) continue;
+      total += fee;
+    }
     if (total > 0n) dailyFees.addGasToken(total, label);
   }
 
@@ -30,7 +38,7 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const label = "Task submission fees";
-const breakdown = { [label]: "Native BNB paid for DI Engine V3 task submissions, measured at the actual fee for each task." };
+const breakdown = { [label]: "Native BNB paid for DI Engine V3 task submissions, excluding treasury self-payments." };
 
 const adapter: SimpleAdapter = {
   version: 2,
@@ -39,10 +47,10 @@ const adapter: SimpleAdapter = {
   chains: [CHAIN.BSC],
   start: "2026-12-17",
   methodology: {
-    Fees: "BNB paid to submit tasks to DI Engine V3, excluding gas and report anchoring.",
-    UserFees: "Users pay the quoted BNB amount for each DI Engine V3 task.",
-    Revenue: "DI Engine retains all task submission fees without a supply-side split.",
-    ProtocolRevenue: "The protocol treasury receives all BNB paid for DI Engine V3 tasks.",
+    Fees: "BNB paid to submit tasks to DI Engine V3, excluding treasury self-payments, gas and report anchoring.",
+    UserFees: "BNB fees paid by DI Engine V3 users other than the protocol treasury.",
+    Revenue: "DI Engine retains all external task submission fees without a supply-side split.",
+    ProtocolRevenue: "The protocol treasury receives all BNB paid by external users for DI Engine V3 tasks.",
   },
   breakdownMethodology: {
     Fees: breakdown,
