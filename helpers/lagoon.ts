@@ -4,6 +4,7 @@ import ADDRESSES from "./coreAssets.json";
 export interface LagoonVault {
   address: string;
   initializedAt: number;
+  writtenOffAt?: number;
 }
 
 const ABI = {
@@ -94,8 +95,10 @@ async function readV5Inputs(options: FetchOptions, vaults: Array<string>) {
 }
 
 export async function getLagoonVaultFees(options: FetchOptions, vaults: Array<LagoonVault>): Promise<Array<LagoonVaultFees>> {
-  // a vault initialized inside the window has no opening share price
-  const live = vaults.filter(v => v.initializedAt < options.fromTimestamp).map(v => v.address);
+  // a vault initialized inside the window has no opening share price; a written-off vault stops counting before its NAV reset
+  const live = vaults
+    .filter(v => v.initializedAt < options.fromTimestamp && options.toTimestamp <= (v.writtenOffAt ?? Infinity))
+    .map(v => v.address);
   if (live.length === 0) return [];
 
   // null: a release before v0.5.0, read like v0.5.0; getRolesStorage() still throws for anything that is not a Lagoon vault
