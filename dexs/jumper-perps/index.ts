@@ -3,7 +3,7 @@ import { CHAIN } from "../../helpers/chains";
 import { fetchBuilderData } from "../../helpers/extended-exchange";
 import { BuilderAddressConfig } from "../../helpers/hyperliquid";
 import { fetchBuilderCodeDataV2 } from "../../helpers/hyperliquid-v2";
-import { fetchLighterPartnerStats, LIGHTER_PARTNER_FEES_LABEL, LighterAccountConfig } from "../../helpers/lighter";
+import { fetchLighterPartnerTrades, LIGHTER_PARTNER_FEES_LABEL, LighterAccountConfig } from "../../helpers/lighter";
 
 // Jumper Perps (https://jumper.exchange, https://x.com/jumperexchange): perpetual trades placed through Jumper on
 // Hyperliquid (builder code), Lighter (partner account) and Extended (builder). Each venue pays Jumper a fee on top of
@@ -40,7 +40,8 @@ const fetch = async (options: FetchOptions) => {
 
   let dailyVolume, dailyFees;
   if (venue === "lighter") {
-    ({ dailyVolume, dailyFees } = await fetchLighterPartnerStats(options, lighterAccounts!));
+    // perps only: partnerStats would also sum the accounts' spot and prediction-market trades
+    ({ dailyVolume, dailyFees } = await fetchLighterPartnerTrades(options, lighterAccounts!, "perp"));
   } else {
     const data = await fetchBuilderCodeDataV2({ options, builderAddresses: HL_BUILDER_ADDRESSES, market: "perps" });
     dailyVolume = data.dailyVolume;
