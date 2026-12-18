@@ -88,6 +88,9 @@ const fetch = async (options: FetchOptions) => {
     GROUP BY 1, 2, 3
   `);
 
+  // no swaps at all until 2026-11-08; from 2026-11-09 the program trades every day, so an empty result means Dune has not decoded the window
+  if (!rows.length && options.dateString >= '2026-11-09') throw new Error('meteora-dlmm-pro: no swap events on Dune for this window');
+
   const totalSwaps = rows.reduce((sum, row) => sum + Number(row.swaps), 0);
   const unmappedSwaps = rows.filter((row) => !row.token_x || !row.token_y).reduce((sum, row) => sum + Number(row.swaps), 0);
   if (unmappedSwaps > totalSwaps * MAX_SHARE_UNMAPPED)
@@ -125,9 +128,9 @@ const fetch = async (options: FetchOptions) => {
   return {
     dailyVolume,
     dailyFees,
-    dailyUserFees: dailyFees.clone(),
+    dailyUserFees: dailyFees,
     dailyRevenue,
-    dailyProtocolRevenue: dailyRevenue.clone(),
+    dailyProtocolRevenue: dailyRevenue,
     dailySupplySideRevenue,
   };
 };
