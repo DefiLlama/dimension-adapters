@@ -69,7 +69,24 @@ const badDebtSiloMapping: BadDebtSiloMapping = {
       timestamp: 1762128000, // 2025-11-03
     }
   ],
-  [CHAIN.AVAX]: [],
+  [CHAIN.AVAX]: [
+    {
+      silo: "0x672b77f0538b53Dc117C9dDfEb7377A678d321a6", // USDC - Avalanche (Stream-impacted)
+      timestamp: 1762128000, // 2025-11-03
+    },
+    {
+      silo: "0xE0fc62e685E2b3183b4B88b1fE674cFEc55a63F7", // USDT - Avalanche (Stream-impacted)
+      timestamp: 1762128000, // 2025-11-03
+    },
+    {
+      silo: "0x9C4D4800b489d217724155399CD64D07Eae603f3", // AUSD - Avalanche (Stream-impacted)
+      timestamp: 1762128000, // 2025-11-03
+    },
+    {
+      silo: "0x7437ac81457Fa98fFB2d0C8f9943ecfE4813e2f1", // BTC.b - Avalanche (Stream-impacted)
+      timestamp: 1762128000, // 2025-11-03
+    },
+  ],
   [CHAIN.SONIC]: [
     {
       silo: "0xccddbbbd1e36a6eda3a84cdcee2040a86225ba71",
@@ -93,6 +110,22 @@ const badDebtSiloMapping: BadDebtSiloMapping = {
     },
     {
       silo: "0x8c98b43bf61f2b07c4d26f85732217948fca2a90",
+      timestamp: 1754265600, // 2025-08-04
+    },
+    {
+      silo: "0x75c550776c191A8F6aE22EdC742aD2788723B66E", // wmetaUSD - Sonic
+      timestamp: 1754265600, // 2025-08-04
+    },
+    {
+      silo: "0xc6ee9A58D5270e53fD1361946899b6D0553142B4", // scUSD (wmetaUSD) - Sonic
+      timestamp: 1754265600, // 2025-08-04
+    },
+    {
+      silo: "0x501Ee3D6cB84004c7970cA24f3daC07D61A25e4D", // wmetaUSD - Sonic
+      timestamp: 1754265600, // 2025-08-04
+    },
+    {
+      silo: "0x1A089424F52502139888fa4c0ED2FA088e9E1d51", // USDC (wmetaUSD) - Sonic
       timestamp: 1754265600, // 2025-08-04
     },
     {
@@ -215,34 +248,19 @@ async function fetch(
       )
   );
 
-  const uniqueContracts = [...new Set(dataWithoutBadDebtSilos.map((item) => item.market.id))];
-
-  const liquidityData = await options.api.multiCall({
-    abi: 'function getLiquidity() view returns (uint256)',
-    calls: uniqueContracts,
-    permitFailure: true,
-  });
-
-  const liquidityDataMap = new Map<string, bigint>();
-  uniqueContracts.forEach((contract, index) => {
-    liquidityDataMap.set(contract, BigInt(liquidityData[index]));
-  });
-
-  const dataWithLiquidity = dataWithoutBadDebtSilos.filter((item) => liquidityDataMap.get(item.market.id) ?? 0n > 0n);
-
   const uniqueAssets = [
-    ...new Set(dataWithLiquidity.map((item) => item.tokenAddress)),
+    ...new Set(dataWithoutBadDebtSilos.map((item) => item.tokenAddress)),
   ];
 
   uniqueAssets.forEach((asset) => {
     const deployerRevenueAsset = getFeeSumWithFilter(
-      dataWithLiquidity,
+      dataWithoutBadDebtSilos,
       asset,
       ["deployer"]
     );
 
     const protocolRevenueAsset = getFeeSumWithFilter(
-      dataWithLiquidity,
+      dataWithoutBadDebtSilos,
       asset,
       ["protocol"]
     );
@@ -256,13 +274,13 @@ async function fetch(
         : 0.5;
 
     const liquidationRevenueAsset = getFeeSumWithFilter(
-      dataWithLiquidity,
+      dataWithoutBadDebtSilos,
       asset,
       ["liquidation"]
     );
 
     const flashloanRevenueAsset = getFeeSumWithFilter(
-      dataWithLiquidity,
+      dataWithoutBadDebtSilos,
       asset,
       ["flashloan"]
     );
@@ -277,7 +295,7 @@ async function fetch(
       flashloanRevenueAsset - dailyProtocolRevenueFromFlashloanAsset;
 
     const dailySupplySideRevenueAsset = getFeeSumWithFilter(
-      dataWithLiquidity,
+      dataWithoutBadDebtSilos,
       asset,
       ["collateral"]
     );
