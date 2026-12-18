@@ -1,21 +1,22 @@
 import { httpPost } from "../utils/fetchURL";
 import { sleep } from "../utils/utils";
 
-// Public market data API, no key: https://docs.atlas.layerzero.network/api/market-data
-const API = "https://api.atlas.layerzero.network/market/rpc";
+// Public JSON-RPC APIs, no key: market data at /market/rpc (https://docs.atlas.layerzero.network/api/market-data),
+// account and builder reads at /account/rpc (https://docs.atlas.layerzero.network/api/account)
+const API = "https://api.atlas.layerzero.network";
 
 // Reads are limited per IP (https://docs.atlas.layerzero.network/api/rate-limits): a 429 carries the wait in
 // error.data.retryAfterMs, and the edge in front of it drops the connection during bursts such as a refill.
 // Pace every call and retry a failed one after the wait.
 const PACE_MS = 250;
 
-/** One JSON-RPC read against the ATLAS market data API. Throws on a JSON-RPC error, with its `code` on the error. */
-export const atlasRpc = async (method: string, params: any = {}): Promise<any> => {
+/** One JSON-RPC read against an ATLAS API (`market` or `account`). Throws on a JSON-RPC error, with its `code` on the error. */
+export const atlasRpc = async (method: string, params: any = {}, api: "market" | "account" = "market"): Promise<any> => {
   for (let attempt = 0; ; attempt++) {
     await sleep(PACE_MS);
     let response: any;
     try {
-      response = await httpPost(API, { jsonrpc: "2.0", id: 1, method, params });
+      response = await httpPost(`${API}/${api}/rpc`, { jsonrpc: "2.0", id: 1, method, params });
     } catch (e: any) {
       if (attempt >= 5) throw e;
       await sleep(e.axiosError?.data?.retryAfterMs ?? 5000);
