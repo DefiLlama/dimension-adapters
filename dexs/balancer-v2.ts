@@ -1,6 +1,6 @@
 import { FetchOptions } from '../adapters/types'
 import { CHAIN } from '../helpers/chains'
-import { addOneToken } from '../helpers/prices'
+import { isCoreAsset } from '../helpers/prices'
 
 const ESTIMATED_NON_CORE_SHARE = 0.7;
 const ESTIMATED_CORE_SHARE = 0.3;
@@ -38,30 +38,64 @@ async function getFees(options: FetchOptions) {
   const dailyRevenue = createBalances()
   const dailySupplySideRevenue = createBalances()
 
-  const logs_swap = await getLogs({ target: VAULT, eventAbi: event_swap, })
+  const logs_swap = await getLogs({ target: VAULT, eventAbi: event_swap, onlyArgs: false, })
   const logs_flash_bot = await getLogs({ target: VAULT, eventAbi: event_flash_bot, })
   // flash loan fees are paid to the ProtocolFeesCollector
   logs_flash_bot.forEach((log: any) => {
     dailyFees.add(log.token, log.feeAmount, LABELS.FlashloanFees)
     dailyRevenue.add(log.token, log.feeAmount, LABELS.ToProtocol)
   })
-  const poolIds = Array.from(new Set(logs_swap.map((a: any) => a.poolId)))
+  const poolIds = Array.from(new Set(logs_swap.map((log: any) => log.args.poolId)))
   const pools = (await toApi.multiCall({ abi: abis.getPool, calls: poolIds, target: VAULT })).map((i: any) => i[0])
   const swapFees = await toApi.multiCall({ abi: abis.getSwapFeePercentage, calls: pools, permitFailure: true })
   // the protocol's cut of each pool's swap fees at the window's closing block
   const collector = await toApi.call({ target: VAULT, abi: abis.getProtocolFeesCollector })
   const collectorShare = Number(await toApi.call({ target: collector, abi: abis.getSwapFeePercentage })) / 1e18
   const cachedShares = await toApi.multiCall({ abi: abis.getProtocolFeePercentageCache, calls: pools.map((pool: string) => ({ target: pool, params: [0] })), permitFailure: true })
+
+  // A batchSwap only moves the net token delta of its swaps and settles that delta with the
+  // user once at the end, so net each transaction's swap flows per pool. Swapping the same
+  // tokens back and forth through one pool emits huge amountIn/amountOut that cancel out to
+  // the pool's real balance change; counting every Swap event would credit those cancelling
+  // swaps as volume, fees and supply side revenue.
+  const swapFlowsByTxPool = new Map<string, { poolId: string, netByToken: Map<string, bigint> }>()
   logs_swap.forEach((log: any) => {
-    const index = poolIds.indexOf(log.poolId)
+    const { poolId, tokenIn, tokenOut, amountIn, amountOut } = log.args
+    const key = `${log.transactionHash}-${poolId}`
+    let flow = swapFlowsByTxPool.get(key)
+    if (!flow) {
+      flow = { poolId, netByToken: new Map() }
+      swapFlowsByTxPool.set(key, flow)
+    }
+    flow.netByToken.set(tokenIn, (flow.netByToken.get(tokenIn) ?? 0n) + BigInt(amountIn))
+    flow.netByToken.set(tokenOut, (flow.netByToken.get(tokenOut) ?? 0n) - BigInt(amountOut))
+  })
+
+  swapFlowsByTxPool.forEach(({ poolId, netByToken }) => {
+    const index = poolIds.indexOf(poolId)
     if (index === -1) return;
     const fee = swapFees[index] ? swapFees[index] / 1e18 : 0
     const protocolShare = cachedShares[index] != null ? Number(cachedShares[index]) / 1e18 : collectorShare
-    const swapFee = Number(log.amountOut) * fee
-    dailyFees.add(log.tokenOut, swapFee, LABELS.SwapFees)
-    dailyRevenue.add(log.tokenOut, swapFee * protocolShare, LABELS.ToProtocol)
-    dailySupplySideRevenue.add(log.tokenOut, swapFee * (1 - protocolShare), LABELS.ToLPs)
-    addOneToken({ chain: options.chain, balances: dailyVolume, token0: log.tokenIn, token1: log.tokenOut, amount0: log.amountIn, amount1: log.amountOut })
+
+    // net > 0: the pool received the token; net < 0: the pool paid it out
+    const receivedByPool: [string, bigint][] = []
+    const paidByPool: [string, bigint][] = []
+    netByToken.forEach((net, token) => {
+      if (net > 0n) receivedByPool.push([token, net])
+      else if (net < 0n) paidByPool.push([token, -net])
+    })
+
+    paidByPool.forEach(([token, amount]) => {
+      const swapFee = Number(amount) * fee
+      dailyFees.add(token, swapFee, LABELS.SwapFees)
+      dailyRevenue.add(token, swapFee * protocolShare, LABELS.ToProtocol)
+      dailySupplySideRevenue.add(token, swapFee * (1 - protocolShare), LABELS.ToLPs)
+    })
+
+    // price the core asset side of the trade when there is one, otherwise the token that left the pool
+    const coreReceived = receivedByPool.filter(([token]) => isCoreAsset(options.chain, token))
+    const volumeSide = coreReceived.length ? coreReceived : paidByPool.length ? paidByPool : receivedByPool
+    volumeSide.forEach(([token, amount]) => dailyVolume.add(token, Number(amount)))
   })
 
   return { dailyFees, dailyVolume, dailyRevenue, dailySupplySideRevenue }
