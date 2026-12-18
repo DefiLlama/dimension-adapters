@@ -139,10 +139,10 @@ const adapter: SimpleAdapter = {
   methodology: {
     Volume: "USDC players send to the house wallets for card packs and paid spins.",
     Fees: "Volume net of all USDC paid back to players (card sell-backs, refunds, spin cash prizes, cash rewards).",
-    UserFees: "Same as Fees: what players pay net of what they are paid back.",
+    UserFees: "USDC players pay for card packs, paid spins and card payments, net of USDC paid back to them (card sell-backs, refunds, spin cash prizes, cash rewards).",
     SupplySideRevenue: "What the card supplier keeps: USDC paid to Beezie for packs, net of USDC Beezie pays back on swapped cards.",
     Revenue: "Fees less the net cost of the cards. Gas, bridge fees and rewards paid in HYPE are not deducted.",
-    ProtocolRevenue: "All revenue goes to the Speculate treasury.",
+    ProtocolRevenue: "Player payments net of payouts and of the net cost of cards bought from Beezie, kept by the Speculate treasury.",
   },
   breakdownMethodology: {
     Fees: { [SALES]: salesNet },
