@@ -16,6 +16,7 @@ type BuilderConfig = {
   name: string;
   builderId: string;
   start: string; // first day with fills carrying the Builder ID
+  market?: "perp" | "spot"; // perp when omitted; spot and perps are separate listings
 };
 
 // Not listed yet, Builder IDs to be confirmed with the teams: Based, Defined, GRID, Laserbeam, LiquidEdge, MöB, Vision Makers.
@@ -24,6 +25,7 @@ const configs: Record<string, BuilderConfig> = {
   "perptools-atlas": { name: "PERPTools", builderId: "0x19dc2f2bd122d13d03d47c773d09a55d7e68fc88", start: "2026-12-03" }, // https://perptools.ai
   // Builder ID issued to 0x09db8a3500c63c4792c171b6b15eb8635e3638f1, GTE's Hyperliquid builder address (gte-perps in factory/hyperliquid.ts)
   "gte-atlas": { name: "GTE", builderId: "0x7f7e1b4f0a60fa2ed6a2a29667a6051751d43cbf", start: "2026-12-09" }, // https://gte.xyz
+  "gte-atlas-spot": { name: "GTE", builderId: "0x7f7e1b4f0a60fa2ed6a2a29667a6051751d43cbf", start: "2026-12-09", market: "spot" },
 };
 
 // Every listing reads the same venue-wide fills, so fetch each window once per run.
@@ -46,24 +48,25 @@ const getFills = (from: number, to: number) => fillsCache[`${from}-${to}`] ??= (
   return fills;
 })();
 
-// Perp market ids are sequential from 2^32 + 1, spot market ids are below 2^32 (ZRO/USDT is 1, not tracked: about $16.6k all-time), see helpers/layerzero-atlas.ts
+// Perp market ids are sequential from 2^32 + 1, spot market ids are below 2^32 (ZRO/USDT is 1), see helpers/layerzero-atlas.ts
 const isPerpMarket = (marketId: number) => marketId > 2 ** 32;
 
-const exportBuilderAdapter = ({ name, builderId, start }: BuilderConfig): SimpleAdapter => {
+const exportBuilderAdapter = ({ name, builderId, start, market = "perp" }: BuilderConfig): SimpleAdapter => {
+  const markets = market === "perp" ? "perpetual" : "spot";
   const fetch = async (options: FetchOptions) => {
     const fills = await getFills(options.startTimestamp * 1000, options.endTimestamp * 1000); // from inclusive, to exclusive
     const dailyVolume = options.createBalances();
     const dailyFees = options.createBalances();
     for (const fill of fills) {
-      if (fill.builderId !== builderId || !isPerpMarket(fill.marketId)) continue;
+      if (fill.builderId !== builderId || isPerpMarket(fill.marketId) !== (market === "perp")) continue;
       dailyVolume.addUSDValue(Number(fill.size) * Number(fill.price)); // USDT
       dailyFees.addUSDValue(Number(fill.builderFee), BUILDER_FEES);
     }
     return { dailyVolume, dailyFees, dailyUserFees: dailyFees, dailyRevenue: dailyFees, dailyProtocolRevenue: dailyFees };
   };
 
-  const fees = `Builder fees paid by users on LayerZero ATLAS perpetual trades placed through ${name}; excludes the ATLAS trading fee and the builder rebate ATLAS pays out of it.`;
-  const revenue = `Builder fees on LayerZero ATLAS perpetual trades placed through ${name}, all kept by ${name}.`;
+  const fees = `Builder fees paid by users on LayerZero ATLAS ${markets} trades placed through ${name}; excludes the ATLAS trading fee and the builder rebate ATLAS pays out of it.`;
+  const revenue = `Builder fees on LayerZero ATLAS ${markets} trades placed through ${name}, all kept by ${name}.`;
   return {
     version: 2,
     pullHourly: true,
@@ -72,7 +75,7 @@ const exportBuilderAdapter = ({ name, builderId, start }: BuilderConfig): Simple
     chains: [CHAIN.LAYERZERO_ZERO],
     start,
     methodology: {
-      Volume: `Notional volume of LayerZero ATLAS perpetual fills from orders placed through ${name}, which carry its Builder ID.`,
+      Volume: `Notional volume of LayerZero ATLAS ${markets} fills from orders placed through ${name}, which carry its Builder ID.`,
       Fees: fees,
       UserFees: fees,
       Revenue: revenue,
