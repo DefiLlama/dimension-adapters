@@ -1,5 +1,7 @@
+import { ChainApi, util } from "@defillama/sdk";
 import { Adapter, FetchOptions } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
+import { getPositionedLogArgs, PositionedLogArgs } from "../../helpers/logs";
 import { METRIC } from "../../helpers/metrics";
 
 const USDAT = "0x23238f20b894f29041f48D88eE91131C395Aaa71";
@@ -17,6 +19,8 @@ const STAKERS_REVENUE_BPS = 1000; // Saturn returns 10% of revenue to sUSDat hol
 // STRC backing left sUSDat.strcBalance for the STRC mirror module and the STRCon module.
 // https://saturncredit.gitbook.io/saturn-docs/solution
 const STRCON_MIGRATION = 1790780327; // 2026-09-30 14:58:47 UTC, block 26091045
+// sUSDat V2 upgrade (proxy initializer): https://etherscan.io/tx/0xead3a4bde840e188af9dfdd42f5aaa1187dd3b60abb628f461df6d9d5406f50f
+const SUSDAT_V2_UPGRADE_BLOCK = 26091045;
 
 const METRICS = {
     STRC_PRICE_FLUCTUATIONS: "Effect of STRC price fluctuations",
@@ -37,14 +41,49 @@ const Event = {
     Deposit: "event Deposit(address indexed sender,address indexed owner,uint256 assets,uint256 shares)",
     RewardsReceived: "event RewardsReceived(uint256 amount,uint256 newVestingAmount)",
     YieldClaimed: "event YieldClaimed(uint256 amount)",
+    DepositFeeUpdated: "event DepositFeeUpdated(uint256 newFee)",
+    MarketModeChanged: "event MarketModeChanged(uint8 oldMode, uint8 newMode)",
+    RegularModeAuthorized: "event RegularModeAuthorized(uint64 validUntil)",
 };
 const ABI = {
     depositFeeBps: "uint256:depositFeeBps",
+    elevatedDepositFeeBps: "uint256:elevatedDepositFeeBps",
+    regularModeValidUntil: "uint64:regularModeValidUntil",
     getPrice: "function getPrice() view returns (uint256 price, uint8 priceDecimals)",
     strconPrice: "function getPrice() view returns (uint256)",
     primaryFeed: "address:primaryFeed",
     latestAnswer: "int256:latestAnswer",
 };
+
+// Replays V2 depositFeeBps(): elevatedDepositFeeBps, waived while a Regular-mode authorization is live.
+async function getV2DepositFees(options: FetchOptions, deposits: PositionedLogArgs[]) {
+    const fromBlock = Math.max(await options.getFromBlock(), SUSDAT_V2_UPGRADE_BLOCK);
+    let feeBps = 0n;
+    let validUntil = 0;
+    // The upgrade block's initializer emits DepositFeeUpdated, so later windows read the opening state.
+    if (fromBlock > SUSDAT_V2_UPGRADE_BLOCK) {
+        const api = new ChainApi({ chain: options.chain, block: fromBlock - 1 });
+        feeBps = BigInt(await api.call({ target: sUSDat, abi: ABI.elevatedDepositFeeBps }));
+        validUntil = Number(await api.call({ target: sUSDat, abi: ABI.regularModeValidUntil }));
+    }
+
+    const [feeLogs, modeLogs, regularLogs] = await Promise.all([Event.DepositFeeUpdated, Event.MarketModeChanged, Event.RegularModeAuthorized]
+        .map(eventAbi => getPositionedLogArgs(options, { target: sUSDat, eventAbi, fromBlock })));
+    const tag = (name: string, logs: PositionedLogArgs[]) => logs.map(log => ({ name, log }));
+    const events = [...tag("Deposit", deposits), ...tag("DepositFeeUpdated", feeLogs), ...tag("MarketModeChanged", modeLogs), ...tag("RegularModeAuthorized", regularLogs)]
+        .sort((a, b) => a.log.blockNumber - b.log.blockNumber || a.log.logIndex - b.log.logIndex);
+
+    let total = 0n;
+    for (const { name, log } of events) {
+        if (name === "DepositFeeUpdated") feeBps = BigInt(log.newFee);
+        else if (name === "MarketModeChanged") validUntil = 0;
+        else if (name === "RegularModeAuthorized") validUntil = Number(log.validUntil);
+        else if (feeBps && !(validUntil > options.fromTimestamp && await util.getTimestamp(log.blockNumber, options.chain) < validUntil))
+            // V2 logs gross assets and rounds the fee up on each deposit.
+            total += (BigInt(log.assets) * feeBps + 9999n) / 10000n;
+    }
+    return total;
+}
 
 const fetch = async (options: FetchOptions) => {
     const dailyFees = options.createBalances();
@@ -52,22 +91,32 @@ const fetch = async (options: FetchOptions) => {
     const dailySupplySideRevenue = options.createBalances();
 
     const [depositLogs, strcRewardLogs, usdatYieldLogs] = await Promise.all([
-        options.getLogs({ target: sUSDat, eventAbi: Event.Deposit }),
+        getPositionedLogArgs(options, { target: sUSDat, eventAbi: Event.Deposit }),
         options.getLogs({ targets: [sUSDat, STRC_MIRROR_MODULE], eventAbi: Event.RewardsReceived }),
         options.getLogs({ target: USDAT, eventAbi: Event.YieldClaimed }),
     ]);
 
-    if (depositLogs.length) {
-        const feeBps = await options.api.call({ target: sUSDat, abi: ABI.depositFeeBps });
+    const v1Deposits = depositLogs.filter(log => log.blockNumber < SUSDAT_V2_UPGRADE_BLOCK);
+    const v2Deposits = depositLogs.filter(log => log.blockNumber >= SUSDAT_V2_UPGRADE_BLOCK);
+
+    if (v1Deposits.length) {
+        // The window that spans the upgrade reads the V1 rate at its start.
+        const api = (await options.getToBlock()) < SUSDAT_V2_UPGRADE_BLOCK ? options.api : options.fromApi;
+        const feeBps = Number(await api.call({ target: sUSDat, abi: ABI.depositFeeBps }));
         if (feeBps) {
-            depositLogs.forEach((log: any) => {
-                // Deposit.assets is net of fees, so gross up the net amount to recover the deposit fee.
-                const denominator = BPS - feeBps;
-                const fee = Number(log.assets) * feeBps / denominator;
+            v1Deposits.forEach(log => {
+                // V1 logs net assets, so gross up the deposit to recover the fee.
+                const fee = Number(log.assets) * feeBps / (BPS - feeBps);
                 dailyFees.add(USDAT, fee, METRIC.DEPOSIT_WITHDRAW_FEES);
                 dailyRevenue.add(USDAT, fee, METRIC.DEPOSIT_WITHDRAW_FEES);
             });
         }
+    }
+
+    if (v2Deposits.length) {
+        const fee = await getV2DepositFees(options, v2Deposits);
+        dailyFees.add(USDAT, fee, METRIC.DEPOSIT_WITHDRAW_FEES);
+        dailySupplySideRevenue.add(USDAT, fee, METRIC.DEPOSIT_WITHDRAW_FEES);
     }
 
     const postMigration = options.toTimestamp >= STRCON_MIGRATION;
@@ -162,9 +211,9 @@ const fetch = async (options: FetchOptions) => {
 
 const methodology = {
     Fees: "Fees include sUSDat deposit fees if any, asset yields from sUSDat price appreciation and 10% performance fee on the yield generated by sUSDat",
-    Revenue: "Saturn earns sUSDat deposit fees, and 10% performance fee on the yield generated by sUSDat.",
-    ProtocolRevenue: "Saturn keeps 90% of revenue (sUSDat deposit fees and 10% performance fee on sUSDat yield); the remaining 10% of revenue is returned to sUSDat holders.",
-    SupplySideRevenue: "Yield generated by sUSDat price appreciation.",
+    Revenue: "Saturn earns a 10% performance fee on the yield generated by sUSDat, and sUSDat deposit fees until the 2026-09-30 V2 upgrade.",
+    ProtocolRevenue: "Saturn keeps 90% of revenue (10% performance fee on sUSDat yield, and sUSDat deposit fees until the 2026-09-30 V2 upgrade); the remaining 10% of revenue is returned to sUSDat holders.",
+    SupplySideRevenue: "Yield generated by sUSDat price appreciation, and sUSDat deposit fees kept in the vault for stakers since the 2026-09-30 V2 upgrade.",
 };
 
 const breakdownMethodology = {
@@ -175,19 +224,20 @@ const breakdownMethodology = {
         'Asset yields - Tbill': "Yields from Tbill through M0 yield model",
     },
     Revenue: {
-        [METRIC.DEPOSIT_WITHDRAW_FEES]: "Deposit fees kept by Saturn.",
+        [METRIC.DEPOSIT_WITHDRAW_FEES]: "Deposit fees kept by Saturn until the 2026-09-30 V2 upgrade.",
         [METRICS.STRC_PERFORMANCE_FEE]: "Performance fee on STRC rewards",
         [METRICS.USDAT_PERFORMANCE_FEE]: "Performance fee on Tbill Yields",
         [METRICS.USDAT_YIELD_TO_PROTOCOL]: "Yields from Tbill gained through M0 yield model, which dont back sUSDat",
     },
     ProtocolRevenue: {
-        [METRIC.DEPOSIT_WITHDRAW_FEES]: "Deposit fees kept by Saturn.",
+        [METRIC.DEPOSIT_WITHDRAW_FEES]: "Deposit fees kept by Saturn until the 2026-09-30 V2 upgrade.",
         [METRICS.STRC_PERFORMANCE_FEE]: "Performance fee on STRC rewards",
         [METRICS.USDAT_PERFORMANCE_FEE]: "Performance fee on Tbill Yields",
         [METRICS.USDAT_YIELD_TO_PROTOCOL]: "Yields from Tbill gained through USDAT which dont back sUSDat",
     },
     SupplySideRevenue: {
         [METRICS.STRC_PRICE_FLUCTUATIONS]: "Effect of STRC price fluctuations on sUSDat",
+        [METRIC.DEPOSIT_WITHDRAW_FEES]: "sUSDat deposit fees kept in the vault for stakers since the 2026-09-30 V2 upgrade.",
         [METRICS.STRC_YIELD_TO_STAKERS]: "Yields from STRC dividends to USDAT stakers",
         [METRICS.USDAT_YIELD_TO_STAKERS]: "Yields from Tbill through M0 yield model to USDAT stakers",
         [METRICS.REVENUE_SHARE_TO_STAKERS]: "10% of Saturn revenue passed through to sUSDat stakers",
