@@ -19,8 +19,11 @@ const LAUNCH_FEE = 10_000_000; // microALGO
 const BUYBACK_APP_ID = 3802287944;
 const BUYBACK_ADDRESS = "AEBR4GJBCZNDIRH4EHLXGC3J6IYXBH74REONLBCWBSNHIV62RS7RHNH7RE";
 
-// QwoopOrders v2: limit orders, 1% fee on a fill, paid to the treasury fixed at create
+// QwoopOrders v2: limit orders, 1% fee on a fill, paid to the treasury fixed at create. Every order also pays a
+// 10,000 microALGO execution deposit: a fill or an expiry pays it to the account that called it, a cancel back to the owner.
+// Source: contracts/smart_contracts/qwoop_orders/contract.algo.ts (EXEC_DEPOSIT)
 const ORDERS_APP_ID = 3816385589;
+const EXEC_DEPOSIT = 10_000n; // microALGO
 
 const TREASURY_ADDRESS = "RIVA7IW4GABEUIL67JV6HUOZGE72GGUJVNBVFQ2DXRKDLFVLXFZ5ZA5TYQ";
 
@@ -43,6 +46,8 @@ const EVENTS = {
   LAUNCHED: { selector: "56d3c3c5", length: 68 },
   // OrderFilled(uint64 id,address owner,uint64 side,uint64 asset,uint64 amountIn,uint64 out,uint64 fee,address filler), fee in microALGO
   ORDER_FILLED: { selector: "7fea853c", length: 116, fee: 76 },
+  // OrderClosed(uint64 id,address owner,bool expired): expired is the last byte (0x80 = true)
+  ORDER_CLOSED: { selector: "41605d2b", length: 45, expired: 44 },
 };
 
 const LABELS = {
@@ -50,9 +55,11 @@ const LABELS = {
   LAUNCH_FEES: "Token Launch Fees",
   TERMINAL_FEES: "Terminal Trading Fees",
   ORDER_FEES: "Limit Order Fees",
+  ORDER_EXECUTION: "Limit Order Execution Deposits",
   CURVE_FEES_TO_CREATORS: "Bonding Curve Fees To Token Creators",
   CURVE_FEES_TO_LIQUIDITY: "Bonding Curve Fees To Token Liquidity",
   TERMINAL_FEES_TO_REFERRERS: "Terminal Fees To Referrers",
+  ORDER_EXECUTION_TO_FILLERS: "Limit Order Execution Deposits To Fillers",
   CURVE_FEES_TO_PROTOCOL: "Bonding Curve Fees To Protocol",
   LAUNCH_FEES_TO_PROTOCOL: "Token Launch Fees To Protocol",
   TERMINAL_FEES_TO_PROTOCOL: "Terminal Fees To Protocol",
@@ -152,18 +159,26 @@ const fetch = async (options: FetchOptions) => {
   add(dailyRevenue, launchFees, LABELS.LAUNCH_FEES_TO_PROTOCOL);
   toBuyback(launchFees);
 
-  // limit orders: the fill fee goes to the treasury
-  let orderFees = 0n;
+  // limit orders: the fill fee goes to the treasury; the execution deposit of a filled or expired order goes to the
+  // account that filled or expired it (a cancelled order gets its deposit back, so it is not counted)
+  let orderFees = 0n, executions = 0n;
   for (const log of await appEvents(ORDERS_APP_ID, startTimestamp, endTimestamp)) {
-    if (isEvent(log, EVENTS.ORDER_FILLED)) orderFees += u64(log, EVENTS.ORDER_FILLED.fee);
+    if (isEvent(log, EVENTS.ORDER_FILLED)) {
+      orderFees += u64(log, EVENTS.ORDER_FILLED.fee);
+      executions++;
+    }
+    if (isEvent(log, EVENTS.ORDER_CLOSED) && log[EVENTS.ORDER_CLOSED.expired] & 0x80) executions++;
   }
   add(dailyFees, orderFees, LABELS.ORDER_FEES);
   add(dailyRevenue, orderFees, LABELS.ORDER_FEES_TO_PROTOCOL);
   add(dailyProtocolRevenue, orderFees, LABELS.FEES_TO_TREASURY);
+  add(dailyFees, executions * EXEC_DEPOSIT, LABELS.ORDER_EXECUTION);
+  add(dailySupplySideRevenue, executions * EXEC_DEPOSIT, LABELS.ORDER_EXECUTION_TO_FILLERS);
 
   // Terminal: the fee payments to the treasury or QwoopBuyback, then the referrer and call-author shares of the same groups
   // fee paid to the treasury or QwoopBuyback in each group: a group's referrer and call-author shares are capped by it
   const protocolByGroup = new Map<string, bigint>();
+  const payerByGroup = new Map<string, string>(); // the trader: the Terminal fee payment's sender
   for (const receiver of [TREASURY_ADDRESS, BUYBACK_ADDRESS]) {
     let amount = 0n;
     const query = { address: receiver, "address-role": "receiver", "tx-type": "pay", "note-prefix": notePrefix(TERMINAL_FEE_NOTE) };
@@ -171,7 +186,10 @@ const fetch = async (options: FetchOptions) => {
       const pay = txn["payment-transaction"];
       if (!pay || pay.receiver !== receiver || noteOf(txn) !== TERMINAL_FEE_NOTE) continue;
       amount += BigInt(pay.amount);
-      if (txn.group) protocolByGroup.set(txn.group, (protocolByGroup.get(txn.group) ?? 0n) + BigInt(pay.amount));
+      if (txn.group) {
+        protocolByGroup.set(txn.group, (protocolByGroup.get(txn.group) ?? 0n) + BigInt(pay.amount));
+        payerByGroup.set(txn.group, txn.sender);
+      }
     }
     add(dailyFees, amount, LABELS.TERMINAL_FEES);
     add(dailyRevenue, amount, LABELS.TERMINAL_FEES_TO_PROTOCOL);
@@ -182,14 +200,17 @@ const fetch = async (options: FetchOptions) => {
   for (const prefix of SHARE_NOTE_PREFIXES) {
     for await (const txn of indexerTxns({ "tx-type": "pay", "note-prefix": notePrefix(prefix) }, startTimestamp, endTimestamp)) {
       const pay = txn["payment-transaction"];
-      // only payments in a group that paid a Terminal fee: anyone can send a payment with such a note
+      // only payments in a group that paid a Terminal fee, sent by the same trader who paid that fee, to someone else:
+      // anyone can send a payment with such a note
       if (!pay || !txn.group || !protocolByGroup.has(txn.group) || !noteOf(txn).startsWith(prefix)) continue;
+      if (txn.sender !== payerByGroup.get(txn.group) || pay.receiver === txn.sender) continue;
       sharesByGroup.set(txn.group, (sharesByGroup.get(txn.group) ?? 0n) + BigInt(pay.amount));
     }
   }
   // Of the whole Terminal fee, referrers get at most 25% (20/3/2 over three levels) and a call author at most 15%, so a real group's shares are at
-  // most 2/3 of what the protocol got in it. Anyone can add a payment with a share note to a group that pays a tiny
-  // fee note to the treasury; the cap keeps such a group from inflating Fees.
+  // most 2/3 of what the protocol got in it. Limit: this scan does not check that the group holds a real swap, so a
+  // wallet could pay the treasury a fee with this note plus a share to another address of its own. The cap only bounds
+  // that: such a group costs its sender at least 1.5x the share it adds to Fees, in ALGO sent to the treasury.
   let shares = 0n;
   for (const [group, s] of sharesByGroup) {
     const cap = ((protocolByGroup.get(group) ?? 0n) * 2n) / 3n;
@@ -215,10 +236,10 @@ const adapter: SimpleAdapter = {
   chains: [CHAIN.ALGORAND],
   start: "2026-12-06",
   methodology: {
-    Fees: "Fees paid by users on Qwoop: the 1% trading fee on every bonding-curve trade, the 10 ALGO token launch fee, the Qwoop Terminal fee (1%, 0.8% for $QWOOP holders) on Tinyman v2 and Pact swaps built by Qwoop, and the 1% fee on filled limit orders. Fees earned by graduated tokens' locked Tinyman LP are not counted, as they are Tinyman swap fees.",
+    Fees: "Fees paid by users on Qwoop: the 1% trading fee on every bonding-curve trade, the 10 ALGO token launch fee, the Qwoop Terminal fee (1%, 0.8% for $QWOOP holders) on Tinyman v2 and Pact swaps built by Qwoop, the 1% fee on filled limit orders and their 0.01 ALGO execution deposit. Fees earned by graduated tokens' locked Tinyman LP are not counted, as they are Tinyman swap fees.",
     UserFees: "All fees are paid by users.",
     Revenue: "The protocol's share: 30% of bonding-curve trading fees, all launch fees, the Terminal fee less the referrer and call-author shares, and all limit order fees.",
-    SupplySideRevenue: "60% of bonding-curve trading fees paid to token creators, 10% added to the token's liquidity (locked in its Tinyman v2 pool at graduation), and the referrer and call-author shares of the Terminal fee.",
+    SupplySideRevenue: "60% of bonding-curve trading fees paid to token creators, 10% added to the token's liquidity (locked in its Tinyman v2 pool at graduation), the referrer and call-author shares of the Terminal fee, and limit order execution deposits paid to fillers.",
     ProtocolRevenue: "Revenue sent to the Qwoop treasury: the Terminal fee (since 2026-12-07) and limit order fees directly, and 20% of what reaches the QwoopBuyback contract (curve and launch fees, and the Terminal fee on 2026-12-06).",
     HoldersRevenue: "80% of what reaches the QwoopBuyback contract buys $QWOOP, which is sent to a burn vault with no way out.",
   },
@@ -228,6 +249,7 @@ const adapter: SimpleAdapter = {
       [LABELS.LAUNCH_FEES]: "10 ALGO paid for every token launched.",
       [LABELS.TERMINAL_FEES]: "Qwoop Terminal fee on Tinyman v2 and Pact swaps built by Qwoop (1%, 0.8% for wallets holding 100,000 $QWOOP), including the referrer and call-author shares.",
       [LABELS.ORDER_FEES]: "1% fee on every filled limit order.",
+      [LABELS.ORDER_EXECUTION]: "The 0.01 ALGO execution deposit of every filled or expired limit order, paid by the order's owner.",
     },
     Revenue: {
       [LABELS.CURVE_FEES_TO_PROTOCOL]: "30% of bonding-curve trading fees, paid to the QwoopBuyback contract.",
@@ -239,6 +261,7 @@ const adapter: SimpleAdapter = {
       [LABELS.CURVE_FEES_TO_CREATORS]: "60% of bonding-curve trading fees, claimable by the token's creator.",
       [LABELS.CURVE_FEES_TO_LIQUIDITY]: "10% of bonding-curve trading fees, added to the token's Tinyman v2 pool at graduation, with the LP locked forever.",
       [LABELS.TERMINAL_FEES_TO_REFERRERS]: "The referrer and call-author shares of the Terminal fee, paid to them in the swap.",
+      [LABELS.ORDER_EXECUTION_TO_FILLERS]: "Execution deposits paid to the account that filled or expired a limit order (anyone can).",
     },
     ProtocolRevenue: {
       [LABELS.FEES_TO_TREASURY]: "Terminal and limit order fees paid to the treasury, and the treasury's 20% of what reaches QwoopBuyback (fixed in the contract).",
