@@ -14,6 +14,7 @@ const fetch = async (options: FetchOptions) => {
   if (options.endTimestamp > launch) {
     const fromBlock = options.startTimestamp <= launch ? firstBlock : await options.getFromBlock();
     if (!Number.isSafeInteger(fromBlock) || fromBlock < firstBlock) throw new Error("Invalid BSC window start");
+    // TaskEntryV3 sets treasury once at deployment as an immutable address.
     const treasury = await options.toApi.call({ target, abi: "address:treasury" });
     if (typeof treasury !== "string" || !/^0x[0-9a-f]{40}$/i.test(treasury) || /^0x0{40}$/i.test(treasury))
       throw new Error("Invalid DI Engine treasury");
