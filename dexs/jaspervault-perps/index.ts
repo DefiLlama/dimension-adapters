@@ -1,8 +1,7 @@
 import { FetchOptions, SimpleAdapter } from "../../adapters/types"
 import { CHAIN } from "../../helpers/chains"
-import { JVUSD, getJasperLogs } from "../../helpers/jaspervault"
+import { JVUSD, getJasperLogs, orderInfo } from "../../helpers/jaspervault"
 
-const orderInfo = "(address holder, address writer, address recipient, uint256 quantity, uint256 settingsIndex, uint256 productTypeIndex, uint256 oracleIndex, address nftFreeOption, (uint256 id, uint256 chainId, uint64 productType, address optionAsset, uint256 strikePrice, address strikeAsset, uint256 strikeAmount, address lockAsset, uint256 lockAmount, uint256 expireDate, uint256 lockDate, uint8 optionType, address premiumAsset, uint256 premiumFee, uint256 timestamp, bytes[] oracleSign) premiumSign, uint8 optionSourceType, bool liquidationToEOA, uint256 offerID)"
 const execution = "(uint256 premiumAmount, uint256 freePremiumAmount, uint256 acctulyQuantity, uint256 strikePrice, uint256 lockPrice, uint256 slippage, uint256 marginLocked, uint256 strikeAmount, uint256 lockAmount, uint256 platformFee, uint256 entryPrice)"
 const openEvent = `event CreatePerpsOrder(uint64 _orderID, ${orderInfo} _info, ${execution} _result)`
 const increaseEvent = `event HandlePerpsSizeChangeV5((${orderInfo} _info, uint64 orderID) _orderInfo, ${execution} _result)`
