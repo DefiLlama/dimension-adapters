@@ -16,7 +16,6 @@ type BuilderConfig = {
   name: string;
   builderId: string;
   start: string; // first day with fills carrying the Builder ID
-  market?: "perp" | "spot"; // perp when omitted; spot and perps are separate listings
 };
 
 // Not listed yet, Builder IDs to be confirmed with the teams: Based, Defined, GRID, Laserbeam, LiquidEdge, MöB, Vision Makers.
@@ -25,7 +24,6 @@ const configs: Record<string, BuilderConfig> = {
   "perptools-atlas": { name: "PERPTools", builderId: "0x19dc2f2bd122d13d03d47c773d09a55d7e68fc88", start: "2026-12-03" }, // https://perptools.ai
   // Builder ID issued to 0x09db8a3500c63c4792c171b6b15eb8635e3638f1, GTE's Hyperliquid builder address (gte-perps in factory/hyperliquid.ts)
   "gte-atlas": { name: "GTE", builderId: "0x7f7e1b4f0a60fa2ed6a2a29667a6051751d43cbf", start: "2026-12-09" }, // https://gte.xyz
-  "gte-atlas-spot": { name: "GTE", builderId: "0x7f7e1b4f0a60fa2ed6a2a29667a6051751d43cbf", start: "2026-12-09", market: "spot" },
 };
 
 // Every listing reads the same venue-wide fills, so fetch each window once per run.
@@ -51,7 +49,7 @@ const getFills = (from: number, to: number) => fillsCache[`${from}-${to}`] ??= (
 // Perp market ids are sequential from 2^32 + 1, spot market ids are below 2^32 (ZRO/USDT is 1), see helpers/layerzero-atlas.ts
 const isPerpMarket = (marketId: number) => marketId > 2 ** 32;
 
-const exportBuilderAdapter = ({ name, builderId, start, market = "perp" }: BuilderConfig): SimpleAdapter => {
+const exportBuilderAdapter = ({ name, builderId, start }: BuilderConfig, market: "perp" | "spot"): SimpleAdapter => {
   const markets = market === "perp" ? "perpetual" : "spot";
   const fetch = async (options: FetchOptions) => {
     const fills = await getFills(options.startTimestamp * 1000, options.endTimestamp * 1000); // from inclusive, to exclusive
@@ -91,6 +89,10 @@ const exportBuilderAdapter = ({ name, builderId, start, market = "perp" }: Build
 };
 
 const protocols: Record<string, SimpleAdapter> = {};
-for (const [slug, config] of Object.entries(configs)) protocols[slug] = exportBuilderAdapter(config);
+// Perps and spot are separate listings: <slug> for perps, <slug>-spot for spot.
+for (const [slug, config] of Object.entries(configs)) {
+  protocols[slug] = exportBuilderAdapter(config, "perp");
+  protocols[`${slug}-spot`] = exportBuilderAdapter(config, "spot");
+}
 
 export const { protocolList, getAdapter } = createFactoryExports(protocols);
