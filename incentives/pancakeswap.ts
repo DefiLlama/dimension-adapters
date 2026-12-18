@@ -46,9 +46,11 @@ const fetch = async (options: FetchOptions) => {
     }
   }
 
-  if (options.startTimestamp > maxTs) {
+  // mintTimeSeries is published weekly, so most daily windows contain no mint entries.
+  // A daily window after the latest weekly timestamp is a zero-mint day, not an outage.
+  if (maxTs === 0) {
     throw new Error(
-      `PancakeSwap incentives: burn-stats API has not updated through ${options.dateString} yet`,
+      "PancakeSwap incentives: burn-stats API returned no valid mint timestamps",
     );
   }
 
