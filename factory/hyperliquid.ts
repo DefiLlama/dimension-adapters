@@ -1279,6 +1279,16 @@ const builderConfigs: Record<string, BuilderConfig> = {
     breakdownFees: true,
     revenueToHolders: true,
   },
+  "inolah-perps": {
+    addresses: ["0x5c351ec169f98beed8fb2913cf4cca110d332383"],
+    start: "2026-12-15",
+    methodology: {
+      Fees: "Builder code fees paid by INOLAH users on Hyperliquid perps trades.",
+      Revenue: "All builder code fees go to INOLAH.",
+      ProtocolRevenue: "All builder code fees go to INOLAH.",
+    },
+    breakdownFees: true,
+  },
   "topdog-perps": {
     addresses: ["0xaef63e8441987a5e9bf1d37ebb61d8855f405a98"],
     start: "2025-04-14",
