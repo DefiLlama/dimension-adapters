@@ -3,39 +3,13 @@ import { CHAIN } from "../helpers/chains";
 import ADDRESSES from "../helpers/coreAssets.json";
 import { METRIC } from "../helpers/metrics";
 
-/**
- * OpenTrade - Tokenized Money Market Fund & Bond Vaults
- *
- * Fee Structure (from docs):
- * - Advisor Fee: 0.10% - covers advising OpenTrade SPC on portfolio management
- * - Platform Fee: 0.20% - covers development and maintenance of the platform
- * - Liquidity Fee: 0.20% - covers providing liquidity for immediate interest payments
- * - Total: 0.50% per annum, applied to total collateral value (not just yield)
- *
- * Fees are calculated daily: Collateral Value * (0.50% / 252 trading days)
- * Deducted from exchange rate rather than paid directly by lenders.
- */
-
 const BPS_DENOMINATOR = 10000;
 
-// Stablecoin Yield Vaults: the Platform Fee (0.20%) and Liquidity Fee (0.20%) are paid to the platform
-// provider Open Trade Technology Ltd, the Advisor Fee (0.10%) to the investment advisor Five Sigma Finance Ltd
-// https://docs.opentrade.io/stablecoin-yield-vaults/product-overview/interest-rate-and-fees
+// Platform 0.20% + Liquidity 0.20% to OpenTrade, Advisor 0.10% to Five Sigma: https://docs.opentrade.io/stablecoin-yield-vaults/product-overview/interest-rate-and-fees
 const FEE_BPS = { protocol: 40, advisor: 10 };
-
-// Stablecoin Staking Yield Vaults charge 1.10%: Platform Fee 0.50% to Open Trade Technology Ltd,
-// Advisor Fee 0.60% to AWR Capital https://docs.opentrade.io/stablecoin-staking-vaults/how-it-works/fees
-// https://docs.opentrade.io/stablecoin-staking-vaults/introduction
+// Platform 0.50% to OpenTrade, Advisor 0.60% to AWR Capital: https://docs.opentrade.io/stablecoin-staking-vaults/how-it-works/fees
 const STAKING_FEE_BPS = { protocol: 50, advisor: 60 };
-const STAKING_VAULTS: Record<string, string[]> = {
-  [CHAIN.AVAX]: [
-    "0x27c3c978e3cbf383ed715d313a2e97c052fbbee0", // xSOLY
-  ],
-  [CHAIN.ETHEREUM]: [
-    "0xe1b1252652a2ff0cc3a4214ee73d9fed1fea5b4f", // xSOLY
-    "0x5a2a810560784407485164ba7120684577d1655c", // xSSY-USDTEth, USDT Stablecoin Staking Yield Vault
-  ],
-};
+const STAKING_VAULT_NAME = "Stablecoin Staking Yield Vault";
 
 // Underlying assets per chain
 const USDC: Record<string, string> = {
@@ -195,6 +169,7 @@ const abis = {
   exchangeRate: "uint256:exchangeRate",
   totalSupply: "uint256:totalSupply",
   totalAssets: "uint256:totalAssets",
+  name: "string:name",
   liquidityAssetAddr: "address:liquidityAssetAddr",
   poolCreated: "event PoolCreated(address indexed addr)",
 };
@@ -239,13 +214,16 @@ const fetch = async (options: FetchOptions) => {
 
   const vaults = await getVaults(options);
   const vaultAddresses = vaults.map((v) => v.address);
-  const stakingVaults = new Set(STAKING_VAULTS[options.chain] ?? []);
 
-  // Calculate period as fraction of year (using 252 trading days)
   const periodInYears = (options.toTimestamp - options.fromTimestamp) / (365 * 24 * 60 * 60);
 
-  const [totalAssets, totalSupplies, ratesBefore, ratesAfter] =
+  const [names, totalAssets, totalSupplies, ratesBefore, ratesAfter] =
     await Promise.all([
+      options.api.multiCall({
+        abi: abis.name,
+        calls: vaultAddresses,
+        permitFailure: true,
+      }),
       options.api.multiCall({
         abi: abis.totalAssets,
         calls: vaultAddresses,
@@ -279,8 +257,8 @@ const fetch = async (options: FetchOptions) => {
       continue;
     }
 
-    // Management fee applied to total collateral value: Total Assets * bps p.a. * period
-    const feeBps = stakingVaults.has(vault.address.toLowerCase()) ? STAKING_FEE_BPS : FEE_BPS;
+    // Management fees are deducted off-chain through exchangeRate(), so they are computed from the published rates
+    const feeBps = names[i]?.includes(STAKING_VAULT_NAME) ? STAKING_FEE_BPS : FEE_BPS;
     const protocolFee =
       Number(assets) * (feeBps.protocol / BPS_DENOMINATOR) * periodInYears;
     const advisorFee =
@@ -311,33 +289,33 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "Yields on all vaults plus management fees on total collateral: 0.50% p.a. on Stablecoin Yield Vaults and 1.10% p.a. on Stablecoin Staking Yield Vaults (xSOLY and xSSY-USDTEth).",
+  Fees: "Yield earned for vault depositors plus management fees on vault assets: 0.50% a year, or 1.10% on Stablecoin Staking Yield Vaults.",
   Revenue:
-    "Platform and liquidity fees paid to Open Trade Technology Ltd: 0.40% p.a. of total collateral on Stablecoin Yield Vaults (Platform 0.20% + Liquidity 0.20%) and 0.50% p.a. on Stablecoin Staking Yield Vaults xSOLY and xSSY-USDTEth (Platform 0.50%).",
+    "Platform and liquidity fees kept by OpenTrade: 0.40% a year of vault assets, or 0.50% on Stablecoin Staking Yield Vaults.",
   ProtocolRevenue:
-    "Platform and liquidity fees kept by Open Trade Technology Ltd: 0.40% p.a. of total collateral on Stablecoin Yield Vaults and 0.50% p.a. on Stablecoin Staking Yield Vaults (xSOLY and xSSY-USDTEth).",
+    "Platform and liquidity fees kept by OpenTrade: 0.40% a year of vault assets, or 0.50% on Stablecoin Staking Yield Vaults.",
   SupplySideRevenue:
-    "Net yield distributed to vault depositors after all fees, plus advisor fees paid to the independent investment advisors: 0.10% p.a. of total collateral to Five Sigma Finance on Stablecoin Yield Vaults and 0.60% p.a. to AWR Capital on Stablecoin Staking Yield Vaults (xSOLY and xSSY-USDTEth).",
+    "Yield paid to vault depositors plus advisor fees paid to the independent investment advisors: 0.10% a year of vault assets, or 0.60% on Stablecoin Staking Yield Vaults.",
 };
 
 const breakdownMethodology = {
   Fees: {
     [METRIC.ASSETS_YIELDS]: "Yields on vaults distributed to depositors.",
     [METRIC.MANAGEMENT_FEES]:
-      "Management fees on total collateral: 0.50% p.a. on Stablecoin Yield Vaults (Advisor 0.10% + Platform 0.20% + Liquidity 0.20%) and 1.10% p.a. on Stablecoin Staking Yield Vaults xSOLY and xSSY-USDTEth (Advisor 0.60% + Platform 0.50%).",
+      "Management fees on vault assets: 0.50% a year (advisor 0.10%, platform 0.20%, liquidity 0.20%), or 1.10% on Stablecoin Staking Yield Vaults (advisor 0.60%, platform 0.50%).",
   },
   Revenue: {
     [METRIC.MANAGEMENT_FEES]:
-      "Platform and liquidity fees paid to Open Trade Technology Ltd: 0.40% p.a. of total collateral on Stablecoin Yield Vaults and 0.50% p.a. on Stablecoin Staking Yield Vaults (xSOLY and xSSY-USDTEth).",
+      "Platform and liquidity fees kept by OpenTrade: 0.40% a year of vault assets, or 0.50% on Stablecoin Staking Yield Vaults.",
   },
   SupplySideRevenue: {
     [METRIC.ASSETS_YIELDS]: "Yields on vaults distributed to depositors.",
     [METRIC.CURATORS_FEES]:
-      "Advisor fees paid to the independent investment advisors: 0.10% p.a. of total collateral to Five Sigma Finance on Stablecoin Yield Vaults and 0.60% p.a. to AWR Capital on Stablecoin Staking Yield Vaults (xSOLY and xSSY-USDTEth).",
+      "Advisor fees paid to the independent investment advisors: 0.10% a year of vault assets, or 0.60% on Stablecoin Staking Yield Vaults.",
   },
   ProtocolRevenue: {
     [METRIC.MANAGEMENT_FEES]:
-      "Platform and liquidity fees kept by Open Trade Technology Ltd: 0.40% p.a. of total collateral on Stablecoin Yield Vaults and 0.50% p.a. on Stablecoin Staking Yield Vaults (xSOLY and xSSY-USDTEth).",
+      "Platform and liquidity fees kept by OpenTrade: 0.40% a year of vault assets, or 0.50% on Stablecoin Staking Yield Vaults.",
   },
 };
 
