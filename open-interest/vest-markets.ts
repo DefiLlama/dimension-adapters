@@ -25,7 +25,8 @@ async function fetch() {
 const adapter: SimpleAdapter = {
     fetch,
     chains: [CHAIN.OFF_CHAIN],
-    runAtCurrTime: true
+    runAtCurrTime: true,
+    deadFrom: '2026-12-14', // server-prod.hz.vestmarkets.com no longer resolves; Vest is mostly papertrading and is not tracked yet
 }
 
 export default adapter;

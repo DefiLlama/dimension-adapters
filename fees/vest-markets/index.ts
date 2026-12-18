@@ -88,7 +88,8 @@ const adapter: SimpleAdapter = {
     fetch,
     chains: [CHAIN.OFF_CHAIN],
     methodology,
-    start: '2025-01-01'
+    start: '2025-01-01',
+    deadFrom: '2026-12-14', // server-prod.hz.vestmarkets.com no longer resolves; Vest is mostly papertrading and is not tracked yet
 };
 
 export default adapter;

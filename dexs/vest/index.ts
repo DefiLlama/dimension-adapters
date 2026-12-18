@@ -21,6 +21,7 @@ const fetch = async (): Promise<FetchResultVolume> => {
 
 const adapter: SimpleAdapter = {
     version: 2,
+    deadFrom: '2026-12-14', // server-prod.hz.vestmarkets.com no longer resolves; Vest is mostly papertrading and is not tracked yet
     adapter: {
         [CHAIN.OFF_CHAIN]: {
             fetch,
