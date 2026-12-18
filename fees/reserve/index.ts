@@ -133,7 +133,11 @@ const fetch = async (options: FetchOptions) => {
     let price = 0;
     if (priceResult[i].status === "fulfilled")
       price = (priceResult[i]?.value?.price) ?? 0;
-    folioPriceMap.set(folio, price);
+    const hasFees = [...protocolFeeResults[i].protocolFeeLogs, ...folioFeeResults[i].folioFeeLogs]
+      .some((log: any) => Number(log.amount) > 0);
+    if (hasFees && (!Number.isFinite(Number(price)) || Number(price) <= 0))
+      throw new Error(`Missing or invalid Reserve price for ${folio} on ${options.chain}`);
+    folioPriceMap.set(folio, hasFees ? Number(price) : 0);
   });
 
   protocolFeeResults.forEach((result: any) => {
