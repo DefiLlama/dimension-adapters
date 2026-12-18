@@ -93,6 +93,7 @@ type ChainLog = {
 const registrySyncs = new Map<string, Promise<void>>();
 // Persist after 64 SDK ranges, balancing restart work against rewriting the pool list.
 const rangesPerCheckpoint = 64;
+const reorgLookbackBlocks = 1_000;
 
 const fetch = async (options: FetchOptions) => {
   const chain = options.chain;
@@ -109,7 +110,7 @@ const fetch = async (options: FetchOptions) => {
   if (toBlock < firstLaunchBlock) return { dailyVolume };
 
   // SDK 5.0.255 pads by 10 blocks per side and compares the exclusive block span.
-  const launchRange = maxBlockRange - 21;
+  const logRange = maxBlockRange - 21;
 
   async function readLogs(
     eventAbi: string, targets: string[], first: number,
@@ -121,7 +122,7 @@ const fetch = async (options: FetchOptions) => {
       onlyArgs: false, entireLog: true, parseLog: true, topics, skipCache: true,
       // The indexer expands topic alternatives into separate queries. RPC handles the filter in one request.
       skipIndexer: Boolean(topics),
-      maxBlockRange: eventAbi === events.launch ? launchRange : maxBlockRange,
+      maxBlockRange: logRange,
     });
     const unique = new Map<string, ChainLog>();
     for (const log of logs) {
@@ -147,10 +148,12 @@ const fetch = async (options: FetchOptions) => {
   async function syncRegistry() {
     const cached: { sources?: string; through?: number; pools?: Pool[] } = await getCache(registryKey, chain);
     const reuse = cached.sources === sources && cached.through !== undefined && Array.isArray(cached.pools);
-    const registry = reuse ? cached.pools! : [];
-    let nextBlock = reuse ? cached.through! + 1 : firstLaunchBlock;
+    if (reuse && cached.through! >= toBlock) return cached.pools!;
+    // Replace the cached tail on each advance so orphaned launches disappear after a reorg.
+    let nextBlock = reuse ? Math.max(firstLaunchBlock, cached.through! + 1 - reorgLookbackBlocks) : firstLaunchBlock;
+    const registry = reuse ? cached.pools!.filter(pool => pool.block < nextBlock) : [];
     while (nextBlock <= toBlock) {
-      const last = Math.min(toBlock, nextBlock + launchRange * rangesPerCheckpoint - 1);
+      const last = Math.min(toBlock, nextBlock + logRange * rangesPerCheckpoint - 1);
       const targets = deployments.filter(d => d.firstBlock <= last).map(d => d.factory);
       const launches = await readLogs(events.launch, targets, nextBlock, undefined, last);
       for (const { address, blockNumber, args } of launches) {
