@@ -1,6 +1,7 @@
 import { ChainApi, util } from "@defillama/sdk";
 import { Adapter, FetchOptions } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
+import { getPositionedLogArgs, PositionedLogArgs } from "../../helpers/logs";
 import { METRIC } from "../../helpers/metrics";
 
 const USDAT = "0x23238f20b894f29041f48D88eE91131C395Aaa71";
@@ -54,101 +55,32 @@ const ABI = {
     latestAnswer: "int256:latestAnswer",
 };
 
-function logTimestamp(value: unknown) {
-    // Indexers may return UTC dates without a time zone. RPC logs use seconds.
-    if (typeof value === "string" && /^\d{4}-\d\d-\d\d[ T]/.test(value)) {
-        const date = value.replace(" ", "T");
-        value = Math.floor(Date.parse(/(Z|[+-]\d\d:?\d\d)$/i.test(date) ? date : date + "Z") / 1000);
-    }
-    const seconds = Number(value);
-    return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : undefined;
-}
-
-// A waiver expires without an event. Search only when a deposit time is missing.
-async function findExpiryBlock(options: FetchOptions, deadline: number, blocks: number[], timestamps: Map<number, number>) {
-    let low = 0, high = blocks.length;
-    let mid = Math.floor(high / 2);
-    // Window bounds are approximate. Check the nearest end first if expiry looks outside.
-    if (deadline <= options.fromTimestamp) mid = 0;
-    else if (deadline > options.toTimestamp) mid = high - 1;
-
-    while (low < high) {
-        const block = blocks[mid];
-        let time = timestamps.get(block);
-        if (time === undefined) {
-            time = await util.getTimestamp(block, options.chain);
-            if (!Number.isSafeInteger(time) || time <= 0) throw new Error(`sUSDat: invalid time for block ${block}`);
-            timestamps.set(block, time);
-        }
-        if (time < deadline) low = mid + 1;
-        else high = mid;
-        mid = Math.floor((low + high) / 2);
-    }
-    return blocks[low] ?? Infinity;
-}
-
-async function getV2DepositFees(options: FetchOptions, deposits: any[]) {
+// Replays V2 depositFeeBps(): elevatedDepositFeeBps, waived while a Regular-mode authorization is live.
+async function getV2DepositFees(options: FetchOptions, deposits: PositionedLogArgs[]) {
     const fromBlock = Math.max(await options.getFromBlock(), SUSDAT_V2_UPGRADE_BLOCK);
-    let feeBps: bigint | undefined;
+    let feeBps = 0n;
     let validUntil = 0;
-
-    // At the upgrade the initializer emits DepositFeeUpdated. Earlier state is V1.
+    // The upgrade block's initializer emits DepositFeeUpdated, so later windows read the opening state.
     if (fromBlock > SUSDAT_V2_UPGRADE_BLOCK) {
-        const [rate, deadline] = await Promise.all([
-            options.fromApi.call({ target: sUSDat, abi: ABI.elevatedDepositFeeBps }),
-            options.fromApi.call({ target: sUSDat, abi: ABI.regularModeValidUntil }),
-        ]);
-        feeBps = BigInt(rate);
-        validUntil = Number(deadline);
+        const api = new ChainApi({ chain: options.chain, block: fromBlock - 1 });
+        feeBps = BigInt(await api.call({ target: sUSDat, abi: ABI.elevatedDepositFeeBps }));
+        validUntil = Number(await api.call({ target: sUSDat, abi: ABI.regularModeValidUntil }));
     }
 
-    const timestamps = new Map<number, number>();
-    function event(name: string, log: any) {
-        const block = Number(log.blockNumber);
-        const index = Number(log.logIndex ?? log.index ?? NaN);
-        if (!Number.isSafeInteger(block) || block <= 0 || !Number.isSafeInteger(index) || index < 0 || !log.args)
-            throw new Error(`sUSDat: invalid ${name} log or missing position`);
-        const timestamp = logTimestamp(log.blockTimestamp) ?? logTimestamp(log.timestamp);
-        if (timestamp !== undefined) timestamps.set(block, timestamp);
-        return { name, block, index, args: log.args };
-    }
+    const [feeLogs, modeLogs, regularLogs] = await Promise.all([Event.DepositFeeUpdated, Event.MarketModeChanged, Event.RegularModeAuthorized]
+        .map(eventAbi => getPositionedLogArgs(options, { target: sUSDat, eventAbi, fromBlock })));
+    const tag = (name: string, logs: PositionedLogArgs[]) => logs.map(log => ({ name, log }));
+    const events = [...tag("Deposit", deposits), ...tag("DepositFeeUpdated", feeLogs), ...tag("MarketModeChanged", modeLogs), ...tag("RegularModeAuthorized", regularLogs)]
+        .sort((a, b) => a.log.blockNumber - b.log.blockNumber || a.log.logIndex - b.log.logIndex);
 
-    const changes = ["DepositFeeUpdated", "MarketModeChanged", "RegularModeAuthorized"] as const;
-    const updates = await Promise.all(changes.map(async name => {
-        const logs = await options.getLogs({ target: sUSDat, eventAbi: Event[name], fromBlock, entireLog: true, parseLog: true });
-        return logs.map(log => event(name, log));
-    }));
-    const events = deposits.map(log => event("Deposit", log)).concat(...updates);
-    events.sort((a, b) => a.block - b.block || a.index - b.index);
-
-    let depositBlocks: number[] | undefined;
-    let firstCharged: number | undefined;
-    const denominator = BigInt(BPS);
     let total = 0n;
-    for (const { name, block, args } of events) {
-        if (feeBps === undefined && (name === "Deposit" || block > SUSDAT_V2_UPGRADE_BLOCK))
-            throw new Error("sUSDat: missing V2 DepositFeeUpdated at the upgrade");
-        if (name === "DepositFeeUpdated") {
-            feeBps = BigInt(args.newFee);
-            continue;
-        }
-        if (name === "MarketModeChanged" || name === "RegularModeAuthorized") {
-            validUntil = name === "MarketModeChanged" ? 0 : Number(args.validUntil);
-            firstCharged = undefined;
-            continue;
-        }
-        if (!feeBps) continue;
-
-        const time = timestamps.get(block);
-        if (time !== undefined) {
-            if (time < validUntil) continue;
-        } else if (validUntil) {
-            depositBlocks ??= [...new Set(events.filter(e => e.name === "Deposit").map(e => e.block))];
-            firstCharged ??= await findExpiryBlock(options, validUntil, depositBlocks, timestamps);
-            if (block < firstCharged) continue;
-        }
-        // V2 logs gross assets and rounds the fee up on each deposit.
-        total += (BigInt(args.assets) * feeBps + denominator - 1n) / denominator;
+    for (const { name, log } of events) {
+        if (name === "DepositFeeUpdated") feeBps = BigInt(log.newFee);
+        else if (name === "MarketModeChanged") validUntil = 0;
+        else if (name === "RegularModeAuthorized") validUntil = Number(log.validUntil);
+        else if (feeBps && !(validUntil > options.fromTimestamp && await util.getTimestamp(log.blockNumber, options.chain) < validUntil))
+            // V2 logs gross assets and rounds the fee up on each deposit.
+            total += (BigInt(log.assets) * feeBps + 9999n) / 10000n;
     }
     return total;
 }
@@ -159,41 +91,32 @@ const fetch = async (options: FetchOptions) => {
     const dailySupplySideRevenue = options.createBalances();
 
     const [depositLogs, strcRewardLogs, usdatYieldLogs] = await Promise.all([
-        options.getLogs({ target: sUSDat, eventAbi: Event.Deposit, entireLog: true, parseLog: true }),
+        getPositionedLogArgs(options, { target: sUSDat, eventAbi: Event.Deposit }),
         options.getLogs({ targets: [sUSDat, STRC_MIRROR_MODULE], eventAbi: Event.RewardsReceived }),
         options.getLogs({ target: USDAT, eventAbi: Event.YieldClaimed }),
     ]);
 
-    let v1FeeBps: number | undefined;
-    const v2Deposits = [];
-    for (const log of depositLogs) {
-        const block = Number(log.blockNumber);
-        if (!Number.isSafeInteger(block) || block <= 0) throw new Error("sUSDat: missing deposit block");
-        if (block >= SUSDAT_V2_UPGRADE_BLOCK) {
-            v2Deposits.push(log);
-            continue;
-        }
+    const v1Deposits = depositLogs.filter(log => log.blockNumber < SUSDAT_V2_UPGRADE_BLOCK);
+    const v2Deposits = depositLogs.filter(log => log.blockNumber >= SUSDAT_V2_UPGRADE_BLOCK);
 
-        // Read the closing V1 rate once, even if the window ends in V2.
-        if (v1FeeBps === undefined) {
-            const api = (await options.getToBlock()) < SUSDAT_V2_UPGRADE_BLOCK
-                ? options.api
-                : new ChainApi({ chain: options.chain, block: SUSDAT_V2_UPGRADE_BLOCK - 1 });
-            v1FeeBps = Number(await api.call({ target: sUSDat, abi: ABI.depositFeeBps }));
+    if (v1Deposits.length) {
+        // The window that spans the upgrade reads the V1 rate at its start.
+        const api = (await options.getToBlock()) < SUSDAT_V2_UPGRADE_BLOCK ? options.api : options.fromApi;
+        const feeBps = Number(await api.call({ target: sUSDat, abi: ABI.depositFeeBps }));
+        if (feeBps) {
+            v1Deposits.forEach(log => {
+                // V1 logs net assets, so gross up the deposit to recover the fee.
+                const fee = Number(log.assets) * feeBps / (BPS - feeBps);
+                dailyFees.add(USDAT, fee, METRIC.DEPOSIT_WITHDRAW_FEES);
+                dailyRevenue.add(USDAT, fee, METRIC.DEPOSIT_WITHDRAW_FEES);
+            });
         }
-        if (!v1FeeBps) continue;
-        // V1 logs net assets, so gross up the deposit to recover the fee.
-        const fee = Number(log.args.assets) * v1FeeBps / (BPS - v1FeeBps);
-        dailyFees.add(USDAT, fee, METRIC.DEPOSIT_WITHDRAW_FEES);
-        dailyRevenue.add(USDAT, fee, METRIC.DEPOSIT_WITHDRAW_FEES);
     }
 
     if (v2Deposits.length) {
         const fee = await getV2DepositFees(options, v2Deposits);
-        if (fee > 0n) {
-            dailyFees.add(USDAT, fee, METRIC.DEPOSIT_WITHDRAW_FEES);
-            dailySupplySideRevenue.add(USDAT, fee, METRIC.DEPOSIT_WITHDRAW_FEES);
-        }
+        dailyFees.add(USDAT, fee, METRIC.DEPOSIT_WITHDRAW_FEES);
+        dailySupplySideRevenue.add(USDAT, fee, METRIC.DEPOSIT_WITHDRAW_FEES);
     }
 
     const postMigration = options.toTimestamp >= STRCON_MIGRATION;
@@ -288,9 +211,9 @@ const fetch = async (options: FetchOptions) => {
 
 const methodology = {
     Fees: "Fees include sUSDat deposit fees if any, asset yields from sUSDat price appreciation and 10% performance fee on the yield generated by sUSDat",
-    Revenue: "Saturn earns sUSDat deposit fees, and 10% performance fee on the yield generated by sUSDat.",
-    ProtocolRevenue: "Saturn keeps 90% of revenue (sUSDat deposit fees and 10% performance fee on sUSDat yield); the remaining 10% of revenue is returned to sUSDat holders.",
-    SupplySideRevenue: "Yield generated by sUSDat price appreciation.",
+    Revenue: "Saturn earns a 10% performance fee on the yield generated by sUSDat, and sUSDat deposit fees until the 2026-09-30 V2 upgrade.",
+    ProtocolRevenue: "Saturn keeps 90% of revenue (10% performance fee on sUSDat yield, and sUSDat deposit fees until the 2026-09-30 V2 upgrade); the remaining 10% of revenue is returned to sUSDat holders.",
+    SupplySideRevenue: "Yield generated by sUSDat price appreciation, and sUSDat deposit fees kept in the vault for stakers since the 2026-09-30 V2 upgrade.",
 };
 
 const breakdownMethodology = {
@@ -301,20 +224,20 @@ const breakdownMethodology = {
         'Asset yields - Tbill': "Yields from Tbill through M0 yield model",
     },
     Revenue: {
-        [METRIC.DEPOSIT_WITHDRAW_FEES]: "Deposit fees kept by Saturn.",
+        [METRIC.DEPOSIT_WITHDRAW_FEES]: "Deposit fees kept by Saturn until the 2026-09-30 V2 upgrade.",
         [METRICS.STRC_PERFORMANCE_FEE]: "Performance fee on STRC rewards",
         [METRICS.USDAT_PERFORMANCE_FEE]: "Performance fee on Tbill Yields",
         [METRICS.USDAT_YIELD_TO_PROTOCOL]: "Yields from Tbill gained through M0 yield model, which dont back sUSDat",
     },
     ProtocolRevenue: {
-        [METRIC.DEPOSIT_WITHDRAW_FEES]: "Deposit fees kept by Saturn.",
+        [METRIC.DEPOSIT_WITHDRAW_FEES]: "Deposit fees kept by Saturn until the 2026-09-30 V2 upgrade.",
         [METRICS.STRC_PERFORMANCE_FEE]: "Performance fee on STRC rewards",
         [METRICS.USDAT_PERFORMANCE_FEE]: "Performance fee on Tbill Yields",
         [METRICS.USDAT_YIELD_TO_PROTOCOL]: "Yields from Tbill gained through USDAT which dont back sUSDat",
     },
     SupplySideRevenue: {
         [METRICS.STRC_PRICE_FLUCTUATIONS]: "Effect of STRC price fluctuations on sUSDat",
-        [METRIC.DEPOSIT_WITHDRAW_FEES]: "V2 sUSDat deposit fees retained in the vault for stakers.",
+        [METRIC.DEPOSIT_WITHDRAW_FEES]: "sUSDat deposit fees kept in the vault for stakers since the 2026-09-30 V2 upgrade.",
         [METRICS.STRC_YIELD_TO_STAKERS]: "Yields from STRC dividends to USDAT stakers",
         [METRICS.USDAT_YIELD_TO_STAKERS]: "Yields from Tbill through M0 yield model to USDAT stakers",
         [METRICS.REVENUE_SHARE_TO_STAKERS]: "10% of Saturn revenue passed through to sUSDat stakers",
