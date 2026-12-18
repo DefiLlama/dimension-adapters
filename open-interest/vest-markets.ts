@@ -4,8 +4,8 @@ import fetchUrl from "../utils/fetchURL";
 
 async function fetch() {
     const [{ ois }, { tickers }] = await Promise.all([
-        fetchUrl("https://server-prod.hz.vestmarkets.com/v2/oi"),
-        fetchUrl("https://server-prod.hz.vestmarkets.com/v2/ticker/latest")
+        fetchUrl("https://api-gateway.hz.vestmarkets.com/v3/oi"),
+        fetchUrl("https://api-gateway.hz.vestmarkets.com/v3/ticker/latest")
     ]);
 
     const openInterest = ois.reduce((acc: any, market: any) => {

@@ -3,7 +3,8 @@ import { CHAIN } from "../../helpers/chains";
 import fetchURL from "../../utils/fetchURL";
 import pLimit from "p-limit";
 
-const VEST_MARKETS_API = 'https://server-prod.hz.vestmarkets.com/v2';
+const VEST_MARKETS_API = 'https://api-gateway.hz.vestmarkets.com/v3';
+const VEST_MARKETS_KLINES_API = 'https://api-gateway.hz.vestmarkets.com/v2/klines';
 const limit = pLimit(10);
 
 //https://docs.vestmarkets.com/trading/fees 
@@ -55,17 +56,14 @@ async function fetch(options: FetchOptions): Promise<FetchResult> {
     let stockPerpFees = 0;
     if (isWeekend) stockPerpFees = getQuoteTotalVolume(stockTradeDate) * WEEKEND_STOCK_FEE_RATE;
     else {
-        const isEST = new Date(options.startOfDay * 1000).toLocaleString("en-US", { timeZone: "America/New_York", timeZoneName: "short" }).split(" ").pop() === "EST";
-        const overnightTradingStart = isEST ? options.startOfDay + 3600 : options.startOfDay;
-        const overnightTradingEnd = overnightTradingStart + 8 * 3600;
-
-        const overNightTradeData = await Promise.all(symbolsByCategory.stock.map((stock: string) => limit(() => fetchURL(`${VEST_MARKETS_API}/klines?symbol=${stock}&interval=1d&startTime=${overnightTradingStart * 1000}&endTime=${overnightTradingEnd * 1000}&limit=16`))));
+        const overNightTradeData = await Promise.all(symbolsByCategory.stock.map((stock: string) => limit(() => fetchURL(`${VEST_MARKETS_KLINES_API}?symbol=${stock}&interval=1d`))));
         for(const candleSticks of overNightTradeData) {
             const todaysData = candleSticks.data.find((data: any) => data[0] === options.startOfDay * 1000);
             if(!todaysData){
                 throw new Error(`No data found for ${options.dateString}`);
             }
-            stockPerpFees += +todaysData[7] * OVERNIGHT_STOCK_FEE_RATE;
+            const quoteVolume = +todaysData[5] * +todaysData[4];
+            stockPerpFees += quoteVolume * OVERNIGHT_STOCK_FEE_RATE;
         }
     }
 

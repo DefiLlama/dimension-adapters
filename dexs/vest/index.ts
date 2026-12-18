@@ -2,7 +2,7 @@ import {CHAIN} from "../../helpers/chains";
 import {FetchResultVolume, SimpleAdapter} from "../../adapters/types";
 import fetchURL from "../../utils/fetchURL"
 
-const tickers_endpoint = 'https://server-prod.hz.vestmarkets.com/v2/ticker/24hr'
+const tickers_endpoint = 'https://api-gateway.hz.vestmarkets.com/v3/ticker/24hr'
 
 const blacklisted_tickers = ['VC-PERP'] // wash trading
 
