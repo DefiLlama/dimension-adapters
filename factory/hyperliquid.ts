@@ -33,6 +33,15 @@ const superxConfig: BuilderConfig = {
 // factory export. The DefiLlama dimension framework picks the appropriate
 // fields (volume vs fees) based on each protocol's metadata adapter type.
 const builderConfigs: Record<string, BuilderConfig> = {
+  "gte-perps": {
+    // GTE's production app bootstraps this builder address at https://app.gte.xyz/portfolio.
+    addresses: ["0x09db8a3500c63c4792c171b6b15eb8635e3638f1"],
+    // First verified day with fills in Hyperliquid's daily builder archive.
+    start: "2026-09-12",
+    methodology: {
+      Volume: "Notional volume of Hyperliquid perpetual fills tagged with GTE's builder code, including HIP-3 markets. Excludes Atlas perps, spot swaps, and fills without the builder code.",
+    },
+  },
   "coinbase-wallet-perps": {
     // Coinbase Wallet (https://www.coinbase.com/wallet) in-app perps trading on Hyperliquid. Orders carry this builder
     // code; users approve a 0.085% builder fee to it.
