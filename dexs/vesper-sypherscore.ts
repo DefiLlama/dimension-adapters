@@ -37,13 +37,21 @@ interface VesperDailyFeed {
   builderFeesUsd?: string | number;
 }
 
-function parseFiniteNonNegative(raw: string | number | undefined, field: string, venue: string, day: string): number {
-  if (raw == null || raw === "") {
-    throw new Error(`Missing ${venue} ${field} for ${day}`);
+function parseFiniteNonNegative(raw: unknown, field: string, venue: string, day: string): number {
+  let value: number;
+  if (typeof raw === "number") {
+    value = raw;
+  } else if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed === "") {
+      throw new Error(`Missing ${venue} ${field} for ${day}`);
+    }
+    value = Number(trimmed);
+  } else {
+    throw new Error(`Invalid ${venue} ${field} (${String(raw)}) for ${day}`);
   }
-  const value = Number(raw);
   if (!Number.isFinite(value) || value < 0) {
-    throw new Error(`Invalid ${venue} ${field} (${raw}) for ${day}`);
+    throw new Error(`Invalid ${venue} ${field} (${String(raw)}) for ${day}`);
   }
   return value;
 }
