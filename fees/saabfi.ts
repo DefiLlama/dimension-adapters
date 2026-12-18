@@ -19,13 +19,13 @@ const totalInterest = async (api: FetchOptions['fromApi'], loanIds: string[]) =>
     abi: 'function getPaymentStatus(uint256 loanId) view returns ((uint256 outstandingPrincipal, uint256 outstandingInterest, uint256 totalInterestAccrued, uint256 principalPaid, uint256 interestPaid, uint256 firstBillPrincipalTarget, uint256 firstBillInterestTarget, uint256 firstBillDueTimestamp, uint256 firstDefaultTimestamp, uint256 maturityTimestamp, uint256 finalDefaultTimestamp, bool firstBillCheckpointed, bool firstBillSatisfied) status)',
     calls: loanIds,
   })
-  if (statuses.length !== loanIds.length) throw new Error('Incomplete SaabFi payment statuses')
   return statuses.reduce<bigint>((sum, status) => sum + BigInt(status.totalInterestAccrued), 0n)
 }
 
 const fetch = async (options: FetchOptions) => {
   const dailyFees = options.createBalances()
   const dailyRevenue = options.createBalances()
+  const dailyProtocolRevenue = options.createBalances()
   const dailyHoldersRevenue = options.createBalances()
 
   const commitments = await options.getLogs({
@@ -35,6 +35,7 @@ const fetch = async (options: FetchOptions) => {
   for (const { amount } of commitments) {
     dailyFees.add(USDC, amount, 'Commitment Fees')
     dailyRevenue.add(USDC, amount, 'Commitment Fees To Company Safe')
+    dailyProtocolRevenue.add(USDC, amount, 'Commitment Fees To Company Safe')
   }
 
   const toBlock = await options.getToBlock()
@@ -45,6 +46,7 @@ const fetch = async (options: FetchOptions) => {
       eventAbi: 'event LoanStatusTransition(uint256 indexed loanId, uint8 oldStatus, uint8 newStatus)',
       fromBlock: FIRST_LOAN_BLOCK,
       toBlock,
+      cacheInCloud: true,
     })
 
     // Microloans initializes each loan from INVALID (0) and leaves ACTIVE (2) on payoff or default.
@@ -61,20 +63,15 @@ const fetch = async (options: FetchOptions) => {
     const startInterest = await totalInterest(options.fromApi, existing)
     const endInterest = await totalInterest(options.toApi, [...opened.keys()])
     const interest = endInterest - startInterest
+    const buybackBps = await options.api.call({ target: RELEASER, abi: 'function buybackBps() view returns (uint16)' })
+    const buybackInterest = interest * BigInt(buybackBps) / 10000n
+    const protocolInterest = interest - buybackInterest
     dailyFees.add(USDC, interest, METRIC.BORROW_INTEREST)
-    dailyRevenue.add(USDC, interest, 'Borrow Interest To Protocol')
+    dailyRevenue.add(USDC, protocolInterest, 'Borrow Interest To Protocol')
+    dailyRevenue.add(USDC, buybackInterest, METRIC.TOKEN_BUY_BACK)
+    dailyProtocolRevenue.add(USDC, protocolInterest, 'Borrow Interest To Protocol')
+    dailyHoldersRevenue.add(USDC, buybackInterest, METRIC.TOKEN_BUY_BACK)
   }
-
-  const buybacks = await options.getLogs({
-    target: RELEASER,
-    eventAbi: 'event BuybackExecuted(uint256 usdcSpent, uint256 saabfiBurned, uint256 minSaabfiOut)',
-  })
-  for (const { usdcSpent } of buybacks) {
-    dailyHoldersRevenue.add(USDC, usdcSpent, METRIC.TOKEN_BUY_BACK)
-  }
-
-  const dailyProtocolRevenue = dailyRevenue.clone()
-  dailyProtocolRevenue.subtract(dailyHoldersRevenue, 'Borrow Interest To Protocol')
 
   return { dailyFees, dailyRevenue, dailySupplySideRevenue: 0, dailyProtocolRevenue, dailyHoldersRevenue }
 }
@@ -85,13 +82,12 @@ const adapter: SimpleAdapter = {
   chains: [CHAIN.BASE],
   start: '2026-12-16',
   fetch,
-  allowNegativeValue: true, // Buybacks can spend interest collected in earlier periods and exceed current revenue.
   methodology: {
     Fees: 'Fees include upfront commitment fees and interest accrued on USDC loans, excluding principal repayments.',
     Revenue: 'SaabFi earns all commitment fees and accrued interest on USDC loans because it funds the loans itself.',
     SupplySideRevenue: 'SaabFi funds the loans itself and pays no share of fees or interest to outside lenders.',
-    ProtocolRevenue: 'SaabFi retains commitment fees and accrued interest minus USDC spent on SAABFI buybacks during the period.',
-    HoldersRevenue: 'SaabFi spends USDC from collected interest to buy back and burn SAABFI.',
+    ProtocolRevenue: 'Commitment fees plus the share of accrued interest that goes to the company Safe.',
+    HoldersRevenue: 'The share of accrued interest set aside to buy back and burn SAABFI, at the buyback rate set in the Releaser contract.',
   },
   breakdownMethodology: {
     Fees: {
@@ -100,14 +96,15 @@ const adapter: SimpleAdapter = {
     },
     Revenue: {
       'Commitment Fees To Company Safe': 'Borrowers pay commitment fees directly to the company Safe.',
-      'Borrow Interest To Protocol': 'SaabFi earns all interest as it accrues on USDC loans.',
+      'Borrow Interest To Protocol': 'Accrued interest on USDC loans that goes to the company Safe.',
+      [METRIC.TOKEN_BUY_BACK]: 'Accrued interest on USDC loans set aside to buy back and burn SAABFI.',
     },
     ProtocolRevenue: {
       'Commitment Fees To Company Safe': 'The company Safe keeps all commitment fees.',
-      'Borrow Interest To Protocol': 'Accrued interest less USDC spent on SAABFI buybacks during the period.',
+      'Borrow Interest To Protocol': 'Accrued interest on USDC loans that goes to the company Safe.',
     },
     HoldersRevenue: {
-      [METRIC.TOKEN_BUY_BACK]: 'USDC spent on completed SAABFI buybacks, excluding funds still in the reserve.',
+      [METRIC.TOKEN_BUY_BACK]: 'Accrued interest on USDC loans set aside to buy back and burn SAABFI.',
     },
   },
 }
