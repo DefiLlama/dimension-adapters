@@ -3,21 +3,13 @@ import { CHAIN } from "../helpers/chains";
 import ADDRESSES from "../helpers/coreAssets.json";
 import { METRIC } from "../helpers/metrics";
 
-/**
- * OpenTrade - Tokenized Money Market Fund & Bond Vaults
- *
- * Fee Structure (from docs):
- * - Advisor Fee: 0.10% - covers advising OpenTrade SPC on portfolio management
- * - Platform Fee: 0.20% - covers development and maintenance of the platform
- * - Liquidity Fee: 0.20% - covers providing liquidity for immediate interest payments
- * - Total: 0.50% per annum, applied to total collateral value (not just yield)
- *
- * Fees are calculated daily: Collateral Value * (0.50% / 252 trading days)
- * Deducted from exchange rate rather than paid directly by lenders.
- */
-
-const TOTAL_FEE_BPS = 50; // 0.50% = 50 bps
 const BPS_DENOMINATOR = 10000;
+
+// Platform 0.20% + Liquidity 0.20% to OpenTrade, Advisor 0.10% to Five Sigma: https://docs.opentrade.io/stablecoin-yield-vaults/product-overview/interest-rate-and-fees
+const FEE_BPS = { protocol: 40, advisor: 10 };
+// Platform 0.50% to OpenTrade, Advisor 0.60% to AWR Capital: https://docs.opentrade.io/stablecoin-staking-vaults/how-it-works/fees
+const STAKING_FEE_BPS = { protocol: 50, advisor: 60 };
+const STAKING_VAULT_NAME = "Stablecoin Staking Yield Vault";
 
 // Underlying assets per chain
 const USDC: Record<string, string> = {
@@ -177,6 +169,7 @@ const abis = {
   exchangeRate: "uint256:exchangeRate",
   totalSupply: "uint256:totalSupply",
   totalAssets: "uint256:totalAssets",
+  name: "string:name",
   liquidityAssetAddr: "address:liquidityAssetAddr",
   poolCreated: "event PoolCreated(address indexed addr)",
 };
@@ -222,11 +215,15 @@ const fetch = async (options: FetchOptions) => {
   const vaults = await getVaults(options);
   const vaultAddresses = vaults.map((v) => v.address);
 
-  // Calculate period as fraction of year (using 252 trading days)
   const periodInYears = (options.toTimestamp - options.fromTimestamp) / (365 * 24 * 60 * 60);
 
-  const [totalAssets, totalSupplies, ratesBefore, ratesAfter] =
+  const [names, totalAssets, totalSupplies, ratesBefore, ratesAfter] =
     await Promise.all([
+      options.api.multiCall({
+        abi: abis.name,
+        calls: vaultAddresses,
+        permitFailure: true,
+      }),
       options.api.multiCall({
         abi: abis.totalAssets,
         calls: vaultAddresses,
@@ -260,18 +257,21 @@ const fetch = async (options: FetchOptions) => {
       continue;
     }
 
-    // Management fee: 0.50% p.a. applied to total collateral value
-    // Daily fee = Total Assets * (0.50% / 365)
-    const managementFee =
-      Number(assets) * (TOTAL_FEE_BPS / BPS_DENOMINATOR) * periodInYears;
+    // Management fees are deducted off-chain through exchangeRate(), so they are computed from the published rates
+    const feeBps = names[i]?.includes(STAKING_VAULT_NAME) ? STAKING_FEE_BPS : FEE_BPS;
+    const protocolFee =
+      Number(assets) * (feeBps.protocol / BPS_DENOMINATOR) * periodInYears;
+    const advisorFee =
+      Number(assets) * (feeBps.advisor / BPS_DENOMINATOR) * periodInYears;
 
     // Net yield distributed to depositors (after fees already deducted from exchange rate)
     const rateDelta = Number(rateAfter) - Number(rateBefore);
     const netYield = rateDelta > 0 ? (rateDelta * Number(supply)) / 1e18 : 0;
 
     // Total fees = management fees (applied to total collateral)
-    dailyFees.add(vault.asset, managementFee, METRIC.MANAGEMENT_FEES);
-    dailyRevenue.add(vault.asset, managementFee, METRIC.MANAGEMENT_FEES);
+    dailyFees.add(vault.asset, protocolFee + advisorFee, METRIC.MANAGEMENT_FEES);
+    dailyRevenue.add(vault.asset, protocolFee, METRIC.MANAGEMENT_FEES);
+    dailySupplySideRevenue.add(vault.asset, advisorFee, METRIC.CURATORS_FEES);
 
     // Yields distributed to depositors
     if (netYield > 0) {
@@ -289,30 +289,33 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "Includes yields on all vaults and management fees (0.50% p.a. on total collateral).",
+  Fees: "Yield earned for vault depositors plus management fees on vault assets: 0.50% a year, or 1.10% on Stablecoin Staking Yield Vaults.",
   Revenue:
-    "Management fees (0.50% p.a.): Advisor 0.10% + Platform 0.20% + Liquidity 0.20%, applied to total collateral value.",
+    "Platform and liquidity fees kept by OpenTrade: 0.40% a year of vault assets, or 0.50% on Stablecoin Staking Yield Vaults.",
   ProtocolRevenue:
-    "Same as Revenue - management fees collected by OpenTrade protocol.",
+    "Platform and liquidity fees kept by OpenTrade: 0.40% a year of vault assets, or 0.50% on Stablecoin Staking Yield Vaults.",
   SupplySideRevenue:
-    "Net yield distributed to vault depositors after protocol fees.",
+    "Yield paid to vault depositors plus advisor fees paid to the independent investment advisors: 0.10% a year of vault assets, or 0.60% on Stablecoin Staking Yield Vaults.",
 };
 
 const breakdownMethodology = {
   Fees: {
     [METRIC.ASSETS_YIELDS]: "Yields on vaults distributed to depositors.",
     [METRIC.MANAGEMENT_FEES]:
-      "Management fees (0.50% p.a.) applied to total collateral value.",
+      "Management fees on vault assets: 0.50% a year (advisor 0.10%, platform 0.20%, liquidity 0.20%), or 1.10% on Stablecoin Staking Yield Vaults (advisor 0.60%, platform 0.50%).",
   },
   Revenue: {
     [METRIC.MANAGEMENT_FEES]:
-      "Management fees (0.50% p.a.) applied to total collateral value.",
+      "Platform and liquidity fees kept by OpenTrade: 0.40% a year of vault assets, or 0.50% on Stablecoin Staking Yield Vaults.",
   },
   SupplySideRevenue: {
     [METRIC.ASSETS_YIELDS]: "Yields on vaults distributed to depositors.",
+    [METRIC.CURATORS_FEES]:
+      "Advisor fees paid to the independent investment advisors: 0.10% a year of vault assets, or 0.60% on Stablecoin Staking Yield Vaults.",
   },
   ProtocolRevenue: {
-    [METRIC.MANAGEMENT_FEES]: "Management fees going to protocol treasury.",
+    [METRIC.MANAGEMENT_FEES]:
+      "Platform and liquidity fees kept by OpenTrade: 0.40% a year of vault assets, or 0.50% on Stablecoin Staking Yield Vaults.",
   },
 };
 
