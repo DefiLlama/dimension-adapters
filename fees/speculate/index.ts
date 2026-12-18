@@ -102,16 +102,16 @@ const fetchSolana = async (options: FetchOptions) => {
 const fetch = (options: FetchOptions) => (options.chain === CHAIN.SOLANA ? fetchSolana : fetchEvm)(options);
 
 const SALES_NET =
-  "USDC players pay for card packs, paid spins and shipping on claimed cards, net of USDC paid back to them as card sell-backs, refunds, spin cash prizes and cash rewards. Team funding and the house's own transfers between its wallets are excluded.";
+  "USDC players pay for card packs, paid spins and shipping on claimed cards, net of USDC paid back to them as card sell-backs, refunds, spin cash prizes, cash rewards and referral commissions. Team funding and the house's own transfers between its wallets are excluded.";
 const SALES_NET_OF_CARDS =
-  "USDC players pay for card packs, paid spins and shipping on claimed cards, net of USDC paid back to them (card sell-backs, refunds, spin cash prizes, cash rewards) and of the net USDC paid to Beezie for the cards. Gas, bridge fees and rewards paid in HYPE are not deducted.";
+  "USDC players pay for card packs, paid spins and shipping on claimed cards, net of USDC paid back to them (card sell-backs, refunds, spin cash prizes, cash rewards, referral commissions) and of the net USDC paid to Beezie for the cards. Gas, bridge fees and rewards paid in HYPE are not deducted.";
 const CARDS_NET =
   "USDC paid to Beezie for the card packs the house opens on Solana, net of USDC Beezie pays back when a card is swapped.";
 
 const SALES_TEXT =
   "USDC players pay for card packs, paid spins and shipping on claimed cards, on Elysium and through card payments settled in USDC on Base.";
 const PAYOUTS_TEXT =
-  "USDC paid back to players as card sell-backs, refunds, spin cash prizes and cash rewards, including sell-backs paid from the Solana custody wallet through Relay (subtracted).";
+  "USDC paid back to players as card sell-backs, refunds, spin cash prizes, cash rewards and referral commissions, including sell-backs paid from the Solana custody wallet through Relay (subtracted).";
 const salesAndPayouts = { [SALES]: SALES_TEXT, [PAYOUTS]: PAYOUTS_TEXT };
 const salesPayoutsAndCards = { ...salesAndPayouts, [CARDS]: `${CARDS_NET} Subtracted.` };
 
