@@ -162,7 +162,8 @@ const fetch = async (options: FetchOptions) => {
   add(dailyProtocolRevenue, orderFees, LABELS.FEES_TO_TREASURY);
 
   // Terminal: the fee payments to the treasury or QwoopBuyback, then the referrer and call-author shares of the same groups
-  const terminalGroups = new Set<string>();
+  // fee paid to the treasury or QwoopBuyback in each group: a group's referrer and call-author shares are capped by it
+  const protocolByGroup = new Map<string, bigint>();
   for (const receiver of [TREASURY_ADDRESS, BUYBACK_ADDRESS]) {
     let amount = 0n;
     const query = { address: receiver, "address-role": "receiver", "tx-type": "pay", "note-prefix": notePrefix(TERMINAL_FEE_NOTE) };
@@ -170,21 +171,29 @@ const fetch = async (options: FetchOptions) => {
       const pay = txn["payment-transaction"];
       if (!pay || pay.receiver !== receiver || noteOf(txn) !== TERMINAL_FEE_NOTE) continue;
       amount += BigInt(pay.amount);
-      if (txn.group) terminalGroups.add(txn.group);
+      if (txn.group) protocolByGroup.set(txn.group, (protocolByGroup.get(txn.group) ?? 0n) + BigInt(pay.amount));
     }
     add(dailyFees, amount, LABELS.TERMINAL_FEES);
     add(dailyRevenue, amount, LABELS.TERMINAL_FEES_TO_PROTOCOL);
     if (receiver === TREASURY_ADDRESS) add(dailyProtocolRevenue, amount, LABELS.FEES_TO_TREASURY);
     else toBuyback(amount);
   }
-  let shares = 0n;
+  const sharesByGroup = new Map<string, bigint>();
   for (const prefix of SHARE_NOTE_PREFIXES) {
     for await (const txn of indexerTxns({ "tx-type": "pay", "note-prefix": notePrefix(prefix) }, startTimestamp, endTimestamp)) {
       const pay = txn["payment-transaction"];
       // only payments in a group that paid a Terminal fee: anyone can send a payment with such a note
-      if (!pay || !txn.group || !terminalGroups.has(txn.group) || !noteOf(txn).startsWith(prefix)) continue;
-      shares += BigInt(pay.amount);
+      if (!pay || !txn.group || !protocolByGroup.has(txn.group) || !noteOf(txn).startsWith(prefix)) continue;
+      sharesByGroup.set(txn.group, (sharesByGroup.get(txn.group) ?? 0n) + BigInt(pay.amount));
     }
+  }
+  // Of the whole Terminal fee, referrers get at most 25% (20/3/2 over three levels) and a call author at most 15%, so a real group's shares are at
+  // most 2/3 of what the protocol got in it. Anyone can add a payment with a share note to a group that pays a tiny
+  // fee note to the treasury; the cap keeps such a group from inflating Fees.
+  let shares = 0n;
+  for (const [group, s] of sharesByGroup) {
+    const cap = ((protocolByGroup.get(group) ?? 0n) * 2n) / 3n;
+    shares += s < cap ? s : cap;
   }
   add(dailyFees, shares, LABELS.TERMINAL_FEES);
   add(dailySupplySideRevenue, shares, LABELS.TERMINAL_FEES_TO_REFERRERS);
