@@ -30,6 +30,14 @@ Protocol Revenue (42% of total, split between Letsbonk and Graphite):
 - Development/Integration (7.67% of total): Technical development - Graphite: 7.67%
 - Marketing (4% of total): Platform promotion - Graphite: 2%, Bonk: 2%
 
+Later changes (Distribution Changes Timeline on https://revenue.letsbonk.fun/):
+- 2025-08-11: Buy/Burn 50% -> 40%, Bonk, Inc. 10% new
+- 2025-09-10: Buy/Burn 40% -> 35%, BONKsol Staking 15% -> 10%, Community Marketing 10% new
+- 2025-12-03: Buy/Burn and SBR removed, BonkRewards 4% -> 2%, Bonk, Inc. removed, Buy for BNKK 51% new
+  (BONK bought for the treasury of Bonk, Inc., Nasdaq: BNKK, not burned or paid to BONK holders)
+- 2026-04-16: split program BFCFe8NKKziDyKYVKEK7jk9aafxwEJjtBse7vkCJQ1Dk pays a 20% creator rebate first and the shares above
+  out of the other 80%, so BonkRewards is 1.6% of platform fees
+
 */
 
 import { CHAIN } from '../../helpers/chains'
@@ -83,7 +91,21 @@ export const getLetsbonkFees = async (options: FetchOptions) => {
     return { platformFees, creatorFees }
 }
 
+// LetsBONK keeps 60% of platform fees from 2025-06-10; HoldersRevenue is the part of it that goes to burns, SBR and BonkRewards
 const getLetsbonkPercentages = (timestamp: number) => {
+    // 2026-04-16: split program BFCFe8NK... takes a 20% creator rebate first (first CreatorRebatePaid: tx 2h1ywHSoEYJqz9RrPgBKgoR6QtD8S1zmGftZUPdmU5R1WUev7eJoNTB8qQ2qKiLKY4VPpWvxNRjfZ2mHti8cBeNj), so BonkRewards is 2% x 80% = 1.6%
+    if (timestamp >= 1776297600) {
+        return { holdersRevenuePercentage: 0.016, protocolRevenuePercentage: 0.584, totalPercentage: 0.60 };
+    }
+    if (timestamp >= 1764720000) { // 2025-12-03: only BonkRewards 2% left, Buy for BNKK 51% goes to Bonk, Inc.'s treasury
+        return { holdersRevenuePercentage: 0.02, protocolRevenuePercentage: 0.58, totalPercentage: 0.60 };
+    }
+    if (timestamp >= 1757462400) { // 2025-09-10: Buy/Burn 35% + SBR 4% + BonkRewards 4%
+        return { holdersRevenuePercentage: 0.43, protocolRevenuePercentage: 0.17, totalPercentage: 0.60 };
+    }
+    if (timestamp >= 1754870400) { // 2025-08-11: Buy/Burn 40% + SBR 4% + BonkRewards 4%, Bonk, Inc. 10%
+        return { holdersRevenuePercentage: 0.48, protocolRevenuePercentage: 0.12, totalPercentage: 0.60 };
+    }
     if (timestamp >= PERCENTAGE_CHANGE_TIMESTAMP) {
         return { holdersRevenuePercentage: 0.58, protocolRevenuePercentage: 0.02, totalPercentage: 0.60 };
     }
@@ -179,8 +201,8 @@ const adapter: SimpleAdapter = {
         Fees: "Fees are collected from users and distributed to holders and protocol.",
         Revenue: "Total Letsbonk Protocol Revenue and Holders Revenue",
         SupplySideRevenue: "Fees for coin creators.",
-        ProtocolRevenue: "2% of total fees for marketing.",
-        HoldersRevenue: "Before 10th jun 2025: 43% of total fees (Buy/burn 35% + SBR 4% + BonkRewards 4%). After 10th jun 2025: 58% of total fees (Buy/burn 50% + SBR 4% + BonkRewards 4%)."
+        ProtocolRevenue: "The part of LetsBONK's 60% share not paid to BONK holders. Before 11th aug 2025: 2% of total fees (marketing). From 11th aug 2025: 12% (marketing 2% + Bonk, Inc. 10%). From 10th sep 2025: 17% (also the 5 points Buy/burn gave up to community marketing). From 3rd dec 2025: 58% (Buy for BNKK 51%, BONK bought for the treasury of Bonk, Inc., plus marketing and community marketing). From 16th apr 2026: 58.4% (also the 0.4 points of BonkRewards' 2% that the split program's 20% creator rebate takes first).",
+        HoldersRevenue: "Before 10th jun 2025: 43% of total fees (Buy/burn 35% + SBR 4% + BonkRewards 4%). From 10th jun 2025: 58% (Buy/burn 50% + SBR 4% + BonkRewards 4%). From 11th aug 2025: 48% (Buy/burn 40% + SBR 4% + BonkRewards 4%). From 10th sep 2025: 43% (Buy/burn 35% + SBR 4% + BonkRewards 4%). From 3rd dec 2025: 2% (BonkRewards only; burns and SBR stopped). From 16th apr 2026: 1.6% (BonkRewards 2% of the 80% left after the split program's 20% creator rebate)."
     },
     breakdownMethodology: {
         Fees: {
@@ -191,14 +213,14 @@ const adapter: SimpleAdapter = {
             "BonkFun Trading Fees": "The portion of trading fees kept by LetsBONK.",
         },
         ProtocolRevenue: {
-            "BonkFun Trading Fees": "The portion of trading fees kept by LetsBONK.",
+            "BonkFun Trading Fees": "The part of LetsBONK's 60% share not paid to BONK holders. Before 11th aug 2025: 2% of total fees (marketing). From 11th aug 2025: 12% (marketing 2% + Bonk, Inc. 10%). From 10th sep 2025: 17% (also the 5 points Buy/burn gave up to community marketing). From 3rd dec 2025: 58% (Buy for BNKK 51%, BONK bought for the treasury of Bonk, Inc., plus marketing and community marketing). From 16th apr 2026: 58.4% (also the 0.4 points of BonkRewards' 2% that the split program's 20% creator rebate takes first).",
         },
         SupplySideRevenue: {
             "BonkFun Creator Fees": "Fees paid to coin creators.",
             "Graphite's share of BonkFun fees": "Graphite Protocol's share of platform fees (BONKsol staking, hiring/growth, development, GP reserve, and partial marketing)."
         },
         HoldersRevenue: {
-            "BonkFun Trading Fees": "Before 10th jun 2025: 43% of total fees (Buy/burn 35% + SBR 4% + BonkRewards 4%). After 10th jun 2025: 58% of total fees (Buy/burn 50% + SBR 4% + BonkRewards 4%).",
+            "BonkFun Trading Fees": "Before 10th jun 2025: 43% of total fees (Buy/burn 35% + SBR 4% + BonkRewards 4%). From 10th jun 2025: 58% (Buy/burn 50% + SBR 4% + BonkRewards 4%). From 11th aug 2025: 48% (Buy/burn 40% + SBR 4% + BonkRewards 4%). From 10th sep 2025: 43% (Buy/burn 35% + SBR 4% + BonkRewards 4%). From 3rd dec 2025: 2% (BonkRewards only; burns and SBR stopped). From 16th apr 2026: 1.6% (BonkRewards 2% of the 80% left after the split program's 20% creator rebate).",
         }
     },
 };
