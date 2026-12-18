@@ -4,20 +4,17 @@ import { CHAIN } from "../helpers/chains";
 
 // otomate.fun token launchpad on Ink.
 // Two generations of contracts are tracked:
-// 1. Bonding curves (one proxy per launched token), created by the launcher factories below.
-//    Every curve emits TokensBought / TokensSold with the fee charged on the trade, and exposes factory().
+// 1. Bonding curves (one proxy per launched token), created by the market coordinators below.
+//    Each coordinator emits MarketCreated(token, curve, escrow) when it deploys a curve, and every curve emits
+//    TokensBought / TokensSold with the fee charged on the trade.
 // 2. Uniswap v4 launch pools whose hook charges the launch fee on every swap and emits SwapFee.
 //    https://explorer.inkonchain.com/address/0xF8b5e7A4F3cEb6ba9F9a619611360750A7D728EC
 
-// Factories that deploy the bonding curves (read with curve.factory()).
+// Market coordinators that deploy the bonding curves. Curve membership comes only from their MarketCreated events.
 // https://explorer.inkonchain.com/address/0xeFf5778110A9f6EC8a51835cA338710e5dAEa50B
-const CURVE_FACTORIES = new Set(
-  [
-    "0xeFf5778110A9f6EC8a51835cA338710e5dAEa50B",
-    "0x27c40C277BDFBF78769c35546c5647cC5b9b4123",
-    "0xDF457E036428Ac4157701ED5CB9B62f1909918B4",
-  ].map((a) => a.toLowerCase())
-);
+const CURVE_FACTORIES = ["0xeFf5778110A9f6EC8a51835cA338710e5dAEa50B", "0x27c40C277BDFBF78769c35546c5647cC5b9b4123"];
+// Block before the first MarketCreated of these coordinators.
+const CURVE_FACTORIES_FROM_BLOCK = 55_669_000;
 
 // Launch pool hooks: the standard launch hook, the raid hook and the existing-token pool hook.
 const HOOKS = [
@@ -30,6 +27,7 @@ const HOOKS = [
 // https://explorer.inkonchain.com/address/0xd8661806D749a6360348a0D4f94f8db36B43420e
 const LAUNCH_FACTORY = "0xd8661806D749a6360348a0D4f94f8db36B43420e";
 
+const MARKET_CREATED = "event MarketCreated(address indexed token, address indexed curve, address indexed escrow)";
 const TOKENS_BOUGHT =
   "event TokensBought(address indexed payer, address indexed recipient, uint256 grossQuoteUsed, uint256 feeAmount, uint256 tokensOut, uint256 realQuoteReserve, uint256 tokenReserve)";
 const TOKENS_SOLD =
@@ -105,33 +103,35 @@ const fetch = async (options: FetchOptions) => {
   const dailyHoldersRevenue = createBalances();
   const dailySupplySideRevenue = createBalances();
 
-  // 1. Bonding curves. Curves are discovered from the day's trade logs and kept only when their
-  // factory is one of the otomate.fun factories.
-  // There is one curve per launched token (more than a hundred), so the logs are read by topic and filtered by
-  // factory, the sanctioned path for hundreds of targets.
-  const buys: any[] = await getLogs({ noTarget: true, eventAbi: TOKENS_BOUGHT, entireLog: true, parseLog: true });
-  const sells: any[] = await getLogs({ noTarget: true, eventAbi: TOKENS_SOLD, entireLog: true, parseLog: true });
-  const emitters = [...new Set([...buys, ...sells].map((l: any) => l.address.toLowerCase()))];
-  if (emitters.length) {
-    // permitFailure: an unrelated contract emitting the same event signature may not implement factory() or
-    // quoteAsset(); such emitters are dropped by the factory check below.
-    const factories = await api.multiCall({ abi: "address:factory", calls: emitters, permitFailure: true });
-    const quotes = await api.multiCall({ abi: "address:quoteAsset", calls: emitters, permitFailure: true });
+  // 1. Bonding curves. The curve set is built from the coordinators' MarketCreated events (full history, cached).
+  // There is one curve per launched token (more than a hundred), so the trade logs are read by topic and kept only
+  // when their emitter is in that set. parseLog is left unset so that a log from an unrelated contract that does not
+  // decode against the ABI is returned without args and skipped, instead of failing the fetch.
+  const markets: any[] = await getLogs({
+    targets: CURVE_FACTORIES,
+    eventAbi: MARKET_CREATED,
+    fromBlock: CURVE_FACTORIES_FROM_BLOCK,
+    cacheInCloud: true,
+    flatten: true,
+  });
+  const curves = new Set(markets.map((m: any) => String(m.curve).toLowerCase()));
+  const isCurveLog = (log: any) => log.args && curves.has(String(log.address).toLowerCase());
+  const buys: any[] = (await getLogs({ noTarget: true, eventAbi: TOKENS_BOUGHT, entireLog: true })).filter(isCurveLog);
+  const sells: any[] = (await getLogs({ noTarget: true, eventAbi: TOKENS_SOLD, entireLog: true })).filter(isCurveLog);
+  const traded = [...new Set([...buys, ...sells].map((l: any) => l.address.toLowerCase()))];
+  if (traded.length) {
+    const quotes = await api.multiCall({ abi: "address:quoteAsset", calls: traded });
     const curveQuote: Record<string, string> = {};
-    emitters.forEach((curve, i) => {
-      if (factories[i] && quotes[i] && CURVE_FACTORIES.has(factories[i].toLowerCase())) curveQuote[curve] = quotes[i];
-    });
-    for (const log of buys as any[]) {
+    traded.forEach((curve, i) => (curveQuote[curve] = quotes[i]));
+    for (const log of buys) {
       const quote = curveQuote[log.address.toLowerCase()];
-      if (!quote) continue;
       dailyVolume.add(quote, log.args.grossQuoteUsed);
       dailyFees.add(quote, log.args.feeAmount, "Bonding Curve Trading Fees");
       dailyRevenue.add(quote, log.args.feeAmount, "Bonding Curve Fees To Protocol");
       dailyProtocolRevenue.add(quote, log.args.feeAmount, "Bonding Curve Fees To Protocol");
     }
-    for (const log of sells as any[]) {
+    for (const log of sells) {
       const quote = curveQuote[log.address.toLowerCase()];
-      if (!quote) continue;
       dailyVolume.add(quote, log.args.grossQuoteOut);
       dailyFees.add(quote, log.args.feeAmount, "Bonding Curve Trading Fees");
       dailyRevenue.add(quote, log.args.feeAmount, "Bonding Curve Fees To Protocol");
@@ -157,6 +157,7 @@ const fetch = async (options: FetchOptions) => {
       const snap = pools[`${log.address.toLowerCase()}:${log.args.poolId}`];
       const quote = snap.quote;
       const quoteFee = BigInt(log.args.quoteFee);
+      const burn = BigInt(log.args.burn);
       const surcharge = BigInt(log.args.surcharge);
       const ordinary = quoteFee - surcharge;
       const shares = (snap.fees.shareBps as any[]).map((s) => BigInt(s));
@@ -169,6 +170,11 @@ const fetch = async (options: FetchOptions) => {
         dailyFees.add(quote, surcharge, "Anti-Snipe Surcharge");
         dailyRevenue.add(quote, surcharge, "Anti-Snipe Surcharge To Treasury");
         dailyProtocolRevenue.add(quote, surcharge, "Anti-Snipe Surcharge To Treasury");
+      }
+      if (burn > 0n) {
+        // Launched tokens taken from the trader on the token leg and burned (creator-selected burn rate).
+        dailyFees.add(snap.token, burn, "Launched Token Burn");
+        dailySupplySideRevenue.add(snap.token, burn, "Launched Token Burn");
       }
       if (total === 0n || ordinary === 0n) continue;
       const part = (i: number) => (ordinary * shares[i]) / total;
@@ -209,12 +215,12 @@ const fetch = async (options: FetchOptions) => {
 
 const methodology = {
   Volume: "Value of every buy and sell on otomate.fun bonding curves and Uniswap v4 launch pools, in the pair token.",
-  Fees: "Trading fees and the anti-snipe surcharge paid on otomate.fun bonding curves and launch pools, plus token creation fees.",
-  UserFees: "Trading fees, the anti-snipe surcharge and token creation fees paid by traders and token creators.",
+  Fees: "Trading fees, the anti-snipe surcharge and the launched-token burn paid on otomate.fun bonding curves and launch pools, plus token creation fees.",
+  UserFees: "Trading fees, the anti-snipe surcharge, the launched-token burn and token creation fees paid by traders and token creators.",
   Revenue: "Bonding curve fees, the treasury and OTO buyback-and-burn shares of launch pool fees, the surcharge and creation fees.",
   ProtocolRevenue: "Bonding curve fees, the treasury share of launch pool fees, the anti-snipe surcharge and creation fees, kept by the protocol.",
   HoldersRevenue: "Share of launch pool fees used to buy OTO on the market and burn it.",
-  SupplySideRevenue: "Launch pool fee shares paid to token creators, to holders of each token's NFT collection and to holders of otomate's global NFTs.",
+  SupplySideRevenue: "Launch pool fee shares paid to token creators, to holders of each token's NFT collection and to holders of otomate's global NFTs, and the launched tokens burned on swaps (value to that token's holders).",
 };
 
 const breakdownMethodology = {
@@ -222,12 +228,14 @@ const breakdownMethodology = {
     "Bonding Curve Trading Fees": "Fee charged by each bonding curve on buys and sells, including its launch surcharge (TokensBought / TokensSold feeAmount).",
     "Launch Pool Trading Fees": "Quote fee charged by the launch hook on every swap, without the surcharge (SwapFee quoteFee minus surcharge).",
     "Anti-Snipe Surcharge": "Decaying surcharge on launch pool buys in the first seconds after a launch (SwapFee surcharge).",
+    "Launched Token Burn": "Launched tokens taken on the token leg of a launch pool swap and burned (SwapFee burn).",
     "Token Creation Fees": "ETH paid to create a launch pool (LaunchCreated creationFee).",
   },
   UserFees: {
     "Bonding Curve Trading Fees": "Fee charged by each bonding curve on buys and sells.",
     "Launch Pool Trading Fees": "Quote fee charged by the launch hook on every swap.",
     "Anti-Snipe Surcharge": "Decaying surcharge on launch pool buys right after a launch.",
+    "Launched Token Burn": "Launched tokens taken on launch pool swaps and burned.",
     "Token Creation Fees": "ETH paid by creators to create a launch pool.",
   },
   Revenue: {
@@ -250,6 +258,7 @@ const breakdownMethodology = {
     "Launch Pool Fees To Creators": "Creator share of the launch pool fee (0% to 10% of the trade, chosen at launch).",
     "Launch Pool Fees To Collection NFT Holders": "Share paid to holders of the token's NFT collection.",
     "Launch Pool Fees To Global NFT Holders": "Share paid to holders of otomate's global NFTs.",
+    "Launched Token Burn": "Launched tokens burned on launch pool swaps, which reduces that token's supply for its holders.",
   },
 };
 
