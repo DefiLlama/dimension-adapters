@@ -11,6 +11,17 @@ import { queryDuneSql } from "../../helpers/dune";
 const HERMES_MARK = "HermesAgg11111111111111111111111111111111111";
 const HERMES_SWAP_MARK = "jitodontfront1111111111Hermes11111111111111";
 const WRAPPED_SOL = "So11111111111111111111111111111111111111112";
+// Jito's tip accounts: a Hermes swap pays one a tip of at most 0.0001 SOL, which is a cost, not volume
+const JITO_TIP_ACCOUNTS = [
+  "96gYZGLnJYVFmbjzopPSU6QiEV5fGqZNyN9nmNhvrZU5",
+  "HFqU5x63VTqvQss8hp11i4wVV8bD44PvwucfZ2bU7gRe",
+  "Cw8CFyM9FkoMi7K7Crf6HNQqf4uEMzpKw6QNghXLvLkY",
+  "ADaUMid9yfUytqMBgopwjb2DTLSokTSzL1zt6iGPaS49",
+  "DfXygSm4jCyNCybVYYK6DwvWqjKee8pbDmJGcLWNDXjh",
+  "ADuUkR4vqLUMWXxW9gh6D6L8pMSawimctcNZ5pGwDcEt",
+  "DttWaMuVvTiduZRnguLF7jNxTgiMBZ1hyAumKUiL2KRL",
+  "3AVi9Tg9Uo68tJfuvoKvqKNWKkC5wPdSSdeBnizKZ6jT",
+];
 
 const SWAPS = "Swaps";
 const DEPOSITS_AND_WITHDRAWALS = "Deposits and withdrawals";
@@ -21,7 +32,8 @@ const INDEXING_SLACK_SECONDS = 600;
 const fetch = async (options: FetchOptions) => {
   // For each Hermes transaction: what moved in and out of the wallet that signed it (SOL in the wallet itself, tokens in
   // the accounts it owns), netted per token and priced at Dune's price for that hour. Its volume is what left the wallet
-  // or what reached it, whichever is larger. Hermes's transactions have one signer, the wallet, which pays the fee.
+  // or what reached it, whichever is larger. Hermes's transactions have one signer, the wallet, which pays the fee: the
+  // fee and any Jito tip are added back to its SOL, so costs never count as volume.
   // prices.hour has no block_time column, so TIME_RANGE can't cover it: its own bounds keep the join to the day.
   const rows = await queryDuneSql(
     options,
@@ -29,6 +41,7 @@ const fetch = async (options: FetchOptions) => {
     WITH txs AS (
       SELECT
         id AS tx_id,
+        fee,
         CASE WHEN contains(account_keys, '${HERMES_SWAP_MARK}') THEN 'swap' ELSE 'move' END AS kind
       FROM solana.transactions
       WHERE TIME_RANGE
@@ -38,7 +51,9 @@ const fetch = async (options: FetchOptions) => {
     activity AS (
       SELECT
         tx_id, block_time, address, token_mint_address, token_balance_owner, balance_change, token_balance_change,
-        max(CASE WHEN signed AND token_mint_address IS NULL THEN address END) OVER (PARTITION BY tx_id) AS wallet
+        max(CASE WHEN signed AND token_mint_address IS NULL THEN address END) OVER (PARTITION BY tx_id) AS wallet,
+        sum(CASE WHEN token_mint_address IS NULL AND address IN (${JITO_TIP_ACCOUNTS.map((a) => `'${a}'`).join(", ")}) THEN balance_change ELSE 0 END)
+          OVER (PARTITION BY tx_id) AS tip
       FROM solana.account_activity
       WHERE TIME_RANGE
         AND tx_success
@@ -46,17 +61,19 @@ const fetch = async (options: FetchOptions) => {
     ),
     moves AS (
       SELECT
-        tx_id,
-        date_trunc('hour', block_time) AS hour,
+        a.tx_id,
+        date_trunc('hour', a.block_time) AS hour,
         from_base58(COALESCE(token_mint_address, '${WRAPPED_SOL}')) AS mint,
         SUM(
           CASE
-            WHEN token_mint_address IS NULL AND address = wallet THEN CAST(balance_change AS DOUBLE) / 1e9
-            WHEN token_mint_address IS NOT NULL AND token_balance_owner = wallet THEN CAST(token_balance_change AS DOUBLE)
+            WHEN a.token_mint_address IS NULL AND a.address = a.wallet
+              THEN CAST(a.balance_change + t.fee + a.tip AS DOUBLE) / 1e9
+            WHEN a.token_mint_address IS NOT NULL AND a.token_balance_owner = a.wallet THEN CAST(a.token_balance_change AS DOUBLE)
             ELSE 0
           END
         ) AS amount
-      FROM activity
+      FROM activity a
+      JOIN txs t ON t.tx_id = a.tx_id
       GROUP BY 1, 2, 3
     ),
     per_tx AS (
@@ -77,12 +94,21 @@ const fetch = async (options: FetchOptions) => {
       SELECT to_unixtime(max(block_time)) AS last_block
       FROM solana.transactions
       WHERE TIME_RANGE
+    ),
+    priced AS (
+      SELECT to_unixtime(max(timestamp)) AS last_price_hour
+      FROM prices.hour
+      WHERE blockchain = 'solana'
+        AND contract_address = from_base58('${WRAPPED_SOL}')
+        AND timestamp >= from_unixtime(${options.startTimestamp})
+        AND timestamp < from_unixtime(${options.endTimestamp})
     )
     SELECT
       (SELECT SUM(GREATEST(p.out_usd, p.in_usd)) FROM per_tx p JOIN txs t ON t.tx_id = p.tx_id WHERE t.kind = 'swap') AS swap_volume,
       (SELECT SUM(GREATEST(p.out_usd, p.in_usd)) FROM per_tx p JOIN txs t ON t.tx_id = p.tx_id WHERE t.kind = 'move') AS move_volume,
       (SELECT count(*) FROM txs) AS transactions,
-      (SELECT last_block FROM indexed) AS last_block
+      (SELECT last_block FROM indexed) AS last_block,
+      (SELECT last_price_hour FROM priced) AS last_price_hour
     `
   );
 
@@ -90,6 +116,11 @@ const fetch = async (options: FetchOptions) => {
   // A day Dune hasn't finished indexing throws, so a lag is never stored as $0
   if (!row || row.last_block == null || Number(row.last_block) < options.endTimestamp - INDEXING_SLACK_SECONDS) {
     throw new Error(`Hermes: Dune has not indexed Solana up to ${new Date(options.endTimestamp * 1000).toISOString()} yet`);
+  }
+
+  // A day whose last hour Dune hasn't priced yet throws too, so missing prices never store an undercount
+  if (row.last_price_hour == null || Number(row.last_price_hour) < options.endTimestamp - 3600) {
+    throw new Error(`Hermes: Dune has no hourly prices up to ${new Date(options.endTimestamp * 1000).toISOString()} yet`);
   }
 
   // Indexed, and no Hermes transaction that day: no volume
@@ -109,7 +140,7 @@ const adapter: SimpleAdapter = {
   doublecounted: true,
   methodology: {
     Volume:
-      "Hermes compares Solana yield routes and builds unsigned transactions that users sign in their own wallets. Every transaction it builds names one of two Hermes accounts (HermesAgg11111111111111111111111111111111111, or jitodontfront1111111111Hermes11111111111111 on a swap's Jito tip). Volume is the USD value each of those transactions moved for the wallet that signed it: what left the wallet or what reached it, whichever is larger, at Dune's price for that hour. Each transaction counts once, so a move made in two transactions counts twice. Only successful transactions count. Double counted: deposits land in Kamino, Jupiter Lend, Project 0, stake pools and Nysa's vault, and swaps route through Jupiter.",
+      "Hermes compares Solana yield routes and builds unsigned transactions that users sign in their own wallets. Every transaction it builds names one of two Hermes accounts (HermesAgg11111111111111111111111111111111111, or jitodontfront1111111111Hermes11111111111111 on a swap's Jito tip). Volume is the USD value each of those transactions moved for the wallet that signed it: what left the wallet or what reached it, whichever is larger, at Dune's price for that hour, with the network fee and any Jito tip left out. Each transaction counts once, so a move made in two transactions counts twice. Only successful transactions count. Double counted: deposits land in Kamino, Jupiter Lend, Project 0, stake pools and Nysa's vault, and swaps route through Jupiter.",
   },
   breakdownMethodology: {
     Volume: {
