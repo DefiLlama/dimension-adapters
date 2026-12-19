@@ -15,6 +15,7 @@ const fetch: any = async (options: FetchOptions): Promise<FetchResultVolume> => 
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
+  doublecounted: true, // Bungee's OpenRouter volume is also included in the SOCKET bridge adapter
   adapter: fetchBungeeChains().reduce((acc, chain) => {
     return {
       ...acc,
