@@ -52,7 +52,11 @@ const fetch = async (options: FetchOptions) => {
     const purchases = await options.getLogs({ target, eventAbi: PURCHASED });
     if (!purchases.length) continue;
 
-    // priceUsdc, feeBps and ownerBps are fixed when a round opens, so read them per round.
+    /**
+     * priceUsdc, feeBps and ownerBps are fixed when a round opens, so they are read
+     * per round, at the end of the window: a round that opened inside the window does
+     * not exist yet at its first block.
+     */
     const rounds = [...new Set(purchases.map(({ round }: any) => String(round)))];
     const [configs, policy] = await Promise.all([
       options.api.multiCall({
@@ -62,8 +66,12 @@ const fetch = async (options: FetchOptions) => {
       }),
       options.api.call({ target, abi: POLICY }),
     ]);
-    // The robot's share is governance-set and rarely changed; read it at the window's block.
-    const { gasUsdc } = await options.api.call({ target: policy, abi: POLICY_GAS });
+    /**
+     * The robot's share is set by governance on the policy, not per round, and is
+     * rarely changed. It is read at the window's opening block so that a change made
+     * inside the window is not applied to the tickets bought before it.
+     */
+    const { gasUsdc } = await options.fromApi.call({ target: policy, abi: POLICY_GAS });
 
     const configByRound = new Map<string, { fee: bigint; owner: bigint; price: bigint }>(
       rounds.map((id, i) => [
