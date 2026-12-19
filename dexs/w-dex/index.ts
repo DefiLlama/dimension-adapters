@@ -26,7 +26,7 @@ const fetch = async (options: FetchOptions) => {
   logs = logs.map((log: any) => iface.parseLog(log)?.args);
 
   const pairObject: IJSON<string[]> = {};
-  const fees: any = {};
+  const poolFees: any = {};
 
   logs.forEach((log: any) => {
     pairObject[log.pool] = [log.token0, log.token1];
@@ -37,7 +37,7 @@ const fetch = async (options: FetchOptions) => {
     calls: logs.map((log: any) => log.pool),
   });
 
-  _fees.forEach((fee: any, i: number) => (fees[logs[i].pool] = fee / 1e6));
+  _fees.forEach((fee: any, i: number) => (poolFees[logs[i].pool] = Number(fee) / 1e6));
 
   const filteredPairs = await filterPools({
     api,
@@ -57,10 +57,11 @@ const fetch = async (options: FetchOptions) => {
     if (!logs.length) return;
     const pair = filteredPairs2[index];
     const [token0, token1] = pairObject[pair];
-    const fee = fees[pair];
+    const poolFeeRate = poolFees[pair];
     logs.forEach((log: any) => {
+      const swapFeeRate = Number(log.overrideFee) ? Number(log.overrideFee) / 1e6 : poolFeeRate;
       addOneToken({ chain, balances: dailyVolume, token0, token1, amount0: log.amount0, amount1: log.amount1, });
-      addOneToken({ chain, balances: allFees, token0, token1, amount0: log.amount0.toString() * fee, amount1: log.amount1.toString() * fee, });
+      addOneToken({ chain, balances: allFees, token0, token1, amount0: log.amount0.toString() * swapFeeRate, amount1: log.amount1.toString() * swapFeeRate, });
     });
   });
 
