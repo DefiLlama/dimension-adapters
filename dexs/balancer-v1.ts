@@ -29,6 +29,17 @@ const LABELS = {
   SwapFeesToLPs: 'Token Swap Fees To LPs',
 }
 
+// 2026-12-17/18 exploit: repeated join/exit/swap loops against dust Balancer V1 pools emitted
+// non-economic swap amounts (901k DAI for 2.5 USDC, 2.63M BAL for 0.0012 WETH) and drained the pools.
+const EXPLOIT_TXS = new Set([
+  '0x1c126c743b977675c00a17d596467a5a7feba95d574c14ece39cd70a35b6c5fd',
+  '0xf688cb16f24932c5dd8e2252dc95abe754ce33835041fb49111a9f3a6c5d189e',
+  '0xca5c4727c720599146311a2e3d12190f79d27048254ee465403a314e966fbcda',
+  '0x2f5577fc46f636787119fa0c6ae0f15d2fc37963d0ceafe5cc894e7161b3db14',
+  '0x8dbbc8d6beb68519e5d72832df81afd97bd1834d6ce098869bf558cf619f11d1',
+  '0xfcdc88cdf55c7aeab86adf62ff9650636220f97669bfeaa43338a30ac51022c5',
+])
+
 const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   const { getLogs, createBalances, api } = options
   const dailyVolume = createBalances();
@@ -40,6 +51,7 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   const allLogs = await getLogs({ eventAbi: abi.LOG_SWAP, noTarget: true, entireLog: true, parseLog: true })
   const swaps = allLogs
     .filter((log: any) => pools.has((log.address ?? log.source).toLowerCase()))
+    .filter((log: any) => !EXPLOIT_TXS.has(log.transactionHash.toLowerCase()))
     .map((log: any) => ({
       pool: (log.address ?? log.source).toLowerCase(),
       tx: log.transactionHash.toLowerCase(),
