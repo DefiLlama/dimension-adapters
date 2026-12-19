@@ -44,7 +44,7 @@ const chainConfig: Record<string, { chainCode: string; start: string; deadFrom?:
   [CHAIN.SEI]: { chainCode: "sei", start: "2022-01-01" },
   [CHAIN.GRAVITY]: { chainCode: "gravity", start: "2022-01-01" },
   [CHAIN.KAVA]: { chainCode: "kava", start: "2022-01-01", deadFrom: "2026-11-12" },
-  [CHAIN.METIS]: { chainCode: "metis", start: "2022-01-01" },
+  [CHAIN.METIS]: { chainCode: "metis", start: "2022-01-01", deadFrom: "2026-12-08" },
   [CHAIN.CELO]: { chainCode: "celo", start: "2022-01-01" },
   [CHAIN.MOONRIVER]: { chainCode: "moonriver", start: "2022-01-01" },
   [CHAIN.AURORA]: { chainCode: "aurora", start: "2022-01-01", deadFrom: "2026-11-12" },
@@ -81,6 +81,8 @@ const fetch = async (options: FetchOptions) => {
     `${URL}/${chainCode}/getDailyVolume?timestamp=${options.startOfDay}`,
     { headers: { apikey: apiKey } },
   );
+
+  if (res?.error) throw new Error(`OpenOcean API error for ${options.chain}: ${res.error}`);
 
   const dailyVolume = res?.data?.dailyVolume;
   if (dailyVolume == null) throw new Error(`OpenOcean API missing dailyVolume for ${options.chain}`);
