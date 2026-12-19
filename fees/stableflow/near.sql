@@ -1,5 +1,11 @@
 -- The referral and the payment are logged separately for the same intent.
-WITH intent_events AS (
+WITH readiness AS (
+  -- Check the same feed for logs beyond the end of this day.
+  SELECT EXISTS (
+    SELECT 1 FROM near.logs WHERE block_date = DATE '{{day}}' + INTERVAL '1' DAY
+  ) AS indexed
+), intent_events AS (
+  -- Strip the EVENT_JSON: prefix before parsing the log.
   SELECT receipt_id, json_parse(substr(log, 12)) AS event
   FROM near.logs
   WHERE block_date = DATE '{{day}}'
@@ -25,13 +31,17 @@ WITH intent_events AS (
       OVER (PARTITION BY receipt_id, intent_hash) AS referral_count
   FROM intent_entries
   WHERE intent_hash IS NOT NULL
+), fees AS (
+  -- Count the DIP4 transfer once. The contract also emits an NEP-245 transfer for the same credit.
+  SELECT token, CAST(SUM(CAST(amount AS DECIMAL(38, 0))) AS VARCHAR) AS amount
+  FROM attributed_entries
+  CROSS JOIN UNNEST(CAST(json_extract(entry, '$.tokens') AS MAP(VARCHAR, VARCHAR))) AS tokens(token, amount)
+  WHERE event_type = 'transfer'
+    AND referral_count > 0
+    AND json_extract_scalar(entry, '$.receiver_id') = '{{recipient}}'
+  GROUP BY token
+  HAVING SUM(CAST(amount AS DECIMAL(38, 0))) > 0
 )
--- Count the DIP4 transfer once. The contract also emits an NEP-245 transfer for the same credit.
-SELECT token, CAST(SUM(CAST(amount AS DECIMAL(38, 0))) AS VARCHAR) AS amount
-FROM attributed_entries
-CROSS JOIN UNNEST(CAST(json_extract(entry, '$.tokens') AS MAP(VARCHAR, VARCHAR))) AS tokens(token, amount)
-WHERE event_type = 'transfer'
-  AND referral_count > 0
-  AND json_extract_scalar(entry, '$.receiver_id') = '{{recipient}}'
-GROUP BY token
-HAVING SUM(CAST(amount AS DECIMAL(38, 0))) > 0
+SELECT readiness.indexed, fees.token, fees.amount
+FROM readiness
+LEFT JOIN fees ON readiness.indexed
