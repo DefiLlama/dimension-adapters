@@ -30,9 +30,7 @@ const TRY_PLAYED =
  * A try pays priceUsdc into the vault plus feeUsdc on top. Of priceUsdc, 90% reaches
  * the prize vault (80% this vault and 10% the next ones, per InoVaults' published
  * rules) and 10% goes to the NftTicketRevenue contract
- * (0x26b61f5395cd6e138c47c494829aa95d7d45c68c), which the protocol's own transparency
- * page describes as distributing "liquidity, staking rewards, company revenue and
- * operating gas". feeUsdc goes to that same contract.
+ * (0x26b61f5395cd6e138c47c494829aa95d7d45c68c). feeUsdc goes to that same contract.
  *
  * Checked against the USDC that actually leaves VaultGame on three purchases at two
  * price tiers; each matches feeUsdc + 10% of priceUsdc to the cent:
@@ -46,37 +44,43 @@ const TRY_PLAYED =
 const TICKET_REVENUE_BPS = 1000n;
 const BPS = 10000n;
 
+/**
+ * Everything that reaches NftTicketRevenue stays inside the protocol. Reading the
+ * contract gives its four destinations, and none of them is a third party supplying
+ * capital to the game:
+ *   liquidityRecipient() - the wallet holding the protocol's own liquidity positions
+ *   staking()  0x7396c304bc7ba6b169f8ac230c9e63da8b77fd15, the XTC vault that pays
+ *              staking rewards in the group's own token
+ *   SAFE()     0x64e74b8d3aa97aa1ed5ee05fc46fc9d7ad4518e6, the company safe
+ *   GAS_TANK() 0xca425923cfec9c65764a504e4c1781e1dd8149db, which pays the game's gas
+ * What players win is paid out of the 90% that funds the vault, and that 90% is never
+ * counted as a fee here, so the game has no supply-side cost and revenue equals fees.
+ * The contract exposes no share getter, so the split between those four destinations
+ * cannot be read; revenue is therefore not split further into protocol and holders
+ * revenue, rather than guessed.
+ */
 const METRIC = {
   TRY_FEES: "Try Fees",
   TICKET_SHARE: "Ticket Revenue Share",
-  TICKET_SHARE_DEST: "Ticket Revenue Share To Liquidity, Staking And Operations",
+  TRY_FEES_DEST: "Try Fees To Protocol",
+  TICKET_SHARE_DEST: "Ticket Revenue Share To Protocol",
 } as const;
 
 const fetch = async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
-  const dailySupplySideRevenue = options.createBalances();
 
   const tries = await options.getLogs({ target: VAULT_GAME, eventAbi: TRY_PLAYED });
 
   for (const { priceUsdc, feeUsdc } of tries) {
     const share = (BigInt(priceUsdc) * TICKET_REVENUE_BPS) / BPS;
 
+    // feeUsdc is the game's own fee, stated to the player before they confirm.
     dailyFees.add(USDC, feeUsdc, METRIC.TRY_FEES);
     dailyFees.add(USDC, share, METRIC.TICKET_SHARE);
 
-    // feeUsdc is the game's own fee, stated to the player before they confirm.
-    dailyRevenue.add(USDC, feeUsdc, METRIC.TRY_FEES);
-
-    /**
-     * The 10% share is mixed: part of it is company revenue, part funds liquidity and
-     * staking rewards that flow back to players. NftTicketRevenue splits it through
-     * swap routes and wallets with nothing in its events tying a payout back to a try,
-     * so the split cannot be derived. It is reported as supply side rather than
-     * counted as revenue the protocol may not keep; when the split becomes readable,
-     * the company-revenue part moves to dailyRevenue.
-     */
-    dailySupplySideRevenue.add(USDC, share, METRIC.TICKET_SHARE_DEST);
+    dailyRevenue.add(USDC, feeUsdc, METRIC.TRY_FEES_DEST);
+    dailyRevenue.add(USDC, share, METRIC.TICKET_SHARE_DEST);
   }
 
   /**
@@ -91,17 +95,15 @@ const fetch = async (options: FetchOptions) => {
     dailyFees,
     dailyUserFees: dailyFees.clone(),
     dailyRevenue,
-    dailyProtocolRevenue: dailyRevenue.clone(),
-    dailySupplySideRevenue,
+    dailySupplySideRevenue: 0,
   };
 };
 
 const methodology = {
   Fees: "Everything a try pays that does not end up in the prize: the fee charged on each code tried, plus the tenth of the try price that InoVaults routes to its ticket revenue contract. The nine tenths that fund the vault are paid out to players and are not counted, and no fee is counted on claiming a prize or a reward share because the rewards contract does not report one.",
   UserFees: "Players pay both the fee and the ticket revenue share inside the price of every code they try.",
-  Revenue: "The fee charged on each code tried, which InoVaults keeps in full. The ticket revenue share is not counted here because part of it funds liquidity and staking rewards that go back to players.",
-  ProtocolRevenue: "The fee charged on each code tried, routed to the InoVaults ticket revenue contract.",
-  SupplySideRevenue: "The tenth of each try price that funds liquidity and staking rewards. The protocol also draws its operating costs from this share, so this figure is the upper bound of what reaches players; the split is not reported on-chain.",
+  Revenue: "The fee charged on each code tried and the tenth of the try price that leaves the vault, both of which InoVaults keeps: they reach only wallets and contracts the protocol controls, which fund its own liquidity, its staking rewards, its operating gas and its company account.",
+  SupplySideRevenue: "None. Players are paid out of the nine tenths of each try price that funds the vault, and that share is never counted as a fee, so nothing is owed to a supplier out of what the game charges.",
 };
 
 const breakdownMethodology = {
@@ -114,13 +116,8 @@ const breakdownMethodology = {
     [METRIC.TICKET_SHARE]: "Paid by the player inside the try price.",
   },
   Revenue: {
-    [METRIC.TRY_FEES]: "Kept by InoVaults.",
-  },
-  ProtocolRevenue: {
-    [METRIC.TRY_FEES]: "Routed to the ticket revenue contract.",
-  },
-  SupplySideRevenue: {
-    [METRIC.TICKET_SHARE_DEST]: "Funds liquidity and staking rewards, and the protocol's operating costs, in a split the contracts do not report.",
+    [METRIC.TRY_FEES_DEST]: "The fee on each code tried, kept by InoVaults.",
+    [METRIC.TICKET_SHARE_DEST]: "The tenth of each try price that leaves the vault, kept by InoVaults.",
   },
 };
 
