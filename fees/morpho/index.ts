@@ -127,8 +127,8 @@ export const MorphoBlues: Record<string, MorphoBlueConfig> = {
     blue: "0x99D31FEcc885204b4136ea5D2ef2a37F36E3AeB8",
     start: "2026-01-23",
   },
-  // Sei deferred: not in Morpho API, and getLogs is disabled for sei (runAdapter problematicChains).
-  // blue 0xc9cDAc20FCeAAF616f7EB0bb6Cd2c69dcfa9094c, block 166036723.
+  // Sei deferred: getLogs is disabled for sei (runAdapter problematicChains).
+  // blue 0xc9cDAc20FCeAAF616f7EB0bb6Cd2c69dcfa9094c
   // [CHAIN.ETHERLINK]: {
   //   blue: "0xbCE7364E63C3B13C73E9977a83c9704E2aCa876e",
   //   start: "2025-07-14",
@@ -161,8 +161,7 @@ export const MorphoBlues: Record<string, MorphoBlueConfig> = {
     blue: "0xeb00C490E888286357dC5B0a35D37D9260D11Ab5",
     start: "2026-10-13",
   },
-  // TAC deferred: not in Morpho API, and its CreateMarket log scan isn't indexed.
-  // blue 0x918B9F2E4B44E20c6423105BB6cCEB71473aD35c, block 853025.
+  // TAC not added yet: blue 0x918B9F2E4B44E20c6423105BB6cCEB71473aD35c, start 2025-06-25
 };
 
 const info = {
@@ -191,20 +190,18 @@ const info = {
 }
 
 type MorphoMarket = {
-  marketId: string;
   loanAsset: string;
-  collateralAsset?: string;
-  lltv: bigint;
+  collateralAsset: string;
   lif: bigint;
 };
 
 type MorphoBlueAccrueInterestEvent = {
-  token: string | undefined | null;
+  token: string;
   interest: bigint;
 };
 
 type MorphoBlueLiquidateEvent = {
-  token: string | undefined | null; // collateral asset
+  token: string; // collateral asset
   lif: bigint;
   seizedAmount: bigint;
 };
@@ -233,21 +230,21 @@ const fetchEvents = async (
   // every market with events in this window counts, minus the exclusions below; its params are read like
   // liquidations/morpho does, because a CreateMarket scan from the deploy block stalls on some chains
   const marketIds = [...new Set([...accrueInterestLogs, ...liquidateLogs].map((log: any) => String(log.id).toLowerCase()))];
-  const marketParams = marketIds.length ? await options.api.multiCall({
+  if (!marketIds.length) return { interests: [], liquidations: [] };
+
+  const marketParams = await options.api.multiCall({
     abi: MorphoBlueAbis.idToMarketParams,
     calls: marketIds.map((id) => ({ target: blue, params: [id] })),
-  }) : [];
+  });
   const marketMap = {} as { [key: string]: MorphoMarket };
   marketIds.forEach((id, i) => {
     const { loanToken, collateralToken, lltv } = marketParams[i];
-    marketMap[id] = { marketId: id, loanAsset: loanToken, collateralAsset: collateralToken, lltv: BigInt(lltv), lif: _getLIFFromLLTV(BigInt(lltv)) };
+    marketMap[id] = { loanAsset: loanToken, collateralAsset: collateralToken, lif: _getLIFFromLLTV(BigInt(lltv)) };
   });
 
   // asset_usage is 'all', so a market is excluded if either leg uses an excluded asset
   const excludedAssets = new Set(await getExcludedAssets(options.chain, options.dateString));
-  const assetExcludedIds = Object.values(marketMap)
-    .filter(m => excludedAssets.has(m.loanAsset.toLowerCase()) || (!!m.collateralAsset && excludedAssets.has(m.collateralAsset.toLowerCase())))
-    .map(m => m.marketId.toLowerCase());
+  const assetExcludedIds = marketIds.filter(id => excludedAssets.has(marketMap[id].loanAsset.toLowerCase()) || excludedAssets.has(marketMap[id].collateralAsset.toLowerCase()));
 
   const blacklistedIds = [
     ...assetExcludedIds,
@@ -267,20 +264,13 @@ const fetchEvents = async (
   // one predicate for both event types: an excluded market must not contribute interest OR liquidation bonus
   const isExcluded = (id: string) => blacklistedIds.includes(id.toLowerCase()) || cacheBlacklistedMarkets.includes(id.toLowerCase());
 
-  const interests: Array<MorphoBlueAccrueInterestEvent> = accrueInterestLogs.map((log: any) => {
-    let interest = log.interest;
-    if (isExcluded(log.id)) interest = 0;
-    return {
-      token: marketMap[String(log.id).toLowerCase()].loanAsset,
-      interest: BigInt(interest),
-    };
-  });
-  const liquidations: Array<MorphoBlueLiquidateEvent> = liquidateLogs.filter(log => !isExcluded(String(log.id))).map((log: any) => {
-    return {
-      token: marketMap[String(log.id).toLowerCase()].collateralAsset,
-      lif: marketMap[String(log.id).toLowerCase()].lif,
-      seizedAmount: BigInt(log.seizedAssets),
-    };
+  const interests: Array<MorphoBlueAccrueInterestEvent> = accrueInterestLogs.filter((log: any) => !isExcluded(String(log.id))).map((log: any) => ({
+    token: marketMap[String(log.id).toLowerCase()].loanAsset,
+    interest: BigInt(log.interest),
+  }));
+  const liquidations: Array<MorphoBlueLiquidateEvent> = liquidateLogs.filter((log: any) => !isExcluded(String(log.id))).map((log: any) => {
+    const market = marketMap[String(log.id).toLowerCase()];
+    return { token: market.collateralAsset, lif: market.lif, seizedAmount: BigInt(log.seizedAssets) };
   });
 
   return { interests, liquidations }
@@ -293,17 +283,13 @@ const fetch: FetchV2 = async (options: FetchOptions) => {
 
   // count borrow interests
   for (const event of interests) {
-    if (event.token) {
-      dailyFees.add(event.token, event.interest, METRIC.BORROW_INTEREST);
-    }
+    dailyFees.add(event.token, event.interest, METRIC.BORROW_INTEREST);
   }
 
   // count liqdation bonuses
   for (const event of liquidations) {
-    if (event.token) {
-      const exactSeizedAmount = BigInt(event.seizedAmount) * BigInt(1e18) / event.lif
-      dailyFees.add(event.token, BigInt(event.seizedAmount) - exactSeizedAmount, METRIC.LIQUIDATION_FEES);
-    }
+    const exactSeizedAmount = BigInt(event.seizedAmount) * BigInt(1e18) / event.lif
+    dailyFees.add(event.token, BigInt(event.seizedAmount) - exactSeizedAmount, METRIC.LIQUIDATION_FEES);
   }
 
   return {
