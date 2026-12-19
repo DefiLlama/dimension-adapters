@@ -88,7 +88,8 @@ const adapter: SimpleAdapter = {
     fetch,
     chains: [CHAIN.OFF_CHAIN],
     methodology,
-    start: '2025-01-01'
+    start: '2025-01-01',
+    deadFrom: '2026-12-14', // server-prod.hz.vestmarkets.com no longer resolves; v3 gateway includes papertrading; last data day 2026-12-13
 };
 
 export default adapter;
