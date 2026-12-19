@@ -62,17 +62,17 @@ const fetch = async (options: FetchOptions) => {
   }
 }
 
-const FEES_METHODOLOGY = 'USDT users pay for card packs, minus the USDT CardBox pays users who sell cards or card boxes back to it, plus the 2.5% fee CardBox takes on marketplace sales; the part of a pack paid with vouchers or points is not counted.'
+const FEES_METHODOLOGY = 'USDT users pay for card packs, minus the USDT CardBox pays users who sell cards or card boxes back to it, plus the 2.5% fee CardBox takes on marketplace sales; the part of a pack paid with vouchers, points or offchain fiat is not counted.'
 
 const methodology = {
-  Volume: 'USDT paid for CardBox card packs plus card sales and accepted offers on the CardBox marketplace, excluding the part of a pack paid with vouchers or points and cards sold back to CardBox.',
+  Volume: 'USDT paid for CardBox card packs plus card sales and accepted offers on the CardBox marketplace, excluding the part of a pack paid with vouchers, points or offchain fiat, and cards sold back to CardBox.',
   Fees: FEES_METHODOLOGY,
   UserFees: FEES_METHODOLOGY,
   Revenue: 'USDT pack sales minus card buybacks, plus the 2.5% marketplace fee, all kept by CardBox; the offchain cost of buying, grading and vaulting the physical cards is not deducted.',
   ProtocolRevenue: 'USDT pack sales minus card buybacks, plus the 2.5% marketplace fee, all sent to the CardBox treasury.',
 }
 
-const PACK_SALES_METHODOLOGY = 'USDT users pay for card packs; the part paid with vouchers or points is not counted.'
+const PACK_SALES_METHODOLOGY = 'USDT users pay for card packs; the part paid with vouchers, points or offchain fiat is not counted.'
 const PACK_BUYBACKS_METHODOLOGY = 'USDT CardBox pays users who sell cards or card boxes back to it, subtracted.'
 const MARKETPLACE_FEES_METHODOLOGY = '2.5% fee CardBox takes on marketplace sales and accepted offers.'
 
