@@ -53,8 +53,8 @@ const fetch = async (options: FetchOptions) => {
   const priceSource = await api.call({ target: ledger, abi: PRICE_SOURCE });
   const ids = Array.from({ length: Number(count) }, (_, i) => i);
   const markets = await api.multiCall({ target: ledger, abi: MARKETS, calls: ids });
-  const longs = await api.multiCall({ target: ledger, abi: AGG, calls: ids.map((i) => ({ params: [i, true] })) });
-  const shorts = await api.multiCall({ target: ledger, abi: AGG, calls: ids.map((i) => ({ params: [i, false] })) });
+  const longs = await api.multiCall({ target: ledger, abi: AGG, calls: ids.map((i) => ({ params: [i, true] as any })) });
+  const shorts = await api.multiCall({ target: ledger, abi: AGG, calls: ids.map((i) => ({ params: [i, false] as any })) });
   const negs = await api.multiCall({ target: ledger, abi: RATE_NEG, calls: ids });
   // the ledger's own price for each market's coin (several markets share a coin)
   const prices = await api.multiCall({ target: priceSource, abi: PRICE, calls: markets.map((m: any) => m.coin) });
