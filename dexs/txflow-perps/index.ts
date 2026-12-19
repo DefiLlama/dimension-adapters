@@ -31,11 +31,21 @@ async function getUsdcSent(wallet: string, startMs: number, endMs: number) {
 }
 
 async function fetch(options: FetchOptions) {
-    // each day's payouts are sent during the next UTC day, so the day is only complete once that day has ended
+    // each day's payouts go out in a batch early in the next UTC day (done by ~02:00 UTC), so wait 36 hours like dexs/osmosis
     const payoutStart = options.startOfDay + 86400;
     const payoutEnd = payoutStart + 86400;
-    if (Date.now() / 1000 < payoutEnd) {
+    if (Date.now() / 1000 < options.startOfDay + 36 * 3600) {
         throw new Error(`Payouts for ${options.dateString} are not settled yet`);
+    }
+
+    const sentByLabel: Record<string, number> = {};
+    let payouts = 0;
+    for (const [label, { wallet, sentEveryDayFrom }] of Object.entries(PAYOUT_WALLETS)) {
+        sentByLabel[label] = await getUsdcSent(wallet, payoutStart * 1000, payoutEnd * 1000);
+        if (sentByLabel[label] === 0 && options.dateString >= sentEveryDayFrom) {
+            throw new Error(`No ${label} sent by ${wallet} for ${options.dateString}`);
+        }
+        payouts += sentByLabel[label];
     }
 
     const duneQuery = `
@@ -61,25 +71,14 @@ async function fetch(options: FetchOptions) {
     const dailyRevenue = options.createBalances();
     const dailySupplySideRevenue = options.createBalances();
 
-    const sentByLabel: Record<string, number> = {};
-    let payouts = 0;
-    for (const [label, { wallet, sentEveryDayFrom }] of Object.entries(PAYOUT_WALLETS)) {
-        sentByLabel[label] = await getUsdcSent(wallet, payoutStart * 1000, payoutEnd * 1000);
-        if (sentByLabel[label] === 0 && options.dateString >= sentEveryDayFrom) {
-            throw new Error(`No ${label} sent by ${wallet} for ${options.dateString}`);
-        }
-        payouts += sentByLabel[label];
-    }
-
-    // a batch that settles more than the day's fees (the first commission batch, sent 2026-06-15, covered more than one day)
-    // is capped at the day's fees, so Revenue stops at zero instead of going negative
+    // payouts are capped at the day's fees, so Revenue stops at zero
     const share = payouts > result[0].fee ? result[0].fee / payouts : 1;
     for (const [label, sent] of Object.entries(sentByLabel)) {
         dailySupplySideRevenue.addUSDValue(sent * share, label);
     }
 
     // payouts come out of maker and taker fees in the same 1:3 split as Fees
-    const kept = share < 1 ? 0 : result[0].fee - payouts;
+    const kept = Math.max(0, result[0].fee - payouts);
     dailyVolume.addUSDValue(result[0].volume);
     dailyFees.addUSDValue(result[0].fee / 4, "Maker Fees");
     dailyFees.addUSDValue(result[0].fee * 3 / 4, "Taker Fees");
