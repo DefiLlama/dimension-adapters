@@ -34,9 +34,13 @@ import { queryAllium } from '../helpers/allium';
 //   * HoldersRevenue is the full buyback as-is. It won't sum exactly with ProtocolRevenue
 //     to give Revenue, and that's intentional: child adapters don't report HoldersRevenue.
 //
-// Mayhem-mode trades zero out the fee columns on TradeEvent, so they're invisible to the
-// primary query. We pick them up in both paths via SOL/WSOL inflows to the Mayhem program
-// fee wallet (GesfTA3X2arioaHp8bbKdjG9vJtskViWACZoYvxp4twS) using getSolanaReceived.
+// Mayhem-mode trades name the Mayhem program fee wallet
+// (GesfTA3X2arioaHp8bbKdjG9vJtskViWACZoYvxp4twS) as fee_recipient on TradeEvent. On the
+// TradeEvent path their fee is taken from the event itself, under the Mayhem label, and the
+// wallet inflow is not read: buys pay the wallet with a system transfer, but sells credit it
+// as a direct lamport change that transfer tables don't see, and the WSOL the wallet receives
+// is PumpSwap protocol fee already counted by fees/pump-swap. The pre-2025-11-05 fallback path
+// still reads SOL/WSOL inflows to the wallet (getSolanaReceived).
 //
 // Validation (2025-07-14 → 2026-05-15, 305 days):
 //   * Pre-cutoff wallet-inflow path matches fees.pump.fun pumpFeesSol to within +0.76%.
@@ -261,7 +265,8 @@ async function fetchFromTradeEvents(options: FetchOptions) {
     queryDuneSql(options, `
       SELECT
         quote_mint,
-        SUM(fee)         AS pump_fee,
+        SUM(IF(fee_recipient = '${MAYHEM_FEE_WALLET}', 0, fee)) AS pump_fee,
+        SUM(IF(fee_recipient = '${MAYHEM_FEE_WALLET}', fee, 0)) AS mayhem_fee,
         SUM(creator_fee) AS creator_fee,
         SUM(cashback)    AS cashback
       FROM pumpdotfun_solana.pump_evt_tradeevent
@@ -277,9 +282,10 @@ async function fetchFromTradeEvents(options: FetchOptions) {
     pumpFee:    +(r.pump_fee    ?? 0),
     creatorFee: +(r.creator_fee ?? 0),
     cashback:   +(r.cashback    ?? 0),
+    mayhemFee:  +(r.mayhem_fee  ?? 0),
   }))
 
-  return buildBalances(options, feeRows, pumpBought)
+  return buildBalances(options, feeRows, pumpBought, false)
 }
 
 // Fallback path (< 2025-11-05): pump_evt_tradeevent isn't populated, so we read pump's
@@ -325,10 +331,11 @@ async function fetchFromDune(options: FetchOptions) {
     options,
     [{ mint: ADDRESSES.solana.SOL, pumpFee, creatorFee, cashback: 0, graduationFee }],
     pumpBought,
+    true,
   )
 }
 
-type FeeRow = { mint: string, pumpFee: number, creatorFee: number, cashback: number, graduationFee?: number }
+type FeeRow = { mint: string, pumpFee: number, creatorFee: number, cashback: number, graduationFee?: number, mayhemFee?: number }
 
 // Pump's tradeevent reports the quote as the System Program id ('11...11') for SOL-quoted
 // pairs (and may emit null/empty pre-IDL-update). Everything else (e.g. USDC mint) is the
@@ -348,11 +355,13 @@ function normalizeQuoteMint(mint: string | null | undefined): string {
 //                     [we use the on-chain buyback for Holders instead, see header]
 //   creator slice   → Fees + SupplySideRevenue (paid out to coin creators)
 //   cashback slice  → Fees + SupplySideRevenue (paid back to traders/holders of the coin)
-//   mayhem inflows  → Fees + Revenue + ProtocolRevenue (no splits)
+//   mayhem fee      → Fees + Revenue + ProtocolRevenue (no splits); from the event on the
+//                     TradeEvent path, from wallet inflows on the fallback path
 async function buildBalances(
   options: FetchOptions,
   feeRows: FeeRow[],
   pumpBought: number,
+  mayhemFromWalletInflows: boolean,
 ) {
   const dailyFees             = options.createBalances()
   const dailyRevenue          = options.createBalances()
@@ -361,7 +370,7 @@ async function buildBalances(
   const dailySupplySideRevenue = options.createBalances()
 
   const protocolRatio = getProtocolRevenueRatio(options.startTimestamp)
-  for (const { mint, pumpFee, creatorFee, cashback, graduationFee = 0 } of feeRows) {
+  for (const { mint, pumpFee, creatorFee, cashback, graduationFee = 0, mayhemFee = 0 } of feeRows) {
     // Pump's slice: gross fee, also revenue. ProtocolRevenue is the era-ratio share.
     if (pumpFee > 0) {
       dailyFees.add(mint, pumpFee, LABEL.PumpFunProtocolFee)
@@ -383,12 +392,17 @@ async function buildBalances(
       dailyRevenue.add(mint, graduationFee, LABEL.PumpFunGraduationFee)
       dailyProtocolRevenue.add(mint, graduationFee, LABEL.PumpFunGraduationFee)
     }
+    if (mayhemFee > 0) {
+      dailyFees.add(mint, mayhemFee, LABEL.PumpFunMayhemFee)
+      dailyRevenue.add(mint, mayhemFee, LABEL.PumpFunMayhemFee)
+      dailyProtocolRevenue.add(mint, mayhemFee, LABEL.PumpFunMayhemFee)
+    }
   }
 
   if (pumpBought > 0) dailyHoldersRevenue.addCGToken("pump-fun", pumpBought, METRIC.TOKEN_BUY_BACK)
 
-  // Mayhem-mode fees (off-event; captured from wallet inflows). 100% protocol.
-  await addMayhemFees(options, dailyFees, dailyRevenue, dailyProtocolRevenue)
+  // Mayhem-mode fees on the fallback path, from wallet inflows. 100% protocol.
+  if (mayhemFromWalletInflows) await addMayhemFees(options, dailyFees, dailyRevenue, dailyProtocolRevenue)
   await addAppFees(options, dailyFees, dailyRevenue, dailyProtocolRevenue)
 
   return { dailyFees, dailyRevenue, dailyProtocolRevenue, dailyHoldersRevenue, dailySupplySideRevenue }
@@ -407,7 +421,7 @@ const breakdownMethodology = {
     [LABEL.PumpFunProtocolFee]: "Pump's slice of the bonding-curve trade fee (1% pre-2025-05-13, 0.95% after).",
     [LABEL.PumpFunCreatorFee]: 'Creator slice of the bonding-curve trade fee (0.05% from 2025-05-13, 0.30% from Project Ascend / Sept 2025).',
     [LABEL.PumpFunCashback]: 'Cashback Coins slice — paid by traders; same 0.30% slot as the creator fee, mutually exclusive per coin (Cashback Coins from Feb 2026).',
-    [LABEL.PumpFunMayhemFee]: 'Mayhem-mode fees collected at the Mayhem program fee wallet.',
+    [LABEL.PumpFunMayhemFee]: 'Mayhem-mode trade fees paid to the Mayhem program fee wallet (TradeEvent fee with that wallet as fee_recipient; wallet inflows before 2025-11-05).',
     [LABEL.PumpFunGraduationFee]: 'Fees received by Pump.fun fee wallets from the token graduation during bonding-curve to Raydium migrations.',
     [LABEL.PumpFunAppFee]: '0.45% app fee on pump.fun website trades, since 16 October 2026.',
   },
