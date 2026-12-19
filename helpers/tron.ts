@@ -9,14 +9,20 @@ const plimit = require('p-limit');
 const limits = plimit(1);
 const PAGE_LIMIT = 50;
 
-interface TronscanTrxTransfer {
+export interface TronscanTrxTransfer {
     amount: string;
+    block_timestamp: number;
+    from: string;
+    to: string;
+    revert?: number;
+    contract_ret?: string;
     [key: string]: any;
 }
 
 interface TronscanTransferResponse {
     data: TronscanTrxTransfer[];
     page_size: number;
+    Error?: string;
 }
 
 async function fetchTrxTransferPage(params: {
@@ -24,13 +30,14 @@ async function fetchTrxTransferPage(params: {
     fromTimestamp: number;
     endTimestamp: number;
     start: number;
+    direction?: "1" | "2";
 }): Promise<TronscanTransferResponse> {
     const url = new URL(`${sdk.chains.tron.getTronscanEndpoint()}/api/transfer/trx`);
     const queryParams = {
         address: params.address,
         start: params.start.toString(),
         limit: PAGE_LIMIT.toString(),
-        direction: "2",
+        direction: params.direction ?? "2",
         reverse: "false",
         // FetchOptions timestamps are in seconds; Tronscan expects milliseconds.
         start_timestamp: (params.fromTimestamp * 1000).toString(),
@@ -47,26 +54,45 @@ async function fetchTrxTransferPage(params: {
     return limits(() => httpGet(url.toString(), { headers }));
 }
 
-// Sum of TRX (in TRX, not SUN) received by `address` between the two timestamps (seconds), walking
-// every Tronscan `/api/transfer/trx` page. Transfers sent by an address in `excludeFrom` are skipped.
-export async function sumTronscanTrxTransfers({ address, fromTimestamp, endTimestamp, excludeFrom = [] }: { address: string; fromTimestamp: number; endTimestamp: number; excludeFrom?: string[] }): Promise<number> {
+// Fetch TRX transfers for `address` between the two timestamps (seconds), walking every Tronscan
+// `/api/transfer/trx` page. direction: "1" = outgoing, "2" = incoming.
+export async function getTronscanTrxTransfers({
+    address,
+    fromTimestamp,
+    endTimestamp,
+    direction = "2",
+}: {
+    address: string;
+    fromTimestamp: number;
+    endTimestamp: number;
+    direction?: "1" | "2";
+}): Promise<TronscanTrxTransfer[]> {
     let start = 0;
-    let total = 0;
+    const transfers: TronscanTrxTransfer[] = [];
 
     while (true) {
-        const response = await fetchTrxTransferPage({ address, fromTimestamp, endTimestamp, start });
+        const response = await fetchTrxTransferPage({ address, fromTimestamp, endTimestamp, start, direction });
+        if (response?.Error) throw new Error(`Tronscan error: ${response.Error}`);
 
         if (response?.page_size === 0) break;
-        if (response?.data?.length === 0 || !response?.data) break;
+        if (!response?.data?.length) break;
 
-        total += response.data.reduce(
-            (acc, tx) => excludeFrom.includes(tx?.from) ? acc : acc + Number(tx?.amount || 0) / 1_000_000,
-            0
-        );
+        transfers.push(...response.data);
 
         if (response?.page_size < PAGE_LIMIT) break;
         start += PAGE_LIMIT;
+        if (start >= 10_000) throw new Error(`Tronscan transfer pagination exceeded 10,000 rows for ${address}`);
     }
 
-    return total;
+    return transfers;
+}
+
+// Sum of TRX (in TRX, not SUN) received by `address` between the two timestamps (seconds), walking
+// every Tronscan `/api/transfer/trx` page. Transfers sent by an address in `excludeFrom` are skipped.
+export async function sumTronscanTrxTransfers({ address, fromTimestamp, endTimestamp, excludeFrom = [] }: { address: string; fromTimestamp: number; endTimestamp: number; excludeFrom?: string[] }): Promise<number> {
+    const transfers = await getTronscanTrxTransfers({ address, fromTimestamp, endTimestamp, direction: "2" });
+    return transfers.reduce(
+        (acc, tx) => excludeFrom.includes(tx?.from) ? acc : acc + Number(tx?.amount || 0) / 1_000_000,
+        0
+    );
 }
