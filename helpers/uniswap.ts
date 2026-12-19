@@ -5,7 +5,7 @@ import ADDRESSES from './coreAssets.json'
 
 import { api2, Balances, ChainApi, cache, coins, getProvider } from "@defillama/sdk";
 import { BaseAdapter, FetchOptions, FetchV2, IJSON, SimpleAdapter } from "../adapters/types";
-import { addOneToken, isCoreAsset } from "./prices";
+import { addOneToken, addTokenBalance, isCoreAsset } from "./prices";
 import { queryDune } from "./dune";
 import { CHAIN } from "./chains";
 import { getTxReceiptsWithRetry } from "./getTxReceipts";
@@ -384,7 +384,7 @@ async function getPricedCoreTokens(chain: string, tokens: string[]): Promise<Set
   }
 }
 
-export async function filterPools({ api, pairs, createBalances, maxPairSize = 42, minUSDValue = 200, enforceBalanceFailureRatio = false }: { api: ChainApi, pairs: IJSON<string[]>, createBalances: any, maxPairSize?: number, minUSDValue?: number, enforceBalanceFailureRatio?: boolean }): Promise<IJSON<number>> {
+export async function filterPools({ api, pairs, createBalances, maxPairSize = 42, minUSDValue = 200, enforceBalanceFailureRatio = false, tokenPriceAlias }: { api: ChainApi, pairs: IJSON<string[]>, createBalances: any, maxPairSize?: number, minUSDValue?: number, enforceBalanceFailureRatio?: boolean, tokenPriceAlias?: Record<string, string> }): Promise<IJSON<number>> {
   const chain = api.chain
 
   const coreTokens = new Set<string>()
@@ -428,11 +428,11 @@ export async function filterPools({ api, pairs, createBalances, maxPairSize = 42
   const balances: Balances = createBalances()
   const pairBalances: IJSON<Balances> = {}
   res.forEach((bal, i) => {
-    balances.add(balanceCalls[i].target, bal)
+    addTokenBalance({ balances, token: balanceCalls[i].target, amount: bal, tokenPriceAlias })
     if (!pairBalances[balanceCalls[i].params]) {
       pairBalances[balanceCalls[i].params] = createBalances()
     }
-    pairBalances[balanceCalls[i].params].add(balanceCalls[i].target, bal ?? 0)
+    addTokenBalance({ balances: pairBalances[balanceCalls[i].params], token: balanceCalls[i].target, amount: bal ?? 0, tokenPriceAlias })
   })
   // we do this to cache price results
   await balances.getUSDValue()
@@ -475,7 +475,7 @@ async function getPairLogs({ getLogs, pairIds, eventAbi, onlyArgs = true, scanLo
 // balanceOf calls at the window's block fail. A pair's reserves after its last Sync in the
 // window are its balances at the window end, the same point-in-time value filterPools reads.
 // Every UniV2 swap emits Sync, so a pair with no Sync in the window had no swap to count.
-async function filterPoolsBySyncReserves({ fetchOptions, pairs, maxPairSize = 42, minUSDValue = 200, scanLogsByTopic }: { fetchOptions: FetchOptions, pairs: IJSON<string[]>, maxPairSize?: number, minUSDValue?: number, scanLogsByTopic?: boolean }): Promise<IJSON<number>> {
+async function filterPoolsBySyncReserves({ fetchOptions, pairs, maxPairSize = 42, minUSDValue = 200, scanLogsByTopic, tokenPriceAlias }: { fetchOptions: FetchOptions, pairs: IJSON<string[]>, maxPairSize?: number, minUSDValue?: number, scanLogsByTopic?: boolean, tokenPriceAlias?: Record<string, string> }): Promise<IJSON<number>> {
   const { chain, createBalances, getLogs } = fetchOptions
   const pairIds = Object.keys(pairs)
   if (!pairIds.length) return {}
@@ -500,8 +500,8 @@ async function filterPoolsBySyncReserves({ fetchOptions, pairs, maxPairSize = 42
     pairBalances[pair] = createBalances()
     tokens.forEach((token, j) => {
       if (coreIndex > -1 && j !== coreIndex) return
-      balances.add(token, reserves[j])
-      pairBalances[pair].add(token, reserves[j])
+      addTokenBalance({ balances, token, amount: reserves[j], tokenPriceAlias })
+      addTokenBalance({ balances: pairBalances[pair], token, amount: reserves[j], tokenPriceAlias })
     })
   })
   // we do this to cache price results
@@ -545,9 +545,9 @@ const defaultV2SwapEvent = 'event Swap(address indexed sender, uint amount0In, u
 const notifyRewardEvent = 'event NotifyReward(address indexed from,address indexed reward,uint256 indexed epoch,uint256 amount)';
 
 export const getUniV2LogAdapter: any = (v2Config: UniV2Config): FetchV2 => {
-  let { factory, fees = 0.003, swapEvent = defaultV2SwapEvent, stableFees = 1 / 10000, voter, maxPairSize, minUSDValue, customLogic, blacklistedAddresses, userFeesRatio, revenueRatio, protocolRevenueRatio, holdersRevenueRatio, blacklistPools, blacklistTokens, allowReadPairs, enforceBalanceFailureRatio, useSyncReserves, scanLogsByTopic, noStablePairs, pairFee } = v2Config
+  let { factory, fees = 0.003, swapEvent = defaultV2SwapEvent, stableFees = 1 / 10000, voter, maxPairSize, minUSDValue, customLogic, blacklistedAddresses, userFeesRatio, revenueRatio, protocolRevenueRatio, holdersRevenueRatio, blacklistPools, blacklistTokens, allowReadPairs, enforceBalanceFailureRatio, useSyncReserves, scanLogsByTopic, noStablePairs, pairFee, includeStartPairs, tokenPriceAlias } = v2Config
   const fetch: FetchV2 = async (fetchOptions) => {
-    const { createBalances, getLogs, chain, api } = fetchOptions
+    const { createBalances, getLogs, chain, api, fromApi } = fetchOptions
     let blacklistedAddressesSet: any
     if (blacklistedAddresses) {
       blacklistedAddressesSet = new Set(blacklistedAddresses.map(i => i.toLowerCase()))
@@ -590,8 +590,14 @@ export const getUniV2LogAdapter: any = (v2Config: UniV2Config): FetchV2 => {
     const blacklistPoolsSet = blacklistPools ? new Set(blacklistPools.map(i => i.toLowerCase())) : null
     const pairsToFilter = filterBlacklistedPools(filterBlacklistedTokens(pairObject, blacklistTokens), blacklistPools)
     const filteredPairs = useSyncReserves
-      ? await filterPoolsBySyncReserves({ fetchOptions, pairs: pairsToFilter, maxPairSize, minUSDValue, scanLogsByTopic })
-      : await filterPools({ api, pairs: pairsToFilter, createBalances, maxPairSize, minUSDValue, enforceBalanceFailureRatio })
+      ? await filterPoolsBySyncReserves({ fetchOptions, pairs: pairsToFilter, maxPairSize, minUSDValue, scanLogsByTopic, tokenPriceAlias })
+      : await filterPools({ api, pairs: pairsToFilter, createBalances, maxPairSize, minUSDValue, enforceBalanceFailureRatio, tokenPriceAlias })
+    if (includeStartPairs && !useSyncReserves && fromApi) {
+      const startPairs = await filterPools({ api: fromApi, pairs: pairsToFilter, createBalances, maxPairSize, minUSDValue, enforceBalanceFailureRatio, tokenPriceAlias })
+      for (const [pair, value] of Object.entries(startPairs)) {
+        if (!filteredPairs[pair]) filteredPairs[pair] = value
+      }
+    }
     const pairIds = Object.keys(filteredPairs)
     api.log(`uniV2RunLog: Filtered to ${pairIds.length}/${pairs.length} pairs Factory: ${factory} Chain: ${chain}`)
     // useSyncReserves marks a chain whose RPCs cannot serve state at the window's block, and an RPC failure fails
@@ -624,10 +630,10 @@ export const getUniV2LogAdapter: any = (v2Config: UniV2Config): FetchV2 => {
             blacklistedAddressesSet.has(log.to.toLowerCase()))
             return;
         }
-        addOneToken({ chain, balances: dailyVolume, token0, token1, amount0: log.amount0In, amount1: log.amount1In })
-        addOneToken({ chain, balances: dailyVolume, token0, token1, amount0: log.amount0Out, amount1: log.amount1Out })
-        addOneToken({ chain, balances: swapFees, token0, token1, amount0: Number(log.amount0In) * _fees, amount1: Number(log.amount1In) * _fees })
-        addOneToken({ chain, balances: swapFees, token0, token1, amount0: Number(log.amount0Out) * _fees, amount1: Number(log.amount1Out) * _fees })
+        addOneToken({ chain, balances: dailyVolume, token0, token1, amount0: log.amount0In, amount1: log.amount1In, tokenPriceAlias })
+        addOneToken({ chain, balances: dailyVolume, token0, token1, amount0: log.amount0Out, amount1: log.amount1Out, tokenPriceAlias })
+        addOneToken({ chain, balances: swapFees, token0, token1, amount0: Number(log.amount0In) * _fees, amount1: Number(log.amount1In) * _fees, tokenPriceAlias })
+        addOneToken({ chain, balances: swapFees, token0, token1, amount0: Number(log.amount0Out) * _fees, amount1: Number(log.amount1Out) * _fees, tokenPriceAlias })
       })
     })
 
@@ -986,6 +992,10 @@ type UniV2Config = {
   noStablePairs?: boolean;
   // read each pair's own fee at the window end, for forks whose pairs can override the factory's stable/volatile fee
   pairFee?: { abi: string, denominator: number };
+  // include pairs from the top-value filter at the start of the window as well as at the end
+  includeStartPairs?: boolean;
+  // map a token address to a full balance key when the chain's own historical price is missing
+  tokenPriceAlias?: Record<string, string>;
 }
 
 export interface UniGetRevenueRatioProps {

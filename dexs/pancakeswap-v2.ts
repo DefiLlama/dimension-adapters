@@ -42,6 +42,8 @@ enum DataSource {
 interface BaseChainConfig {
   start: string;
   dataSource: DataSource;
+  includeStartPairs?: boolean;
+  tokenPriceAlias?: Record<string, string>;
 }
 
 interface LogsChainConfig extends BaseChainConfig {
@@ -92,6 +94,8 @@ const PROTOCOL_CONFIG: Record<string, ChainConfig> = {
     start: '2023-08-31',
     dataSource: DataSource.LOGS,
     factory: '0x02a84c1b3bbd7401a5f7fa98a384ebc70bb5749e',
+    includeStartPairs: true,
+    tokenPriceAlias: { '0x4200000000000000000000000000000000000006': 'ethereum:0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2' },
   },
   [CHAIN.OP_BNB]: {
     start: '2023-09-19',
@@ -494,6 +498,8 @@ const fetchV2 = async (options: FetchOptions) => {
       eventAbi: ABIS.SWAP_EVENT,
       pairCreatedAbi: ABIS.POOL_CREATE,
       blacklistTokens: await getDexTokensBlacklisted(options),
+      includeStartPairs: logConfig.includeStartPairs,
+      tokenPriceAlias: logConfig.tokenPriceAlias,
     });
     const logStats = await adapter(options);
     const fees = calculateFeesBalances(logStats.dailyVolume, options.startTimestamp);
