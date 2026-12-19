@@ -181,8 +181,11 @@ const buildDiscoverPairsSql = (chainId: number, factory: string, paddedTokens: s
 
 // Sum amount0Out / amount1Out per pair from the V2 Swap event payload. data is
 // "0x" + four uint256 (amount0In, amount1In, amount0Out, amount1Out); amount0Out
-// occupies hex chars 131..194 and amount1Out 195..258. PREWHERE order matches
-// the `logs_fast_lookup` projection layout (chain, short_address, short_topic0).
+// occupies hex chars 131..194 and amount1Out 195..258. Flash swaps emit a
+// non-zero input and output for the same token (the borrowed amount is repaid
+// in the same transaction), so exclude events where either token is both input
+// and output; those are loans, not trades. PREWHERE order matches the
+// `logs_fast_lookup` projection layout (chain, short_address, short_topic0).
 const buildSwapAggSql = (
   chainId: number,
   shortAddresses: string[],
@@ -191,18 +194,27 @@ const buildSwapAggSql = (
   toBlock: number,
 ): string => `
   SELECT
-    address AS pair,
-    toString(SUM(reinterpretAsUInt256(reverse(unhex(substring(data, 131, 64)))))) AS amount0_out,
-    toString(SUM(reinterpretAsUInt256(reverse(unhex(substring(data, 195, 64)))))) AS amount1_out
-  FROM evm_indexer.logs
-  PREWHERE chain = ${chainId}
-    AND short_address IN (${hexListSql(shortAddresses, 8)})
-    AND short_topic0 = '${SWAP_SHORT_TOPIC0}'
-    AND address IN (${hexListSql(addresses, 40)})
-    AND topic0 = '${SWAP_TOPIC0}'
-    AND block_number >= ${fromBlock}
-    AND block_number <= ${toBlock}
-  GROUP BY address
+    pair,
+    toString(SUM(_amount0_out)) AS amount0_out,
+    toString(SUM(_amount1_out)) AS amount1_out
+  FROM (
+    SELECT
+      address AS pair,
+      reinterpretAsUInt256(reverse(unhex(substring(data, 3, 64)))) AS _amount0_in,
+      reinterpretAsUInt256(reverse(unhex(substring(data, 67, 64)))) AS _amount1_in,
+      reinterpretAsUInt256(reverse(unhex(substring(data, 131, 64)))) AS _amount0_out,
+      reinterpretAsUInt256(reverse(unhex(substring(data, 195, 64)))) AS _amount1_out
+    FROM evm_indexer.logs
+    PREWHERE chain = ${chainId}
+      AND short_address IN (${hexListSql(shortAddresses, 8)})
+      AND short_topic0 = '${SWAP_SHORT_TOPIC0}'
+      AND address IN (${hexListSql(addresses, 40)})
+      AND topic0 = '${SWAP_TOPIC0}'
+      AND block_number >= ${fromBlock}
+      AND block_number <= ${toBlock}
+  )
+  WHERE NOT ((_amount0_in > 0 AND _amount0_out > 0) OR (_amount1_in > 0 AND _amount1_out > 0))
+  GROUP BY pair
 `;
 
 type PairRow = Row & { pair: string; token0_padded: string; token1_padded: string };
