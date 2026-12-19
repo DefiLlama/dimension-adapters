@@ -3,7 +3,7 @@ import { decodePlutusData } from "../../helpers/cardano";
 import { BPS, YEAR_MS, historyTx, orderedReads } from "./history";
 
 type Tx = Awaited<ReturnType<typeof historyTx>>;
-type Pool = {poolId: string; auth?: string; vault?: string; reserveBps?: number};
+type Pool = {poolId: string; auth: string; vault: string; reserveBps: number};
 type Value = {principal: bigint; interest: bigint; reserve: bigint};
 export type Settlement = {source: Tx["inputs"][number]; principal: bigint; hash: string};
 const cardano = sdk.chains.cardano;
@@ -25,7 +25,7 @@ function loan(p: Pool, datum: string) {
 type Ref = {tx_hash: string; output_index: number};
 const keyAddress = (address: string) => /^addr1[qv]/.test(address);
 function token(o: Tx["inputs"][number] | Tx["outputs"][number], p: Pool) {
-  return !!p.auth && !o.collateral && o.amount.some(a => a.unit === p.auth && a.quantity === "1");
+  return !o.collateral && o.amount.some(a => a.unit === p.auth && a.quantity === "1");
 }
 
 // Follow the exact vault token backwards. Swap/change outputs can lose the
@@ -69,7 +69,6 @@ export async function processorPayment(p: Pool, hash: string, address: string,
 // Live principal is a stock, not the reporting window's pending delta.
 export async function verifyPending(p: Pool, borrowed: bigint) {
   if (borrowed === 0n) return;
-  if (!p.auth || !p.vault) throw Error("Surf Lending: missing vault registry");
   const asset = p.auth;
   const holders = await cardano.getAssetAddresses({assetId:asset});
   const loans = new Set<string>();
@@ -108,7 +107,7 @@ function collections(tx: Tx, p: Pool, at: number) {
     if (owner !== original.owner || principal !== original.principal) throw Error("Surf Lending: processor terms changed");
     const elapsed = BigInt(at) * 1000n - start;
     const interest = elapsed > 0n ? principal * (rate * elapsed / YEAR_MS) / BPS : 0n;
-    moves.set(key,{ principal, interest, reserve: interest * BigInt(p.reserveBps!) / BPS });
+    moves.set(key,{ principal, interest, reserve: interest * BigInt(p.reserveBps) / BPS });
   }
   return moves;
 }

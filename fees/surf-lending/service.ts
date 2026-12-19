@@ -4,11 +4,7 @@ import { processorPayment } from "./carry";
 import { historyTx } from "./history";
 import pools from "./pools.json";
 
-// Public receipts at https://cardanoscan.io/address/ followed by account below.
-// Validate actual outputs rather than computing fees from rounded UI quotes
-// (opening 1%, repayment 20% of estimated interest, per-leg ADA minimums).
-// Public service-fee account after the September 2026 migration. Incoming
-// transfers, asset sales, payouts and change are not themselves fees.
+// SURF service-fee account (opening fee 1%, repayment fee 20% of interest); only outputs tied to applied orders count as fees.
 export const account = "addr1qypf9hhyc05j3wfewcsjqc43em89jg35j0dy5n8mhzfgx7q77wums6slv90ugxa2fja04j98rt2r2mv5566cj6jmnz8qd82y0y";
 const markets = new Map(pools.map(p => [p.poolId, p]));
 const cardano = sdk.chains.cardano;
@@ -22,18 +18,14 @@ function payment(o: Output | undefined, expected: string | undefined) {
   return BigInt(o.amount[0].quantity);
 }
 
-export async function serviceFee(tx: Tx) {
+async function serviceFee(tx: Tx) {
   if (tx.inputs.some(i => !i.reference && !i.collateral && i.address === account)) return;
-  // Only the settlement transaction can establish a refund via its
-  // processor change out-ref. Public wallet metadata cannot create one.
   let result;
   for (const order of tx.outputs) {
     if (order.collateral || !order.inline_datum || order.address === account) continue;
     const fee = await candidate(tx, order);
     if (!fee) continue;
-    // Metadata fixes one pool and operation. Each candidate must independently
-    // match the same unique payment outputs. Count those outputs once even
-    // when a transaction includes several copies of the order datum.
+    // Several copies of the order datum in one tx share the same payment outputs: count them once.
     if (result && (result.service !== fee.service || result.lp !== fee.lp || result.opening !== fee.opening))
       throw Error("Surf Lending: conflicting service payments");
     result = fee;
@@ -110,14 +102,13 @@ async function candidate(tx: Tx, order: Output) {
           o.amount[0].unit !== "lovelace" || !/^\d+$/.test(o.amount[0].quantity) ||
           BigInt(o.amount[0].quantity) < 1000000n) return;
     }
-    if (opening && !market.feeAddress) throw Error("Surf Lending: new pool fee destination needs verification " + market.poolId);
     const service = payment(unique(account), account);
-    const lp = opening ? payment(unique(market.feeAddress), market.feeAddress) : 0n;
-    // Both legs independently round and have a 1 ADA minimum. Exclude any
-    // optional third-party output and the refundable swap budget.
+    if (opening && !market.feeAddress) console.warn("Surf Lending: no fee address for " + market.poolId + ", pool share of the opening fee not counted");
+    const lp = opening && market.feeAddress ? payment(unique(market.feeAddress), market.feeAddress) : 0n;
+    // The pool leg is 3/7 of the service leg; each leg rounds on its own and is at least 1 ADA.
     const proportional = (service * 3n + 3n) / 7n;
     const expected = proportional < 1000000n ? 1000000n : proportional;
-    if (opening && (lp < expected - 1n || lp > expected + 1n))
+    if (opening && market.feeAddress && (lp < expected - 1n || lp > expected + 1n))
       throw Error("Surf Lending: opening split changed");
     return { service, lp, opening };
   };
@@ -136,8 +127,7 @@ async function candidate(tx: Tx, order: Output) {
   return classify();
 }
 
-// Book at application or processor settlement. Never depend on a later
-// refresh of the original payment day or on mutable consumed_by_tx fields.
+// Fees are booked when the pool applies the order or the processor settles the loan.
 export async function appliedPayment(spend:Tx, input:Tx["inputs"][number]) {
   if (input.reference || input.collateral || !input.inline_datum) return;
   const parent = await historyTx(input.tx_hash);

@@ -4,10 +4,7 @@ import * as sdk from "@defillama/sdk";
 const cardano = sdk.chains.cardano;
 type Tx = Awaited<ReturnType<typeof cardano.getTxUtxos>>;
 
-// Refill jobs reuse the same historical transactions for many UTC windows.
-// Only immutable, content-addressed fields. Never cache a tip, unspent set,
-// consumed_by_tx, or a failure. Bound memory and keep endpoint views separate.
-// Keep recent backfill transactions reusable without retaining the entire chain.
+// Bounded cache of immutable tx bodies (consumed_by_tx stripped), reused across refill windows.
 const MAX_TRANSACTIONS = 4096;
 export const YEAR_MS = 365n * 24n * 60n * 60n * 1000n;
 export const BPS = 10000n;

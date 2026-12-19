@@ -4,7 +4,7 @@ import { decodePlutusData } from "../../helpers/cardano";
 
 const cardano = sdk.chains.cardano;
 type Output = Awaited<ReturnType<typeof cardano.getTxUtxos>>["inputs"][number];
-type Market = {orderAddress:string; poolId: string; vault?: string; auth?: string; reserveBps?: number};
+type Market = {orderAddress: string; poolId: string; vault: string; auth: string; reserveBps: number};
 type Snapshot = {principal: bigint; interest: bigint; reserve: bigint};
 const key = (o: Output) => o.tx_hash + ":" + o.output_index;
 
@@ -28,7 +28,7 @@ function snapshot(pool: Market, outputs: Map<string, Output>, time: number): Sna
     const fee = elapsed > 0n ? amount * (rate * elapsed / YEAR_MS) / BPS : 0n;
     principal += amount;
     interest += fee;
-    reserve += fee * BigInt(pool.reserveBps!) / BPS;
+    reserve += fee * BigInt(pool.reserveBps) / BPS;
   }
   return { principal, interest, reserve };
 }
@@ -47,11 +47,9 @@ async function pages<T>(path: string, params: Record<string, unknown>, empty: bo
 // Roll back vault changes in reverse chain order. One loan can move several
 // times without its borrow ID changing. Do not count references or collateral.
 type Boundary = {number: number; hash: string};
-// Backfill newest first. Reuse only an exact adjacent boundary on the same
-// chain and provider. A cold run always reconstructs from live UTxOs.
+// A refill running newest-first reuses the previous window's opening set; a cold run rebuilds from live UTxOs.
 const boundaries = new Map<string, {at:number; hash:string; outputs:Map<string, Output>}>();
 export async function openInterest(pool: Market, start: number, end: number, from: Boundary, to: Boundary) {
-  if (!pool.vault || !pool.auth || pool.reserveBps === undefined) throw Error("Surf Lending: unsupported historical vault registry");
   const address = pool.vault;
   const id = cardano.getEndpoint() + "/" + pool.poolId;
   const saved = boundaries.get(id);

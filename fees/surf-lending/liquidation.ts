@@ -5,7 +5,7 @@ import { account } from "./service";
 
 const cardano = sdk.chains.cardano;
 type Tx = Awaited<ReturnType<typeof cardano.getTxUtxos>>;
-type Market = {poolId: string; auth?: string; reserveBps?: number};
+type Market = {poolId: string; auth: string; reserveBps: number};
 
 // The processor spends the vault token at pool settlement. Trace it back
 // one hop to the seized loan and forward to the refund spending its change.
@@ -14,7 +14,7 @@ export async function liquidation(tx: Tx, pool: Market, principal: bigint, gross
   const hasToken = (i: Tx["inputs"][number]) => live(i) && i.amount.some(a => a.unit === pool.auth && a.quantity === "1");
   const sources = tx.inputs.filter(i => hasToken(i) && /^addr1[qv]/.test(i.address));
   // Ordinary repayments do not include a lender liquidation penalty.
-  if (gross * BigInt(pool.reserveBps!) / BPS === reserve) return;
+  if (gross * BigInt(pool.reserveBps) / BPS === reserve) return;
   if (sources.length !== 1) throw Error("Surf Lending: unresolved liquidation " + tx.hash);
   const processor = sources[0].address;
   const change = tx.outputs.filter(o => !o.collateral && o.address === processor);
@@ -51,7 +51,7 @@ export async function liquidation(tx: Tx, pool: Market, principal: bigint, gross
   if (valid !== true || !/^\d+$/.test(slot)) throw Error("Surf Lending: missing liquidation cutoff");
   const elapsed = (BigInt(slot) + BigInt(cardano.SHELLEY_SLOT_OFFSET)) * 1000n - start;
   const interest = principal * (rate * elapsed / YEAR_MS) / BPS;
-  if (elapsed < 0n || interest > gross || interest * BigInt(pool.reserveBps!) / BPS !== reserve)
+  if (elapsed < 0n || interest > gross || interest * BigInt(pool.reserveBps) / BPS !== reserve)
     throw Error("Surf Lending: liquidation interest mismatch");
   // Output zero is the staker charge. Ignore token min-ADA, admin swap
   // reimbursement, borrower refunds and any other change to the fee wallet.
