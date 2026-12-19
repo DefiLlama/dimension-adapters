@@ -107,7 +107,8 @@ export const LifiDiamonds: IContract = {
   [CHAIN.ABSTRACT]: {
     id: '0x4f8C9056bb8A3616693a76922FA35d53C056E5b3',
     chainId: '2741',
-    start: '2025-01-15'
+    start: '2025-01-15',
+    deadFrom: '2026-12-14', // LI.FI dropped the chain (not in li.quest/v1/chains); last transfer on this day, chain winddown 2026-12-15
   },
   [CHAIN.SONIC]: {
     id: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
