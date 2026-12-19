@@ -10,9 +10,7 @@ const VRPC_VAULTS = [
   '0xee26bb0989691735c997dfdc49a4a607f75e190b', // vRPCSemiYearlyVault
 ];
 
-// each vault's oracle sets a new share price once a day. the vault source is not verified on Pharos, so the field names
-// are ours: at report blocks totalShares equals totalSupply() and oldRate / newRate equal convertToAssets(1e6)
-// just before / at the report, scaled to 1e13 per share
+// vault source is unverified, so field names are inferred: totalShares = totalSupply(), rates = convertToAssets(1e6) * 1e7
 const ORACLE_REPORT_HANDLED = 'event OracleReportHandled(uint64 reportTimestamp, uint64 reportId, uint256 totalShares, uint256 oldRate, uint256 newRate, uint256 unknown, address oracle)';
 const RATE_SCALE = 10n ** 13n;
 
@@ -21,7 +19,7 @@ const fetch = async (options: FetchOptions) => {
   const reports = await options.getLogs({ targets: VRPC_VAULTS, eventAbi: ORACLE_REPORT_HANDLED });
 
   for (const { totalShares, oldRate, newRate } of reports) {
-    dailyFees.add(ADDRESSES.pharos.USDC, (newRate - oldRate) * totalShares / RATE_SCALE, METRIC.ASSETS_YIELDS);
+    dailyFees.add(ADDRESSES.pharos.USDC, (BigInt(newRate) - BigInt(oldRate)) * BigInt(totalShares) / RATE_SCALE, METRIC.ASSETS_YIELDS);
   }
 
   return { dailyFees };
