@@ -26,11 +26,10 @@ const fetchCumulativeData = async (dateStr: string) => {
   return { totalFees: Number(data.total_fees_eth_denominated), totalRevenue: Number(data.total_revenue ?? 0) };
 };
 
-// The API often returns corrupt cumulative totals (zeros, double-counted transfers, blown-up rows);
-// cumulative totals never decrease, so negative changes or >5% jumps are treated as corrupt data.
+// The API often returns corrupt cumulative totals (zeros, double-counted transfers, blown-up rows); real daily changes stay far below 5% of the total
 const dailyChange = (current: number, previous: number) => {
   const change = current - previous;
-  return change < 0 || change > previous * 0.05 ? 0 : change;
+  return Math.abs(change) > previous * 0.05 ? 0 : change;
 };
 
 const getPreviousDay = (dateStr: string) => {
@@ -66,6 +65,7 @@ const adapter: SimpleAdapter = {
   start: '2026-02-17',
   methodology,
   breakdownMethodology,
+  allowNegativeValue: true, // the API's cumulative totals wobble ±2.5% day to day; small negative days net out against the next day's rebound
 };
 
 export default adapter;
