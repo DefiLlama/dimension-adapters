@@ -72,6 +72,8 @@ export const DefaultDexTokensBlacklisted: Record<string, Array<string>> = {
     "0x44F161aE29361E332dEA039DFA2F404E0bC5B5Cc",
     "0xac531eb26ca1d21b85126de8fb87e80e09002dcf", // SAND(hacked)
     "0x544028231562a43b106fbceca722b65cb5c861b0", // OLY, dumped 2026-12-17; later swaps priced at the pre-crash price
+    "0x59d7F10975c3Ced52c9F8ece4F7bedD3EC249D59", // CHIP: $685M USDT-leg volume on 2026-04-21, 99.6% of swaps from one contract wallet, 600 same-tx round trips of 1M USDT (pair 0xc5e6a9a95719af538c2b2f937b41c2ecba7ff2f9)
+    "0x95A437e44B8e3Db7eeD827AEFC296b81F2Ee21ae", // OpenGradient (OPG): $726M USDT-leg volume on 2026-04-21, 99.7% of swaps from one contract wallet, 600 same-tx round trips of 1M USDT (pair 0xdc39d526a107d63adab094447aec85300281da84)
   ],
   [CHAIN.ARBITRUM]: [
     "0x2fcAA28BE8549F3953FCf7cae4CC9FBe6Ab2E501",
