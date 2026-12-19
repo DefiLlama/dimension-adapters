@@ -260,7 +260,6 @@ interface Hip3DeployerMetrics {
   dailyPerpVolume: Balances;
   dailyPerpFee: Balances;
   dailyDeployerFee: Balances;
-  currentPerpOpenInterest?: number;
 }
 
 interface QueryIndexerResult {
@@ -424,12 +423,6 @@ export async function queryHyperliquidIndexer(
             );
           }
         }
-
-        if ((metrics as any).perpsOpenInterestUsd) {
-          hip3Deployers[deployer].currentPerpOpenInterest = Number(
-            (metrics as any).perpsOpenInterestUsd,
-          );
-        }
       }
     }
   }
@@ -472,32 +465,37 @@ export async function queryHyperliquidIndexerOpenInterest(options: FetchOptions)
     hip3Deployers: {},
   }
 
-  // Hyperliquid's openInterest counts both sides of each contract (measured at exactly 2x CMC's
-  // one-sided figure), so halve it here to match the one-sided convention used across perp OI.
-  const oneSided = (item: any) => (Number(item.openInterest) * Number(item.markPx)) / 2;
-
   // default perps
-  const metaAndAssetCtxs = await getMetaAndAssetCtxs(options);
-  if (metaAndAssetCtxs) {
-    for (const item of metaAndAssetCtxs[1]) {
-      result.totalOpenInterest += oneSided(item);
-      result.defaultPerpsOpenInterest += oneSided(item);
-    }
+  const defaultPerpsOpenInterest = await sumOneSidedOpenInterest(options);
+  if (defaultPerpsOpenInterest !== null) {
+    result.totalOpenInterest += defaultPerpsOpenInterest;
+    result.defaultPerpsOpenInterest = defaultPerpsOpenInterest;
   }
 
   // HIP-3 markets
   for (const dex of await getHyperliquidHip3Dexs()) {
-    const metaAndAssetCtxsDex = await getMetaAndAssetCtxs(options, dex);
-    if (metaAndAssetCtxsDex) {
-      result.hip3Deployers[dex] = 0;
-      for (const item of metaAndAssetCtxsDex[1]) {
-        result.totalOpenInterest += oneSided(item);
-        result.hip3Deployers[dex] += oneSided(item);
-      }
+    const dexOpenInterest = await sumOneSidedOpenInterest(options, dex);
+    if (dexOpenInterest !== null) {
+      result.totalOpenInterest += dexOpenInterest;
+      result.hip3Deployers[dex] = dexOpenInterest;
     }
   }
   
   return result;
+}
+
+// USD open interest of one perp dex (the main one when `dexId` is omitted), or null when there is no
+// snapshot for the day. Hyperliquid's openInterest counts both sides of each contract (measured at
+// exactly 2x CMC's one-sided figure), so halve it to match the one-sided convention used across perp OI.
+async function sumOneSidedOpenInterest(options: FetchOptions, dexId?: string): Promise<number | null> {
+  const metaAndAssetCtxs = await getMetaAndAssetCtxs(options, dexId);
+  if (!metaAndAssetCtxs) return null;
+
+  let openInterest = 0;
+  for (const item of metaAndAssetCtxs[1]) {
+    openInterest += (Number(item.openInterest) * Number(item.markPx)) / 2;
+  }
+  return openInterest;
 }
 
 async function getMetaAndAssetCtxs(options: FetchOptions, dexId?: string): Promise<any> {
@@ -636,21 +634,6 @@ export const fetchHIP3DeployerData = async ({
 }): Promise<Hip3DeployerMetrics> => {
   const result = await queryHyperliquidIndexer(options);
   if (result.hip3Deployers[hip3DeployerId]) {
-    if (!result.hip3Deployers[hip3DeployerId].currentPerpOpenInterest) {
-      await sleep(1);
-      result.hip3Deployers[hip3DeployerId].currentPerpOpenInterest = 0;
-      const response = await httpPost("https://api.hyperliquid.xyz/info", {
-        type: "metaAndAssetCtxs",
-        dex: hip3DeployerId,
-      });
-      for (const item of response[1]) {
-        const oi = parseFloat(item.openInterest || "0");
-        const markPrice = parseFloat(item.markPx || "0");
-        result.hip3Deployers[hip3DeployerId].currentPerpOpenInterest +=
-          oi * markPrice;
-      }
-    }
-
     return result.hip3Deployers[hip3DeployerId];
   }
 
@@ -658,7 +641,6 @@ export const fetchHIP3DeployerData = async ({
     dailyPerpVolume: options.createBalances(),
     dailyPerpFee: options.createBalances(),
     dailyDeployerFee: options.createBalances(),
-    currentPerpOpenInterest: 0,
   };
 };
 
@@ -672,12 +654,11 @@ export const exportHIP3DeployerAdapter = (
     adapter: {
       [CHAIN.HYPERLIQUID]: {
         fetch: async function (options: FetchOptions) {
-          const result = await fetchHIP3DeployerData({
-            options,
-            hip3DeployerId: dexId,
-          });
-
           if (props.type === "dexs") {
+            const result = await fetchHIP3DeployerData({
+              options,
+              hip3DeployerId: dexId,
+            });
             const dailyFees = options.createBalances();
             const dailyRevenue = options.createBalances();
             const dailySupplySideRevenue = options.createBalances();
@@ -705,8 +686,13 @@ export const exportHIP3DeployerAdapter = (
               dailyProtocolRevenue: dailyRevenue,
             };
           } else {
+            // Read off metaAndAssetCtxs like the main perps OI adapter, so every HIP-3 dex follows the
+            // same one-sided convention; the indexer's perpsOpenInterestUsd is the venue's two-sided figure.
+            const openInterestAtEnd = await sumOneSidedOpenInterest(options, dexId);
+            if (openInterestAtEnd === null) throw Error(`missing metaAndAssetCtxs for HIP-3 dex ${dexId}`);
+
             return {
-              openInterestAtEnd: result.currentPerpOpenInterest,
+              openInterestAtEnd,
             };
           }
         },
