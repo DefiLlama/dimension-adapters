@@ -96,7 +96,7 @@ interface IVault {
   token: string;
   priceShareBefore: number;
   priceShareAfter: number;
-  totalSupply: number;
+  totalSupplyBefore: number;
   performanceFeeRate: number;
   managementFeeRate: number;
   decimals: number;
@@ -120,7 +120,7 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
       calls: YearnVaultsV1,
       permitFailure: true,
     })
-    const vaultTotalSupply = await options.api.multiCall({
+    const vaultTotalSupplyBefore = await options.fromApi.multiCall({
       abi: ContractAbis.totalSupply,
       calls: YearnVaultsV1,
       permitFailure: true,
@@ -144,7 +144,7 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
     if (vaultTokens) {
       for (let idx = 0; idx < YearnVaultsV1.length; idx++) {
         const token = vaultTokens[idx]
-        const totalSupply = vaultTotalSupply[idx]
+        const totalSupplyBefore = vaultTotalSupplyBefore[idx]
         const priceShareBefore = vaultPriceShareBefore[idx]
         const priceShareAfter = vaultPriceShareAfter[idx]
 
@@ -152,7 +152,7 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
           vaults.push({
             vault: YearnVaultsV1[idx],
             token: token,
-            totalSupply,
+            totalSupplyBefore,
             priceShareBefore: priceShareBefore,
             priceShareAfter: priceShareAfter,
 
@@ -181,7 +181,7 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
     calls: configs.map((config: any) => config.address),
     permitFailure: true,
   })
-  const vaultTotalSupply = await options.api.multiCall({
+  const vaultTotalSupplyBefore = await options.fromApi.multiCall({
     abi: ContractAbis.totalSupply,
     calls: configs.map((config: any) => config.address),
     permitFailure: true,
@@ -211,12 +211,12 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
     calls: configs.map((config: any) => config.address),
     permitFailure: true,
   })
-  if (vaultTotalSupply) {
+  if (vaultTotalSupplyBefore) {
     for (let idx = 0; idx < configs.length; idx++) {
       const token = vaultAssets[idx] || vaultTokens[idx]
       // neither call answers when the vault is not deployed yet at the window end block (refills), it has no yield then
       if (!token) continue
-      const totalSupply = vaultTotalSupply[idx]
+      const totalSupplyBefore = vaultTotalSupplyBefore[idx]
       const priceShareBefore = vaultPriceShareBefore[idx]
       const priceShareAfter = vaultPriceShareAfter[idx]
       const performanceFeesRate = vaultPerformanceFees[idx]
@@ -224,7 +224,7 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
       vaults.push({
         vault: configs[idx].address,
         token: token,
-        totalSupply,
+        totalSupplyBefore,
         priceShareBefore: priceShareBefore,
         priceShareAfter: priceShareAfter,
         performanceFeeRate: Number(performanceFeesRate) / 1e4,
@@ -243,7 +243,9 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
 
     const priceShareGrowth = vault.priceShareAfter - vault.priceShareBefore
     const priceDecimals = vault.isV1 ? 18 : vault.decimals;
-    const tf = vault.totalSupply * priceShareGrowth / (10 ** priceDecimals)
+    // Weight the window's price growth by the supply at the start of the window, so deposits
+    // made after that growth are not credited with it.
+    const tf = vault.totalSupplyBefore * priceShareGrowth / (10 ** priceDecimals)
 
     const performanceFees = tf * vault.performanceFeeRate
     const managementFees = tf * vault.managementFeeRate
