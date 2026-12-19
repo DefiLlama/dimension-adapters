@@ -35,8 +35,12 @@ const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
   fetch,
-  chains: [CHAIN.CRONOS],
-  start: "2026-12-11",
+  adapter: {
+    [CHAIN.CRONOS]: { start: "2026-12-11" },
+    // INOLAH started routing on Ethereum on 2026-12-18; no cross-chain transfer has left it
+    // yet, but swaps do, so the source chain is covered here too.
+    [CHAIN.ETHEREUM]: { start: "2026-12-18" },
+  },
   doublecounted: true, // transfers are executed by LI.FI, which is listed itself
   methodology: {
     BridgeVolume: "USD value sent in cross-chain transfers made in INOLAH and routed through LI.FI, counted on the sending chain.",

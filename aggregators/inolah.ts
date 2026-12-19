@@ -35,8 +35,10 @@ const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
   fetch,
-  chains: [CHAIN.CRONOS],
-  start: "2026-12-11",
+  adapter: {
+    [CHAIN.CRONOS]: { start: "2026-12-11" },
+    [CHAIN.ETHEREUM]: { start: "2026-12-18" }, // first swap routed on Ethereum, 18:16 UTC
+  },
   doublecounted: true, // swaps are executed by LI.FI, which is listed itself
   methodology: {
     Volume: "USD value of same-chain swaps made in INOLAH and routed through LI.FI.",
