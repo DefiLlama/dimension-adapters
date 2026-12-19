@@ -1,6 +1,5 @@
 import { FetchOptions, SimpleAdapter } from '../adapters/types';
 import { CHAIN } from '../helpers/chains';
-import ADDRESSES from '../helpers/coreAssets.json';
 import { METRIC } from '../helpers/metrics';
 
 const config: any = {
@@ -48,333 +47,95 @@ const abis = {
   decimals: 'function decimals() view returns (uint8)',
   feeCalculator: 'function feeCalculator() view returns (address)',
   numeraire: 'function NUMERAIRE() view returns (address)',
-  // PriceAndFeeCalculator has no version() and getVaultState returns 15 words (480 bytes).
-  // PriceAndFeeCalculatorV2.version() is "2.0" and getVaultState returns 18 words (576 bytes).
-  // The 18-word return also decodes as 15 words, so the version string is what picks the shape.
-  // Narrow: price 8, unclaimed curator fees 13, unclaimed protocol fees 14.
-  // Wide: anchor price 10, unclaimed curator fees 16, unclaimed protocol fees 17.
-  // https://docs.aera.finance/multi-depositor-vaults/reporting-prices-and-fees
-  version: 'function version() view returns (string)',
-  getVaultStateNarrow:
-    'function getVaultState(address vault) external view returns (uint256[15] state)',
-  getVaultStateWide:
-    'function getVaultState(address vault) external view returns (uint256[18] state)',
+  getVaultState: 'function getVaultState(address vault) external view returns (uint256[15] state)',
+  getVaultStateWide: 'function getVaultState(address vault) external view returns (uint256[18] state)',
   feesClaimed: 'event FeesClaimed(address indexed feeRecipient, uint256 fees)',
-  protocolFeesClaimed:
-    'event ProtocolFeesClaimed(address indexed protocolFeeRecipient, uint256 protocolEarnedFees)',
+  protocolFeesClaimed: 'event ProtocolFeesClaimed(address indexed protocolFeeRecipient, uint256 protocolEarnedFees)',
 };
 
-const NARROW_PRICE = 8;
-const NARROW_VAULT_FEE = 13;
-const NARROW_PROTOCOL_FEE = 14;
-const WIDE_PRICE = 10;
-const WIDE_VAULT_FEE = 16;
-const WIDE_PROTOCOL_FEE = 17;
-
-const claimedInWindow = (logs: any[] | undefined, field: string) =>
-  (logs ?? []).reduce((sum: bigint, log: any) => sum + BigInt(log[field]), 0n);
-
-// version() is "2.0" only on the 18-word calculator. A revert (null) is the 15-word calculator.
-const versionIsWide = (chain: string, vault: string, versionStart: any, versionEnd: any) => {
-  const start = versionStart == null ? null : String(versionStart);
-  const end = versionEnd == null ? null : String(versionEnd);
-  if (start !== end) {
-    throw new Error(`aera-v3: ${chain} vault ${vault} fee calculator version changed`);
-  }
-  if (start != null && start !== '2.0') {
-    throw new Error(`aera-v3: ${chain} vault ${vault} fee calculator version ${start} is unknown`);
-  }
-  return start === '2.0';
+// getVaultState word offsets: PriceAndFeeCalculator returns 15 words, PriceAndFeeCalculatorV2 returns 18 (a 15-word return fails the 18-word decode)
+// https://docs.aera.finance/multi-depositor-vaults/reporting-prices-and-fees
+const STATE_WORDS = {
+  narrow: { price: 8, curatorFees: 13, protocolFees: 14 },
+  wide: { price: 10, curatorFees: 16, protocolFees: 17 },
 };
 
-const feeWords = (state: any, wide: boolean) => ({
-  paused: Boolean(Number(state[0])),
-  price: BigInt(state[wide ? WIDE_PRICE : NARROW_PRICE]),
-  curator: BigInt(state[wide ? WIDE_VAULT_FEE : NARROW_VAULT_FEE]),
-  protocol: BigInt(state[wide ? WIDE_PROTOCOL_FEE : NARROW_PROTOCOL_FEE]),
-});
+const sumClaims = (logs: any[], field: string) => logs.reduce((sum: bigint, log: any) => sum + BigInt(log[field]), 0n);
 
 const fetch = async (options: FetchOptions) => {
   const { chain, createBalances, getLogs, fromApi, toApi } = options;
   const dailyFees = createBalances();
   const dailyRevenue = createBalances();
-  const dailyProtocolRevenue = createBalances();
   const dailySupplySideRevenue = createBalances();
 
-  const chainConfig = config[chain];
-
-  const [multiDepositorVaultLogs, singleDepositorVaultLogs] = await Promise.all(
-    [
-      getLogs({
-        target: chainConfig.multiDepositorVaultFactory.address,
-        eventAbi: abis.multiDepositorVaultCreated,
-        fromBlock: chainConfig.multiDepositorVaultFactory.fromBlock,
-        cacheInCloud: true,
-        onlyArgs: false,
-      }),
-      chainConfig.singleDepositorVaultFactory ? getLogs({
-        target: chainConfig.singleDepositorVaultFactory.address,
-        eventAbi: abis.singleDepositorVaultCreated,
-        fromBlock: chainConfig.singleDepositorVaultFactory.fromBlock,
-        cacheInCloud: true,
-        onlyArgs: false,
-      }) : [],
-    ]
-  );
-
-  // fromApi is the state at the snapshot block. A vault created later in the window reverts there.
-  // A missing block is 0 or NaN, which would drop every vault and return zeros.
-  const startBlock = Number((fromApi as any).block);
-  if (!Number.isInteger(startBlock) || startBlock <= 0) {
-    throw new Error(`aera-v3: ${chain} snapshot block is missing`);
-  }
-
-  const vaults: { address: string; single: boolean }[] = [];
-  const addVault = (log: any, single: boolean) => {
-    const vault = log.args?.vault ?? log.vault;
-    const createdBlock = Number(log.blockNumber);
-    if (!vault || !Number.isInteger(createdBlock)) {
-      throw new Error(`aera-v3: ${chain} vault creation log is missing a vault or a block`);
-    }
-    if (createdBlock <= startBlock) vaults.push({ address: vault, single });
-  };
-  multiDepositorVaultLogs.forEach((log: any) => addVault(log, false));
-  singleDepositorVaultLogs.forEach((log: any) => addVault(log, true));
-
-  if (!vaults.length) {
-    return {
-      dailyFees,
-      dailyRevenue,
-      dailyProtocolRevenue,
-      dailySupplySideRevenue,
-    };
-  }
-
-  const [totalSupplies, decimalsArray, feeCalculators, feeCalculatorsEnd] = await Promise.all([
-    // Reverts stay null so one vault can be reported by address. An RPC failure still throws.
-    fromApi.multiCall({
-      abi: abis.totalSupply,
-      calls: vaults.map((v) => v.address),
-      permitFailure: true,
+  const { multiDepositorVaultFactory, singleDepositorVaultFactory } = config[chain];
+  const [multiDepositorVaultLogs, singleDepositorVaultLogs] = await Promise.all([
+    getLogs({
+      target: multiDepositorVaultFactory.address,
+      eventAbi: abis.multiDepositorVaultCreated,
+      fromBlock: multiDepositorVaultFactory.fromBlock,
+      cacheInCloud: true,
     }),
-    fromApi.multiCall({
-      abi: abis.decimals,
-      calls: vaults.map((v) => v.address),
-      permitFailure: true,
-    }),
-    fromApi.multiCall({
-      abi: abis.feeCalculator,
-      calls: vaults.map((v) => v.address),
-      permitFailure: true,
-    }),
-    toApi.multiCall({
-      abi: abis.feeCalculator,
-      calls: vaults.map((v) => v.address),
-      permitFailure: true,
-    }),
+    singleDepositorVaultFactory ? getLogs({
+      target: singleDepositorVaultFactory.address,
+      eventAbi: abis.singleDepositorVaultCreated,
+      fromBlock: singleDepositorVaultFactory.fromBlock,
+      cacheInCloud: true,
+    }) : [],
   ]);
+  const allVaults: string[] = [...multiDepositorVaultLogs, ...singleDepositorVaultLogs].map((log: any) => log.vault);
 
-  const stateCalls = vaults.map((vault, i) => ({
-    target: feeCalculators[i],
-    params: [vault.address],
-  }));
-
-  // fromApi is the snapshot block. getLogs starts on the next block, so a claim is in
-  // exactly one window (adapters/utils/runAdapter.ts). Do not pass a fromBlock here.
-  const claimLogs = Promise.all([
-    getLogs({ targets: vaults.map((v) => v.address), eventAbi: abis.feesClaimed, flatten: false, cacheInCloud: true }),
-    getLogs({ targets: vaults.map((v) => v.address), eventAbi: abis.protocolFeesClaimed, flatten: false, cacheInCloud: true }),
+  // a vault created inside the window reverts at the window start; single-depositor vaults have no share supply
+  const [feeCalculators, totalSupplies, decimalsList] = await Promise.all([
+    fromApi.multiCall({ abi: abis.feeCalculator, calls: allVaults, permitFailure: true }),
+    fromApi.multiCall({ abi: abis.totalSupply, calls: allVaults, permitFailure: true }),
+    fromApi.multiCall({ abi: abis.decimals, calls: allVaults, permitFailure: true }),
   ]);
+  const vaults = allVaults
+    .map((address, i) => ({ address, calculator: feeCalculators[i], totalSupply: totalSupplies[i], decimals: decimalsList[i] }))
+    .filter((vault) => vault.calculator);
+  if (!vaults.length) return { dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue, dailySupplySideRevenue };
 
-  const calculatorCalls = feeCalculators.map((fc: string) => ({ target: fc }));
-  // Only a vault whose calculator address changes gets these. Others keep the reads above.
-  const swapVaults: number[] = [];
-  for (let i = 0; i < vaults.length; i++) {
-    const start = feeCalculators[i] == null ? null : String(feeCalculators[i]).toLowerCase();
-    const end = feeCalculatorsEnd[i] == null ? null : String(feeCalculatorsEnd[i]).toLowerCase();
-    // Without this, a failed start read would skip the swap path.
-    if (start == null && end != null) {
-      throw new Error(`aera-v3: ${chain} vault ${vaults[i].address} fee calculator at window start was not read`);
-    }
-    if (start && end && start !== end && start !== ADDRESSES.null && end !== ADDRESSES.null) swapVaults.push(i);
-  }
-  const endCalculatorCalls = swapVaults.map((i) => ({ target: feeCalculatorsEnd[i] }));
-  const [
-    numeraireTokens,
-    versionsStart,
-    versionsEnd,
-    narrowStatesStart,
-    narrowStatesEnd,
-    wideStatesStart,
-    wideStatesEnd,
-    endVersionsStart,
-    endVersionsEnd,
-    endNumeraires,
-  ] = await Promise.all([
-    // Zero-address calculators are disabled. Those calls fail on purpose and are skipped below.
-    fromApi.multiCall({
-      abi: abis.numeraire,
-      calls: calculatorCalls,
-      permitFailure: true,
-    }),
-    // Same calculator at both blocks. "2.0" is the 18-word shape. A revert is the 15-word shape.
-    fromApi.multiCall({ abi: abis.version, calls: calculatorCalls, permitFailure: true }),
-    toApi.multiCall({ abi: abis.version, calls: calculatorCalls, permitFailure: true }),
-    fromApi.multiCall({ abi: abis.getVaultStateNarrow, calls: stateCalls, permitFailure: true }),
-    toApi.multiCall({ abi: abis.getVaultStateNarrow, calls: stateCalls, permitFailure: true }),
+  const stateCalls = vaults.map((vault) => ({ target: vault.calculator, params: [vault.address] }));
+  const vaultAddresses = vaults.map((vault) => vault.address);
+  const [numeraires, narrowStart, narrowEnd, wideStart, wideEnd, curatorClaimLogs, protocolClaimLogs] = await Promise.all([
+    fromApi.multiCall({ abi: abis.numeraire, calls: vaults.map((vault) => vault.calculator), permitFailure: true }),
+    fromApi.multiCall({ abi: abis.getVaultState, calls: stateCalls, permitFailure: true }),
+    toApi.multiCall({ abi: abis.getVaultState, calls: stateCalls, permitFailure: true }),
     fromApi.multiCall({ abi: abis.getVaultStateWide, calls: stateCalls, permitFailure: true }),
     toApi.multiCall({ abi: abis.getVaultStateWide, calls: stateCalls, permitFailure: true }),
-    endCalculatorCalls.length
-      ? fromApi.multiCall({ abi: abis.version, calls: endCalculatorCalls, permitFailure: true })
-      : [],
-    endCalculatorCalls.length
-      ? toApi.multiCall({ abi: abis.version, calls: endCalculatorCalls, permitFailure: true })
-      : [],
-    endCalculatorCalls.length
-      ? toApi.multiCall({ abi: abis.numeraire, calls: endCalculatorCalls, permitFailure: true })
-      : [],
+    getLogs({ targets: vaultAddresses, eventAbi: abis.feesClaimed, flatten: false }),
+    getLogs({ targets: vaultAddresses, eventAbi: abis.protocolFeesClaimed, flatten: false }),
   ]);
 
-  // Both shapes of the new calculator, at both blocks. version() at those blocks picks the shape.
-  const swapState = new Map<number, { wide: boolean; numeraire: any; start: any; end: any }>();
-  const endStateCalls = swapVaults.map((i) => ({
-    target: feeCalculatorsEnd[i],
-    params: [vaults[i].address],
-  }));
-  const readSwapStates = (async () => {
-    if (!swapVaults.length) return;
-    const [narrowStart, narrowEnd, wideStart, wideEnd] = await Promise.all([
-      fromApi.multiCall({ abi: abis.getVaultStateNarrow, calls: endStateCalls, permitFailure: true }),
-      toApi.multiCall({ abi: abis.getVaultStateNarrow, calls: endStateCalls, permitFailure: true }),
-      fromApi.multiCall({ abi: abis.getVaultStateWide, calls: endStateCalls, permitFailure: true }),
-      toApi.multiCall({ abi: abis.getVaultStateWide, calls: endStateCalls, permitFailure: true }),
-    ]);
-    for (let s = 0; s < swapVaults.length; s++) {
-      const vault = vaults[swapVaults[s]].address;
-      const wide = versionIsWide(chain, vault, endVersionsStart[s], endVersionsEnd[s]);
-      swapState.set(swapVaults[s], {
-        wide,
-        numeraire: endNumeraires[s],
-        start: wide ? wideStart[s] : narrowStart[s],
-        end: wide ? wideEnd[s] : narrowEnd[s],
-      });
-    }
-  })();
+  vaults.forEach((vault, i) => {
+    const wide = wideStart[i] && wideEnd[i];
+    const start = wide ? wideStart[i] : narrowStart[i];
+    const end = wide ? wideEnd[i] : narrowEnd[i];
+    const numeraire = numeraires[i];
+    if (!start || !end || !numeraire) return;
 
-  const [[curatorClaimLogs, protocolClaimLogs]] = await Promise.all([claimLogs, readSwapStates]);
+    const words = wide ? STATE_WORDS.wide : STATE_WORDS.narrow;
+    const change = (word: number) => BigInt(end[word]) - BigInt(start[word]);
 
-  for (let i = 0; i < vaults.length; i++) {
-    const vault = vaults[i].address;
-    const single = vaults[i].single;
-    // Single-depositor vaults are not share tokens, so totalSupply and decimals revert.
-    // A multi-depositor vault that reverts here is a failed read.
-    if (feeCalculators[i] == null || (!single && (totalSupplies[i] == null || decimalsArray[i] == null))) {
-      if (single) continue;
-      throw new Error(`aera-v3: ${chain} vault ${vault} supply, decimals, or fee calculator call failed`);
+    // the unit price is net of unclaimed fees, and a paused vault's price is frozen
+    const paused = Number(start[0]) || Number(end[0]);
+    if (vault.totalSupply && vault.decimals && !paused) {
+      const depositorYield = (BigInt(vault.totalSupply) * change(words.price)) / 10n ** BigInt(vault.decimals);
+      dailyFees.add(numeraire, depositorYield, METRIC.ASSETS_YIELDS);
+      dailySupplySideRevenue.add(numeraire, depositorYield, METRIC.ASSETS_YIELDS);
     }
 
-    const totalSupply = single ? 0n : BigInt(totalSupplies[i]);
-    const feeCalculator = String(feeCalculators[i]).toLowerCase();
-    const feeCalculatorEnd = feeCalculatorsEnd[i] == null ? null : String(feeCalculatorsEnd[i]).toLowerCase();
-    if (feeCalculatorEnd == null) {
-      throw new Error(`aera-v3: ${chain} vault ${vault} fee calculator call failed`);
-    }
-    // A swap does not move accruals. Count both calculators, and skip depositor yield for the window.
-    const swapped = feeCalculatorEnd !== feeCalculator;
-    // A calculator set to the zero address is disabled and has nothing to accrue.
-    if (!swapped && feeCalculator === ADDRESSES.null) continue;
-    if (swapped && (feeCalculator === ADDRESSES.null || feeCalculatorEnd === ADDRESSES.null)) {
-      throw new Error(`aera-v3: ${chain} vault ${vault} fee calculator disabled`);
-    }
+    // a claim lowers the unclaimed balance, so it is added back
+    const curatorFees = change(words.curatorFees) + sumClaims(curatorClaimLogs[i], 'fees');
+    const protocolFees = change(words.protocolFees) + sumClaims(protocolClaimLogs[i], 'protocolEarnedFees');
+    dailyFees.add(numeraire, curatorFees, METRIC.CURATORS_FEES);
+    dailySupplySideRevenue.add(numeraire, curatorFees, METRIC.CURATORS_FEES);
+    dailyFees.add(numeraire, protocolFees, METRIC.PROTOCOL_FEES);
+    dailyRevenue.add(numeraire, protocolFees, METRIC.PROTOCOL_FEES);
+  });
 
-    const wideStart = wideStatesStart[i];
-    const wideEnd = wideStatesEnd[i];
-    const narrowStart = narrowStatesStart[i];
-    const narrowEnd = narrowStatesEnd[i];
-    const wideSides = Number(wideStart != null) + Number(wideEnd != null);
-    const narrowSides = Number(narrowStart != null) + Number(narrowEnd != null);
-    const wideOk = wideSides === 2;
-    const narrowOk = narrowSides === 2;
-    // version() of the window-start calculator, read at both ends.
-    const isWide = versionIsWide(chain, vault, versionsStart[i], versionsEnd[i]);
-    const sides = isWide ? wideSides : narrowSides;
-    // The 18-word return also decodes as 15 words, so a wide success without version() is the wrong shape.
-    if (!isWide && wideOk) {
-      throw new Error(`aera-v3: ${chain} vault ${vault} fee state is 18 words but version() is absent`);
-    }
-    if (sides === 1) {
-      throw new Error(`aera-v3: ${chain} vault ${vault} fee state decoded on only one side of the window`);
-    }
-    if (!(isWide ? wideOk : narrowOk)) {
-      // DelayedFeeCalculator, used by some single-depositor vaults, has no getVaultState.
-      if (single) continue;
-      throw new Error(`aera-v3: ${chain} vault ${vault} fee state did not decode`);
-    }
-
-    const numeraireToken = numeraireTokens[i];
-    if (numeraireToken == null) {
-      throw new Error(`aera-v3: ${chain} vault ${vault} numeraire call failed`);
-    }
-
-    const startWords = feeWords(isWide ? wideStart : narrowStart, isWide);
-    const endWords = feeWords(isWide ? wideEnd : narrowEnd, isWide);
-    let curatorFee = endWords.curator - startWords.curator;
-    let protocolFee = endWords.protocol - startWords.protocol;
-    if (swapped) {
-      const extra = swapState.get(i);
-      if (extra == null) {
-        throw new Error(`aera-v3: ${chain} vault ${vault} fee calculator swap was not read`);
-      }
-      if (extra.numeraire == null) {
-        throw new Error(`aera-v3: ${chain} vault ${vault} numeraire call failed`);
-      }
-      if (String(extra.numeraire).toLowerCase() !== String(numeraireToken).toLowerCase()) {
-        throw new Error(`aera-v3: ${chain} vault ${vault} fee calculators use different numeraires`);
-      }
-      if (extra.start == null) {
-        throw new Error(`aera-v3: ${chain} vault ${vault} new fee calculator state missing at window start`);
-      }
-      if (extra.end == null) {
-        throw new Error(`aera-v3: ${chain} vault ${vault} new fee calculator state missing at window end`);
-      }
-      // The old calculator's state is unchanged after a swap.
-      const newStart = feeWords(extra.start, extra.wide);
-      const newEnd = feeWords(extra.end, extra.wide);
-      curatorFee += newEnd.curator - newStart.curator;
-      protocolFee += newEnd.protocol - newStart.protocol;
-    }
-
-    // Share price is net of fees still owed to the curator and the protocol.
-    // Depositor yield is the price change alone. Fees are the unclaimed balance change
-    // plus amounts claimed in this log range, and they sit on top of depositor yield.
-    // A single-depositor vault has no share supply, so only the fees are booked.
-    // Pause freezes the unit price and does not clear accrued fees. An empty vault has
-    // no depositor yield. Fee deltas and claims are still booked in both cases.
-    // A swap moves the unit price onto the new calculator, so this window has no depositor yield.
-    if (!swapped && !single && totalSupply !== 0n && !startWords.paused && !endWords.paused) {
-      const decimals = BigInt(decimalsArray[i]);
-      const depositorYield = (totalSupply * (endWords.price - startWords.price)) / (10n ** decimals);
-      dailyFees.add(numeraireToken, depositorYield, METRIC.ASSETS_YIELDS);
-      dailySupplySideRevenue.add(numeraireToken, depositorYield, METRIC.ASSETS_YIELDS);
-    }
-    const curatorClaimed = claimedInWindow(curatorClaimLogs[i], 'fees');
-    const protocolClaimed = claimedInWindow(protocolClaimLogs[i], 'protocolEarnedFees');
-    curatorFee += curatorClaimed;
-    protocolFee += protocolClaimed;
-
-    dailyFees.add(numeraireToken, curatorFee, METRIC.CURATORS_FEES);
-    dailySupplySideRevenue.add(numeraireToken, curatorFee, METRIC.CURATORS_FEES);
-    dailyFees.add(numeraireToken, protocolFee, METRIC.PROTOCOL_FEES);
-    dailyRevenue.add(numeraireToken, protocolFee, METRIC.PROTOCOL_FEES);
-    dailyProtocolRevenue.add(numeraireToken, protocolFee, METRIC.PROTOCOL_FEES);
-  }
-
-  return {
-    dailyFees,
-    dailyRevenue,
-    dailyProtocolRevenue,
-    dailySupplySideRevenue,
-  };
+  return { dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue, dailySupplySideRevenue };
 };
 
 const breakdownMethodology = {
@@ -383,11 +144,11 @@ const breakdownMethodology = {
     [METRIC.CURATORS_FEES]:
       'Fees accrued to the curator. Each vault sets its own rate, from 0 to 100 bps a year of vault value and from 0 to 20 percent of gains.',
     [METRIC.PROTOCOL_FEES]:
-      "Protocol fee accrued on vault value and on gains. No protocol fee is charged, so this is zero until Aera sets one.",
+      'Protocol fee accrued on vault value and on gains. No protocol fee is charged, so this is zero until Aera sets one.',
   },
   Revenue: {
     [METRIC.PROTOCOL_FEES]:
-      "Protocol fee accrued on vault value and on gains. No protocol fee is charged, so this is zero until Aera sets one.",
+      'Protocol fee accrued on vault value and on gains. No protocol fee is charged, so this is zero until Aera sets one.',
   },
   SupplySideRevenue: {
     [METRIC.ASSETS_YIELDS]: "Change in the value of depositors' shares.",
@@ -395,16 +156,14 @@ const breakdownMethodology = {
   },
   ProtocolRevenue: {
     [METRIC.PROTOCOL_FEES]:
-      "Protocol fee accrued on vault value and on gains. No protocol fee is charged, so this is zero until Aera sets one.",
+      'Protocol fee accrued on vault value and on gains. No protocol fee is charged, so this is zero until Aera sets one.',
   },
 };
 
 const methodology = {
   Fees: "Yield on assets in Aera vaults: the change in what depositors' shares are worth, plus fees accrued to the curator and to the protocol.",
-  Revenue:
-    "The protocol's fee on Aera vaults. No protocol fee is charged, so this is zero until Aera sets one.",
-  ProtocolRevenue:
-    "The protocol's fee on Aera vaults. No protocol fee is charged, so this is zero until Aera sets one.",
+  Revenue: "The protocol's fee on Aera vaults. No protocol fee is charged, so this is zero until Aera sets one.",
+  ProtocolRevenue: "The protocol's fee on Aera vaults. No protocol fee is charged, so this is zero until Aera sets one.",
   SupplySideRevenue:
     "The change in what depositors' shares are worth, plus fees accrued to the curator. Curator fees are set on each vault at 0 to 100 bps a year of vault value and 0 to 20 percent of gains.",
 };
