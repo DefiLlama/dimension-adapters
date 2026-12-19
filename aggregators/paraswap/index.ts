@@ -28,6 +28,26 @@ const chainConfig: Record<string, { id: string; start: string; deadFrom?: string
   [CHAIN.AVAX]: { id: '43114', start: '2022-03-22' },
 }
 
+// 2024-08-06: the Paraswap API reported ~$524M instead of ~$74M. On-chain replay of the
+// Augustus v5 SwappedDirect/SwappedV3 logs from the 2024 swappers
+// (0xDEF171Fe48CF0115B1d80b88dc8eAB59176FEe57 on ethereum, arbitrum, polygon, optimism, bsc
+// and avax; 0x59c7c832e96d2568bea6db468c1aadcbbda08a52 on base;
+// 0xb83b554730d29ce4cb55bb42206c3e2c03e4a40a on polygon_zkevm) priced with coins.llama.fi at
+// 1722902400 gives these volumes. The API only returns the trailing 366 days, so the day has
+// to come from the legacy on-chain swappers; fantom could not be replayed (RPC 502).
+const inflatedApiVolumes: Record<string, Record<string, number>> = {
+  '2024-08-06': {
+    [CHAIN.ETHEREUM]: 47832876,
+    [CHAIN.ARBITRUM]: 10855412,
+    [CHAIN.POLYGON]: 7359825,
+    [CHAIN.BASE]: 3444362,
+    [CHAIN.AVAX]: 2422768,
+    [CHAIN.OPTIMISM]: 1053312,
+    [CHAIN.BSC]: 582739,
+    [CHAIN.POLYGON_ZKEVM]: 23189,
+  },
+}
+
 const prefetch = async (_: any) => {
   const headers: any = {
     "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
@@ -56,6 +76,8 @@ const prefetch = async (_: any) => {
 
 const fetch = async (options: FetchOptions): Promise<FetchResult> => {
   const { id } = chainConfig[options.chain];
+  const realVolume = inflatedApiVolumes[options.dateString]?.[options.chain];
+  if (realVolume !== undefined) return { dailyVolume: realVolume };
   const response: IResponse = options.preFetchedResults;
   const day = response?.daily?.find(([time]: any) => time === options.startOfDay);
   // a day older than the API's 366-day window must not be stored as 0
