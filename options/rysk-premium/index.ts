@@ -22,10 +22,7 @@ const BUYBACK_OPTION =
 const ERC20 = new Interface(["event Transfer(address indexed from, address indexed to, uint256 value)"]);
 const TRANSFER_TOPIC = ERC20.getEvent("Transfer")!.topicHash;
 
-// Physical vaults take premium in either their primary or secondary asset, chosen per order and
-// not emitted in the vault events, so read it from the ERC20 Transfer in the same transaction
-// that moves exactly `premium` into the vault (writes) or out of it (buybacks).
-// A matched transfer is marked used, so two trades in one tx never claim the same transfer.
+// Physical vaults pick the premium token (primary or secondary) per order without emitting it: take it from the trade's Transfer of exactly `premium`.
 function findPremiumToken(receipt: any, used: Set<number>, vault: string, tokens: string[], premium: bigint, incoming: boolean): string | undefined {
     for (const log of receipt.logs) {
         // 3 topics: ERC20 Transfer (ERC721 Transfer shares the topic but indexes tokenId as a 4th)
@@ -99,7 +96,6 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
 
         const txHashes = [...new Set(physical.flatMap((i) => [...writeLogsByPool[i], ...buybackLogsByPool[i]]).map((log: any) => log.transactionHash.toLowerCase()))];
         const receipts = await getTxReceiptsWithRetry(options.chain, txHashes);
-        // A receipt still missing after retries is a provider gap, not a trade without premium: fail the run so the window is retried.
         const missing = txHashes.filter((_, i) => !receipts[i]);
         if (missing.length) throw new Error(`rysk-premium: ${missing.length} receipt(s) unavailable on ${options.chain}: ${missing.join(", ")}`);
         const receiptByHash = Object.fromEntries(txHashes.map((hash, i) => [hash, receipts[i]]));
@@ -113,7 +109,7 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
                 if (premium === 0n) return;
                 const hash = log.transactionHash.toLowerCase();
                 const token = findPremiumToken(receiptByHash[hash], usedTransfers[hash], vault, tokens, premium, incoming);
-                if (!token) return console.log(`rysk-premium: skipped trade in physical vault ${pools[i]}, no premium transfer in tx ${log.transactionHash}`);
+                if (!token) throw new Error(`rysk-premium: no premium transfer for physical vault ${pools[i]} in tx ${log.transactionHash}`);
                 dailyPremiumVolume.add(token, premium);
             };
             writeLogsByPool[i].forEach((log: any) => {
