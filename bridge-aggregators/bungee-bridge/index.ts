@@ -1,18 +1,12 @@
 import { FetchOptions, FetchResultVolume, SimpleAdapter } from "../../adapters/types";
-import {
-  BUNGEE_SWAP_V3_START,
-  fetchBungeeChains,
-  fetchBungeeData,
-  fetchBungeeOpenRouterBridgeVolume,
-} from "../../helpers/aggregators/bungee";
+import { CHAIN } from "../../helpers/chains";
+import { fetchBungeeChains, fetchBungeeData } from "../../helpers/aggregators/bungee";
 
-// Preserve legacy gateway history through 2026-12-14 and use Bungee's Socket Swap V3 flow from 2026-12-15.
-const SWAP_V3_CUTOVER = Math.floor(Date.parse(`${BUNGEE_SWAP_V3_START}T00:00:00Z`) / 1000)
+// Legacy gateways stopped bridging on 2026-12-15 and Socket Swap V3 has no OpenRouter on these chains
+const CHAINS_WITHOUT_OPEN_ROUTER: string[] = [CHAIN.AURORA, CHAIN.FANTOM, CHAIN.ERA, CHAIN.POLYGON_ZKEVM]
 
 const fetch: any = async (options: FetchOptions): Promise<FetchResultVolume> => {
-  const { dailyBridgeVolume } = options.endTimestamp <= SWAP_V3_CUTOVER
-    ? await fetchBungeeData(options, { bridgeVolume: true })
-    : await fetchBungeeOpenRouterBridgeVolume(options)
+  const { dailyBridgeVolume } = await fetchBungeeData(options, { bridgeVolume: true, openRouterBridgeVolume: true })
   return { 
     dailyBridgeVolume,
   };
@@ -27,9 +21,13 @@ const adapter: SimpleAdapter = {
       [chain]: {
         fetch,
         start: '2023-08-10',
+        deadFrom: CHAINS_WITHOUT_OPEN_ROUTER.includes(chain) ? '2026-12-15' : undefined,
       }
     }
-  }, {})
+  }, {}),
+  methodology: {
+    BridgeVolume: "Value of tokens sent through Bungee bridge routes: bridge events from Bungee's SocketGateway and BungeeGateway contracts, plus direct bridge and swap-and-bridge calls to Socket's OpenRouter that carry no integrator fee. OpenRouter calls that charge a wallet or integrator fee, or that come through another contract, are excluded.",
+  },
 };
 
 export default adapter;
