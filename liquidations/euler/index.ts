@@ -2,7 +2,6 @@ import { FetchOptions, SimpleAdapter } from '../../adapters/types'
 import { CHAIN } from '../../helpers/chains'
 import { EulerChainConfigs } from '../../fees/euler/config'
 import { getEulerExcludedVaults } from '../../helpers/eulerExclusions'
-import { Interface } from 'ethers'
 
 // stalls on this chain
 const SKIP_CHAINS = new Set<string>([CHAIN.TAC])
@@ -10,7 +9,6 @@ const SKIP_CHAINS = new Set<string>([CHAIN.TAC])
 const UINT256_MAX = '0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff'
 
 const Liquidate = 'event Liquidate(address indexed liquidator, address indexed violator, address collateral, uint256 repayAssets, uint256 yieldBalance)'
-const LiquidateInterface = new Interface([Liquidate])
 
 const fetch = async (options: FetchOptions) => {
   const dailyCollateralLiquidated = options.createBalances()
@@ -28,24 +26,20 @@ const fetch = async (options: FetchOptions) => {
 
   const vaultSet = new Set(vaults.map(v => v.toLowerCase()))
 
-  // Fetch Liquidate events in a single topic-filtered query, then decode only the Euler vault
-  // logs. A chain-wide query also returns third-party logs with the same signature (for example
-  // 0xbafa52e3 on BSC, which indexes collateral and carries 64 bytes of data), and decoding those
-  // against Euler's ABI throws BUFFER_OVERRUN.
+  // Fetch Liquidate events in a single topic-filtered query instead of one getLogs per vault
   const rawEvents: any[] = await options.getLogs({
-    eventAbi: Liquidate,
     noTarget: true,
+    eventAbi: Liquidate,
     entireLog: true,
-    parseLog: false,
+    parseLog: true,
+    allowParseFailure: true,
   })
 
   const liquidationData: { vault: string; event: any }[] = []
   for (const log of rawEvents) {
     const vault = String(log.address ?? log.source ?? '').toLowerCase()
     if (!vaultSet.has(vault)) continue
-    const parsed = LiquidateInterface.parseLog(log)
-    if (!parsed) continue
-    liquidationData.push({ vault, event: parsed.args })
+    liquidationData.push({ vault, event: log.args ?? log })
   }
 
   if (liquidationData.length === 0) return { dailyCollateralLiquidated }
