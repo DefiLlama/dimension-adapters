@@ -3,36 +3,21 @@ import ADDRESSES from "../../helpers/coreAssets.json";
 import { fetchTransfersFromLIFIAPI, LIFI_API_CHAINS, LIFI_UNSUPPORTED_CHAINS, LifiDiamonds, LifiFeeCollectors } from "../../helpers/aggregators/lifi";
 import { CHAIN } from "../../helpers/chains";
 import { DefaultDexTokensBlacklisted } from "../../helpers/lists";
-import { FeesForwardedEvent, getFeeForwarders, getFeeTransactions, isJumperTransaction, JumperFeeStart, JumperIntegrators } from "../lifi/feeSources";
+import { JumperFeeStart, JumperIntegrators } from "../lifi/feeSources";
 
 const SwapFee = 'Swap Fees';
 const BridgeFee = 'Bridge Fees';
 
-// FeesForwarded logs; X Layer skipped (RPCs reject the log scan, no Jumper fees seen)
-// Chains added to LifiFeeCollectors that keep their earlier path here (the API, none for X Layer)
-const SkippedOnchainChains: string[] = [CHAIN.XLAYER, CHAIN.FLARE, CHAIN.RONIN, CHAIN.KLAYTN, CHAIN.PLASMA, CHAIN.FLOW, CHAIN.STABLE];
-const OnchainChains = Object.keys(LifiFeeCollectors)
-  .filter((chain) => /^0x[0-9a-f]{40}$/i.test(LifiDiamonds[chain]?.id ?? '') && !SkippedOnchainChains.includes(chain));
+// Fee collector chains (X Layer skipped: its RPCs reject the log scan and no Jumper fees are seen)
+const SkippedFeeCollectorChains: string[] = [CHAIN.XLAYER, CHAIN.FLARE, CHAIN.RONIN, CHAIN.KLAYTN, CHAIN.PLASMA, CHAIN.FLOW, CHAIN.STABLE];
+const FeeCollectorChains = Object.keys(LifiFeeCollectors)
+  .filter((chain) => /^0x[0-9a-f]{40}$/i.test(LifiDiamonds[chain]?.id ?? '') && !SkippedFeeCollectorChains.includes(chain));
 
 // LI.FI API 'LIFI Fixed Fee' leg, equal to FeesForwarded per tx on EVM. Fee wallets: solana 34FKjAdVcTax2DHqV2XnbXa9J3zmyKcFuFKWbcmgxjgm,
 // bitcoin bc1qn2cstnjlvhxf60j3ujeyq0h0rqc7kklap8j94g, sui 0x90efcc7705e4b7753d79ae6c7430b9cb91c40ff281bc259c82f537f60be268a6
-const ApiChains = LIFI_API_CHAINS.filter((chain) => !OnchainChains.includes(chain) && !LIFI_UNSUPPORTED_CHAINS.includes(chain));
+const ApiChains = LIFI_API_CHAINS.filter((chain) => !FeeCollectorChains.includes(chain) && !LIFI_UNSUPPORTED_CHAINS.includes(chain));
+const FeeChains = [...FeeCollectorChains, ...ApiChains];
 const ApiFeeName = 'LIFI Fixed Fee';
-
-const fetchOnchain = async (options: FetchOptions, category: 'swap' | 'bridge', addFee: (token: string, amount: any) => void) => {
-  const forwarded: any[] = await options.getLogs({
-    targets: getFeeForwarders(options.chain),
-    eventAbi: FeesForwardedEvent,
-    entireLog: true,
-  });
-  const transactions = forwarded.length ? await getFeeTransactions(options) : new Map();
-
-  for (const log of forwarded) {
-    const transaction = transactions.get(String(log.transactionHash).toLowerCase());
-    if (!isJumperTransaction(transaction) || transaction.kind !== category) continue;
-    for (const fee of log.args.fees) addFee(String(log.args.token), fee.amount);
-  }
-};
 
 type ApiFeeLeg = { chainId: number; kind: 'swap' | 'bridge'; token: string; amount: string };
 
@@ -81,8 +66,10 @@ const fetch = (category: 'swap' | 'bridge') => async (options: FetchOptions) => 
     dailyFees.add(token, amount, label);
   };
 
-  if (ApiChains.includes(options.chain as CHAIN)) await fetchFromApi(options, category, addFee);
-  else await fetchOnchain(options, category, addFee);
+  // From 2026-12-17 LI.FI's diamond swap and bridge events carry an empty integrator on almost every
+  // transaction, so the on-chain FeesForwarded logs can no longer be attributed to Jumper. The
+  // analytics API keeps metadata.integrator, as the swap and bridge volume adapters use.
+  await fetchFromApi(options, category, addFee);
 
   return { dailyFees, dailyRevenue: dailyFees.clone(), dailyProtocolRevenue: dailyFees.clone() };
 };
@@ -95,7 +82,7 @@ export const createJumperFeeAdapter = (category: 'swap' | 'bridge'): SimpleAdapt
   pullHourly: true,
   fetch: fetch(category),
   // chains launched after JumperFeeStart (Arc) start at their own fee collector start
-  adapter: Object.fromEntries([...OnchainChains, ...ApiChains].map((chain) => {
+  adapter: Object.fromEntries(FeeChains.map((chain) => {
     const chainStart = LifiFeeCollectors[chain]?.start;
     const deadFrom = LifiFeeCollectors[chain]?.deadFrom ?? LifiDiamonds[chain]?.deadFrom;
     return [chain, { start: chainStart && chainStart > JumperFeeStart ? chainStart : JumperFeeStart, deadFrom }];
