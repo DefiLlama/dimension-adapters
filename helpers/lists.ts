@@ -14,6 +14,7 @@ export const DefaultDexTokensBlacklisted: Record<string, Array<string>> = {
     "0xBC33B4D48f76d17A1800aFcB730e8a6AAada7Fe5", //vDOT
     "0x50bd66d59911f5e086ec87ae43c811e0d059dd11", // sBOLD - vault drained 2026-11-18 ~12:15 UTC, supply minted 3.1M -> 4.3e19
     "0x2a21f68b60156860615bd27ac958df817df45aa3", // PT-sBOLD-4FEB2027 - minted from the inflated sBOLD (240k -> 568M supply) and dumped through 99%-fee Uniswap v4 pools (e.g. tx 0x7c6ab40136191bf0393242f6ff8b1c6b65b17420019aecc70519c5be12a43b06)
+    "0xa50ad3a559a10f384a5bb2e27516f63e0b937b1a", // vKOIN - supply inflated to 1.05e57 tokens; a 245.89M positive-slippage trim on a 50 USDC swap (tx 0x152f25ac5314b31e8b735cce256561f6f9f7a0156bfc993d95a6c4ce3ed816ec) was valued at $1.09M from a stale coins quote
   ],
   [CHAIN.BSC]: [
     "0xac68931b666e086e9de380cfdb0fb5704a35dc2d", // old BNBTiger
