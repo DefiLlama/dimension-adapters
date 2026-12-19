@@ -210,15 +210,14 @@ const breakdownMethodology = {
 const adapter: SimpleAdapter = {
     methodology,
     breakdownMethodology,
-    version: 2,
+    // refunds are netted against a full UTC day of payments, so one daily run instead of hourly full-window reruns
+    version: 1,
     adapter: {
         [CHAIN.TRON]: {
             fetch,
             start: CONFIG.START_DATE,
         },
     },
-    // Buyer refunds for unused rental duration can land hours after payment, so hourly slices can go negative.
-    pullHourly: false,
     // A large refund of a prior day's unfilled rental order can exceed the current day's new inflows.
     allowNegativeValue: true,
 };
