@@ -5,6 +5,28 @@ import { METRIC } from "../helpers/metrics";
 
 const STAKING_REWARDS_TO_STAKERS = 'Staking Rewards To Stakers';
 
+// Flash-loaned deposits and withdrawals of the 2026-12-11 Hylo exploit; Hylo set the fees they generated aside instead of keeping them
+const EXPLOITS = [
+  { date: "2026-12-11", signer: "7FLVBYpdyw8oXjzRSjAGKwfzumE5GjY6y9WM5xqMFoXE" },
+];
+
+const getExploitFees = async (options: FetchOptions, feeAccount: string, lstMint: string) => {
+  const signers = EXPLOITS.filter((e) => e.date === options.dateString).map((e) => `'${e.signer}'`);
+  if (!signers.length) return { inflows: 0, userFees: 0 };
+
+  const rows = await queryDuneSql(options, `
+    SELECT action, SUM(amount) / 1e9 AS amount
+    FROM tokens_solana.transfers
+    WHERE TIME_RANGE
+      AND to_token_account = '${feeAccount}'
+      AND token_mint_address = '${lstMint}'
+      AND tx_signer IN (${signers.join(", ")})
+    GROUP BY action
+  `);
+  const sum = (filtered: any[]) => filtered.reduce((total, row) => total + Number(row.amount), 0);
+  return { inflows: sum(rows), userFees: sum(rows) };
+};
+
 const fetch = async (options: FetchOptions) => {
   const STAKE_POOL_RESERVE_ACCOUNT = "rz5G8P4tMbUS9NjwJbbbWMZqrCWEZGV3VmkNdNSn7s9";
   const STAKE_POOL_WITHDRAW_AUTHORITY = "2C9aTiNL6VyrPhFKspZC8BY9JeL3j4RtkPP2e4PrVAwP";
@@ -27,14 +49,14 @@ const fetch = async (options: FetchOptions) => {
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  const addPool = (rows: any[], lstMint: string) => {
+  const addPool = (rows: any[], lstMint: string, exploitFees = { inflows: 0, userFees: 0 }) => {
     const amount = (metricType: string) =>
       Number(rows.find((row: any) => row.metric_type === metricType)?.amount) || 0;
     const stakingRewards = amount('dailyFees');
     // Jito MEV tips claimed by the pool's stake accounts; the minted epoch fee below is charged on them too
     const mevRewards = amount('dailyMevRewards');
-    const feeAccountInflows = amount('dailyRevenue');
-    const userFees = amount('dailyUserFees');
+    const feeAccountInflows = amount('dailyRevenue') - exploitFees.inflows;
+    const userFees = amount('dailyUserFees') - exploitFees.userFees;
 
     const mintedFee = feeAccountInflows - userFees;
 
@@ -46,7 +68,7 @@ const fetch = async (options: FetchOptions) => {
     dailySupplySideRevenue.add(lstMint, -mintedFee * 1e9, STAKING_REWARDS_TO_STAKERS);
   };
 
-  addPool(results, LST_MINT);
+  addPool(results, LST_MINT, await getExploitFees(options, LST_FEE_TOKEN_ACCOUNT, LST_MINT));
 
   const STAKE_POOL_RESERVE_ACCOUNT_PLUS = "rp9wuHdLbzQzSDZmGXCwXbVNLWjuWBZCJZoXV6n6eJT";
   const STAKE_POOL_WITHDRAW_AUTHORITY_PLUS = "92rS1uTEmcATAjap6hW3M34jbNt67kK214PiSkbn25uK";
