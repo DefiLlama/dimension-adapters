@@ -4,14 +4,13 @@ import ADDRESSES from "../../helpers/coreAssets.json";
 import { getSqlFromFile, queryDuneSql } from "../../helpers/dune";
 import { METRIC } from "../../helpers/metrics";
 
-// Use instruction-level fees from the UTC day the Solana recipients changed. See #11898.
-const SOLANA_FEE_ROUTING_START = Date.parse("2026-11-25") / 1000;
+const DUNE_SOLANA_DELAY = 10 * 3600;
 
 // Ave runs several routers in parallel on each EVM chain. Each one is a proxy under the chain's ProxyAdmin (BSC 0x0e3525f7..,
 // Base 0x82a908a7.., Ethereum 0x5fa3422b.., X Layer 0x77edae6a.., Robinhood 0xc2402c84.., Arc 0x15c3759c..). Every ProxyAdmin
 // and every router's owner() is 0x31781b4E7FB61756BD0a0Ef7850d5e7bf6270FC4, the owner named in dexs/aveai, and the fee events
 // pay the same two wallets, 0x69aaaff7.. and 0x799e3964...
-const chainConfig: Record<string, { start: string; contracts?: string[]; feeWallet?: string; program?: string }> = {
+const chainConfig: Record<string, { start: string; contracts?: string[]; program?: string }> = {
   [CHAIN.BASE]: {
     start: "2025-07-03",
     contracts: [
@@ -67,10 +66,8 @@ const chainConfig: Record<string, { start: string; contracts?: string[]; feeWall
     start: "2025-05-31",
     contracts: ["0x81DA6BCd98AE46621A1E9743a3F51B10B7e16D97"],
   },
-  // ref https://dune.com/queries/4002396
   [CHAIN.SOLANA]: {
-    start: "2025-01-17",
-    feeWallet: "2416yFoX5ep69Ae8u4EoWN2b1jRMC8diygQDf4zqNAQG",
+    start: "2025-05-23", // first RouteSwap instruction
     program: "AveaiuA1emN71q9mS2QQ9BEWNAAHmp8sHSvwLFHQjufM",
   },
 };
@@ -97,70 +94,21 @@ const fetchEVM = async (options: FetchOptions) => {
   return dailyFees;
 };
 
-const getLegacySolanaFees = async (options: FetchOptions) => {
-  const { feeWallet, program } = chainConfig[options.chain];
-
-  const rows = await queryDuneSql(options, `
-    WITH fee_transfers AS (
-      SELECT
-        tx_id,
-        amount
-      FROM tokens_solana.transfers
-      WHERE
-        TIME_RANGE
-        AND action = 'transfer'
-        AND token_mint_address IN (
-          'So11111111111111111111111111111111111111111',
-          '${ADDRESSES.solana.SOL}'
-        )
-        AND to_owner = '${feeWallet}'
-        AND (from_owner IS NULL OR from_owner <> '${feeWallet}')
-    )
-    SELECT
-      CAST(COALESCE(SUM(amount), uint256 '0') AS VARCHAR) AS daily_fees
-    FROM fee_transfers f
-    WHERE EXISTS (
-      SELECT 1
-      FROM solana.transactions t
-      WHERE
-        TIME_RANGE
-        AND t.id = f.tx_id
-        AND t.success = true
-        AND CONTAINS(t.account_keys, '${program}')
-    )
-    AND EXISTS (
-      SELECT 1
-      FROM dex_solana.trades t
-      WHERE
-        TIME_RANGE
-        AND t.tx_id = f.tx_id
-        AND t.trader_id != '${feeWallet}'
-    )
-  `) as { daily_fees?: string | number }[];
-
-  return rows[0]?.daily_fees;
-};
-
 const fetchSolana = async (options: FetchOptions) => {
-  const { startTimestamp, endTimestamp } = options;
-  const { program } = chainConfig[options.chain];
+  if (options.endTimestamp > Date.now() / 1e3 - DUNE_SOLANA_DELAY)
+    throw new Error("aveai: day ended less than 10 hours ago, waiting for Dune Solana indexing");
+
+  const { solana } = ADDRESSES;
+  const query = getSqlFromFile("fees/aveai/solana-fees.sql", {
+    program: chainConfig[options.chain].program,
+    wsol: solana.SOL,
+    usdc: solana.USDC,
+    usdt: solana.USDT,
+  });
+  const rows = await queryDuneSql(options, query) as { mint: string; amount: string }[];
+
   const dailyFees = options.createBalances();
-
-  // Dune's TIME_RANGE excludes the end timestamp, so the two queries meet at the cutoff.
-  if (startTimestamp < SOLANA_FEE_ROUTING_START) {
-    const amount = await getLegacySolanaFees({ ...options, endTimestamp: Math.min(endTimestamp, SOLANA_FEE_ROUTING_START) });
-    dailyFees.add(ADDRESSES.solana.SOL, amount, METRIC.TRADING_FEES);
-  }
-
-  if (endTimestamp > SOLANA_FEE_ROUTING_START) {
-    const query = getSqlFromFile("fees/aveai/solana-fees.sql", { program, wsol: ADDRESSES.solana.SOL });
-    const routeOptions = { ...options, startTimestamp: Math.max(startTimestamp, SOLANA_FEE_ROUTING_START) };
-    const rows = await queryDuneSql(routeOptions, query) as { mint: string; amount: string }[];
-    for (const { mint, amount } of rows) {
-      dailyFees.add(mint, amount, METRIC.TRADING_FEES);
-    }
-  }
-
+  rows.forEach(({ mint, amount }) => dailyFees.add(mint, amount, METRIC.TRADING_FEES));
   return dailyFees;
 };
 
@@ -169,7 +117,7 @@ const fetch = async (options: FetchOptions): Promise<FetchResult> => {
   return { dailyFees, dailyRevenue: dailyFees, dailyProtocolRevenue: dailyFees };
 };
 
-const feesDescription = "Fees paid on swaps and filled orders through Ave. Solana fees are counted in the token paid.";
+const feesDescription = "Fees paid on swaps and filled limit orders routed through Ave: the router fee events on EVM chains, and on Solana the SOL, USDC and USDT sent to the fee account in each Ave router instruction.";
 const revenueDescription = "Swap and order fees kept by Ave.";
 const revenueBreakdown = { [METRIC.TRADING_FEES]: revenueDescription };
 
