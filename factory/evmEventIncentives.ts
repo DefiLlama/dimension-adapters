@@ -15,6 +15,14 @@ const TOKENLON_TEAM_CLAIMANTS = [
   "0xd3b1617c0fbec30ad3451f113fddc9380815e1a7",
 ];
 
+// Fables team Safes (same set as dexs/fables.ts); Kind.LIQUID claims to Seeder/Treasury Safe are the company's share, not LP incentives
+const FABLES_TEAM_SAFES = [
+  "0x385bc909ca7efd34788216ea97346d3ba75c94de", // Seeder Safe (company share weeks 1-2)
+  "0x9f887b9930e9e716286333bd8e291f64a8710f6f", // Treasury Safe (company share week 3+)
+  "0x215f159881964f1e924dbfe40e9e64181b0d4b73", // Team Safe
+  "0xb6bf951dfa853f365e7b9979701dd95f969d5b0d", // Admin Safe
+];
+
 const PENDLE_ETH = "ethereum:0x808507121b80c02388fad14726482e061b8da827";
 const PENDLE_MARKET_CLAIM_ABI = "event MarketClaimReward(address indexed market, uint256 amount)";
 const PENDLE_GAUGE_CONTROLLERS: Array<[string, string, string]> = [
@@ -428,6 +436,28 @@ const configs: Record<string, EvmEventProtocolConfig> = {
     },
   },
 
+  "fables": {
+    methodology: "Tracks FABLES LP gauge emissions claimed by staked liquidity providers from FablesEmissionStream on Robinhood Chain, excluding veFABLES rebases and the team's share.",
+    breakdownMethodology: {
+      "LP Gauge Emissions": "Kind.LIQUID (kind = 0) Claimed events from FablesEmissionStream on Robinhood Chain, excluding claims to Fables team Safes.",
+    },
+    chains: {
+      [CHAIN.ROBINHOOD]: {
+        start: "2026-10-21",
+        events: [
+          {
+            targets: ["0x4aa54fa62bc8f6052fb4d3494a3fa79741bda14c"], // FablesEmissionStream (Sourcify verified, chain 4663)
+            eventAbi: "event Claimed(bytes32 indexed key, uint8 kind, uint256 indexed id, uint256 amount, address indexed to, uint64 asOf)",
+            amountArg: "amount",
+            token: "0xb63d07cef74be747231d601bb2faa6b252c68106", // FABLES
+            filter: (args: any) => Number(args.kind) === 0 && !FABLES_TEAM_SAFES.includes(String(args.to).toLowerCase()),
+            label: "LP Gauge Emissions",
+          },
+        ],
+      },
+    },
+  },
+
   "pendle": {
     methodology: "Tracks PENDLE incentive distributions via GaugeController MarketClaimReward events across 9 chains, plus legacy Ethereum LP mining and Merkle distributor claims.",
     breakdownMethodology: {
@@ -644,6 +674,33 @@ const configs: Record<string, EvmEventProtocolConfig> = {
         },
       ]),
     ),
+  },
+
+  "eloscape": {
+    methodology: "Tracks ELO tokens minted to miners claiming mining rewards from the Eloscape grid on Elysium.",
+    breakdownMethodology: {
+      "Mining": "ELO Transfer mint events (from zero address) emitted when miners claim rewards from the Eloscape grid (0xFa5856b6f352C0E7863D7F5502564130215bf80F), excluding the 120,000 ELO genesis mint.",
+    },
+    chains: {
+      [CHAIN.ELYSIUM]: {
+        start: "2026-11-12",
+        events: [
+          {
+            targets: ["0xe107e5D99910F544f88ef961E3cA6d88F06f29DD"], // ELO token (minter = Eloscape grid 0xFa5856b6f352C0E7863D7F5502564130215bf80F)
+            eventAbi: "event Transfer(address indexed from, address indexed to, uint256 value)",
+            topics: [
+              ethers.id("Transfer(address,address,uint256)"),
+              ethers.ZeroHash,
+            ],
+            amountArg: "value",
+            token: "0xe107e5D99910F544f88ef961E3cA6d88F06f29DD",
+            // Exclude the one-time 120,000 ELO genesis mint in tx 0xfce6e3cc0d5187e6ea8ce8058eeb782a40972a73e0bb805978eb680db1e514c6
+            filter: (args: any) => String(args.to).toLowerCase() !== "0x2c5496096ffd4ebea62a0d1fe6bb0ea9b7f684cf",
+            label: "Mining",
+          },
+        ],
+      },
+    },
   },
 };
 

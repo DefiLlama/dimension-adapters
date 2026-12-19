@@ -44,7 +44,7 @@ const protocolChainMap: Record<string, string> = {
   "story": CHAIN.STORY,
   "swellchain": CHAIN.SWELLCHAIN,
   "syscoin": CHAIN.SYSCOIN,
-  "telos": CHAIN.TELOS,
+  // "telos": CHAIN.TELOS, moved to fees/telos.ts: teloscan.io daily stats end at 2026-12-01 (totalfees null after), fees now come from RPC receipts
   "thundercore": CHAIN.THUNDERCORE,
   "velas": CHAIN.VELAS,
   "winr": CHAIN.WINR,

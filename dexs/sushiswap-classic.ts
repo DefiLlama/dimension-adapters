@@ -26,6 +26,13 @@ const sushiClassicConfigs: Record<string, SushiClassicConfig> = {
   [CHAIN.LINEA]: { factory: "0xfbc12984689e5f15626bad03ad60160fe98b303c", start: "2023-10-15" },
   [CHAIN.METIS]: { factory: "0x580ED43F3BBa06555785C81c2957efCCa71f7483", start: "2023-10-15" },
   [CHAIN.ARC]: { factory: "0x0e867974275cd31c25015c2753c9d75f9f355379", start: "2026-09-15" },
+  // Nova and Hemi start at the first day DefiLlama prices their WETH (first swaps 2022-08-09 and 2025-01-28); before it most of their swaps cannot be valued
+  [CHAIN.ARBITRUM_NOVA]: { factory: "0xc35dadb65012ec5796536bd9864ed8773abc74c4", start: "2024-08-15" },
+  // Boba starts on the first day coins.llama.fi prices Boba USDC 0x66a2a913 (none at 2024-02-13 12:00 UTC, $1.001 at 2024-02-14 12:00 UTC; factory deployed 2022-09-24)
+  // Before it the helper values the main USDC/WETH pair at $0, as USDC is token0 and addOneToken books the token0 side
+  [CHAIN.BOBA]: { factory: "0xc35dadb65012ec5796536bd9864ed8773abc74c4", start: "2024-02-14" },
+  [CHAIN.SCROLL]: { factory: "0xb45e53277a7e0f1d35f2a77160e91e25507f1763", start: "2023-10-18" },
+  [CHAIN.HEMI]: { factory: "0x9b3336186a38e1b6c21955d112dbb0343ee061ee", start: "2025-07-03" },
 }
 
 const getUniV2LogAdapterConfig = {

@@ -39,6 +39,7 @@ export const ALLIUM_CHAIN_MAP: Record<string, string> = {
   [CHAIN.HEDERA]: 'hedera',
   [CHAIN.SANKO]: 'sanko',
   [CHAIN.KATANA]: 'katana',
+  [CHAIN.PLUME]: 'plume',
   [CHAIN.FLYNET]: 'flynet',
 }
 

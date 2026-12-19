@@ -4,7 +4,8 @@ import { createFactoryExports } from "./registry";
 import { getEnv } from "../helpers/env";
 import { httpGet } from "../utils/fetchURL";
 
-const PERP_SEGMENTS = ['linear_perp', 'inverse_perp'];
+// TEMPORARY backward compatibility: linear_perp / inverse_perp are the old segment names, remove after the API rename.
+const PERP_SEGMENTS = ['usd_perp', 'coin_perp', 'linear_perp', 'inverse_perp'];
 const LIVE_RUN_LAG = 12 * 60 * 60;
 const MAX_SNAPSHOT_AGE = 24 * 60 * 60;
 
@@ -116,7 +117,7 @@ const protocols = {
   'dango': { ...normalizedVolumeAdapter('dango', CHAIN.DANGO, '2026-05-28', 2), deadFrom: '2026-07-29' },
   'sodex': normalizedVolumeAdapter('sodex', CHAIN.VALUECHAIN, '2026-05-31'),
   'variational-omni': normalizedVolumeAdapter('variational', CHAIN.ARBITRUM, '2026-05-07', 2),
-  'o1-exchange': normalizedVolumeAdapter('01', CHAIN.OFF_CHAIN, '2026-05-06'),
+  'n1-exchange': normalizedVolumeAdapter('n1-exchange', CHAIN.N1, '2026-07-22'), // ex 01 Exchange, source renamed from '01'; normalized volume starts 2026-07-22
   'ethereal-dex': { ...normalizedVolumeAdapter('ethereal', CHAIN.ETHEREAL, '2026-05-07', 2), deadFrom: '2026-08-25' },
   'phoenix-trade': normalizedVolumeAdapter('phoenix', CHAIN.SOLANA, '2025-11-18'),
   'arcus-perps': normalizedVolumeAdapter('arcus', CHAIN.ROBINHOOD, '2026-06-22'),

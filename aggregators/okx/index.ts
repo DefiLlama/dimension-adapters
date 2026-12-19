@@ -53,6 +53,11 @@ const CHAINS: TChain = {
   [CHAIN.TRON]: 195,
   [CHAIN.ELYSIUM]: 99901,
   [CHAIN.ROBINHOOD]: 4663,
+  [CHAIN.ARC]: 5042,
+  [CHAIN.MONAD]: 143,
+  [CHAIN.HYPERLIQUID]: 999,
+  [CHAIN.INK]: 57073,
+  [CHAIN.APECHAIN]: 33139,
 
   // [CHAIN.OKEXCHAIN]: 66,
   // [CHAIN.FLARE]: 14, // broken
@@ -61,6 +66,7 @@ const CHAINS: TChain = {
 
 interface ISwapRouter {
   addresses: Array<string>;
+  wrappedNative?: string; // what the native alias 0xEeee... is priced as, the chain's WETH when not set
 }
 
 const SwapRouters: Record<string, ISwapRouter> = {
@@ -145,6 +151,49 @@ const SwapRouters: Record<string, ISwapRouter> = {
       '0x6e2a35a7ad683cf634d91492d73bb7ff774c6919',
     ],
   },
+  // the routers fees/okx-swap.ts reads, current and retired
+  [CHAIN.ARC]: {
+    addresses: [
+      '0x4e3bcce28caf98a143fd8bd9e4875ccab3e7bbe0',
+    ],
+    wrappedNative: ADDRESSES.null, // native USDC has 18 decimals, the 0x3600 token 6
+  },
+  [CHAIN.MONAD]: {
+    addresses: [
+      '0xb1E4E25b1938c78Ec0b21cCb2D6a0Be60aA7E63f',
+      '0x6088d94C5a40CEcd3ae2D4e0710cA687b91c61d0',
+      '0x7A7AD9aa93cd0A2D0255326E5Fb145CEc14997FF',
+      '0xc1C76E784Db8D68585fb608ce68FC5DcFF14000E',
+    ],
+    wrappedNative: ADDRESSES.monad.WMON,
+  },
+  [CHAIN.HYPERLIQUID]: {
+    addresses: [
+      '0x9Ac7b1FFEE0f58c0a3c89AA54Afb62efD25DC9fd',
+      '0xb193874f0C77948d2bCFeC2EfAF8Bc65B4C2ca89',
+    ],
+    wrappedNative: ADDRESSES.hyperliquid.WHYPE,
+  },
+  [CHAIN.INK]: {
+    addresses: [
+      '0x9bf3f60252be1a2fD3Ed38086ED3d02b25B4EeAD',
+      '0x8F98a825ac89501AFE33299DdB561829A24C0CC4',
+    ],
+  },
+  [CHAIN.APECHAIN]: {
+    addresses: [
+      // before 2025-08, routers from the same deployers
+      '0x3f7b48d5acafba9793b6384912f568a1abf78e9f',
+      '0x411d2c093e4c2e69bf0d8e94be1bf13dadd879c6',
+      '0xd30d8ca2e7715ee6804a287eb86fafc0839b1380',
+      '0x69C236E021F5775B0D0328ded5EaC708E3B869DF',
+      '0x1e3143b9cB44170098092e53bfbCE76E1Ce53E00',
+      '0x23E2f2FA1967FAffde2e05fDecbb3fa787A5D3E5',
+      '0xcF76984119C7f6ae56fAfE680d39C08278b7eCF4',
+      '0x472fc4f7fd3C9F06f0b8637c5505815ac80938Ad',
+    ],
+    wrappedNative: ADDRESSES.apechain.WAPE,
+  },
 }
 
 async function queryOkxApi(timestamp:string, path:string){
@@ -168,6 +217,11 @@ async function queryOkxApi(timestamp:string, path:string){
 const chainStart: Record<string, string> = {
   [CHAIN.ELYSIUM]: '2026-11-09', // Kinetiq Elysium mainnet launch, first timestamp with an API row
   [CHAIN.ROBINHOOD]: '2026-07-09', // first OrderRecord log of 0xe58b3089
+  [CHAIN.APECHAIN]: '2024-10-22', // first OrderRecord log of 0x3f7b48d5
+  [CHAIN.MONAD]: '2025-11-13', // first OrderRecord log of 0xb1E4E25b
+  [CHAIN.HYPERLIQUID]: '2026-05-22', // first OrderRecord log of 0x9Ac7b1FF
+  [CHAIN.INK]: '2026-07-24', // first OrderRecord log of 0x9bf3f602
+  [CHAIN.ARC]: '2026-09-14', // first OrderRecord log of 0x4e3bcce2
 }
 
 const invalidSpikes = {
@@ -186,11 +240,16 @@ const fetch = async (options: FetchOptions) => {
       eventAbi: 'event OrderRecord(address fromToken, address toToken, address sender, uint256 fromAmount, uint256 returnAmount)',
       flatten: true,
     })
-    const toWrapped = (token: string) => token.toLowerCase() === ADDRESSES.GAS_TOKEN_2 ? ADDRESSES[options.chain].WETH : token
+    const wrappedNative = SwapRouters[options.chain].wrappedNative ?? ADDRESSES[options.chain].WETH
+    const toWrapped = (token: string) => token.toLowerCase() === ADDRESSES.GAS_TOKEN_2 ? wrappedNative : token
     for (const log of swapLogs) {
       // skip logs with fromAmount = type(uint256).max, not a real amount
       if (BigInt(log.fromAmount) === 2n ** 256n - 1n) continue
-      addOneToken({ chain: options.chain, balances: dailyVolume, token0: toWrapped(log.fromToken), amount0: log.fromAmount, token1: toWrapped(log.toToken), amount1: log.returnAmount })
+      const fromToken = toWrapped(log.fromToken)
+      const toToken = toWrapped(log.toToken)
+      // native <-> wrapped native at 1:1 is a wrap, not a swap
+      if (fromToken.toLowerCase() === toToken.toLowerCase()) continue
+      addOneToken({ chain: options.chain, balances: dailyVolume, token0: fromToken, amount0: log.fromAmount, token1: toToken, amount1: log.returnAmount })
     }
     
     return { dailyVolume }

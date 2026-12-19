@@ -175,6 +175,7 @@ export enum CHAIN {
   METAL = "metall2",
   PERSISTENCE = "persistence",
   POLKADEX = "polkadex",
+  JASPERVAULT = "jaspervault",
   JBC = "jbc",
   ZKFAIR = "zkfair",
   ZETA = "zeta",

@@ -33,6 +33,15 @@ const superxConfig: BuilderConfig = {
 // factory export. The DefiLlama dimension framework picks the appropriate
 // fields (volume vs fees) based on each protocol's metadata adapter type.
 const builderConfigs: Record<string, BuilderConfig> = {
+  "gte-perps": {
+    // GTE's production app bootstraps this builder address at https://app.gte.xyz/portfolio.
+    addresses: ["0x09db8a3500c63c4792c171b6b15eb8635e3638f1"],
+    // First verified day with fills in Hyperliquid's daily builder archive.
+    start: "2026-09-12",
+    methodology: {
+      Volume: "Notional volume of Hyperliquid perpetual fills tagged with GTE's builder code, including HIP-3 markets. Excludes Atlas perps, spot swaps, and fills without the builder code.",
+    },
+  },
   "coinbase-wallet-perps": {
     // Coinbase Wallet (https://www.coinbase.com/wallet) in-app perps trading on Hyperliquid. Orders carry this builder
     // code; users approve a 0.085% builder fee to it.
@@ -636,7 +645,8 @@ const builderConfigs: Record<string, BuilderConfig> = {
     addresses: ["0x71b09a08257078a4d642f7dd7315e656c837329a"],
     start: "2026-04-25",
     methodology: {
-      Fees: "Builder code fees (0.05%) paid by users on perpetual trades routed to Hyperliquid through Bloxwap.",
+      Volume: "Notional volume of Hyperliquid perpetual trades (including HIP-3 markets) routed through Bloxwap with its builder code.",
+      Fees: "Builder code fees paid by users on perpetual trades routed to Hyperliquid through Bloxwap (0.05% standard, 0.025% for Genesis; 0.10% / 0.05% from 2026-11-27 to 2026-12-02); excludes Hyperliquid's own trading fees and HIP-3 deployer fees.",
       Revenue: "Builder code fees collected by Bloxwap from Hyperliquid perps trades.",
       ProtocolRevenue: "Builder code fees collected by Bloxwap from Hyperliquid perps trades.",
     },
@@ -868,6 +878,16 @@ const builderConfigs: Record<string, BuilderConfig> = {
       Revenue: "Fees collected by OneKey from Hyperliquid Perps as Builder Revenue.",
       ProtocolRevenue: "Fees collected by OneKey from Hyperliquid Perps as Builder Revenue.",
     },
+  },
+  "banos-tools": {
+    // Banos Tools (https://banostools.com): automated market-making sessions on Hyperliquid HIP-4 outcome markets.
+    // Every order a session places carries this builder code.
+    // First day with fills in the builder_fills archive for this address:
+    // https://stats-data.hyperliquid.xyz/Mainnet/builder_fills/0x502819965c05c8e7247b292cb6b2954ed524e6d6/20261027.csv.lz4
+    addresses: ["0x502819965c05c8e7247b292cb6b2954ed524e6d6"],
+    start: "2026-10-27",
+    market: "outcome",
+    breakdownFees: true,
   },
   "outcome-xyz": {
     addresses: ["0xab5dbc057628bc18523c4cdfc0e1e2ebdbecb704"],
@@ -1277,6 +1297,16 @@ const builderConfigs: Record<string, BuilderConfig> = {
     },
     breakdownFees: true,
     revenueToHolders: true,
+  },
+  "inolah-perps": {
+    addresses: ["0x5c351ec169f98beed8fb2913cf4cca110d332383"],
+    start: "2026-12-15",
+    methodology: {
+      Fees: "Builder code fees paid by INOLAH users on Hyperliquid perps trades.",
+      Revenue: "All builder code fees go to INOLAH.",
+      ProtocolRevenue: "All builder code fees go to INOLAH.",
+    },
+    breakdownFees: true,
   },
   "topdog-perps": {
     addresses: ["0xaef63e8441987a5e9bf1d37ebb61d8855f405a98"],
@@ -1761,6 +1791,19 @@ const builderConfigs: Record<string, BuilderConfig> = {
       Fees: "Builder code fees paid by users on Hyperliquid perpetual trades placed through ApexL4; excludes Hyperliquid's own trading fees and HIP-3 deployer fees.",
       Revenue: "Builder code fees received by ApexL4's builder account on Hyperliquid perpetual trades, before any referral payouts.",
       ProtocolRevenue: "Builder code fees received by ApexL4's builder account on Hyperliquid perpetual trades, before any referral payouts.",
+    },
+    breakdownFees: true,
+  },
+  "kurai-perps": {
+    // Kurai (https://kurai.trade), a self-custodial Hyperliquid trading terminal in the browser. Builder fee 0.025%.
+    addresses: ["0x3de3b696fbb835d573d69e29f4050f6a987748ff"],
+    // first day with a builder_fills file for this address
+    start: "2026-11-12",
+    methodology: {
+      Volume: "Notional volume of Hyperliquid perpetual trades placed through Kurai with its builder code.",
+      Fees: "Builder code fees paid by users on Hyperliquid perpetual trades placed through Kurai; excludes Hyperliquid's own trading fees.",
+      Revenue: "Builder code fees on Hyperliquid perpetual trades placed through Kurai, paid to Kurai's builder address.",
+      ProtocolRevenue: "Builder code fees on Hyperliquid perpetual trades placed through Kurai, paid to Kurai's builder address.",
     },
     breakdownFees: true,
   },

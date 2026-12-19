@@ -8,6 +8,25 @@ const BUILDER_TRADES_URL = 'https://clob.polymarket.com/builder/trades'
 
 const CLOB_V2_START = '2026-04-28'
 
+// https://docs.polymarket.com/resources/contracts
+export const POLYMARKET_EXCHANGE_V3 = '0xe3333700cA9d93003F00f0F71f8515005F6c00Aa' // Polymarket Protocol V2 markets and combos
+const POLYMARKET_CTF_EXCHANGES = [
+  '0x4bFb41d5B3570DeFd03C39a9A4D8dE6Bd8B8982E', // CTFExchange (v1)
+  '0xC5d563A36AE78145C45a50134d48A1215220f80a', // NegRiskCtfExchange (v1)
+  '0xE111180000d2663C0091e4f400237545B87B996B', // CTFExchange (v2)
+  '0xe2222d279d744050d28e00520010520000310F59', // NegRiskCtfExchange (v2)
+]
+const ORDER_FILLED_TOPICS = [
+  '0xd0a08e8c493f9c94f29311604c9de1b4e8c8d4c06bd0c789af57f2d65bfec0f6', // CTF v1: OrderFilled(bytes32,address,address,uint256,uint256,uint256,uint256,uint256)
+  '0xd543adfd945773f1a62f74f0ee55a5e3b9b1a28262980ba90b1a89f2ea84d8ee', // CTF v2 and ExchangeV3: OrderFilled(bytes32,address,address,uint8,uint256,uint256,uint256,uint256,bytes32,bytes32)
+]
+const COMBO_TOKEN_PREFIX = '03' // top byte of a combo token id
+
+// Allium polygon.raw.logs filter for all Polymarket order fills except combos, which are listed separately (dexs/polymarket-combos)
+export const POLYMARKET_FILLS_FILTER = `address IN (${[...POLYMARKET_CTF_EXCHANGES, POLYMARKET_EXCHANGE_V3].map(a => `'${a.toLowerCase()}'`).join(', ')})
+  AND topic0 IN (${ORDER_FILLED_TOPICS.map(t => `'${t}'`).join(', ')})
+  AND NOT (address = '${POLYMARKET_EXCHANGE_V3.toLowerCase()}' AND SUBSTR(data, 67, 2) = '${COMBO_TOKEN_PREFIX}')`
+
 async function getBuilderTrades(builderCode: string, fromTimestamp: number, toTimestamp: number) {
   const trades: any[] = []
   const seen = new Set<string>()

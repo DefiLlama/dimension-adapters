@@ -4,6 +4,7 @@ import { FetchOptions, FetchResult } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import * as ethers from "ethers";
 import { getDefaultDexTokensBlacklisted } from '../lists';
+import { getWindowTransactions } from '../getTxReceipts';
 import { formatAddress } from '../../utils/utils';
 
 const SocketGatewayAbis = {
@@ -126,6 +127,18 @@ export const BungeeGatewayContracts: {[key: string]: {
   },
 }
 
+// Socket Swap V3 routers, same address on every chain: https://docs.socket.tech/integrate/contract-addresses
+const ALLOWANCE_HOLDER = '0x50c4e75a512f2a14a7b304787adf79c4531a5909'
+const OPEN_ROUTER = '0x50cfe7c1938db66a1a6d2e86d36f39fbef3d5c4a'
+const REQUEST_EXECUTED_EVENT = 'event RequestExecuted(bytes32 indexed quoteId)'
+const OPEN_ROUTER_CALLS = new ethers.Interface([
+  'function bridge(bytes32 quoteId, (address user, address inputToken, uint256 inputAmount) input, (address receiver, uint256 amount) fee, (address target, address approvalSpender, uint256 value) bridgeData, bytes bridgeCallData)',
+  'function swapAndBridge(bytes32 quoteId, uint256 flags, (address user, address inputToken, uint256 inputAmount) input, (address receiver, uint256 amount) fee, (address target, address approvalSpender, address outputToken, uint256 value, uint256 minOutput, uint256 returnDataWordOffset) swapData, bytes swapCallData, (address target, address approvalSpender, uint256 value) bridgeData, bytes bridgeCallData)',
+])
+const ALLOWANCE_HOLDER_CALLS = new ethers.Interface([
+  'function exec(address operator, address token, uint256 amount, address target, bytes data)',
+])
+
 interface AutoEvent {
   txid: string;
   implId: number;
@@ -167,9 +180,27 @@ export function fetchBungeeChains(): Array<string> {
   return Object.keys(chains)
 }
 
+// Bungee's own quotes leave fee.receiver empty; wallets that add their own fee set it
+function decodeBungeeBridgeCall(tx: any): { token: string, amount: bigint } | undefined {
+  let data = tx.data
+  let wrappedInput: { token: string, amount: bigint } | undefined
+  const to = tx.to?.toLowerCase()
+  if (to === ALLOWANCE_HOLDER) {
+    const exec = ALLOWANCE_HOLDER_CALLS.parseTransaction({ data })
+    if (exec?.args.target.toLowerCase() !== OPEN_ROUTER) return
+    wrappedInput = { token: exec.args.token, amount: exec.args.amount }
+    data = exec.args.data
+  } else if (to !== OPEN_ROUTER) return
+
+  const call = OPEN_ROUTER_CALLS.parseTransaction({ data })
+  if (!call || call.args.fee.receiver !== ethers.ZeroAddress || call.args.fee.amount !== 0n) return
+  return wrappedInput ?? { token: call.args.input.inputToken, amount: call.args.input.inputAmount }
+}
+
 interface FetchSocketDataParams {
   swapVolume?: boolean;
   bridgeVolume?: boolean;
+  openRouterBridgeVolume?: boolean;
   fees?: boolean;
 }
 
@@ -220,6 +251,20 @@ export async function fetchBungeeData(options: FetchOptions, params: FetchSocket
         if (!metadataFilter || (event[6] && event[6].toLowerCase().endsWith(metadataFilter.toLowerCase()))) {
           dailyBridgeVolume.add(formatToken(event.token), event.amount)
         }
+      }
+    }
+  }
+
+  if (params.openRouterBridgeVolume) {
+    const logs = await options.getLogs({ target: OPEN_ROUTER, eventAbi: REQUEST_EXECUTED_EVENT, onlyArgs: false })
+    const txHashes: string[] = [...new Set(logs.map((log: any) => log.transactionHash.toLowerCase()))]
+    const transactions = await getWindowTransactions(options, txHashes)
+    if (transactions.some((tx) => !tx)) throw new Error(`bungee: missing ${options.chain} OpenRouter transactions`)
+
+    for (const tx of transactions) {
+      const input = decodeBungeeBridgeCall(tx)
+      if (input && !blacklistedTokens.includes(formatAddress(input.token))) {
+        dailyBridgeVolume.add(formatToken(input.token), input.amount)
       }
     }
   }

@@ -15,6 +15,14 @@ type Config = {
 };
 
 const configs: Record<string, Config> = {
+  "aurumlend": {
+    // Comptrollers from the aurumlend TVL adapter (DefiLlama-Adapters registries/compound.js)
+    // No revenue ratios: the split of reserves between treasury and token holders is not documented.
+    chains: {
+      [CHAIN.ARC]: { comptroller: "0x966168Ecd30bf368acB7d18f1c64afEE34941233", start: '2026-10-26' },
+      [CHAIN.ROBINHOOD]: { comptroller: "0xdbDB6Ae4ACEe87D30772d1c62954443Fc70dfF80", start: '2026-12-03' },
+    },
+  },
   "benqi-lending": {
     chains: { [CHAIN.AVAX]: { comptroller: "0x486Af39519B4Dc9a7fCcd318217352830E8AD9b4", start: '2021-08-18' } },
     options: { holdersRevenueRatio: 0, protocolRevenueRatio: 1 },

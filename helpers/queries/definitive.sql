@@ -15,6 +15,13 @@ usdc_by_chain AS (
       ('arbitrum',    0xaf88d065e77c8cC2239327C5EDb3A432268e5831),
       ('base',        0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913),
       ('ethereum',    0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48),
+      ('ethereum',    0xdAC17F958D2ee523a2206206994597C13D831ec7), -- USDT
+      ('ethereum',    0x6B175474E89094C44Da98b954EedeAC495271d0F), -- DAI
+      ('ethereum',    0xdC035D45d973E3EC169d2276DDab16f1e407384F), -- USDS
+      ('ethereum',    0x4c9EDD5852cd905f086C759E8383e09bff1E68B3), -- USDe
+      ('ethereum',    0x40D16FC0246aD3160Ccc09B8D0D3A2cD28aE6C2f), -- GHO
+      ('ethereum',    0x6c3ea9036406852006290770BEdFcAbA0e23A0e8), -- PYUSD
+      ('ethereum',    0x8d0D000Ee44948FC98c9B98A4FA4921476f08B0d), -- USD1
       ('polygon',     0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174),
       ('avalanche_c', 0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E),
       ('optimism',    0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85), 

@@ -89,6 +89,13 @@ export const configs: IConfig = {
     getTrasnactionLimit: 10000,
     start: '2026-06-26',
   },
+  // Bridge API quotes on chain 4326 use the Monad router, same selector and 87.5 bps fee (recipient 0x9a93504a676b1427Dd4A707e2c426117A06383A5);
+  // first swap 2026-02-12, 0xf1e9249bf45872af98e9d2bbedb71f12956003af949f9c0e902c8217a2fb2262
+  [CHAIN.MEGAETH]: {
+    routerAddress: '0x962287c9d5b8a682389e61edae90ec882325d08b',
+    getTrasnactionLimit: 10000,
+    start: '2026-02-12',
+  },
 }
 
 // MetaMask's Solana fee wallets (extension, mobile). A swap pays one of them in the same transaction, which is

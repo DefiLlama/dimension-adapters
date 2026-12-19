@@ -19,6 +19,7 @@ const DEFAULTS: any = {
   // eth_getLogs: sentry is the only endpoint with complete logs; polkachu and thirdweb answer [] for ranges that hold logs.
   INJECTIVE_ARCHIVAL_RPC: 'https://sentry.evm-rpc.injective.network',
   INJECTIVE_RPC: 'https://1776.rpc.thirdweb.com',
+  JASPERVAULT_RPC: 'https://rpc.jaspervault.io',
   TEMPO_RPC: 'https://rpc.mainnet.tempo.xyz',
   TEMPO_ARCHIVAL_RPC: 'https://rpc.mainnet.tempo.xyz', // dRPC rejects even a 1,000-block fee-log window
   ETLK_RPC: 'https://node.mainnet.etherlink.com',
