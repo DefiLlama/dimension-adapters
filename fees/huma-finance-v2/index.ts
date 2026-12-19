@@ -15,21 +15,15 @@ const INSTANT_WITHDRAW_HEX = "46eebaa386c8f0b4";
 // sha256("event:IncomeDistributedEvent")[:8]
 const INCOME_DISTRIBUTED_HEX = "4e4f7b1264f45a73";
 
-// Closed Huma Institutional pools (2024-10-31..2025-09-30) funded solely by direct
-// institutional lenders (no Huma 2.0 strategy wallet deposits), so their 95% lender
-// share (`remaining`) is not reflected in Huma 2.0 ModeAssetsRefreshedEvent.
-// All later pools are funded by Huma 2.0 strategy wallets and their lender share is
-// already counted via ModeAssetsRefreshedEvent.
-const DIRECT_INSTITUTIONAL_POOL_HEX = [
-  "561e59712e2c9c7862e050406f1cae8a71898e01b7743e4dd5995dcd227b7456", // Arf Pool (6oAuPDYheeDBrmRgY5z1iXvmFwbmtpEGdGBtMCWgAHwb)
-  "1110abb63431bd52282df1abb0a4b3937a9b37d5f1ec176bb58ea4f3d2a880fc", // Arf 3 month Pool (29cg8D8hKeNxcN4ujoP2hTNB3eDFgYkzYEKggrJqDAsd)
-  "1fb37b1e0bab6b80cd9eee1aa28ae08b62d8bdaba3ee01bd661d8714af99532c", // Arf 3 month Pool II (38kNbzrKqpkTvRvjAx8HywTaJwtxDDsFQ3fKCLYdXCPM)
-  "cf378ba4acd1fe49edda0e92d626b6b1562f4abf51562b3e4ec91526601443e0", // Arf 6 month Pool II (EwtX42imnenYjLn84RmQ2rSo8TFuRs7E9s4E2ZqVdaFq)
-  "2951148692f043ea12f0f1590c1d6bb3c42fd0141bb795044bd243fb8f6f1d2b", // Arf 3 month Pool III (3nHRZ5aTYCtAVZiox6hxebvVMy5HSxrjwUaAsKRUs86E)
-  "35d6f79f40b7d55ae7ec93c964d3397c199fdf40a7c8e5cd986548ead99e0e8d", // Arf 6 month Pool III (4dAj7hHg3x9dKXdsAfhfGcGw1XgjGbd6Euzgrujmqnvx)
+// Closed Institutional pools funded only by outside lenders; the lender share of later pools goes to Huma 2.0 and is already in its LP yield
+const DIRECT_LENDER_POOLS = [
+  "6oAuPDYheeDBrmRgY5z1iXvmFwbmtpEGdGBtMCWgAHwb",
+  "29cg8D8hKeNxcN4ujoP2hTNB3eDFgYkzYEKggrJqDAsd",
+  "38kNbzrKqpkTvRvjAx8HywTaJwtxDDsFQ3fKCLYdXCPM",
+  "EwtX42imnenYjLn84RmQ2rSo8TFuRs7E9s4E2ZqVdaFq",
+  "3nHRZ5aTYCtAVZiox6hxebvVMy5HSxrjwUaAsKRUs86E",
+  "4dAj7hHg3x9dKXdsAfhfGcGw1XgjGbd6Euzgrujmqnvx",
 ];
-
-const directPoolSqlList = DIRECT_INSTITUTIONAL_POOL_HEX.map((h) => `from_hex('${h}')`).join(", ");
 
 // ModeAssetsRefreshedEvent after 8-byte discriminator (Borsh LE):
 //   [8:40]  mode_config (pubkey)
@@ -66,8 +60,7 @@ const assetDeltaUsd = `
 const fetch = async (options: FetchOptions) => {
   assertDuneSolanaIndexed(options);
 
-  // Deduplicate by tx_id before unnesting log_messages: solana.instruction_calls repeats
-  // the full transaction log array on every instruction call in multi-call transactions.
+  // instruction_calls repeats the tx's full log on every call row, so keep one log array per tx
   const data: any[] = await queryDuneSql(options, `
     WITH txs AS (
       SELECT
@@ -117,17 +110,13 @@ const fetch = async (options: FetchOptions) => {
         WHEN has_institutional
           AND varbinary_substring(event_data, 1, 8) = from_hex('${INCOME_DISTRIBUTED_HEX}')
           AND varbinary_length(event_data) >= 104
-          AND varbinary_substring(event_data, 9, 32) IN (${directPoolSqlList})
+          AND varbinary_substring(event_data, 9, 32) IN (${DIRECT_LENDER_POOLS.map((pool) => `from_base58('${pool}')`).join(", ")})
         THEN CAST(varbinary_to_uint256(varbinary_reverse(varbinary_substring(event_data, 89, 16))) AS DOUBLE) / 1e6
         ELSE 0
       END), 0) AS direct_institutional_lender_yield_usd
     FROM raw
     WHERE event_data IS NOT NULL
   `);
-
-  if (!data.length) {
-    throw new Error("Empty Dune response for huma-finance-v2");
-  }
 
   const lpYield = Number(data[0].lp_yield_usd);
   const instantWithdrawFee = Number(data[0].instant_withdraw_fee_usd);
@@ -200,7 +189,7 @@ const adapter: SimpleAdapter = {
   version: 1, // Dune adapters must be v1 (AGENTS.md)
   fetch,
   chains: [CHAIN.SOLANA],
-  start: "2024-10-31", // first day with non-zero IncomeDistributedEvent income; Huma 2.0 launched 2025-04-09
+  start: "2024-10-31", // first Institutional pool income
   dependencies: [Dependencies.DUNE],
   isExpensiveAdapter: true,
   // Credit losses can make daily net ModeAssetsRefreshed deltas negative
