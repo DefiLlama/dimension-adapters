@@ -100,6 +100,16 @@ const RESERVE_LABEL = 'Swap Fees And Positive Slippage Kept';
 // fee and positive slippage as a reserve and the operator withdraws it to the Sushi Safe, e.g.
 // https://basescan.org/tx/0x5024f8226b6a0355818cfb7fadbac473eb8eca7dc319ada4d9dd1de64fc63b76
 const RP_REDSNWAPPER = '0xb36599414542f6630d411485d968f25592ca9091'
+// RP13 route processor, deployed 2026-12-07. Sushi started using it on Ethereum on 2026-12-12 and on Arbitrum,
+// Base and BSC by 2026-12-18. It keeps the swap fee and positive slippage as a stablecoin reserve like RP12.
+// https://etherscan.io/address/0x82595Fc9B72C0A3e5E0D4d83759cB3E56191BeFb
+const RP13_ROUTE_PROCESSOR = '0x82595Fc9B72C0A3e5E0D4d83759cB3E56191BeFb'
+const RESERVE_PROCESSORS: Record<string, string[]> = {
+  [CHAIN.ETHEREUM]: [RP_REDSNWAPPER, RP13_ROUTE_PROCESSOR],
+  [CHAIN.ARBITRUM]: [RP_REDSNWAPPER, RP13_ROUTE_PROCESSOR],
+  [CHAIN.BASE]: [RP_REDSNWAPPER, RP13_ROUTE_PROCESSOR],
+  [CHAIN.BSC]: [RP_REDSNWAPPER, RP13_ROUTE_PROCESSOR],
+}
 const SUSHI_SAFE = '0x19b3eb3af5d93b77a5619b047de0eed7115a19e7'
 const TRANSFER_EVENT = 'event Transfer(address indexed from, address indexed to, uint256 value)'
 const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
@@ -124,20 +134,26 @@ const RESERVE_STABLECOINS: Record<string, string[]> = {
 // Reserve growth plus withdrawals to the Safe; stablecoins only, so fees kept in other tokens are not counted.
 async function addReserveFees(options: FetchOptions, dailyFees: any) {
   const tokens = RESERVE_STABLECOINS[options.chain]
-  const calls = tokens.map((target) => ({ target, params: [RP_REDSNWAPPER] }))
-  const [before, after] = await Promise.all([
-    options.fromApi.multiCall({ abi: 'erc20:balanceOf', calls }),
-    options.toApi.multiCall({ abi: 'erc20:balanceOf', calls }),
-  ])
-  const withdrawals = await options.getLogs({
-    targets: tokens,
-    flatten: false,
-    eventAbi: TRANSFER_EVENT,
-    topics: [TRANSFER_TOPIC, zeroPadValue(RP_REDSNWAPPER, 32), zeroPadValue(SUSHI_SAFE, 32)] as any,
-  })
-  tokens.forEach((token, i) => {
-    const withdrawn = withdrawals[i].reduce((sum: bigint, log: any) => sum + BigInt(log.value), 0n)
-    dailyFees.add(token, (BigInt(after[i]) - BigInt(before[i]) + withdrawn).toString(), RESERVE_LABEL)
+  const processors = RESERVE_PROCESSORS[options.chain] ?? [RP_REDSNWAPPER]
+  const calls = processors.flatMap((processor) => tokens.map((target) => ({ target, params: [processor] })))
+  const before = await options.fromApi.multiCall({ abi: 'erc20:balanceOf', calls })
+  const after = await options.toApi.multiCall({ abi: 'erc20:balanceOf', calls })
+  const feesByToken = tokens.map(() => 0n)
+  for (let processorIndex = 0; processorIndex < processors.length; processorIndex++) {
+    const withdrawals = await options.getLogs({
+      targets: tokens,
+      flatten: false,
+      eventAbi: TRANSFER_EVENT,
+      topics: [TRANSFER_TOPIC, zeroPadValue(processors[processorIndex], 32), zeroPadValue(SUSHI_SAFE, 32)] as any,
+    })
+    for (let tokenIndex = 0; tokenIndex < tokens.length; tokenIndex++) {
+      const callIndex = processorIndex * tokens.length + tokenIndex
+      const withdrawn = withdrawals[tokenIndex].reduce((sum: bigint, log: any) => sum + BigInt(log.value), 0n)
+      feesByToken[tokenIndex] += BigInt(after[callIndex]) - BigInt(before[callIndex]) + withdrawn
+    }
+  }
+  tokens.forEach((token, tokenIndex) => {
+    dailyFees.add(token, feesByToken[tokenIndex].toString(), RESERVE_LABEL)
   })
 }
 
@@ -170,22 +186,22 @@ const fetch: FetchV2 = async (options: FetchOptions): Promise<FetchResultV2> => 
 
 const info = {
   methodology: {
-    Fees: 'Fees paid by users swapping through the Sushi aggregator: a flat 0.2% of the input amount on route processors RP8-RP11, and on the RedSnwapper route processor (Ethereum from 2026-10-24, other chains from 2026-11-25) the swap fee and positive slippage it keeps, counted in stablecoins only.',
+    Fees: 'Fees paid by users swapping through the Sushi aggregator: a flat 0.2% of the input amount on route processors RP8-RP11, and on the RedSnwapper route processors (RP12 and RP13) the swap fee and positive slippage kept, counted in stablecoins only.',
     Revenue: 'All aggregator fees and kept positive slippage go to Sushi.',
     ProtocolRevenue: 'All aggregator fees and kept positive slippage go to the Sushi treasury.',
   },
   breakdownMethodology: {
     Fees: {
       [LABEL]: 'A flat 0.2% of the input amount of swaps through route processors RP8-RP11.',
-      [RESERVE_LABEL]: 'Swap fee and positive slippage kept by the RedSnwapper route processor, measured in stablecoins as its reserve growth plus withdrawals to the Sushi Safe.',
+      [RESERVE_LABEL]: 'Swap fee and positive slippage kept by the RedSnwapper route processors (RP12 and RP13), measured in stablecoins as their reserve growth plus withdrawals to the Sushi Safe.',
     },
     Revenue: {
       [LABEL]: 'A flat 0.2% of the input amount of swaps through route processors RP8-RP11, kept by Sushi.',
-      [RESERVE_LABEL]: 'Swap fee and positive slippage kept by the RedSnwapper route processor and withdrawn to the Sushi Safe.',
+      [RESERVE_LABEL]: 'Swap fee and positive slippage kept by the RedSnwapper route processors (RP12 and RP13) and withdrawn to the Sushi Safe.',
     },
     ProtocolRevenue: {
       [LABEL]: 'A flat 0.2% of the input amount of swaps through route processors RP8-RP11, kept by the Sushi treasury.',
-      [RESERVE_LABEL]: 'Swap fee and positive slippage kept by the RedSnwapper route processor and withdrawn to the Sushi Safe.',
+      [RESERVE_LABEL]: 'Swap fee and positive slippage kept by the RedSnwapper route processors (RP12 and RP13) and withdrawn to the Sushi Safe.',
     },
   },
 }
