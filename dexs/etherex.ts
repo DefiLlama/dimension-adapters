@@ -6,7 +6,6 @@ const REX_TOKEN_CONTRACT = "0xEfD81eeC32B9A8222D1842ec3d99c7532C31e348";
 const XREX_TOKEN_CONTRACT = "0xc93B315971A4f260875103F5DA84cB1E30f366Cc";
 
 export const subgraphEndpoints: any = {
-  // Current Linea indexer used by the Etherex app; the old linea.kingdomsubgraph.com host returns 502
   [CHAIN.LINEA]: "https://gateway.kingdom.dev/linea/subgraph/v1/graphql",
 };
 
@@ -37,15 +36,6 @@ interface IVoteBribe {
 interface IToken {
   id: string;
   priceUSD: string;
-}
-
-function toIndexerTokenId(token: string) {
-  const normalized = token.toLowerCase();
-  return normalized.includes(":") ? normalized : `${LINEA_CHAIN_ID}:${normalized}`;
-}
-
-function fromIndexerTokenId(token: string) {
-  return token.replace(/^\d+:/, "").toLowerCase();
 }
 
 async function paginate<T>(
@@ -99,7 +89,7 @@ async function getBribes(options: FetchOptions) {
 }
 
 async function getTokens(options: FetchOptions, tokens: string[]) {
-  const tokenIds = Array.from(new Set(tokens.map(toIndexerTokenId)));
+  const tokenIds = tokens.map((token) => `${LINEA_CHAIN_ID}:${token}`);
 
   // Use tokenDayDatas for historical prices instead of block-based queries
   const query = gql`
@@ -124,7 +114,7 @@ async function getTokens(options: FetchOptions, tokens: string[]) {
     }).then((data) =>
       // Transform tokenDayDatas to match expected token format
       data.TokenDayData.map((td: any) => ({
-        id: fromIndexerTokenId(td.token),
+        id: td.token.replace(`${LINEA_CHAIN_ID}:`, ""),
         priceUSD: td.priceUSD,
       }))
     );
@@ -153,7 +143,7 @@ export async function fetchStats(options: FetchOptions): Promise<IGraphRes> {
   `;
 
   const voteBribes = await getBribes(options);
-  const tokenIds = new Set(voteBribes.map((e) => fromIndexerTokenId(e.token)));
+  const tokenIds = new Set(voteBribes.map((e) => e.token));
   tokenIds.add(REX_TOKEN_CONTRACT.toLowerCase());
 
   const tokens = await getTokens(options, Array.from(tokenIds));
@@ -168,11 +158,11 @@ export async function fetchStats(options: FetchOptions): Promise<IGraphRes> {
   const clVoteBribes = voteBribes.filter((e) => e.clPool);
 
   const clUserBribeRevenueUSD = clVoteBribes.reduce((acc, bribe) => {
-    const token = tokens.find((t) => t.id === fromIndexerTokenId(bribe.token));
+    const token = tokens.find((t) => t.id === bribe.token);
     return acc + Number(bribe.amount) * Number(token?.priceUSD ?? 0);
   }, 0);
   const legacyUserBribeRevenueUSD = legacyVoteBribes.reduce((acc, bribe) => {
-    const token = tokens.find((t) => t.id === fromIndexerTokenId(bribe.token));
+    const token = tokens.find((t) => t.id === bribe.token);
     return acc + Number(bribe.amount) * Number(token?.priceUSD ?? 0);
   }, 0);
 
