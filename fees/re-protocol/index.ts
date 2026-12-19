@@ -10,7 +10,7 @@ interface chainContractsInterface {
     reUsdPriceCalculator?: string,
     reUsde?: string,
     reUsdePriceCalculator?: string
-    feeVault?: string
+    feeVaults?: string[]
 }
 
 const contracts: Record<Chain,chainContractsInterface>  = {
@@ -19,22 +19,25 @@ const contracts: Record<Chain,chainContractsInterface>  = {
         reUsdPriceCalculator: "0xd1D104a7515989ac82F1AFDa15a23650411b05B8",
         reUsde: "0xdDC0f880ff6e4e22E4B74632fBb43Ce4DF6cCC5a",
         reUsdePriceCalculator: "0x1262A408DE54DB9ae3Fb3BB0e429C319fbEE9915",
-        feeVault: "0x2DF87810fCF9b8e6a42adC5923Bc2EE0ca0467CA"
+        feeVaults: [
+            "0x2DF87810fCF9b8e6a42adC5923Bc2EE0ca0467CA", // InstantRedemption (reUSD)
+            "0x5e97e2a71e6c041e52cc5e5eb5895f983a69cf80", // feeVault() of WindowRedemption 0xD2e077d945Ec77B45Fbe4622E01F4C79e4bA389A (reUSDe)
+        ],
     },
     [CHAIN.AVAX]: {
         reUsd: ADDRESSES.avax.reUSD,
         reUsdPriceCalculator: "0xdC481e538125a8542D3eC262d40415328f1b16C0",
-        feeVault: "0xa7087c87028E8ecE44d867d8b822a3Ed21eD4ef7"
+        feeVaults: ["0xa7087c87028E8ecE44d867d8b822a3Ed21eD4ef7"]
     },
     [CHAIN.ARBITRUM]: {
         reUsd: "0x76cE01F0Ef25AA66cC5F1E546a005e4A63B25609",
         reUsdPriceCalculator: "0x5cD24d20E2F3C6742Be752Cb0f8c2531cA3b7425",
-        feeVault: "0xBa16Fe5B0FC7344cfe649Dd60A05564cDc0bc7dF"
+        feeVaults: ["0xBa16Fe5B0FC7344cfe649Dd60A05564cDc0bc7dF"]
     },
     [CHAIN.BASE]: {
         reUsd: "0x7D214438D0F27AfCcC23B3d1e1a53906aCE5CFEa",
         reUsdPriceCalculator: "0xcE53791EbFC01c68feFABe4fA6c257Bfb550CFAb",
-        feeVault: "0x6D70D88BF47F26e9F3426Fb4ACaB663d1aAF6901"
+        feeVaults: ["0x6D70D88BF47F26e9F3426Fb4ACaB663d1aAF6901"]
 
     },
     // reUSD bridged by CCIP burn-and-mint (docs.re.xyz/products/smart-contracts), priced with the Ethereum calculator
@@ -109,7 +112,7 @@ async function fetch(options: FetchOptions) {
         return { dailyFees, dailyRevenue, dailySupplySideRevenue, dailyUserFees }
     }
 
-    const { reUsd, reUsde, reUsdPriceCalculator, reUsdePriceCalculator, feeVault } = contracts[options.chain]
+    const { reUsd, reUsde, reUsdPriceCalculator, reUsdePriceCalculator, feeVaults } = contracts[options.chain]
     const reUsdFees = await getFees(options, reUsd, reUsdPriceCalculator)
     dailyFees.addUSDValue(reUsdFees, METRIC.ASSETS_YIELDS)
     dailySupplySideRevenue.addUSDValue(reUsdFees, METRIC.ASSETS_YIELDS)
@@ -118,8 +121,8 @@ async function fetch(options: FetchOptions) {
         dailyFees.addUSDValue(reUsdeFees, METRIC.ASSETS_YIELDS)
         dailySupplySideRevenue.addUSDValue(reUsdeFees, METRIC.ASSETS_YIELDS)
     }
-    if (feeVault) {
-        const feesRecorded = await options.getLogs({ target: feeVault, eventAbi: feeRecordedEvent })
+    if (feeVaults?.length) {
+        const feesRecorded = await options.getLogs({ targets: feeVaults, eventAbi: feeRecordedEvent })
         feesRecorded.forEach(log => dailyUserFees.add(log.token, log.amount, METRIC.MINT_REDEEM_FEES))
     }
     dailyFees.addBalances(dailyUserFees)
@@ -140,24 +143,24 @@ const adapter : SimpleAdapter = {
     dependencies: [Dependencies.ALLIUM],
     allowNegativeValue: true, // getSharePrice can decrease, which books a negative yield
     methodology: {
-        Fees: "Yield accrued by reUSD and reUSDe, plus fees recorded in the fee vault",
-        Revenue: "Fees recorded in the fee vault",
+        Fees: "Yield accrued by reUSD and reUSDe, plus mint and redemption fees recorded in the fee vaults, including the fee on reUSDe quarterly window redemptions",
+        Revenue: "Mint and redemption fees users pay, held in Re's fee vaults",
         SupplySideRevenue: "Yield accrued by reUSD and reUSDe, distributed to token holders",
-        UserFees: "Fees recorded in the fee vault",
+        UserFees: "Mint and redemption fees users pay, recorded in the fee vaults",
     },
     breakdownMethodology: {
         Fees: {
             [METRIC.ASSETS_YIELDS]: "Yield accrued by reUSD and reUSDe from deposited assets",
-            [METRIC.MINT_REDEEM_FEES]: "Mint and redemption fees recorded in the fee vault",
+            [METRIC.MINT_REDEEM_FEES]: "Mint and redemption fees recorded in the fee vaults, including the fee on reUSDe quarterly window redemptions",
         },
         Revenue: {
-            [METRIC.MINT_REDEEM_FEES]: "Fees recorded in the fee vault",
+            [METRIC.MINT_REDEEM_FEES]: "Mint and redemption fees recorded in the fee vaults",
         },
         SupplySideRevenue: {
             [METRIC.ASSETS_YIELDS]: "Yield accrued by reUSD and reUSDe, distributed to token holders",
         },
         UserFees: {
-            [METRIC.MINT_REDEEM_FEES]: "Fees recorded in the fee vault",
+            [METRIC.MINT_REDEEM_FEES]: "Mint and redemption fees recorded in the fee vaults",
         },
     }
 }

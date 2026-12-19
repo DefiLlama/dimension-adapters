@@ -50,6 +50,7 @@ export async function fetchLighterPartnerStats(options: FetchOptions, accounts: 
 export type LighterMarketType = "perp" | "spot" | "bo";
 const TRADES_URLS: Record<string, string> = {
   [CHAIN.ZK_LIGHTER]: "https://mainnet.zklighter.elliot.ai/api/v1/trades",
+  [CHAIN.ROBINHOOD]: "https://api.rh.lighter.xyz/api/v1/trades",
 };
 const MARKET_NAMES: Record<LighterMarketType, string> = { perp: "perps", spot: "spot", bo: "Up or Down prediction market" };
 

@@ -6,6 +6,8 @@ import fetchURL from "../utils/fetchURL";
 const API_URL = "https://burn-stats.pancakeswap.com/data.json";
 // CAKE token on BNB Chain (18 decimals)
 const CAKE_TOKEN = "0x0E09FaBB73Bd3Ade0a17ECC321fD13a19e81cE82";
+// mintTimeSeries has one point per product every Monday 00:00 UTC
+const WEEK = 7 * 24 * 3600;
 
 const LABEL_V3_FARMS = "v3 Farms";
 const LABEL_V2_SS = "v2 + StableSwap";
@@ -46,7 +48,7 @@ const fetch = async (options: FetchOptions) => {
     }
   }
 
-  if (options.startTimestamp > maxTs) {
+  if (options.endTimestamp > maxTs + WEEK) {
     throw new Error(
       `PancakeSwap incentives: burn-stats API has not updated through ${options.dateString} yet`,
     );

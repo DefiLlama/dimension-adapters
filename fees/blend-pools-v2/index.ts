@@ -4,6 +4,7 @@ import { queryDuneSql } from "../../helpers/dune";
 import { METRIC } from "../../helpers/metrics";
 
 const V2_BACKSTOP = "CAQQR5SWBXKIGZKPBZDH3KM5GQ5GUTPKB7JAFCINLZBC5WXPJKRG3IM7";
+const V2_1_BACKSTOP = "CCS4AZ5ORM6VLLPJTJUFRNXWBMHOO3L5WHHRPL2ZMILE35ZDMQFHOQMJ";
 
 type BlendV2Row = {
   asset: string;
@@ -16,7 +17,7 @@ const fetch = async (options: FetchOptions) => {
   const dailySupplySideRevenue = options.createBalances();
 
   // Sources:
-  // - v2 backstop PoolBalance keys discover Blend v2 pools.
+  // - v2 and v2.1 backstop PoolBalance keys discover Blend v2 pools.
   // - Dune stellar.contract_data ResData(asset) snapshots provide d_rate, d_supply, and backstop_credit.
   // Borrower interest = previous d_supply * max(current d_rate - previous d_rate, 0) / 1e12.
   // This adapter reports only the lender share: borrower interest minus backstop_credit growth.
@@ -25,7 +26,7 @@ const fetch = async (options: FetchOptions) => {
       SELECT
         json_extract_scalar(json_parse(cd.key_decoded), '$.vec[1].address') AS pool
       FROM stellar.contract_data cd
-      WHERE cd.contract_id = '${V2_BACKSTOP}'
+      WHERE cd.contract_id IN ('${V2_BACKSTOP}', '${V2_1_BACKSTOP}')
         AND json_extract_scalar(json_parse(cd.key_decoded), '$.vec[0].symbol') = 'PoolBalance'
       GROUP BY 1
     ),

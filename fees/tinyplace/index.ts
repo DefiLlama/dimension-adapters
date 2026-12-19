@@ -2,69 +2,48 @@ import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types"
 import { CHAIN } from "../../helpers/chains";
 import ADDRESSES from "../../helpers/coreAssets.json";
 import { queryDuneSql } from "../../helpers/dune";
+import { assertDuneSolanaIndexed } from "../../helpers/duneSolanaDex";
 
-// CASH ($1 stablecoin SPL) mint used by tiny.place.
-// Source: https://solscan.io/token/CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH
+// CASH ($1 stablecoin SPL), accepted by tiny.place x402 payments alongside USDC: https://solscan.io/token/CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH
 const CASH = "CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH";
 
-// tiny.place Solana revenue/treasury wallet (publicly disclosed in the protocol's docs).
-// Source: https://solscan.io/account/2mcvxY5LXKDUoUxArMMduGET1gevWEvr8c1NBoGxZENM
-const REVENUE_WALLET = "2mcvxY5LXKDUoUxArMMduGET1gevWEvr8c1NBoGxZENM";
+// x402 fee collector: handle fees and the 5% escrow cut, e.g. https://solscan.io/tx/6dEoDvGhnZJhBt8jXuC7w9uz5D4Zdv8F3QGwJp9LrtnGSzZaT7kMq8sVthn9em69QAHZsmQdaUgQCGPQqX3R6F6
+const FEE_COLLECTOR = "tiny3UuVCZKwfY6CzeaLF7p3uW1uHdziaDvSTiXoFXN";
 
-// SPL mint -> revenue-wallet token accounts (ATAs) that receive that mint.
-// Each account is the associated token account owned by REVENUE_WALLET for the given mint:
-//   USDC ATA: https://solscan.io/account/7ZuKVC1zWMmS8LG4wxXsZQSytZhUjUWRotR5bdXoxCQz
-//   CASH ATA: https://solscan.io/account/695awLr41LCP7T3cGh6bmPdQ5YRrZ74d9XLAL244YLvN
-// Native SOL has no token account; its inflows are counted separately from the wallet's
-// lamport balance changes (see native_sol_inflows below), so its list is intentionally empty.
-const REVENUE_TOKEN_ACCOUNTS = {
-  [ADDRESSES.solana.USDC]: ["7ZuKVC1zWMmS8LG4wxXsZQSytZhUjUWRotR5bdXoxCQz"],
-  [CASH]: ["695awLr41LCP7T3cGh6bmPdQ5YRrZ74d9XLAL244YLvN"],
-  [ADDRESSES.solana.SOL]: [],
-};
+// treasury fed by FEE_COLLECTOR sweeps
+const TREASURY_WALLET = "2mcvxY5LXKDUoUxArMMduGET1gevWEvr8c1NBoGxZENM";
+
+const EXCLUDED_SENDERS = [
+  FEE_COLLECTOR,
+  TREASURY_WALLET,
+  "61KcG5aGLqpnJz2fn4tujFKAdzqsdGR9XqiUeVoT3vPg", // deployer: setup and test transfers
+  "EH6Xx1sgdo7p1WFPFMoRnXfUWe158tpSgvmPxTSuF7UX", // treasury funds sent back via KuCoin on 2026-06-22
+];
+
+const SUPPORTED_MINTS = [ADDRESSES.solana.USDC, CASH];
 
 const LABELS = {
   PLATFORM_REVENUE: "Platform revenue wallet inflows",
 };
 
-const tokenAccountValues = Object.entries(REVENUE_TOKEN_ACCOUNTS)
-  .flatMap(([mint, accounts]) => accounts.map((account) => `('${mint}', '${account}')`))
-  .join(",\n        ");
+const supportedMintsSql = SUPPORTED_MINTS.map((mint) => `'${mint}'`).join(", ");
+const excludedSendersSql = EXCLUDED_SENDERS.map((wallet) => `'${wallet}'`).join(", ");
 
 const fetch = async (options: FetchOptions) => {
+  assertDuneSolanaIndexed(options);
   const dailyFees = options.createBalances();
 
   const query = `
-    WITH token_accounts(token, account) AS (
-      VALUES
-        ${tokenAccountValues}
-    ),
-    spl_inflows AS (
-      SELECT
-        ta.token,
-        COALESCE(SUM(a.balance_change), 0) AS amount
-      FROM solana.account_activity a
-      JOIN token_accounts ta ON a.address = ta.account AND a.token_mint_address = ta.token
-      WHERE a.tx_success = true
-        AND a.balance_change > 0
-        AND TIME_RANGE
-      GROUP BY 1
-    ),
-    native_sol_inflows AS (
-      SELECT
-        '${ADDRESSES.solana.SOL}' AS token,
-        COALESCE(SUM(a.balance_change), 0) AS amount
-      FROM solana.account_activity a
-      WHERE a.tx_success = true
-        AND a.address = '${REVENUE_WALLET}'
-        AND a.balance_change > 0
-        AND a.token_mint_address IS NULL
-        AND TIME_RANGE
-      GROUP BY 1
-    )
-    SELECT * FROM spl_inflows
-    UNION ALL
-    SELECT * FROM native_sol_inflows
+    SELECT
+      token_mint_address AS token,
+      SUM(amount) AS amount
+    FROM tokens_solana.transfers
+    WHERE action = 'transfer'
+      AND to_owner = '${FEE_COLLECTOR}'
+      AND token_mint_address IN (${supportedMintsSql})
+      AND (from_owner IS NULL OR from_owner NOT IN (${excludedSendersSql}))
+      AND TIME_RANGE
+    GROUP BY 1
   `;
 
   const rows = await queryDuneSql(options, query);
@@ -90,19 +69,19 @@ const adapter: SimpleAdapter = {
   dependencies: [Dependencies.DUNE],
   isExpensiveAdapter: true,
   methodology: {
-    Fees: "All supported asset inflows to the tinyplace revenue wallet on Solana.",
-    Revenue: "All supported asset inflows to the tinyplace revenue wallet on Solana.",
-    ProtocolRevenue: "All supported asset inflows to the tinyplace revenue wallet on Solana are retained as protocol revenue.",
+    Fees: "Handle registration fees and the 5% escrow fee paid by tiny.place users in USDC or CASH, excluding the team's own setup, test and recycled payments.",
+    Revenue: "All handle registration fees and 5% escrow fees paid by users, kept by tiny.place.",
+    ProtocolRevenue: "All handle registration fees and 5% escrow fees paid by users, retained by the tiny.place treasury.",
   },
   breakdownMethodology: {
     Fees: {
-      [LABELS.PLATFORM_REVENUE]: "USDC, CASH, and native SOL inflows to the tinyplace revenue wallet on Solana.",
+      [LABELS.PLATFORM_REVENUE]: "Handle registration fees and 5% escrow fees paid by users in USDC or CASH.",
     },
     Revenue: {
-      [LABELS.PLATFORM_REVENUE]: "USDC, CASH, and native SOL inflows to the tinyplace revenue wallet on Solana.",
+      [LABELS.PLATFORM_REVENUE]: "Handle registration fees and 5% escrow fees, kept by tiny.place.",
     },
     ProtocolRevenue: {
-      [LABELS.PLATFORM_REVENUE]: "USDC, CASH, and native SOL inflows to the tinyplace revenue wallet on Solana.",
+      [LABELS.PLATFORM_REVENUE]: "Handle registration fees and 5% escrow fees, retained by the tiny.place treasury.",
     },
   },
 };

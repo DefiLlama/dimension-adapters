@@ -20,6 +20,7 @@ const CHAINS: Record<string, number | string> = {
   [CHAIN.POLYGON]: 137,
   [CHAIN.MONAD]: 143,
   [CHAIN.SONIC]: 146,
+  [CHAIN.XLAYER]: 196,
   [CHAIN.WC]: 480,
   [CHAIN.HYPERLIQUID]: 999, // HyperEVM; hypercore has no separate DefiLlama chain, so it is not counted
   [CHAIN.ABSTRACT]: 2741,

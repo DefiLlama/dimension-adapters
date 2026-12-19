@@ -20,6 +20,10 @@ const WAD_TO_USDC = 10n ** 12n;
 // Vesper charges 0.5 bps on RISEx (50 ppm in the order events), so volume = fees * 20,000
 const RISEX_VOLUME_PER_FEE = 20_000n;
 
+const ONDO_START = "2026-11-14";
+const LIGHTER_RH_PARTNER_START = "2026-08-21";
+const LIGHTER_RH_DIRECT_START = "2026-10-04";
+
 const LABELS = {
   HYPERLIQUID: "Hyperliquid Builder Code Fees",
   ONDO: "Ondo Perps Builder Code Fees",
@@ -37,8 +41,19 @@ async function fetchHyperliquid(options: FetchOptions) {
   return { dailyVolume, dailyFees, dailyRevenue: dailyFees.clone(), dailyProtocolRevenue: dailyFees.clone() };
 }
 
-async function fetchLighterRh(options: FetchOptions) {
-  const { dailyVolume, dailyFees } = await fetchLighterPartnerStats(options, LIGHTER_RH_PARTNER_ACCOUNT);
+async function fetchRobinhood(options: FetchOptions) {
+  const arcus = await getVesperDay("arcus", options);
+  const directLighter = options.dateString >= LIGHTER_RH_DIRECT_START
+    ? await getVesperDay("lighter-rh", options)
+    : { volume: 0, fees: 0 };
+  const dailyVolume = options.createBalances();
+  const dailyFees = options.createBalances();
+  dailyVolume.addUSDValue(arcus.volume + directLighter.volume);
+  if (options.dateString >= LIGHTER_RH_PARTNER_START) {
+    const partner = await fetchLighterPartnerStats(options, LIGHTER_RH_PARTNER_ACCOUNT);
+    dailyVolume.add(partner.dailyVolume);
+    dailyFees.add(partner.dailyFees);
+  }
   return { dailyVolume, dailyFees, dailyRevenue: dailyFees.clone(), dailyProtocolRevenue: dailyFees.clone() };
 }
 
@@ -57,24 +72,48 @@ async function fetchRisex(options: FetchOptions) {
   return { dailyVolume, dailyFees, dailyRevenue: dailyFees.clone(), dailyProtocolRevenue: dailyFees.clone() };
 }
 
-// daily totals published by Vesper from each venue's records of its builder code
+// daily totals published by Vesper from each venue's builder-code or session-attributed records
+async function getVesperDay(venue: string, options: FetchOptions) {
+  const { volumeUsd, builderFeesUsd } = await httpGet(`https://sypherscore.com/static/defillama/${venue}/${options.dateString}.json`);
+  const volume = Number(volumeUsd);
+  const fees = Number(builderFeesUsd);
+  if (volumeUsd == null || builderFeesUsd == null || !Number.isFinite(volume) || !Number.isFinite(fees) || volume < 0 || fees < 0) {
+    throw new Error(`Invalid ${venue} totals for ${options.dateString}`);
+  }
+  return { volume, fees };
+}
+
 function fetchVesperFeed(venue: string, label: string) {
   return async (options: FetchOptions) => {
-    const { volumeUsd, builderFeesUsd } = await httpGet(`https://sypherscore.com/static/defillama/${venue}/${options.dateString}.json`);
-    if (volumeUsd == null || builderFeesUsd == null) throw new Error(`Missing ${venue} builder totals for ${options.dateString}`);
+    const { volume, fees } = await getVesperDay(venue, options);
     const dailyFees = options.createBalances();
-    dailyFees.addUSDValue(Number(builderFeesUsd), label);
-    return { dailyVolume: Number(volumeUsd), dailyFees, dailyRevenue: dailyFees.clone(), dailyProtocolRevenue: dailyFees.clone() };
+    dailyFees.addUSDValue(fees, label);
+    return { dailyVolume: volume, dailyFees, dailyRevenue: dailyFees.clone(), dailyProtocolRevenue: dailyFees.clone() };
   };
+}
+
+async function fetchOffChain(options: FetchOptions) {
+  const qfex = await getVesperDay("qfex", options);
+  const ondo = options.dateString >= ONDO_START ? await getVesperDay("ondo", options) : { volume: 0, fees: 0 };
+  const dailyFees = options.createBalances();
+  dailyFees.addUSDValue(ondo.fees, LABELS.ONDO);
+  return { dailyVolume: qfex.volume + ondo.volume, dailyFees, dailyRevenue: dailyFees.clone(), dailyProtocolRevenue: dailyFees.clone() };
+}
+
+async function fetchBulk(options: FetchOptions) {
+  const { volume } = await getVesperDay("bulk", options);
+  return { dailyVolume: volume };
 }
 
 const adapter: SimpleAdapter = {
   version: 1,
   adapter: {
     [CHAIN.HYPERLIQUID]: { fetch: fetchHyperliquid, start: "2026-08-27" },
-    // Ondo's /v1/builder_code/stats report
-    [CHAIN.OFF_CHAIN]: { fetch: fetchVesperFeed("ondo", LABELS.ONDO), start: "2026-11-14" },
-    [CHAIN.ROBINHOOD]: { fetch: fetchLighterRh, start: "2026-08-21" },
+    // QFEX orders with builder domain sypherscore.com, plus Ondo Perps' /v1/builder_code/stats report from 2026-11-14
+    [CHAIN.OFF_CHAIN]: { fetch: fetchOffChain, start: "2026-10-01" },
+    // Arcus fills attributed to Vesper sessions (from 2026-07-27), Lighter RH partner account 5887 (from 2026-08-21),
+    // and non-partner Lighter RH delta-neutral / spread legs (from 2026-10-04)
+    [CHAIN.ROBINHOOD]: { fetch: fetchRobinhood, start: "2026-07-27" },
     [CHAIN.RISE]: { fetch: fetchRisex, start: "2026-08-01" },
     // PopDEX fills with builderWalletId = HL_BUILDER_ADDRESS, Builder precompile 0x0000000000000000000000000000000000001012
     [CHAIN.MORPH_TACHYON]: { fetch: fetchVesperFeed("popdex", LABELS.POPDEX), start: "2026-11-03" },
@@ -82,11 +121,13 @@ const adapter: SimpleAdapter = {
     [CHAIN.TXFLOW]: { fetch: fetchVesperFeed("txflow", LABELS.TXFLOW), start: "2026-11-09" },
     // Imperial fills with builderCode "VESPER", program ARmavNtb6xs7SpH3geahw434fwTrVw5BSvJf36CAbWKB
     [CHAIN.SOLANA]: { fetch: fetchVesperFeed("imperial", LABELS.IMPERIAL), start: "2026-11-23" },
+    // BULK fills placed by Vesper sessions
+    [CHAIN.BULK]: { fetch: fetchBulk, start: "2026-09-05" },
   },
   doublecounted: true,
   methodology: {
-    Volume: "Notional value of perpetual trades placed by the Vesper market-making bot for its users across Hyperliquid (HIP-3 markets), Ondo Perps, Lighter (Robinhood Chain), RISEx, PopDEX, TxFlow, and Imperial, counting only fills attributed to Vesper's builder or partner code on each venue.",
-    Fees: "Builder and partner fees paid by users to Vesper on top of each venue's own trading fees across Hyperliquid, Ondo Perps, Lighter (Robinhood Chain), RISEx, PopDEX, TxFlow, and Imperial; excludes exchange trading fees and HIP-3 deployer fees.",
+    Volume: "Notional value of perpetual trades placed by the Vesper market-making bot for its users across Hyperliquid (HIP-3 markets), QFEX, Ondo Perps, Arcus, Lighter (Robinhood Chain), RISEx, PopDEX, TxFlow, Imperial, and BULK, counting only fills attributed to Vesper sessions or builder/partner codes on each venue.",
+    Fees: "Builder and partner fees paid by users to Vesper on top of each venue's own trading fees across Hyperliquid, Ondo Perps, Lighter (Robinhood Chain) partner account 5887, RISEx, PopDEX, TxFlow, and Imperial; excludes exchange trading fees and HIP-3 deployer fees. Vesper charges no builder fee on QFEX, BULK, Arcus, or non-partner Lighter (Robinhood Chain) legs.",
     Revenue: "All builder and partner fees from Vesper trades across supported venues, kept by Vesper.",
     ProtocolRevenue: "All builder and partner fees from Vesper trades across supported venues, received by Vesper.",
   },

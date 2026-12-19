@@ -6,10 +6,11 @@ const REX_TOKEN_CONTRACT = "0xEfD81eeC32B9A8222D1842ec3d99c7532C31e348";
 const XREX_TOKEN_CONTRACT = "0xc93B315971A4f260875103F5DA84cB1E30f366Cc";
 
 export const subgraphEndpoints: any = {
-  [CHAIN.LINEA]: "https://linea.kingdomsubgraph.com/subgraphs/name/etherex",
+  [CHAIN.LINEA]: "https://gateway.kingdom.dev/linea/subgraph/v1/graphql",
 };
 
 const subgraphQueryLimit = 1000;
+const LINEA_CHAIN_ID = 59144;
 
 interface IGraphRes {
   clVolumeUSD: number;
@@ -26,10 +27,9 @@ interface IGraphRes {
 }
 
 interface IVoteBribe {
-  id: string;
-  token: { id: string };
-  legacyPool?: { id: string };
-  clPool?: { id: string };
+  token: string;
+  legacyPool?: string | null;
+  clPool?: string | null;
   amount: string;
 }
 
@@ -39,16 +39,16 @@ interface IToken {
 }
 
 async function paginate<T>(
-  getItems: (first: number, skip: number) => Promise<T[]>,
+  getItems: (limit: number, offset: number) => Promise<T[]>,
   itemsPerPage: number,
 ): Promise<T[]> {
   const items = new Array<T>();
-  let skip = 0;
+  let offset = 0;
   while (true) {
-    const newItems = await getItems(itemsPerPage, skip);
+    const newItems = await getItems(itemsPerPage, offset);
 
     items.push(...newItems);
-    skip += itemsPerPage;
+    offset += itemsPerPage;
 
     if (newItems.length < itemsPerPage) {
       break;
@@ -62,69 +62,59 @@ async function paginate<T>(
 
 async function getBribes(options: FetchOptions) {
   const query = gql`
-    query bribes($from: Int!, $to: Int!, $first: Int!, $skip: Int!) {
-      voteBribes(
-        first: $first
-        skip: $skip
-        where: { timestamp_gte: $from, timestamp_lte: $to }
+    query bribes($from: String!, $to: String!, $limit: Int!, $offset: Int!) {
+      VoteBribe(
+        where: { timestamp: { _gte: $from, _lte: $to } }
+        order_by: { id: asc }
+        limit: $limit
+        offset: $offset
       ) {
-        token {
-          id
-        }
-        legacyPool {
-          id
-        }
-        clPool {
-          id
-        }
+        token
+        legacyPool
+        clPool
         amount
       }
     }
   `;
 
-  const getData = async (first: number, skip: number) =>
+  const getData = async (limit: number, offset: number) =>
     request<any>(subgraphEndpoints[options.chain], query, {
-      from: options.startOfDay,
-      to: options.startOfDay + 24 * 60 * 60,
-      first,
-      skip,
-    }).then((data) => data.voteBribes);
+      from: String(options.startOfDay),
+      to: String(options.startOfDay + 24 * 60 * 60),
+      limit,
+      offset,
+    }).then((data) => data.VoteBribe);
 
   return paginate<IVoteBribe>(getData, subgraphQueryLimit);
 }
 
 async function getTokens(options: FetchOptions, tokens: string[]) {
-  const tokenIds = tokens.map((e) => `"${e}"`).join(",");
+  const tokenIds = tokens.map((token) => `${LINEA_CHAIN_ID}:${token}`);
 
   // Use tokenDayDatas for historical prices instead of block-based queries
   const query = gql`
-    query tokenDayDatas($first: Int!, $skip: Int!, $startOfDay: Int!) {
-      tokenDayDatas(
-        first: $first
-        skip: $skip
-        where: { 
-          startOfDay: $startOfDay
-          token_in: [${tokenIds}]
-        }
+    query tokenDayDatas($startOfDay: Int!, $tokens: [String!]!, $limit: Int!, $offset: Int!) {
+      TokenDayData(
+        where: { startOfDay: { _eq: $startOfDay }, token: { _in: $tokens } }
+        limit: $limit
+        offset: $offset
       ) {
-        id
-        token {
-          id
-        }
+        token
         priceUSD
       }
     }
   `;
 
-  const getData = async (first: number, skip: number) =>
+  const getData = async (limit: number, offset: number) =>
     request<any>(subgraphEndpoints[options.chain], query, {
-      first,
-      skip,
       startOfDay: options.startOfDay,
+      tokens: tokenIds,
+      limit,
+      offset,
     }).then((data) =>
       // Transform tokenDayDatas to match expected token format
-      data.tokenDayDatas.map((td: any) => ({
-        id: td.token.id,
+      data.TokenDayData.map((td: any) => ({
+        id: td.token.replace(`${LINEA_CHAIN_ID}:`, ""),
         priceUSD: td.priceUSD,
       }))
     );
@@ -135,14 +125,14 @@ async function getTokens(options: FetchOptions, tokens: string[]) {
 export async function fetchStats(options: FetchOptions): Promise<IGraphRes> {
   const statsQuery = gql`
     query getProtocolDayData($startOfDay: Int!) {
-      ClProtocolDayData: clProtocolDayDatas(where: { startOfDay: $startOfDay }) {
+      ClProtocolDayData(where: { startOfDay: { _eq: $startOfDay } }) {
         startOfDay
         volumeUsd: volumeUSD
         feesUsd: feesUSD
         voterFeesUsd: voterFeesUSD
         treasuryFeesUsd: treasuryFeesUSD
       }
-      LegacyProtocolDayData: legacyProtocolDayDatas(where: { startOfDay: $startOfDay }) {
+      LegacyProtocolDayData(where: { startOfDay: { _eq: $startOfDay } }) {
         startOfDay
         volumeUsd: volumeUSD
         feesUsd: feesUSD
@@ -153,7 +143,7 @@ export async function fetchStats(options: FetchOptions): Promise<IGraphRes> {
   `;
 
   const voteBribes = await getBribes(options);
-  const tokenIds = new Set(voteBribes.map((e) => e.token.id));
+  const tokenIds = new Set(voteBribes.map((e) => e.token));
   tokenIds.add(REX_TOKEN_CONTRACT.toLowerCase());
 
   const tokens = await getTokens(options, Array.from(tokenIds));
@@ -168,11 +158,11 @@ export async function fetchStats(options: FetchOptions): Promise<IGraphRes> {
   const clVoteBribes = voteBribes.filter((e) => e.clPool);
 
   const clUserBribeRevenueUSD = clVoteBribes.reduce((acc, bribe) => {
-    const token = tokens.find((t) => t.id === bribe.token.id);
+    const token = tokens.find((t) => t.id === bribe.token);
     return acc + Number(bribe.amount) * Number(token?.priceUSD ?? 0);
   }, 0);
   const legacyUserBribeRevenueUSD = legacyVoteBribes.reduce((acc, bribe) => {
-    const token = tokens.find((t) => t.id === bribe.token.id);
+    const token = tokens.find((t) => t.id === bribe.token);
     return acc + Number(bribe.amount) * Number(token?.priceUSD ?? 0);
   }, 0);
 

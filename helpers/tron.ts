@@ -88,11 +88,11 @@ export async function getTronscanTrxTransfers({
 }
 
 // Sum of TRX (in TRX, not SUN) received by `address` between the two timestamps (seconds), walking
-// every Tronscan `/api/transfer/trx` page.
-export async function sumTronscanTrxTransfers({ address, fromTimestamp, endTimestamp }: { address: string; fromTimestamp: number; endTimestamp: number }): Promise<number> {
+// every Tronscan `/api/transfer/trx` page. Transfers sent by an address in `excludeFrom` are skipped.
+export async function sumTronscanTrxTransfers({ address, fromTimestamp, endTimestamp, excludeFrom = [] }: { address: string; fromTimestamp: number; endTimestamp: number; excludeFrom?: string[] }): Promise<number> {
     const transfers = await getTronscanTrxTransfers({ address, fromTimestamp, endTimestamp, direction: "2" });
     return transfers.reduce(
-        (acc, tx) => acc + Number(tx?.amount || 0) / 1_000_000,
+        (acc, tx) => excludeFrom.includes(tx?.from) ? acc : acc + Number(tx?.amount || 0) / 1_000_000,
         0
     );
 }

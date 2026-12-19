@@ -1,7 +1,6 @@
 import ADDRESSES from '../helpers/coreAssets.json'
 import { FetchResultV2, FetchV2 } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
-import { httpGet } from "../utils/fetchURL";
 import { getDefaultDexTokensBlacklisted, getDefaultDexTokensWhitelisted } from '../helpers/lists';
 import { formatAddress } from '../utils/utils';
 
@@ -9,58 +8,6 @@ const ROUTE_RP45_EVENT = 'event Route(address indexed from, address to, address 
 const ROUTE_RP6_EVENT = 'event Route(address indexed from, address to, address indexed tokenIn, address tokenOut, uint256 amountIn, uint256 amountOutMin, uint256 amountOut, int256 slippage, uint32 indexed referralCode)'
 const ROUTE_RP7_EVENT = 'event Route(address indexed from, address to, address indexed tokenIn, address tokenOut, uint256 amountIn, uint256 amountOut, int256 slippage, uint32 indexed referralCode)'
 const ROUTE_RP9_EVENT = 'event Route(address indexed from, address to, address indexed tokenIn, address tokenOut, uint256 amountIn, uint256 amountOut, int256 slippage, uint32 indexed referralCode, bytes32 diagnosticsFirst32)'
-
-const CHAIN_ID: any = {
-  [CHAIN.ETHEREUM]: 1,
-  [CHAIN.ARBITRUM]: 42161,
-  [CHAIN.OPTIMISM]: 10,
-  [CHAIN.BASE]: 8453,
-  [CHAIN.POLYGON]: 137,
-  [CHAIN.AVAX]: 43114,
-  [CHAIN.BSC]: 56,
-  [CHAIN.LINEA]: 59144,
-  [CHAIN.ARBITRUM_NOVA]: 42170,
-  [CHAIN.XDAI]: 100,
-  [CHAIN.FANTOM]: 250,
-  [CHAIN.BITTORRENT]: 199,
-  [CHAIN.CELO]: 42220,
-  [CHAIN.FILECOIN]: 314,
-  [CHAIN.HAQQ]: 11235,
-  [CHAIN.KAVA]: 2222,
-  [CHAIN.METIS]: 1088,
-  [CHAIN.THUNDERCORE]: 108,
-  [CHAIN.SCROLL]: 534352,
-  [CHAIN.ZETA]: 7000,
-  [CHAIN.MOONBEAM]: 1284,
-  [CHAIN.MOONRIVER]: 1285,
-  [CHAIN.POLYGON_ZKEVM]: 1101,
-  [CHAIN.FUSE]: 122,
-  [CHAIN.HARMONY]: 1666600000,
-  [CHAIN.TELOS]: 40,
-  [CHAIN.BOBA]: 288,
-  [CHAIN.BOBA_BNB]: 56288,
-  [CHAIN.CORE]: 1116,
-  [CHAIN.CRONOS]: 81457,
-  [CHAIN.BLAST]: 81457,
-  [CHAIN.SKALE_EUROPA]: 2046399126,
-  [CHAIN.ROOTSTOCK]: 30,
-  [CHAIN.MANTLE]: 5000,
-  [CHAIN.ERA]: 324,
-  [CHAIN.MANTA]: 169,
-  [CHAIN.MODE]: 34443,
-  [CHAIN.TAIKO]: 167000,
-  [CHAIN.ZKLINK]: 810180,
-  [CHAIN.APECHAIN]: 33139,
-  [CHAIN.SONIC]: 146,
-  [CHAIN.HEMI]: 43111,
-  [CHAIN.KATANA]: 747474,
-  [CHAIN.HYPERLIQUID]: 999,
-  [CHAIN.BERACHAIN]: 80094,
-  [CHAIN.PLASMA]: 9745,
-  [CHAIN.MONAD]: 143,
-  [CHAIN.MEGAETH]: 4326,
-  [CHAIN.XLAYER]: 196,
-}
 
 const RP4_ADDRESS: any = {
   [CHAIN.ETHEREUM]: '0xe43ca1Dee3F0fc1e2df73A0745674545F11A59F5',
@@ -335,6 +282,7 @@ const RP9_1_ADDRESS: any = {
   [CHAIN.HYPERLIQUID]: '0x3b0aa7d38bf3c103bf02d1de2e37568cbed3d6e8',
   [CHAIN.BERACHAIN]: '0x3b0aa7d38bf3c103bf02d1de2e37568cbed3d6e8',
   [CHAIN.PLASMA]: '0x3b0aa7d38bf3c103bf02d1de2e37568cbed3d6e8',
+  [CHAIN.FUSE]: '0x3b0aa7d38bf3c103bf02d1de2e37568cbed3d6e8',
 }
 
 const RP9_2_ADDRESS: any = {
@@ -381,6 +329,7 @@ const RP9_2_ADDRESS: any = {
   [CHAIN.BERACHAIN]: '0xd2b37ade14708bf18904047b1e31f8166d39612b',
   [CHAIN.PLASMA]: '0xd2b37ade14708bf18904047b1e31f8166d39612b',
   [CHAIN.MONAD]: '0xd2b37aDE14708bf18904047b1E31F8166d39612b',
+  [CHAIN.FUSE]: '0xd2b37ade14708bf18904047b1e31f8166d39612b',
 }
 
 const RP10_ADDRESS: any = {
@@ -429,6 +378,7 @@ const RP10_ADDRESS: any = {
   [CHAIN.MONAD]: '0xe89aab725a2b2c0656248dcccc894a04661be55a',
   [CHAIN.MEGAETH]: '0xe89aab725a2b2c0656248dcccc894a04661be55a',
   [CHAIN.XLAYER]: '0xe89aab725a2b2c0656248dcccc894a04661be55a',
+  [CHAIN.FUSE]: '0xe89aab725a2b2c0656248dcccc894a04661be55a',
 }
 
 const RP11_ADDRESS: any = {
@@ -476,68 +426,29 @@ const RP11_ADDRESS: any = {
   [CHAIN.MONAD]: '0xc10ee9031f2a0b84766a86b55a8d90f357910fb4',
   [CHAIN.MEGAETH]: '0xc10ee9031f2a0b84766a86b55a8d90f357910fb4',
   [CHAIN.XLAYER]: '0xc10ee9031f2a0b84766a86b55a8d90f357910fb4',
+  [CHAIN.ARC]: '0x7906320f8247E36dD9b7B005C8DC740ED4EcC29D',
+  [CHAIN.ROBINHOOD]: '0x0e867974275cd31c25015c2753c9d75f9f355379',
+  [CHAIN.FUSE]: '0xc10ee9031f2a0b84766a86b55a8d90f357910fb4',
 }
 
-// Route processor (source unverified, so named after the RedSnwapper 0xac4c6e212a361c968f1725b4d055b47e63f80b75
-// that calls it) the Sushi swap API uses on Ethereum since 2026-10-24 and on every other chain since 2026-11-25;
-// same address on every chain and same Route event as RP9-RP11.
-// https://eth.blockscout.com/address/0xb36599414542f6630d411485d968f25592ca9091
-const RP_REDSNWAPPER_ADDRESS: any = Object.fromEntries(
-  Object.keys(RP11_ADDRESS).map((chain) => [chain, '0xb36599414542f6630d411485d968f25592ca9091'])
-)
-
-const WNATIVE_ADDRESS: any = {
-  [CHAIN.ETHEREUM]: ADDRESSES.ethereum.WETH,
-  [CHAIN.ARBITRUM]: ADDRESSES.arbitrum.WETH,
-  [CHAIN.OPTIMISM]: ADDRESSES.optimism.WETH_1,
-  [CHAIN.BASE]: ADDRESSES.optimism.WETH_1,
-  [CHAIN.POLYGON]: ADDRESSES.polygon.WMATIC_2,
-  [CHAIN.AVAX]: ADDRESSES.avax.WAVAX,
-  [CHAIN.BSC]: ADDRESSES.bsc.WBNB,
-  [CHAIN.LINEA]: ADDRESSES.linea.WETH,
-  [CHAIN.ARBITRUM_NOVA]: ADDRESSES.arbitrum_nova.WETH,
-  [CHAIN.XDAI]: ADDRESSES.xdai.WXDAI,
-  [CHAIN.FANTOM]: ADDRESSES.fantom.WFTM,
-  [CHAIN.BITTORRENT]: ADDRESSES.bittorrent.WBTT,
-  [CHAIN.CELO]: ADDRESSES.celo.CELO,
-  [CHAIN.FILECOIN]: '0x60e1773636cf5e4a227d9ac24f20feca034ee25a',
-  [CHAIN.HAQQ]: ADDRESSES.islm.ISLM,
-  [CHAIN.KAVA]: ADDRESSES.kava.WKAVA,
-  [CHAIN.METIS]: ADDRESSES.metis.WMETIS_2,
-  [CHAIN.THUNDERCORE]: ADDRESSES.thundercore.WTT,
-  [CHAIN.SCROLL]: ADDRESSES.scroll.WETH,
-  [CHAIN.ZETA]: ADDRESSES.zeta.WZETA,
-  [CHAIN.MOONBEAM]: '0xacc15dc74880c9944775448304b263d191c6077f',
-  [CHAIN.MOONRIVER]: '0xf50225a84382c74cbdea10b0c176f71fc3de0c4d',
-  [CHAIN.POLYGON_ZKEVM]: ADDRESSES.polygon_zkevm.WETH,
-  [CHAIN.FUSE]: ADDRESSES.fuse.WFUSE,
-  [CHAIN.HARMONY]: ADDRESSES.harmony.WONE,
-  [CHAIN.TELOS]: ADDRESSES.telos.WTLOS,
-  [CHAIN.BOBA]: ADDRESSES.metis.Metis,
-  [CHAIN.BOBA_BNB]: '0xc58aad327d6d58d979882601ba8dda0685b505ea',
-  [CHAIN.CORE]: ADDRESSES.core.WCORE,
-  [CHAIN.CRONOS]: ADDRESSES.cronos.WCRO_1,
-  [CHAIN.BLAST]: ADDRESSES.blast.WETH,
-  [CHAIN.SKALE_EUROPA]: ADDRESSES.null,
-  [CHAIN.ROOTSTOCK]: ADDRESSES.rsk.WRBTC1,
-  [CHAIN.MANTLE]: ADDRESSES.mantle.WMNT,
-  [CHAIN.ERA]: ADDRESSES.era.WETH,
-  [CHAIN.MANTA]: ADDRESSES.manta.WETH,
-  [CHAIN.MODE]: ADDRESSES.optimism.WETH_1,
-  [CHAIN.TAIKO]: ADDRESSES.taiko.WETH,
-  [CHAIN.ZKLINK]: ADDRESSES.zklink.WETH,
-  [CHAIN.APECHAIN]: ADDRESSES.apechain.WAPE,
-  [CHAIN.SONIC]: ADDRESSES.sonic.wS,
-  [CHAIN.HEMI]: ADDRESSES.optimism.WETH_1,
-  [CHAIN.KATANA]: ADDRESSES.optimism.WETH_1,
-  [CHAIN.HYPERLIQUID]: ADDRESSES.hyperliquid.WHYPE,
-  [CHAIN.BERACHAIN]: ADDRESSES.berachain.WBERA,
-  [CHAIN.PLASMA]: ADDRESSES.plasma.WXPL,
-  [CHAIN.MONAD]: ADDRESSES.monad.WMON,
-  [CHAIN.MEGAETH]: ADDRESSES.optimism.WETH_1,
-  [CHAIN.XLAYER]: ADDRESSES.xlayer.WOKB,
+function addressByChain(address: string, chains: string[]): Record<string, string | undefined> {
+  return Object.fromEntries(chains.map(chain => [chain, address]))
 }
 
+// Sushi router deployment maps in packages/router/src/route-processor/route-processor-{12,13}.ts.
+// RP12 was previously tracked as the processor behind RedSnwapper.
+const RP12_ADDRESS = addressByChain('0xB36599414542F6630d411485d968f25592cA9091', [
+  CHAIN.ETHEREUM, CHAIN.ARBITRUM, CHAIN.OPTIMISM, CHAIN.BASE, CHAIN.POLYGON,
+  CHAIN.AVAX, CHAIN.BSC, CHAIN.LINEA, CHAIN.XDAI, CHAIN.FILECOIN,
+  CHAIN.METIS, CHAIN.SCROLL, CHAIN.CRONOS, CHAIN.ERA, CHAIN.MANTLE,
+  CHAIN.MANTA, CHAIN.APECHAIN, CHAIN.SONIC, CHAIN.HEMI, CHAIN.KATANA,
+  CHAIN.BERACHAIN, CHAIN.PLASMA, CHAIN.MEGAETH, CHAIN.XLAYER, CHAIN.ROBINHOOD,
+])
+
+const RP13_ADDRESS = addressByChain('0x82595Fc9B72C0A3e5E0D4d83759cB3E56191BeFb', [
+  CHAIN.ETHEREUM, CHAIN.ARBITRUM, CHAIN.BASE, CHAIN.BSC, CHAIN.MONAD,
+  CHAIN.XLAYER, CHAIN.ROBINHOOD,
+])
 
 interface Log {
   tokenIn: string;
@@ -554,17 +465,23 @@ const fetch: FetchV2 = async ({ getLogs, createBalances, chain }): Promise<Fetch
 
   let logs: Array<Log> = [];
 
-  if (RP4_ADDRESS[chain]) logs = logs.concat(await getLogs({ target: RP4_ADDRESS[chain], eventAbi: ROUTE_RP45_EVENT }))
-  if (RP5_ADDRESS[chain]) logs = logs.concat(await getLogs({ target: RP5_ADDRESS[chain], eventAbi: ROUTE_RP45_EVENT }))
-  if (RP6_ADDRESS[chain]) logs = logs.concat(await getLogs({ target: RP6_ADDRESS[chain], eventAbi: ROUTE_RP6_EVENT }))
-  if (RP7_ADDRESS[chain]) logs = logs.concat(await getLogs({ target: RP7_ADDRESS[chain], eventAbi: ROUTE_RP7_EVENT }))
-  if (RP8_ADDRESS[chain]) logs = logs.concat(await getLogs({ target: RP8_ADDRESS[chain], eventAbi: ROUTE_RP7_EVENT }))
-  if (RP9_ADDRESS[chain]) logs = logs.concat(await getLogs({ target: RP9_ADDRESS[chain], eventAbi: ROUTE_RP9_EVENT }))
-  if (RP9_1_ADDRESS[chain]) logs = logs.concat(await getLogs({ target: RP9_1_ADDRESS[chain], eventAbi: ROUTE_RP9_EVENT }))
-  if (RP9_2_ADDRESS[chain]) logs = logs.concat(await getLogs({ target: RP9_2_ADDRESS[chain], eventAbi: ROUTE_RP9_EVENT }))
-  if (RP10_ADDRESS[chain]) logs = logs.concat(await getLogs({ target: RP10_ADDRESS[chain], eventAbi: ROUTE_RP9_EVENT }))
-  if (RP11_ADDRESS[chain]) logs = logs.concat(await getLogs({ target: RP11_ADDRESS[chain], eventAbi: ROUTE_RP9_EVENT }))
-  if (RP_REDSNWAPPER_ADDRESS[chain]) logs = logs.concat(await getLogs({ target: RP_REDSNWAPPER_ADDRESS[chain], eventAbi: ROUTE_RP9_EVENT }))
+  async function addRouteLogs(target: string | undefined, eventAbi: string) {
+    if (!target) return
+    logs = logs.concat(await getLogs({ target, eventAbi }))
+  }
+
+  await addRouteLogs(RP4_ADDRESS[chain], ROUTE_RP45_EVENT)
+  await addRouteLogs(RP5_ADDRESS[chain], ROUTE_RP45_EVENT)
+  await addRouteLogs(RP6_ADDRESS[chain], ROUTE_RP6_EVENT)
+  await addRouteLogs(RP7_ADDRESS[chain], ROUTE_RP7_EVENT)
+  await addRouteLogs(RP8_ADDRESS[chain], ROUTE_RP7_EVENT)
+  await addRouteLogs(RP9_ADDRESS[chain], ROUTE_RP9_EVENT)
+  await addRouteLogs(RP9_1_ADDRESS[chain], ROUTE_RP9_EVENT)
+  await addRouteLogs(RP9_2_ADDRESS[chain], ROUTE_RP9_EVENT)
+  await addRouteLogs(RP10_ADDRESS[chain], ROUTE_RP9_EVENT)
+  await addRouteLogs(RP11_ADDRESS[chain], ROUTE_RP9_EVENT)
+  await addRouteLogs(RP12_ADDRESS[chain], ROUTE_RP9_EVENT)
+  await addRouteLogs(RP13_ADDRESS[chain], ROUTE_RP9_EVENT)
 
   if (whitelistedTokens.length > 0) {
     logs = logs.filter((log: Log) => (whitelistedTokens.includes(formatAddress(log.tokenIn)) || whitelistedTokens.includes(formatAddress(log.tokenOut)))
@@ -592,7 +509,17 @@ const fetch: FetchV2 = async ({ getLogs, createBalances, chain }): Promise<Fetch
   return { dailyVolume }
 }
 
+// Sushi deployments follow k8s/charts/values.yaml. RPC issues keep four chains disabled (PRs #1623 and #5892).
 const adapters = {
+  [CHAIN.ARC]: {
+    fetch,
+    start: '2026-09-16'
+  },
+  [CHAIN.CRONOS]: { fetch },
+  [CHAIN.ROBINHOOD]: {
+    fetch,
+    start: '2026-07-14'
+  },
   [CHAIN.ARBITRUM]: {
     fetch,
     start: '2024-02-25',
@@ -617,10 +544,6 @@ const adapters = {
     fetch,
     start: '2024-03-22'
   },
-  // [CHAIN.BOBA_BNB]: {
-  //   fetch,
-  //   start: '2024-02-25'
-  // },
   [CHAIN.BSC]: {
     fetch,
     start: '2024-02-25'
@@ -657,14 +580,6 @@ const adapters = {
     fetch,
     start: '2024-02-25'
   },
-  // [CHAIN.HAQQ]: {
-  //   fetch,
-  //   start: '2024-02-25'
-  // },
-  // [CHAIN.HARMONY]: {
-  //   fetch,
-  //   start: '2024-02-25'
-  // },
   [CHAIN.KAVA]: {
     fetch,
     start: '2024-02-25'
@@ -678,13 +593,10 @@ const adapters = {
     start: '2024-02-25'
   },
   [CHAIN.MOONBEAM]: {
+    deadFrom: '2025-08-15', // Removed from Sushi's router deployment
     fetch,
     start: '2024-02-25'
   },
-  // [CHAIN.MOONRIVER]: {
-  //   fetch,
-  //   start: '2024-02-25'
-  // },
   [CHAIN.OPTIMISM]: {
     fetch,
     start: '2024-02-25'
@@ -694,6 +606,7 @@ const adapters = {
     start: '2024-02-25'
   },
   [CHAIN.POLYGON_ZKEVM]: {
+    deadFrom: '2025-08-15', // Removed from Sushi's router deployment
     fetch,
     start: '2024-02-25'
   },
@@ -708,12 +621,6 @@ const adapters = {
   // [CHAIN.SKALE_EUROPA]: {
   //   fetch,
   //   start: '2024-04-22'
-  // },
-  // thundercore halted on 2026-09-01 at block 236120709; the stale-head guard throws on the
-  // block lookup and takes every other chain's record down with it
-  // [CHAIN.THUNDERCORE]: {
-  //   fetch,
-  //   start: '2024-02-25'
   // },
   [CHAIN.ZETA]: {
     fetch,
@@ -740,6 +647,7 @@ const adapters = {
     start: '2024-02-25'
   },
   [CHAIN.ZKLINK]: {
+    deadFrom: '2026-11-13', // Removed from Sushi's router deployment
     fetch,
     start: '2024-02-25'
   },

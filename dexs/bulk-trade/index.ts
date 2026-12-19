@@ -21,6 +21,12 @@ interface Candle {
   v: number
 }
 
+const getHttpStatus = (error: unknown) => {
+  const message = error instanceof Error ? error.message : ''
+  const status = message.match(/status code (\d{3})/)?.[1]
+  return status ? Number(status) : undefined
+}
+
 const fetch = async (options: FetchOptions) => {
   const markets: unknown = await fetchURL(`${API_URL}/exchangeInfo`)
   if (!Array.isArray(markets))
@@ -50,6 +56,15 @@ const fetch = async (options: FetchOptions) => {
           // A ranged klines query answers HTTP 500 instead of [] for a market that has no candles at
           // all yet (PAPER-USD sat in exchangeInfo before its first trade, absent from /stats)
           const history: unknown = await fetchURL(`${API_URL}/klines?symbol=${encodeURIComponent(symbol)}&interval=1d`)
+            .catch(historyError => {
+              // A market with no candles at all can answer HTTP 404 on the daily history endpoint
+              // (SUSPENDED NGAS-USD and SILVER-USD stay in exchangeInfo without any klines).
+              if (getHttpStatus(historyError) === 404) {
+                console.log(`BULK ${symbol} has no kline history (HTTP 404), counting zero volume`)
+                return []
+              }
+              throw historyError
+            })
           if (Array.isArray(history) && !history.length)
             return []
           throw error

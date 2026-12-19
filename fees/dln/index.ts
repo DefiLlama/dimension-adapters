@@ -34,7 +34,11 @@ const chainConfig: Record<Chain, { chainId: number, start: string }> = {
   [CHAIN.INJECTIVE]: { chainId: 100000029, start: '2025-11-11' },
   [CHAIN.MONAD]: { chainId: 100000030, start: '2025-11-24' },
   [CHAIN.CRONOS]: { chainId: 100000019, start: '2025-12-17' },
-  [CHAIN.ROBINHOOD]: { chainId: 4663, start: '2026-07-13' }
+  [CHAIN.ROBINHOOD]: { chainId: 4663, start: '2026-07-13' },
+  // DLN chain ids from https://dln.debridge.finance/v1.0/supported-chains-info
+  [CHAIN.MEGAETH]: { chainId: 100000031, start: '2026-02-09' },
+  [CHAIN.ARC]: { chainId: 5042, start: '2026-09-16' },
+  [CHAIN.TEMPO]: { chainId: 4217, start: '2026-11-25' },
 }
 
 const prefetch = async (options: FetchOptions) => {

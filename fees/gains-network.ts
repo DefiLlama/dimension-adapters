@@ -29,6 +29,7 @@ const FEE_EVENTS: [string, string][] = [
   [charged("BorrowingFeeCharged"), "Borrowing Fees"],
 ];
 const HOLDING_FEES_CHARGED = "event HoldingFeesChargedOnTrade(uint8 indexed collateralIndex, address indexed trader, uint32 indexed index, uint64 currentPairPrice, (int256 fundingFeeCollateral, uint256 borrowingFeeCollateral, uint256 borrowingFeeCollateral_old, int256 totalFeeCollateral) tradeHoldingFees, uint256 availableCollateralInDiamond, uint256 amountSentToVaultCollateral, uint256 newRealizedTradingFeesCollateral, int256 newRealizedPnlCollateral)";
+const HOLDING_FEES_REALIZED = "event HoldingFeesRealizedOnTrade(uint8 indexed collateralIndex, address indexed trader, uint32 indexed index, uint64 currentPairPrice, (int256 fundingFeeCollateral, uint256 borrowingFeeCollateral, uint256 borrowingFeeCollateral_old, int256 totalFeeCollateral) tradeHoldingFees, int256 newRealizedPnlCollateral)";
 
 const REVENUE: string[] = [METRIC.PROTOCOL_FEES, METRIC.STAKING_REWARDS];
 
@@ -42,7 +43,7 @@ const fetch = async (options: FetchOptions) => {
   // Valued with the diamond's own collateral USD price (1e8) at the end of the window; collateralIndex is 1-based
   const collaterals = await options.api.call({ target, abi: "function getCollaterals() view returns ((address collateral, bool isActive, uint88 __placeholder, uint128 precision, uint128 precisionDelta)[])" });
   const prices = await options.api.multiCall({ target, abi: "function getCollateralPriceUsd(uint8) view returns (uint256)", calls: collaterals.map((_: any, i: number) => i + 1) });
-  const [holdingLogs, ...feeLogs] = await Promise.all([HOLDING_FEES_CHARGED, ...FEE_EVENTS.map(([eventAbi]) => eventAbi)].map((eventAbi) => options.getLogs({ target, eventAbi })));
+  const [chargedLogs, realizedLogs, ...feeLogs] = await Promise.all([HOLDING_FEES_CHARGED, HOLDING_FEES_REALIZED, ...FEE_EVENTS.map(([eventAbi]) => eventAbi)].map((eventAbi) => options.getLogs({ target, eventAbi })));
 
   const add = (collateralIndex: any, amount: any, label: string) => {
     const i = Number(collateralIndex) - 1;
@@ -54,8 +55,8 @@ const fetch = async (options: FetchOptions) => {
   };
 
   feeLogs.forEach((logs, i) => logs.forEach((e: any) => add(e.collateralIndex, e.amountCollateral, FEE_EVENTS[i][1])));
-  // v10 borrowing fees go to the gToken vault; funding fees are paid between longs and shorts and are not counted
-  holdingLogs.forEach((e: any) => add(e.collateralIndex, BigInt(e.tradeHoldingFees.borrowingFeeCollateral) + BigInt(e.tradeHoldingFees.borrowingFeeCollateral_old), "Borrowing Fees"));
+  // v10 borrowing fees go to the gToken vault, whether charged on close or realized on an open trade; funding fees are paid between longs and shorts and are not counted
+  chargedLogs.concat(realizedLogs).forEach((e: any) => add(e.collateralIndex, BigInt(e.tradeHoldingFees.borrowingFeeCollateral) + BigInt(e.tradeHoldingFees.borrowingFeeCollateral_old), "Borrowing Fees"));
 
   return { dailyFees, dailyRevenue, dailyHoldersRevenue, dailySupplySideRevenue };
 };
