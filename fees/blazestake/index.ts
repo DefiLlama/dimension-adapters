@@ -3,29 +3,21 @@ import { CHAIN } from "../../helpers/chains";
 import { getSqlFromFile, queryDuneSql } from "../../helpers/dune";
 import { METRIC } from "../../helpers/metrics";
 import { getAccountBuffer } from "../../helpers/solana";
+import ADDRESSES from "../../helpers/coreAssets.json";
 
-// SPL stake pool stk9ApL5HeVAwPLr3TLhDXdZS8ptVu7zp6ov8HFDuMi (bSOL).
-// Verified on-chain 2026-12-15 from SetFee (fee type Epoch) transactions signed by the pool manager.
-// SetFee stores the new rate in next_epoch_fee as FutureEpoch::Two, so it is copied into epoch_fee
-// two epoch boundaries later and applies to rewards earned from that epoch on. The boundary is the
-// block time of the epoch's first slot (slots per epoch 432000). Withdrawal fees are not in this
-// schedule: they are bSOL transfers into the manager fee account. Deposit fees are minted there by
-// deposit_sol and deposit_stake, and the query excludes mints, so they are not counted.
-//
-// signature | new rate | takes effect
+const STAKE_POOL = "stk9ApL5HeVAwPLr3TLhDXdZS8ptVu7zp6ov8HFDuMi";
+const STAKE_POOL_RESERVE_ACCOUNT = "rsrxDvYUXjH1RQj2Ke36LNZEVqGztATxFkqNukERqFT";
+const STAKE_POOL_WITHDRAW_AUTHORITY = "6WecYymEARvjG5ZyqkrVQ6YkhPfujNzWpSPwNKXHCbV2";
+const LST_FEE_TOKEN_ACCOUNT = "Dpo148tVGewDPyh2FkGV18gouWctbdX2fHJopJGe9xv1";
+const LST_MINT = ADDRESSES.solana.bSOL;
+
+// Epoch fee set by the pool manager's SetFee (Epoch) txs, each applied two epochs later:
 // 41aFgjKP8YL3JVogZdBx8q9kDPG82i3ueWEjaSmzcVAaKKH2SpdSsf2eXwnaDTMvmrXjXHWaw6qbj5GRdcEMuim7 | 0% | epoch 737
 // n18N1XeYtyHixwxSUbQbCiKT3zhW7UkXWKYXQLZMQSpKZb1Xdpo6n7K6nTkpxg9UTe3ys8ekodXfyrZJrE7YrJk | 2% | epoch 786
 // 2yez7FmYjgyNW4Hoii9Hdw14VCjaDeTd9twAceFUT3izrq11xQ7vXzS5oxKpggCWkrXtpkVN5a2TpbK7vsae4kRa | 3% | epoch 899
 // caAT2Rj2iXqYcspaWSG3H8hTZXcMjQWnXPQMVfarZrcnrwnSzaaTx5iTu7C77XiL9wsdBgAs8SgX5TfcaVDZp7C | 4% | epoch 901
 // 2Mk87jj8wtrTnUW1SjnrATsZ5zRxAX4zoKrScUoBiUveapSpFMR8WJsoD9QUzLJXLqcXqmwvDDtg1XH2Fw8NcehY | 5% | epoch 903
-const STAKE_POOL = "stk9ApL5HeVAwPLr3TLhDXdZS8ptVu7zp6ov8HFDuMi";
-const STAKE_POOL_RESERVE_ACCOUNT = "rsrxDvYUXjH1RQj2Ke36LNZEVqGztATxFkqNukERqFT";
-const STAKE_POOL_WITHDRAW_AUTHORITY = "6WecYymEARvjG5ZyqkrVQ6YkhPfujNzWpSPwNKXHCbV2";
-const LST_FEE_TOKEN_ACCOUNT = "Dpo148tVGewDPyh2FkGV18gouWctbdX2fHJopJGe9xv1";
-const LST_MINT = "bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1";
-
 const EPOCH_FEE_BEFORE = 0.05;
-// `from` is the unix time of the first slot of the epoch where the rate starts applying.
 const EPOCH_FEE_FROM: { from: number; fee: number }[] = [
   { from: 1738657794, fee: 0 },     // epoch 737, 2025-02-04T08:29:54Z
   { from: 1747063843, fee: 0.02 },  // epoch 786, 2025-05-12T15:30:43Z
@@ -34,9 +26,7 @@ const EPOCH_FEE_FROM: { from: number; fee: number }[] = [
   { from: 1767070167, fee: 0.05 },  // epoch 903, 2025-12-30T04:49:27Z
 ];
 
-// A UTC day is rated by the fee in effect at 00:00. process_update_stake_pool_balance mints the fee
-// for rewards credited at an epoch's first update with the old epoch_fee, then moves next_epoch_fee
-// in, so rewards credited on the boundary day still pay the old rate.
+// rewards credited on a switch day still pay the old rate, so a day uses the rate in effect at 00:00 UTC
 function epochFeeAt(timestamp: number): number {
   let fee = EPOCH_FEE_BEFORE;
   for (const step of EPOCH_FEE_FROM) {
@@ -45,7 +35,7 @@ function epochFeeAt(timestamp: number): number {
   return fee;
 }
 
-// Historical refills must not depend on today's stake pool. Only a window ending within the last few days is checked.
+// only recent windows check the live fee, so refills don't depend on today's pool
 const EPOCH_FEE_GUARD_SECONDS = 3 * 24 * 60 * 60;
 
 async function assertEpochFeeMatchesSchedule(): Promise<void> {
@@ -56,7 +46,7 @@ async function assertEpochFeeMatchesSchedule(): Promise<void> {
   if (epochFee !== epochFeeAt(Date.now() / 1000)) throw new Error(`blazestake: epoch fee is now ${epochFee}, add a dated switch to EPOCH_FEE_FROM`);
 }
 
-const EPOCH_FEE_TEXT = "5%, except 0% from 5 Feb to 12 May 2025, then 2% to 22 Dec, 3% to 26 Dec and 4% to 30 Dec 2025, by the rate in effect at 00:00 UTC";
+const EPOCH_FEE_TEXT = "5%, except 0% from 5 Feb to 12 May 2025, then 2% to 22 Dec, 3% to 26 Dec and 4% to 30 Dec 2025";
 const STAKER_SHARE_TEXT = "the rest (95-100%) stays in the pool for bSOL holders";
 const WITHDRAW_TEXT = "Includes 0.1% instant withdrawal fee and 0.1% delayed withdrawal fee";
 const MEV_TIPS = "Jito MEV tips claimed by the pool's stake accounts";
