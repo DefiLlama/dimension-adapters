@@ -674,7 +674,7 @@ const configs: Record<string, Record<string, any>> = {
     [CHAIN.EDU_CHAIN]: {factory: '0x963A7f4eB46967A9fd3dFbabD354fC294FA2BF5C', userFeesRatio: 1, revenueRatio: 0.5, protocolRevenueRatio: 0.5}
   },
   "stableswap-xyz-v3": {
-    [CHAIN.STABLE]: { factory: "0x88F0a512eF09175D456bc9547f914f48C013E4aA", revenueRatio: 0, }
+    [CHAIN.STABLE]: { factory: "0x88F0a512eF09175D456bc9547f914f48C013E4aA", extraKey: "v3", revenueRatio: 0, }
   },
   "ubeswap-v3": {
     [CHAIN.CELO]: { factory: '0x67FEa58D5a5a4162cED847E13c2c81c73bf8aeC4', start: '2024-05-20', userFeesRatio: 1, revenueRatio: 0, protocolRevenueRatio: 0 },
@@ -1372,6 +1372,19 @@ protocols['9mm'].breakdownMethodology = {
   ProtocolRevenue: { 'Protocol fees': 'Half of the kept share, retained by the protocol.' },
   HoldersRevenue: { 'Tokenholder fees': 'The other half of the kept share, passed on to token holders.' },
   SupplySideRevenue: { 'LP fees': 'Swap fee left after the protocol share, kept by the liquidity providers.' },
+}
+// the shared PoolCreated cache for this factory only holds pools created from 2026-10-06, so read the factory's own logs
+protocols['9mm'].adapter[CHAIN.PULSECHAIN].fetch = async (options: FetchOptions) => {
+  const config = configs['9mm'][CHAIN.PULSECHAIN]
+  const firstPoolBlock = 18947040 // first PoolCreated, 2023-11-28
+  const poolLogs = await options.getLogs({
+    target: config.factory, fromBlock: firstPoolBlock, toBlock: await options.getToBlock(),
+    eventAbi: 'event PoolCreated(address indexed token0, address indexed token1, uint24 indexed fee, int24 tickSpacing, address pool)',
+    onlyArgs: false, cacheInCloud: true, maxBlockRange: 500_000, // one request over the whole range comes back short on some pulse nodes
+  })
+  // a node without old history answers with recent logs only: refuse a pool list without the first pool
+  if (!poolLogs.some(log => log.blockNumber === firstPoolBlock)) throw new Error('9mm: pulse PoolCreated logs incomplete, first pool missing')
+  return getUniV3LogAdapter({ ...config, factory: undefined, pools: poolLogs.map(log => log.args.pool) })(options)
 }
 
 feesProtocols['cleopatra-exchange'].breakdownMethodology = {

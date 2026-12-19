@@ -13,6 +13,15 @@ const TOKENOMICS_REVAMP_DATE = "2026-04-23";
 
 const VAULT = '0xBA12222222228d8Ba445958a75a0704d566BF2C8'
 
+const EXPLOIT_SWAPS = [
+  { chain: CHAIN.ETHEREUM, poolId: '0x9c6d47ff73e0f5e51be5fd53236e3f595c5793f200020000000000000000042c', fromBlock: 26649887, toBlock: 26649909, reason: '2026-12-17 batchSwap loops by 0x343de4fe reporting more cbETH than its supply, no tokens moved' },
+  { chain: CHAIN.POLYGON, poolId: '0xaf5e0b5425de1f5a630a8cb5aa9d97b8141c908d000200000000000000000366', fromBlock: 99177034, toBlock: 99185920, reason: '2026-12-17 batchSwap loops by 0x343de4fe reporting more WMATIC than its supply, no tokens moved' },
+  { chain: CHAIN.POLYGON, poolId: '0xc17636e36398602dd37bb5d1b3a9008c7629005f0002000000000000000004c4', fromBlock: 99177034, toBlock: 99185920, reason: '2026-12-17 batchSwap loops by 0x343de4fe reporting more WMATIC than its supply, no tokens moved' },
+]
+
+const isExploitSwap = (chain: string, log: any) => EXPLOIT_SWAPS.some(({ chain: exploitChain, poolId, fromBlock, toBlock }) =>
+  exploitChain === chain && poolId === log.args.poolId.toLowerCase() && log.blockNumber >= fromBlock && log.blockNumber <= toBlock)
+
 const LABELS = {
   SwapFees: 'Token Swap Fees',
   FlashloanFees: 'Flashloan Fees',
@@ -38,7 +47,9 @@ async function getFees(options: FetchOptions) {
   const dailyRevenue = createBalances()
   const dailySupplySideRevenue = createBalances()
 
-  const logs_swap = await getLogs({ target: VAULT, eventAbi: event_swap, })
+  const logs_swap = (await getLogs({ target: VAULT, eventAbi: event_swap, onlyArgs: false }))
+    .filter((log: any) => !isExploitSwap(options.chain, log))
+    .map((log: any) => log.args)
   const logs_flash_bot = await getLogs({ target: VAULT, eventAbi: event_flash_bot, })
   // flash loan fees are paid to the ProtocolFeesCollector
   logs_flash_bot.forEach((log: any) => {

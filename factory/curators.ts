@@ -51,7 +51,8 @@ const configs: Record<string, CuratorConfig> = {
           { address: '0x03d1ec0d01b659b89a87eabb56e4af5cb6e14bfc', initializedAt: 1731000143 }, // 9Summits Flagship USDC
           { address: '0xb09f761cb13baca8ec087ac476647361b6314f98', initializedAt: 1739812859 }, // Flagship cbBTC
           { address: '0xd0c4c9386f7509c44987f43136be7d4349ccddc9', initializedAt: 1770290783 }, // 9Summits Flagship EURC
-          { address: '0x7f35dea44a192764aa50d50e5f0ece1d5a8b0e45', initializedAt: 1780594883 }, // Flint USD
+          // Flint USD: NAV set to 0 on 2026-10-15 10:36 UTC with all shares outstanding and its Safe's assets kept, not a yield loss
+          { address: '0x7f35dea44a192764aa50d50e5f0ece1d5a8b0e45', initializedAt: 1780594883, writtenOffAt: 1792060571 },
           { address: '0x4ef75e307f7edbf0462c679192c1ff7e911c389a', initializedAt: 1791467735 }, // f(x) Protocol - Leveraged ecosystem vault
           { address: '0x5f9efcc03b95609346798596494cf9dbaf176312', initializedAt: 1791986399 }, // Flint EUR
           { address: '0xd2386d8413c2ec4a761901da14c74a98ebe5054b', initializedAt: 1792403207 }, // Flint USD (v2)
@@ -95,6 +96,7 @@ const configs: Record<string, CuratorConfig> = {
     },
   },
   'anthias': {
+    doublecounted: true, // also in moonwell-vaults
     vaults: {
       [CHAIN.BASE]: {
         // Anthias Labs, verified curator on api.morpho.org.
@@ -110,6 +112,7 @@ const configs: Record<string, CuratorConfig> = {
           '0x5083b1387Ec3d4Ee6467B83890D98f1AF93F7c48',
           '0x48a90E85be5C56b0A669985A12ee7C449fC79965',
         ],
+        start: '2026-02-04', // curator() of the Moonwell vaults switched to Anthias Labs
       },
     },
   },
@@ -200,12 +203,14 @@ const configs: Record<string, CuratorConfig> = {
     },
   },
   "b-protocol": {
+    doublecounted: true, // also in moonwell-vaults, relend and block-analitica
     vaults: {
       [CHAIN.ETHEREUM]: {
         morphoVaultOwners: ['0xf7D44D5a28d5AF27a7F9c8fc6eFe0129e554d7c4', '0x2566f66f68ed438726AD904524FB306A03FdB80B', '0x17e7bB9fe7983947FdCf02c1E3d8e6C92C21da54'],
       },
       [CHAIN.BASE]: {
         morphoVaultOwners: ['0x17e7bB9fe7983947FdCf02c1E3d8e6C92C21da54'],
+        deadFrom: '2026-02-04', // curator() of these Moonwell vaults switched to Anthias Labs
       },
     },
   },
@@ -934,8 +939,14 @@ const configs: Record<string, CuratorConfig> = {
       [CHAIN.PHAROS]: {
         // "RockawayX USDC" (roxUSDC), Morpho V2, performanceFee 15%. Its curator safe
         // 0x8747...d846 is 2-of-3 with 0xBDa6...f9e5, the sole owner of the Base deployer safe
-        // 0x22d4...676a above. Morpho's API does not cover Pharos, so it is listed by address.
-        morphoV2: ['0x047cd0a91e9b92ed979189a6c8a120bf280f02e5'],
+        // 0x22d4...676a above. Morpho's API does not cover Pharos, so its vaults are listed by address.
+        // "RockawayX Reservoir Ecosystem" (deployed 2026-10-29), Morpho V2, performanceFee 15%,
+        // managementFee 0%, same owner and curator safe 0x8747...d846 as roxUSDC. Before its
+        // deployment the vault calls fail and getVaultERC4626Info skips it.
+        morphoV2: [
+          '0x047cd0a91e9b92ed979189a6c8a120bf280f02e5', // RockawayX USDC (roxUSDC)
+          '0x1275671ccbff43d9a0676f70c22d99a9328a5842', // RockawayX Reservoir Ecosystem
+        ],
         start: '2026-07-14',
       },
       [CHAIN.MONAD]: {
@@ -1065,6 +1076,8 @@ const configs: Record<string, CuratorConfig> = {
           '0xcb0a0b2f84D0EaD648De7e10B85093b7F0FdA072', // tGBP (0xbeef...f04F)
           '0x274c71c8C071f2E29f0cC964767a7C8b31F5C544', // Grove x Steakhouse USDC (0xBeeF...4111)
         ],
+        // Waterline vaults (serviced by Steakhouse, waterline.build) that no owner above resolves; fees go to 0x255c7705
+        morphoV2: ['0xbeEFF75262b2eC16a3C62a807F02EE7627654931', '0x7d4741ba166B21cf3168A9A0ea71388531C52FF7'],
         start: '2024-07-29',
       },
       [CHAIN.BASE]: {
@@ -1194,7 +1207,7 @@ const configs: Record<string, CuratorConfig> = {
     },
     vaults: {
       [CHAIN.ETHEREUM]: {
-        morphoVaultOwners: ['0x59e608E4842162480591032f3c8b0aE55C98d104'],
+        // the Morpho vaults created with owner 0x59e608E4842162480591032f3c8b0aE55C98d104 are 9Summits vaults, counted in 9summits
         eulerVaultOwners: ['0x7c615e12D1163fc0DdDAA01B51922587034F5C93'],
         // Lagoon vaults the Tulipa TVL adapter lists, minus RockSolid (in rocksolid-network) and Flagship cbBTC (in 9summits)
         lagoonVaults: [
@@ -1218,6 +1231,14 @@ const configs: Record<string, CuratorConfig> = {
   },
   "vault-bridge": {
     breakdownFees: true,
+    doublecounted: true, // also in steakhouse and fees/gauntlet
+    externalCurators: true,
+    methodology: {
+      Fees: "Total yield earned by the Vault Bridge vaults on Morpho, including the curators' performance fees.",
+      Revenue: "None: Vault Bridge keeps no share of the vault performance fees, which go to the curators Steakhouse and Gauntlet.",
+      ProtocolRevenue: "None: Vault Bridge keeps no share of the vault performance fees, which go to the curators Steakhouse and Gauntlet.",
+      SupplySideRevenue: "Yield passed on to vault depositors (mostly the Vault Bridge tokens, which stream it to the connected chain), plus the performance fees paid to the curators Steakhouse and Gauntlet.",
+    },
     vaults: {
       [CHAIN.ETHEREUM]: {
         morpho: ['0xBEefb9f61CC44895d8AEc381373555a64191A9c4', '0xc54b4E08C1Dcc199fdd35c6b5Ab589ffD3428a8d', '0x31A5684983EeE865d943A696AAC155363bA024f9', '0x812B2C6Ab3f4471c0E43D4BB61098a9211017427'],
@@ -1239,6 +1260,14 @@ const configs: Record<string, CuratorConfig> = {
     },
   },
   "waterline": {
+    doublecounted: true, // also in steakhouse
+    externalCurators: true,
+    methodology: {
+      Fees: "Total yield earned by the Waterline vaults on Morpho, including the performance fees.",
+      Revenue: "None: the vault performance fees go to Steakhouse Financial, which services the vaults, and count as Steakhouse revenue.",
+      ProtocolRevenue: "None: the vault performance fees go to Steakhouse Financial, which services the vaults, and count as Steakhouse revenue.",
+      SupplySideRevenue: "Yield passed on to vault depositors, plus the performance fees paid to Steakhouse Financial, which services the vaults.",
+    },
     vaults: {
       [CHAIN.ETHEREUM]: {
         // Waterline, verified curator on api.morpho.org (curator 0xC5fA35a7, owner 0x5c48Cffd).

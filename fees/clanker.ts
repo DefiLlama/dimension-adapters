@@ -2,6 +2,7 @@ import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import CoreAddresses from "../helpers/coreAssets.json";
 import { addTokensReceived } from "../helpers/token";
+import { Balances } from "@defillama/sdk";
 import { ethers } from "ethers";
 
 const BUY_BACK_WALLETS = ['0x8d4ab2a3e89eadfdc729204adf863a0bfc7746f6'];
@@ -21,12 +22,10 @@ const DIVIDEND_TAX_CREDITED = 'event DividendTaxCredited(bytes32 indexed poolId,
 const INTEGRATOR_TAX_CREDITED = 'event IntegratorTaxCredited(bytes32 indexed poolId, address indexed recipient, address currency, uint256 amount)';
 
 const WETH_TRANSFER = 'event Transfer(address indexed from, address indexed to, uint256 value)';
+const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 
-// Base, v3.0 and v2 LPLockerv2: many claims pay Clanker's part into 0xSplits splits instead of a fee wallet, e.g. the
-// split 0x3d099bdf… of Bankr-deployed v3.0 tokens (66% to Bankr's Safe 0x5f8da8…, 34% to 0x1eaf444e…; created in tx
-// 0x9ad11b1a6fa3e65019ba2ef89877cd66b878deb3ccd6438ced871bea8da2248d; see fees/bankr.ts). Each split below credits 0x1eaf444e… in the
-// Splits Warehouse at the same share in every distribution. Counted when a locker pays the split, at Clanker's share; the
-// splits' credits and the warehouse's withdrawals to 0x1eaf444e… are not counted again.
+// Base 0xSplits splits that pre-v4 lockers pay Clanker's part into, by Clanker's fixed share; every SplitsWarehouse
+// credit to 0x1eaf444e… matches it (0x3d099bdf… is Bankr's v3.0 split, see fees/bankr.ts)
 const SPLITS_WAREHOUSE = '0x8fb66f38cf86a3d5e8768f8f1754a24a6c661fb8';
 const CLANKER_SPLIT_PCT: Record<string, bigint> = {};
 for (const [pct, splits] of [
@@ -61,18 +60,10 @@ for (const [pct, splits] of [
     '0x5f7cee98175891b4bda45bf6e85bde756867a8cc', '0x039dea15f7848922561736933c5827a3ef9fc24a',
   ]],
 ] as [bigint, string[]][]) for (const split of splits) CLANKER_SPLIT_PCT[split] = pct;
-// 0xSplits V2 pays the caller of distribute the split's distributionIncentive (per 1e6) before the shares apply; these
-// splits set 6 in their SplitCreated event, the others 0
-const SPLIT_INCENTIVE_PPM: Record<string, bigint> = {};
-for (const split of [
-  '0x3d099bdf43e68eab7910fb9a9033fe20f182dbc9', '0x294cb62348785db1945aebb0535c24417dd306a8',
-  '0x163ffad94b77112611d79361b644e71c536a0e33', '0xdff323fc2f8c7a03e2637791e1a381aacd7693d9',
-  '0xc47a6e2e22290debf998efb32a5f94c6a2f6e406', '0x490f89f8c65a74617b771eb984aa60528a22ca0f',
-  '0xf73aacf31f5edf2e1e6c3bf7c2c0ab1c1c06a07d', '0x1738622e19cb2c27c89ba179034b7d6c6c45ec26',
-  '0x729e46b84eeed1d76ef25345a2a664a00c2177c4', '0xe5556f41eb94ead858236aa10fe7058b33d75523',
-]) SPLIT_INCENTIVE_PPM[split] = 6n;
-// the lockers that pay those splits: v3.0, v2, and the locker 0x17bf1139… that pays split 0xa1786a4e…
+// v3.0 and v2 LP lockers (Clanker docs, deployed contracts) and the locker 0x17bf1139… that pay those splits
 const SPLIT_PAYERS = new Set(['0x5ec4f99f342038c67a312a166ff56e6d70383d86', '0x618a9840691334ee8d24445a4ada4284bf42417d', '0x17bf113943cad1b62ca4b1bd51d6493fe07ee3c0']);
+// collects the fees of Clanker's own position straight to 0x1eaf444e…, the only claim sender not funded in the same tx
+const CLANKER_WETH_POOL = '0xc1a6fbedae68e1472dbb91fe29b51f7a0bd44f97';
 
 const CHAIN_CONFIG: Record<string, { feeWallets?: string[]; tokens?: string[]; v4PoolManager?: string; taxHook?: string; start: string }> = {
   [CHAIN.BASE]: {
@@ -83,8 +74,7 @@ const CHAIN_CONFIG: Record<string, { feeWallets?: string[]; tokens?: string[]; v
       '0x04F6ef12a8B6c2346C8505eE4Cff71C43D2dd825', // v0_fee_recipient
     ],
     tokens: [CoreAddresses.base.WETH],
-    // the v4 protocol fee reaches the fee wallets from the Uniswap v4 PoolManager; the other senders are older LP
-    // lockers (v0/v1 per-token, v2, v3.0, v3.1) and the CLANKER/WETH pool collecting Clanker's own position
+    // Uniswap v4 PoolManager, pays the v4 protocol fee; WETH from other senders is booked as pre-v4 locker claims
     v4PoolManager: '0x498581fF718922c3f8e6A244956aF099B2652b2b',
     // Clanker v5 hook, deployed 2026-10-31 at block 53331368
     taxHook: '0x5E320eA6278107968C119942E57d876c5F922AcC',
@@ -119,6 +109,8 @@ const CHAIN_CONFIG: Record<string, { feeWallets?: string[]; tokens?: string[]; v
     // base and unichain. Deployed 2026-07-08 at block 4570632.
     feeWallets: ['0xD3f2cC1731b7Fd17f28798835C2E02f0a1839A94'],
     tokens: [CoreAddresses.robinhood.WETH],
+    // Clanker v5 hook, deployed 2026-11-05 at block 106650212
+    taxHook: '0x565189a6780D1a50FC1792F64db8e4881119AaCC',
     start: "2026-07-08",
   },
   [CHAIN.BSC]: {
@@ -133,6 +125,48 @@ const CHAIN_CONFIG: Record<string, { feeWallets?: string[]; tokens?: string[]; v
     taxHook: '0x3eA9581a32a396F69b177B65b91149Cf887BEACC',
     start: "2026-11-06",
   },
+};
+
+const toTopics = (addresses: string[]) => addresses.map(address => ethers.zeroPadValue(address, 32));
+
+// Pre-v4 LP lockers split each claim at their own rates (v3.1 pays Clanker 20%, v0/v1 per-token lockers 50% or 60%),
+// so a claim is booked at the WETH the locker pays out in that tx, not x6
+const addLegacyLockerClaims = async (options: FetchOptions, feeWallets: string[], tokens: string[], v4PoolManager: string, balances: { dailyFees: Balances; dailyRevenue: Balances; dailySupplySideRevenue: Balances }) => {
+  const isFeeWallet = new Set(feeWallets.map(wallet => wallet.toLowerCase()));
+  const notAClaimSender = (from: string) => from === v4PoolManager.toLowerCase() || from === SPLITS_WAREHOUSE || isFeeWallet.has(from) || CLANKER_SPLIT_PCT[from] !== undefined;
+  const getTransfers = (topics: (string[] | null)[]) => options.getLogs({ targets: tokens, eventAbi: WETH_TRANSFER, onlyArgs: false, topics: [TRANSFER_TOPIC, ...topics] as any });
+
+  const claimPayments = (await getTransfers([null, toTopics([...feeWallets, ...Object.keys(CLANKER_SPLIT_PCT)])])).filter((log: any) => {
+    const from = log.args.from.toLowerCase();
+    if (log.args.value === 0n || notAClaimSender(from)) return false;
+    return isFeeWallet.has(log.args.to.toLowerCase()) || SPLIT_PAYERS.has(from);
+  });
+  const claimSenders = new Set(claimPayments.map((log: any) => `${log.transactionHash}:${log.args.from.toLowerCase()}`));
+  const senders: string[] = [...new Set(claimPayments.map((log: any) => log.args.from.toLowerCase() as string))];
+  if (!senders.length) return;
+
+  const lockers = senders.filter(sender => sender !== CLANKER_WETH_POOL);
+  const [payouts, fundings] = await Promise.all([
+    getTransfers([toTopics(senders)]),
+    lockers.length ? getTransfers([null, toTopics(lockers)]) : [],
+  ]);
+  // a locker pays out WETH its pool sent it in the same tx; WETH that EOAs or Safes send straight to a fee wallet is not a claim
+  const funded = new Set(fundings.map((log: any) => `${log.transactionHash}:${log.args.to.toLowerCase()}`));
+
+  for (const log of payouts) {
+    const from = log.args.from.toLowerCase();
+    const to = log.args.to.toLowerCase();
+    const claim = `${log.transactionHash}:${from}`;
+    if (!claimSenders.has(claim) || (from !== CLANKER_WETH_POOL && !funded.has(claim))) continue;
+    // the pool collecting into a locker is booked at the locker; the pool paying the buyback executor is the executor's swap
+    if (claimSenders.has(`${log.transactionHash}:${to}`) || to === BUY_BACK_EXECUTOR) continue;
+
+    const value: bigint = log.args.value;
+    const toClanker = isFeeWallet.has(to) ? value : value * (CLANKER_SPLIT_PCT[to] ?? 0n) / 100n;
+    balances.dailyFees.add(log.address, value, "Swap Fees");
+    if (toClanker > 0n) balances.dailyRevenue.add(log.address, toClanker, "Swap Fees To Protocol");
+    if (value > toClanker) balances.dailySupplySideRevenue.add(log.address, value - toClanker, "Swap Fees To Creators");
+  }
 };
 
 const fetch = async (options: FetchOptions) => {
@@ -156,48 +190,8 @@ const fetch = async (options: FetchOptions) => {
     dailyFees.addBalances(rawRevenue.clone(6), "Swap Fees");
     dailyRevenue.addBalances(rawRevenue, "Swap Fees To Protocol");
     dailySupplySideRevenue.addBalances(rawRevenue.clone(5), "Swap Fees To Creators");
-  }
 
-  if (feeWallets && tokens && v4PoolManager) {
-    // Older lockers split each claim between Clanker and the creator at their own rates (v3.1 pays Clanker 20%, the
-    // v0/v1 per-token lockers 60% or 50%), and the CLANKER/WETH pool 0xc1a6fbed… also collects Clanker's own position
-    // straight to 0x1eaf444e… (100% Clanker, no creator part), so the x6 above does not apply. A claim's fee is the WETH the sender pays
-    // out in that transaction; what reaches the fee wallets is Clanker's, and so is Clanker's share of what a locker
-    // pays one of the splits above; the rest goes to creators. Payments to another sender paying the fee wallets in the same
-    // transaction (a pool collecting into a locker) are counted once, at that sender. Zero-value transfers (address
-    // poisoning) are not claims, WETH the CLANKER/WETH pool pays the buyback executor in the same transaction is the
-    // executor's swap, and payouts of the splits or the Splits Warehouse are not claims (a split is counted when the
-    // locker pays it).
-    const isFeeWallet = new Set(feeWallets.map(a => a.toLowerCase()));
-    const receipts = (await options.getLogs({
-      targets: tokens, eventAbi: WETH_TRANSFER, onlyArgs: false,
-      topics: ['0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef', null as any, [...feeWallets, ...Object.keys(CLANKER_SPLIT_PCT)].map(a => ethers.zeroPadValue(a, 32)) as any],
-    })).filter((log: any) => {
-      const from = log.args.from.toLowerCase();
-      if (log.args.value === 0n || from === v4PoolManager.toLowerCase() || from === SPLITS_WAREHOUSE || CLANKER_SPLIT_PCT[from] || isFeeWallet.has(from)) return false;
-      return isFeeWallet.has(log.args.to.toLowerCase()) || SPLIT_PAYERS.has(from);
-    });
-    const sendersInTx: Record<string, Set<string>> = {};
-    for (const log of receipts) {
-      (sendersInTx[log.transactionHash] ??= new Set()).add(log.args.from.toLowerCase());
-    }
-    const senders = [...new Set(receipts.map((log: any) => log.args.from.toLowerCase()))];
-    if (senders.length) {
-      const payouts = await options.getLogs({
-        targets: tokens, eventAbi: WETH_TRANSFER, onlyArgs: false,
-        topics: ['0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef', senders.map(a => ethers.zeroPadValue(a, 32)) as any],
-      });
-      for (const log of payouts) {
-        const from = log.args.from.toLowerCase();
-        const to = log.args.to.toLowerCase();
-        const claimSenders = sendersInTx[log.transactionHash];
-        if (!claimSenders?.has(from) || claimSenders.has(to) || to === BUY_BACK_EXECUTOR) continue;
-        dailyFees.add(log.address, log.args.value, "Swap Fees");
-        const toClanker = isFeeWallet.has(to) ? log.args.value : CLANKER_SPLIT_PCT[to] ? log.args.value * (1_000_000n - (SPLIT_INCENTIVE_PPM[to] ?? 0n)) * CLANKER_SPLIT_PCT[to] / 100_000_000n : 0n;
-        if (toClanker > 0n) dailyRevenue.add(log.address, toClanker, "Swap Fees To Protocol");
-        if (log.args.value > toClanker) dailySupplySideRevenue.add(log.address, log.args.value - toClanker, "Swap Fees To Creators");
-      }
-    }
+    if (v4PoolManager) await addLegacyLockerClaims(options, feeWallets, tokens, v4PoolManager, { dailyFees, dailyRevenue, dailySupplySideRevenue });
   }
 
   if (taxHook) {
@@ -252,33 +246,33 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "Total swap fees paid by traders in Clanker-deployed Uniswap v4 pools (creator fee + Clanker's 20% of creator fee). On Base, fees of pre-v4 Clanker pools are counted when WETH reaches a Clanker fee wallet from a sender other than the Uniswap v4 PoolManager, or reaches a 0xSplits split that pays Clanker from an LP locker: all WETH that sender pays out in that transaction. The sender is an LP locker paying out a claim, or the CLANKER/WETH pool collecting the fees of Clanker's own position straight to a fee wallet. On Base, BNB Chain, Monad and Elysium (Clanker v5), the buy and sell tax paid on every swap in a launch's pool, including the anti-snipe surcharge of its first seconds of trading; the part of the tax that is burned in the launched token is excluded.",
-  Revenue: "Clanker protocol's cut: 20% of the creator LP fee charged on top of each swap. On Base, for pre-v4 pools, the part of each LP locker claim paid to a Clanker fee wallet, all of what the CLANKER/WETH pool pays a fee wallet when it collects Clanker's own position, and Clanker's share (34%, 50% or 66%, fixed per split) of what a locker pays into a 0xSplits split that pays Clanker, counted when the locker pays the split, not when the split credits Clanker or Clanker withdraws from the Splits Warehouse. On Base, BNB Chain, Monad and Elysium (Clanker v5), the protocol's share of each swap's tax (10% of the tax, at least 0.5% and at most 1% of the trade), the anti-snipe surcharge, and dividend shares redirected to Clanker while no holder qualifies.",
-  ProtocolRevenue: "Clanker protocol's cut of swap fees (on Base, BNB Chain, Monad and Elysium also the anti-snipe surcharge and redirected dividend shares), minus the amount spent buying back CLANKER (negative when a buyback exceeds the period's revenue).",
+  Fees: "Total swap fees paid by traders in Clanker-deployed Uniswap v4 pools (creator fee + Clanker's 20% of creator fee). On Base, the WETH fees of pre-v4 Clanker pools that an LP locker pays out in each claim, and the fees of Clanker's own CLANKER/WETH position; WETH sent straight to Clanker's wallets outside a claim is excluded. On Base, BNB Chain, Monad, Robinhood Chain and Elysium (Clanker v5), the buy and sell tax paid on every swap in a launch's pool, including the anti-snipe surcharge of its first seconds of trading; the part of the tax that is burned in the launched token is excluded.",
+  Revenue: "Clanker protocol's cut: 20% of the creator LP fee charged on top of each swap. On Base, Clanker's part of each pre-v4 locker claim (e.g. 20% on v3.1, 60% on v1 lockers; through a 0xSplits split, Clanker's fixed 34%, 50% or 66% share of the split's part) and all fees of its own CLANKER/WETH position. On Base, BNB Chain, Monad, Robinhood Chain and Elysium (Clanker v5), the protocol's share of each swap's tax (10% of the tax, at least 0.5% and at most 1% of the trade), the anti-snipe surcharge, and dividend shares redirected to Clanker while no holder qualifies.",
+  ProtocolRevenue: "Clanker protocol's cut of swap fees (on Base, BNB Chain, Monad, Robinhood Chain and Elysium also the anti-snipe surcharge and redirected dividend shares), minus the amount spent buying back CLANKER (negative when a buyback exceeds the period's revenue).",
   HoldersRevenue: "CLANKER tokens bought on the market with protocol revenue and sent to the buyback wallets.",
-  SupplySideRevenue: "Token creator's LP rewards, claimable from the initial single-sided Uniswap v4 position. On Base, also the part of each pre-v4 locker claim paid to the creator and interface (none when the CLANKER/WETH pool collects Clanker's own position), including the other recipients' share of a locker's payments into a split that pays Clanker. On Base, BNB Chain, Monad and Elysium (Clanker v5), the creators' and integrators' shares of each swap's tax and the dividend share paid to holders of the launched token.",
+  SupplySideRevenue: "Token creator's LP rewards, claimable from the initial single-sided Uniswap v4 position. On Base, the part of each pre-v4 locker claim paid to the creator, the interface and a split's other recipients. On Base, BNB Chain, Monad, Robinhood Chain and Elysium (Clanker v5), the creators' and integrators' shares of each swap's tax and the dividend share paid to holders of the launched token.",
 };
 
 const breakdownMethodology = {
   Fees: {
-    "Swap Fees": "Total trading fees accrued in Clanker-deployed Uniswap v4 pools. On Base, for pre-v4 pools, all WETH an LP locker pays out in a claim that reaches a Clanker fee wallet or a 0xSplits split that pays Clanker, and the WETH the CLANKER/WETH pool pays straight to a fee wallet when it collects Clanker's own position. On Base, BNB Chain, Monad and Elysium, the Clanker v5 tax on each swap in the pool's quote currency, from the hook's credit events.",
-    "Anti-Snipe Fees": "Surcharge on top of the normal Clanker v5 tax on swaps in the first 20 seconds of a launch's trading (Base, BNB Chain, Monad and Elysium).",
+    "Swap Fees": "Total trading fees accrued in Clanker-deployed Uniswap v4 pools. On Base, also the WETH each pre-v4 LP locker claim pays out and the fees of Clanker's own CLANKER/WETH position. On Base, BNB Chain, Monad, Robinhood Chain and Elysium, the Clanker v5 tax on each swap in the pool's quote currency, from the hook's credit events.",
+    "Anti-Snipe Fees": "Surcharge on top of the normal Clanker v5 tax on swaps in the first 20 seconds of a launch's trading (Base, BNB Chain, Monad, Robinhood Chain and Elysium).",
   },
   Revenue: {
-    "Swap Fees To Protocol": "Clanker protocol's 20% cut of LP fees, tracked via WETH (WBNB and USDT on BNB Chain, WMON and HST on Monad) received by Clanker fee wallets; for pre-v4 pools on Base, the part of each LP locker claim paid to those wallets and all of what the CLANKER/WETH pool pays them when it collects Clanker's own position, plus Clanker's share of a locker's payments into a 0xSplits split that pays Clanker. On Base, BNB Chain, Monad and Elysium, the protocol's share of the Clanker v5 tax plus dividend shares redirected to the protocol (ProtocolFeeCredited and DividendTaxRedirected events).",
-    "Anti-Snipe Fees To Protocol": "All Clanker v5 anti-snipe surcharges, credited to Clanker's protocol fee recipient (Base, BNB Chain, Monad and Elysium).",
+    "Swap Fees To Protocol": "Clanker protocol's 20% cut of LP fees, tracked via WETH (WBNB and USDT on BNB Chain, WMON and HST on Monad) received by Clanker fee wallets; on Base, Clanker's part of each pre-v4 locker claim, including its fixed share of claims paid through a 0xSplits split, and all fees of its own CLANKER/WETH position. On Base, BNB Chain, Monad, Robinhood Chain and Elysium, the protocol's share of the Clanker v5 tax plus dividend shares redirected to the protocol (ProtocolFeeCredited and DividendTaxRedirected events).",
+    "Anti-Snipe Fees To Protocol": "All Clanker v5 anti-snipe surcharges, credited to Clanker's protocol fee recipient (Base, BNB Chain, Monad, Robinhood Chain and Elysium).",
   },
   ProtocolRevenue: {
-    "Swap Fees To Protocol": "Clanker protocol's 20% cut of LP fees, tracked via WETH (WBNB and USDT on BNB Chain, WMON and HST on Monad) received by Clanker fee wallets; for pre-v4 pools on Base, the part of each LP locker claim paid to those wallets and all of what the CLANKER/WETH pool pays them when it collects Clanker's own position, plus Clanker's share of a locker's payments into a 0xSplits split that pays Clanker. On Base, BNB Chain, Monad and Elysium, the protocol's share of the Clanker v5 tax plus dividend shares redirected to the protocol (ProtocolFeeCredited and DividendTaxRedirected events).",
-    "Anti-Snipe Fees To Protocol": "All Clanker v5 anti-snipe surcharges, credited to Clanker's protocol fee recipient (Base, BNB Chain, Monad and Elysium).",
+    "Swap Fees To Protocol": "Clanker protocol's 20% cut of LP fees, tracked via WETH (WBNB and USDT on BNB Chain, WMON and HST on Monad) received by Clanker fee wallets; on Base, Clanker's part of each pre-v4 locker claim, including its fixed share of claims paid through a 0xSplits split, and all fees of its own CLANKER/WETH position. On Base, BNB Chain, Monad, Robinhood Chain and Elysium, the protocol's share of the Clanker v5 tax plus dividend shares redirected to the protocol (ProtocolFeeCredited and DividendTaxRedirected events).",
+    "Anti-Snipe Fees To Protocol": "All Clanker v5 anti-snipe surcharges, credited to Clanker's protocol fee recipient (Base, BNB Chain, Monad, Robinhood Chain and Elysium).",
   },
   HoldersRevenue: {
     "Token Buy Back": "CLANKER tokens bought back and sent to the buyback wallet (a Safe from 2026-04-02).",
   },
   SupplySideRevenue: {
-    "Swap Fees To Creators": "Token creator's LP rewards, claimable from the initial single-sided Uniswap v4 position. On Base, also the part of each pre-v4 locker claim paid to the creator and interface (none when the CLANKER/WETH pool collects Clanker's own position), including the other recipients' share of a locker's payments into a split that pays Clanker. On Base, BNB Chain, Monad and Elysium, the creator reward slots' share of the Clanker v5 tax (CreatorTaxCredited events).",
-    "Swap Fees To Holder Dividends": "The dividend share of the Clanker v5 tax, paid through each launch's dividend contract to holders of that launched token, not CLANKER (Base, BNB Chain, Monad and Elysium).",
-    "Swap Fees To Integrators": "The integrator share of the Clanker v5 tax, credited to the integrator's fee recipient (IntegratorTaxCredited events, Base, BNB Chain, Monad and Elysium).",
+    "Swap Fees To Creators": "Token creator's LP rewards, claimable from the initial single-sided Uniswap v4 position. On Base, also the part of each pre-v4 locker claim paid to the creator, the interface and a split's other recipients. On Base, BNB Chain, Monad, Robinhood Chain and Elysium, the creator reward slots' share of the Clanker v5 tax (CreatorTaxCredited events).",
+    "Swap Fees To Holder Dividends": "The dividend share of the Clanker v5 tax, paid through each launch's dividend contract to holders of that launched token, not CLANKER (Base, BNB Chain, Monad, Robinhood Chain and Elysium).",
+    "Swap Fees To Integrators": "The integrator share of the Clanker v5 tax, credited to the integrator's fee recipient (IntegratorTaxCredited events, Base, BNB Chain, Monad, Robinhood Chain and Elysium).",
   },
 };
 
