@@ -32,6 +32,7 @@ const fetch = async (options: FetchOptions) => {
     eventAbi: Liquidate,
     entireLog: true,
     parseLog: true,
+    allowParseFailure: true,
   })
 
   const liquidationData: { vault: string; event: any }[] = []
