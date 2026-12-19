@@ -1,6 +1,6 @@
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
-import { httpGet } from "../utils/fetchURL";
+import fetchURL from "../utils/fetchURL";
 
 //https://wormhole.com/docs/products/reference/contract-addresses
 const API = "https://api.wormholescan.io/api/v1/operations";
@@ -73,7 +73,7 @@ const getOperations = async (from: number, to: number): Promise<Operation[]> => 
   const iso = (t: number) => new Date(t * 1000).toISOString().replace(".000Z", "Z");
   const operations = new Map<string, Operation>();
   for (let page = 0; ; page++) {
-    const { operations: rows } = await httpGet(`${API}?from=${iso(from)}&to=${iso(to)}&pageSize=${PAGE_SIZE}&page=${page}`);
+    const { operations: rows } = await fetchURL(`${API}?from=${iso(from)}&to=${iso(to)}&pageSize=${PAGE_SIZE}&page=${page}`);
     if (!Array.isArray(rows)) throw new Error(`wormhole: unexpected Wormholescan response on page ${page}`);
     const before = operations.size;
     for (const op of rows) operations.set(op.id, op);
