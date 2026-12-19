@@ -177,11 +177,14 @@ const buildDiscoverPairsSql = (chainId: number, factory: string, paddedTokens: s
     AND has(whitelist, topic2)
 `;
 
-// Sum amount0Out / amount1Out per pair from the Swap event payload. The data
-// field is "0x" + four uint256 (amount0In, amount1In, amount0Out, amount1Out),
-// so amount0Out occupies hex chars 131..194 (1-indexed substring(data, 131, 64))
-// and amount1Out occupies 195..258. EVM packs uint256 big-endian, so reverse
-// the bytes before reinterpretAsUInt256 (which reads little-endian).
+// Aggregate Swap event amounts per pair. The data field is "0x" + four uint256
+// (amount0In, amount1In, amount0Out, amount1Out) occupying 1-indexed hex chars
+// 3..66, 67..130, 131..194 and 195..258. EVM packs uint256 big-endian, so
+// reverse the bytes before reinterpretAsUInt256 (which reads little-endian).
+//
+// Same-transaction round trips through one pair (the 1% rule of getPhantomSwapKeys
+// in helpers/uniswap.ts) are left out of volume; only the net tokens the pool kept
+// from them are returned, as their fees.
 //
 // PREWHERE matches the `logs_fast_lookup` projection layout
 // (chain, short_address, short_topic0, ...) so the engine prunes granules
@@ -197,23 +200,51 @@ const buildSwapAggSql = (
   fromBlock: number,
   toBlock: number,
 ): string => `
+  WITH tx_swaps AS (
+    SELECT
+      address AS pair,
+      transaction_hash,
+      COUNT(*) AS swap_count,
+      SUM(reinterpretAsUInt256(reverse(unhex(substring(data, 3, 64))))) AS a0_in,
+      SUM(reinterpretAsUInt256(reverse(unhex(substring(data, 67, 64))))) AS a1_in,
+      SUM(reinterpretAsUInt256(reverse(unhex(substring(data, 131, 64))))) AS a0_out,
+      SUM(reinterpretAsUInt256(reverse(unhex(substring(data, 195, 64))))) AS a1_out
+    FROM evm_indexer.logs
+    PREWHERE chain = ${chainId}
+      AND short_address IN (${hexListSql(shortAddresses, 8)})
+      AND short_topic0 = '${SWAP_SHORT_TOPIC0}'
+      AND address IN (${hexListSql(addresses, 40)})
+      AND topic0 = '${SWAP_TOPIC0}'
+      AND block_number >= ${fromBlock}
+      AND block_number <= ${toBlock}
+    GROUP BY address, transaction_hash
+  )
   SELECT
-    address AS pair,
-    toString(SUM(reinterpretAsUInt256(reverse(unhex(substring(data, 131, 64)))))) AS amount0_out,
-    toString(SUM(reinterpretAsUInt256(reverse(unhex(substring(data, 195, 64)))))) AS amount1_out
-  FROM evm_indexer.logs
-  PREWHERE chain = ${chainId}
-    AND short_address IN (${hexListSql(shortAddresses, 8)})
-    AND short_topic0 = '${SWAP_SHORT_TOPIC0}'
-    AND address IN (${hexListSql(addresses, 40)})
-    AND topic0 = '${SWAP_TOPIC0}'
-    AND block_number >= ${fromBlock}
-    AND block_number <= ${toBlock}
-  GROUP BY address
+    pair,
+    toString(SUM(if(is_rt, toUInt256(0), a0_out))) AS amount0_out,
+    toString(SUM(if(is_rt, toUInt256(0), a1_out))) AS amount1_out,
+    toString(SUM(if(is_rt, toInt256(a0_in) - toInt256(a0_out), toInt256(0)))) AS rt_amount0_kept,
+    toString(SUM(if(is_rt, toInt256(a1_in) - toInt256(a1_out), toInt256(0)))) AS rt_amount1_kept
+  FROM (
+    SELECT
+      pair,
+      a0_in,
+      a1_in,
+      a0_out,
+      a1_out,
+      (
+        swap_count >= 2
+        AND a0_in > 0 AND a0_out > 0 AND a1_in > 0 AND a1_out > 0
+        AND abs(toFloat64(a0_in) - toFloat64(a0_out)) * 100 <= toFloat64(a0_in) + toFloat64(a0_out)
+        AND abs(toFloat64(a1_in) - toFloat64(a1_out)) * 100 <= toFloat64(a1_in) + toFloat64(a1_out)
+      ) AS is_rt
+    FROM tx_swaps
+  )
+  GROUP BY pair
 `;
 
 type PairRow = Row & { pair: string; token0_padded: string; token1_padded: string };
-type SwapAggRow = Row & { pair: string; amount0_out: string; amount1_out: string };
+type SwapAggRow = Row & { pair: string; amount0_out: string; amount1_out: string; rt_amount0_kept: string; rt_amount1_kept: string };
 
 const unpadTopic = (t: string) => '0x' + String(t).slice(-40).toLowerCase();
 
@@ -232,7 +263,7 @@ const addBscVolume = (balances: sdk.Balances, token: string, amount: string) => 
 async function getBscV2Data(options: FetchOptions): Promise<FetchResultV2> {
   const dailyVolume = options.createBalances()
 
-  const emptyResult = (): FetchResultV2 => ({
+  const emptyResult = () => ({
     dailyVolume,
     ...calculateFeesBalances(dailyVolume, options.startTimestamp),
   });
@@ -277,14 +308,26 @@ async function getBscV2Data(options: FetchOptions): Promise<FetchResultV2> {
     chSettings,
   );
 
+  const roundTripKept = options.createBalances();
   for (const row of swapRows) {
     const tokens = pairToTokens[String(row.pair).toLowerCase()];
     if (!tokens) continue;
     addBscVolume(dailyVolume, tokens.token0, row.amount0_out);
     addBscVolume(dailyVolume, tokens.token1, row.amount1_out);
+    addBscVolume(roundTripKept, tokens.token0, row.rt_amount0_kept);
+    addBscVolume(roundTripKept, tokens.token1, row.rt_amount1_kept);
   }
 
-  return emptyResult();
+  const result = emptyResult();
+  const feeConfig = options.startTimestamp < CAKE_BURN_RATE_CHANGE_TIMESTAMP ? FEE_CONFIG_BEFORE_BURN_RATE_CHANGE : FEE_CONFIG;
+  const roundTripShare = (rate: number) => roundTripKept.clone(rate / feeConfig.Fees);
+  result.dailyFees.add(roundTripShare(feeConfig.Fees));
+  result.dailyUserFees.add(roundTripShare(feeConfig.UserFees));
+  result.dailyRevenue.add(roundTripShare(feeConfig.Revenue));
+  result.dailyProtocolRevenue.add(roundTripShare(feeConfig.ProtocolRevenue));
+  result.dailySupplySideRevenue.add(roundTripShare(feeConfig.SupplySideRevenue));
+  result.dailyHoldersRevenue.add(roundTripShare(feeConfig.HoldersRevenue));
+  return result;
 }
 
 // --- BSC: protocol fee from pairs outside the volume whitelist ---
@@ -484,33 +527,33 @@ const fetchV2 = async (options: FetchOptions) => {
 
 // --- Build adapter ---
 
-const BSC_UNLISTED_NOTE = " On BSC, pairs with a token outside the volume token lists are counted from the protocol's 0.08% share they pay, valued at the day's end; pairs whose liquidity mostly left that day are excluded.";
+const BSC_NOTE = " On BSC, swaps that go through a pair and back within one transaction are not counted as volume, and their fees count only the tokens the pool kept. Pairs with a token outside the volume token lists are counted from the protocol's 0.08% share they pay, valued at the day's end; pairs whose liquidity mostly left that day are excluded.";
 
 const methodology = {
-  UserFees: "User pays 0.25% fees on each swap." + BSC_UNLISTED_NOTE,
-  ProtocolRevenue: "Treasury receives 0.0225% of each swap since 16 June 2022, 0.03% before." + BSC_UNLISTED_NOTE,
-  SupplySideRevenue: "LPs receive 0.17% of the fees." + BSC_UNLISTED_NOTE,
-  HoldersRevenue: "0.0575% of each swap is used to buy back and burn CAKE since 16 June 2022, 0.05% before." + BSC_UNLISTED_NOTE,
-  Revenue: "All revenue generated comes from user fees." + BSC_UNLISTED_NOTE,
-  Fees: "All fees comes from the user." + BSC_UNLISTED_NOTE,
+  UserFees: "User pays 0.25% fees on each swap." + BSC_NOTE,
+  ProtocolRevenue: "Treasury receives 0.0225% of each swap since 16 June 2022, 0.03% before." + BSC_NOTE,
+  SupplySideRevenue: "LPs receive 0.17% of the fees." + BSC_NOTE,
+  HoldersRevenue: "0.0575% of each swap is used to buy back and burn CAKE since 16 June 2022, 0.05% before." + BSC_NOTE,
+  Revenue: "All revenue generated comes from user fees." + BSC_NOTE,
+  Fees: "All fees comes from the user." + BSC_NOTE,
 }
 
 const breakdownMethodology = {
   Fees: {
-    [METRIC.SWAP_FEES]: 'User pays 0.25% fees on each swap.' + BSC_UNLISTED_NOTE,
+    [METRIC.SWAP_FEES]: 'User pays 0.25% fees on each swap.' + BSC_NOTE,
   },
   Revenue: {
-    [METRIC.PROTOCOL_REVENUE]: 'Treasury receives 0.0225% of each swap since 16 June 2022, 0.03% before.' + BSC_UNLISTED_NOTE,
-    [METRIC.HOLDERS_REVENUE]: '0.0575% of each swap is used to buy back and burn CAKE since 16 June 2022, 0.05% before.' + BSC_UNLISTED_NOTE,
+    [METRIC.PROTOCOL_REVENUE]: 'Treasury receives 0.0225% of each swap since 16 June 2022, 0.03% before.' + BSC_NOTE,
+    [METRIC.HOLDERS_REVENUE]: '0.0575% of each swap is used to buy back and burn CAKE since 16 June 2022, 0.05% before.' + BSC_NOTE,
   },
   ProtocolRevenue: {
-    [METRIC.PROTOCOL_REVENUE]: 'Treasury receives 0.0225% of each swap since 16 June 2022, 0.03% before.' + BSC_UNLISTED_NOTE,
+    [METRIC.PROTOCOL_REVENUE]: 'Treasury receives 0.0225% of each swap since 16 June 2022, 0.03% before.' + BSC_NOTE,
   },
   SupplySideRevenue: {
-    [METRIC.LP_REVENUE]: 'LPs receive 0.17% of the fees.' + BSC_UNLISTED_NOTE,
+    [METRIC.LP_REVENUE]: 'LPs receive 0.17% of the fees.' + BSC_NOTE,
   },
   HoldersRevenue: {
-    [METRIC.BUY_BACK_AND_BURN]: '0.0575% of each swap is used to buy back and burn CAKE since 16 June 2022, 0.05% before.' + BSC_UNLISTED_NOTE,
+    [METRIC.BUY_BACK_AND_BURN]: '0.0575% of each swap is used to buy back and burn CAKE since 16 June 2022, 0.05% before.' + BSC_NOTE,
   },
 }
 
