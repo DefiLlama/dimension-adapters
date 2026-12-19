@@ -166,14 +166,14 @@ export const MorphoBlues: Record<string, MorphoBlueConfig> = {
 
 const info = {
   methodology: {
-    Fees: "Total borrow interest paid by borrowers + liquidation bonues earned by liquidators.",
+    Fees: "Borrow interest paid by borrowers + liquidation bonuses earned by liquidators. Markets on Morpho's exclusion list, flagged insolvent, or blacklisted in this adapter are not counted.",
     SupplySideRevenue: "Total interests are distributed to suppliers/lenders + liquidation bonues to liquidators.",
     Revenue: "No revenue for Morpho protocol.",
     ProtocolRevenue: "No revenue for Morpho protocol.",
   },
   breakdownMethodology: {
     Fees: {
-      [METRIC.BORROW_INTEREST]: 'All interest paid by borrowers from all markets.',
+      [METRIC.BORROW_INTEREST]: 'Interest paid by borrowers in every market that is not excluded.',
       [METRIC.LIQUIDATION_FEES]: 'All bonuses earned by liquidators from liquidations.',
     },
     Revenue: {
