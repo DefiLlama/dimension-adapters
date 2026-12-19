@@ -1,5 +1,6 @@
 import { FetchOptions } from "../adapters/types";
 import { CHAIN } from "./chains";
+import { fetchOphisSolanaDay } from "./ophisSolana";
 import fetchURL from "../utils/fetchURL";
 
 const API = "https://rebates.ophis.fi/defillama";
@@ -9,17 +10,16 @@ export const OPHIS_START = "2026-05-14";
 // https://github.com/ophis-fi/ophis/blob/main/apps/rebate-indexer/src/scan/chains.ts
 export const ophisChainConfig: Record<string, { id: number; start: string }> = {
   [CHAIN.ETHEREUM]: { id: 1, start: OPHIS_START },
-  // Temporarily excluded: Ophis /defillama returns 503 "settlement history backfill in progress" for chain 10 on every date
-  // as of 2026-11-08 (whole-chain readiness gate in apps/rebate-indexer/src/api.ts); restore and refill once it serves 200.
-  // [CHAIN.OPTIMISM]: { id: 10, start: OPHIS_START },
+  [CHAIN.OPTIMISM]: { id: 10, start: OPHIS_START },
   [CHAIN.BSC]: { id: 56, start: OPHIS_START },
   [CHAIN.XDAI]: { id: 100, start: OPHIS_START },
   // Temporarily excluded while its sovereign source/audits are unavailable; restore after recovery.
   // [CHAIN.UNICHAIN]: { id: 130, start: OPHIS_START },
   [CHAIN.POLYGON]: { id: 137, start: OPHIS_START },
-  // Excluded: /defillama 503 "settlement history backfill in progress" for chain 4663 on every date as of 2026-11-26; restore + refill once it serves 200.
-  // [CHAIN.ROBINHOOD]: { id: 4663, start: OPHIS_START },
-  //[CHAIN.ARC]: { id: 5042, start: "2026-09-24" },
+  [CHAIN.ROBINHOOD]: { id: 4663, start: OPHIS_START },
+  [CHAIN.ARC]: { id: 5042, start: "2026-09-24" },
+  // First mainnet program transaction: https://explorer.solana.com/tx/2D77TXmCUc6RgPLeUVaWvzDHpL9fj1bT1UosZfUycJLErUVfyCU5QSWPhg7NPQajDAxZcJdDkhYSyGY2RmPH8qwn
+  [CHAIN.SOLANA]: { id: -1, start: "2026-11-23" },
   [CHAIN.BASE]: { id: 8453, start: OPHIS_START },
   [CHAIN.PLASMA]: { id: 9745, start: OPHIS_START },
   [CHAIN.ARBITRUM]: { id: 42161, start: OPHIS_START },
@@ -119,8 +119,9 @@ const fetchOphisDay = (date: string, chainIds: number[]): Promise<OphisDayRespon
     const response: unknown = await fetchURL(`${API}?date=${encodeURIComponent(date)}&chainIds=${chainIds.join(",")}`);
     if (!isRecord(response) || response.ok !== true || response.date !== date || !Array.isArray(response.chains))
       throw new Error(`ophis: incomplete reporting response for ${date}`);
-    if (!Array.isArray(response.chainIds) || response.chainIds.length !== chainIds.length
-      || !chainIds.every((id, index) => response.chainIds[index] === id))
+    const returnedScope = response.chainIds;
+    if (!Array.isArray(returnedScope) || returnedScope.length !== chainIds.length
+      || !chainIds.every((id, index) => returnedScope[index] === id))
       throw new Error(`ophis: incorrect reporting scope for ${date}`);
 
     const totals = validateProtocolDay(response.totals, date);
@@ -129,8 +130,6 @@ const fetchOphisDay = (date: string, chainIds: number[]): Promise<OphisDayRespon
     for (const row of chains) {
       if (!chainIds.includes(row.chainId))
         throw new Error(`ophis: unexpected chain ${row.chainId} for requested scope on ${date}`);
-      if (!supportedChainIds.has(row.chainId))
-        throw new Error(`ophis: unsupported chain ${row.chainId} returned for ${date}`);
       if (returnedChainIds.has(row.chainId))
         throw new Error(`ophis: duplicate chain ${row.chainId} returned for ${date}`);
       returnedChainIds.add(row.chainId);
@@ -173,7 +172,8 @@ const fetchOphisDay = (date: string, chainIds: number[]): Promise<OphisDayRespon
  * @throws If the chain is unsupported or the API response is stale, malformed,
  * duplicated, incomplete, or internally inconsistent.
  */
-export const fetchOphisChainDay = async (options: FetchOptions): Promise<OphisChainDay | undefined> => {
+export const fetchOphisChainDay = async (options: FetchOptions): Promise<OphisChainDay | Awaited<ReturnType<typeof fetchOphisSolanaDay>> | undefined> => {
+  if (options.chain === CHAIN.SOLANA) return fetchOphisSolanaDay(options.dateString);
   const config = ophisChainConfig[options.chain];
   if (!config) throw new Error(`ophis: unsupported DefiLlama chain ${options.chain}`);
   const response = await fetchOphisDay(options.dateString, [config.id]);
@@ -181,5 +181,13 @@ export const fetchOphisChainDay = async (options: FetchOptions): Promise<OphisCh
 };
 
 /** Fetches totals over configured reporting chains, with cross-chain user deduplication. */
-export const fetchOphisProtocolDay = async (options: FetchOptions): Promise<OphisProtocolDay> =>
-  (await fetchOphisDay(options.dateString, [...supportedChainIds])).totals;
+export const fetchOphisProtocolDay = async (options: FetchOptions) => {
+  const activeEvmIds = Object.entries(ophisChainConfig)
+    .filter(([chain, config]) => chain !== CHAIN.SOLANA && config.start <= options.dateString)
+    .map(([, config]) => config.id);
+  const { totals } = await fetchOphisDay(options.dateString, activeEvmIds);
+  if (options.dateString < ophisChainConfig[CHAIN.SOLANA].start) return totals;
+  const solana = await fetchOphisSolanaDay(options.dateString);
+  // Solana account keys are 32 bytes and cannot duplicate EVM's 20-byte addresses.
+  return { users: totals.users + solana.users, transactions: totals.transactions + solana.transactions };
+};
