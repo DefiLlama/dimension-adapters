@@ -12,20 +12,13 @@ WITH ave_routes AS (
     AND executing_account = '{{program}}'
     AND tx_success
     AND NOT is_inner
-), direct_calls AS (
-  -- Match only transfers Ave invokes directly so transfers within downstream DEX calls are excluded.
-  SELECT tx_id, outer_instruction_index, inner_instruction_index
-  FROM solana.instruction_calls
-  WHERE TIME_RANGE
-    AND outer_executing_account = '{{program}}'
-    AND tx_success
-    AND stack_height = 2
 ), transfers AS (
   SELECT
     tx_id,
     outer_instruction_index,
-    inner_instruction_index,
     COALESCE(to_token_account, to_owner) AS destination,
+    from_owner,
+    to_owner,
     CASE token_mint_address
       WHEN 'So11111111111111111111111111111111111111111' THEN '{{wsol}}'
       ELSE token_mint_address
@@ -35,18 +28,21 @@ WITH ave_routes AS (
   WHERE TIME_RANGE
     AND outer_executing_account = '{{program}}'
     AND action = 'transfer'
-    AND token_mint_address IS NOT NULL
-    AND COALESCE(from_token_account, from_owner) IS DISTINCT FROM COALESCE(to_token_account, to_owner)
-    AND (from_owner IS NULL OR from_owner IS DISTINCT FROM to_owner)
+    AND token_mint_address IN ('So11111111111111111111111111111111111111111', '{{wsol}}', '{{usdc}}', '{{usdt}}')
+), fee_transfers AS (
+  SELECT t.from_owner, t.to_owner, t.mint, t.amount
+  FROM transfers t
+  JOIN ave_routes a
+    ON a.tx_id = t.tx_id
+    AND a.outer_instruction_index = t.outer_instruction_index
+    AND a.fee_account = t.destination
+), payments AS (
+  -- Ave's fee wallets also move their own funds through the fee account, so payments from a wallet that receives fees are dropped.
+  SELECT mint, amount, is_payer, BOOL_OR(NOT is_payer) OVER (PARTITION BY wallet) AS receives_fees
+  FROM fee_transfers
+  CROSS JOIN UNNEST(ARRAY[from_owner, to_owner], ARRAY[true, false]) AS w(wallet, is_payer)
 )
-SELECT t.mint, CAST(SUM(t.amount) AS VARCHAR) AS amount
-FROM ave_routes a
-JOIN transfers t
-  ON t.tx_id = a.tx_id
-  AND t.outer_instruction_index = a.outer_instruction_index
-  AND t.destination = a.fee_account
-JOIN direct_calls c
-  ON c.tx_id = t.tx_id
-  AND c.outer_instruction_index = t.outer_instruction_index
-  AND c.inner_instruction_index = t.inner_instruction_index
-GROUP BY t.mint
+SELECT mint, CAST(SUM(amount) AS VARCHAR) AS amount
+FROM payments
+WHERE is_payer AND NOT receives_fees
+GROUP BY mint
