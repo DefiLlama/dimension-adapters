@@ -96,10 +96,7 @@ const fetchComets: FetchV2 = async (options: FetchOptions): Promise<FetchResultV
     options.api.multiCall({ abi: CometAbis.getSupplyRate, calls: rateCalls, permitFailure: true }),
   ])
 
-  // coins.llama.fi has no price for some base tokens in their Comets' early days: WRON before 2026-03, WETH on Arbitrum and
-  // Optimism before 2024-08-15 and on Base before 2024-08-20, bridged USDC.e on Arbitrum before 2023-06-09 and on Polygon before
-  // 2023-11-16, USDbC on Base before 2023-08-08, and USDT on Arbitrum and Polygon before 2025-01-23. These are booked 1:1 as a token
-  // with the same decimals that it prices on those days: the chain's native RON or ETH, native USDC, or Ethereum USDT.
+  // coins.llama.fi has no early prices for these base tokens, so they are booked 1:1 as a priced token with the same decimals
   const pricedAs: {[chain: string]: Array<[string, string]>} = {
     [CHAIN.RONIN]: [[ADDRESSES.ronin.WRON, `${CHAIN.RONIN}:${ADDRESSES.null}`]],
     [CHAIN.ARBITRUM]: [
@@ -143,10 +140,6 @@ const fetchComets: FetchV2 = async (options: FetchOptions): Promise<FetchResultV
     dailyProtocolRevenue.addTokenVannila(token, reserveFlow, METRIC.BORROW_INTEREST)
   }
 
-  // Liquidations: absorb() seizes an underwater account's collateral and credits its debt with liquidationFactor x the
-  // collateral's value, so the borrower's penalty is sum(AbsorbCollateral.usdValue) - AbsorbDebt.usdValue per absorbed
-  // account. buyCollateral() sells each seized asset storeFrontPriceFactor x (1 - liquidationFactor) below its value: that
-  // discount goes to the buyer (at most the penalty), the rest stays in the Comet's reserves.
   const absorbLogs = { targets: comets, flatten: false, onlyArgs: false }
   const [collateralLogs, debtLogs]: any[][][] = await Promise.all([
     options.getLogs({ ...absorbLogs, eventAbi: CometAbis.AbsorbCollateral }),
@@ -164,7 +157,7 @@ const fetchComets: FetchV2 = async (options: FetchOptions): Promise<FetchResultV
       absorb.collateral.push([log.args.asset.toLowerCase(), BigInt(log.args.usdValue)])
     }
     for (const log of debtLogs[i]) absorbOf(log).value -= BigInt(log.args.usdValue)
-    // debt above the collateral's value is bad debt the protocol takes on, not a fee
+    // bad debt (debt above the collateral's value) is not a fee
     return Object.values(absorbs).filter((absorb) => absorb.value > BigInt(0))
   })
   const absorbed = comets.map((_: string, i: number) => i).filter((i: number) => penalties[i].length)
@@ -182,8 +175,7 @@ const fetchComets: FetchV2 = async (options: FetchOptions): Promise<FetchResultV
     assetCalls.forEach((call: any, k: number) => liquidationFactors[`${call.target}-${call.params[0]}`] = BigInt(assetInfos[k].liquidationFactor))
     absorbed.forEach((i: number, j: number) => {
       if (!tokens[i]) throw new Error(`compound-v3: no baseToken for ${comets[i]} on ${options.chain}`)
-      // quoteCollateral() sells each asset storeFrontPriceFactor x (1 - liquidationFactor) below its value; when absorb() clamped
-      // the borrower's balance to 0, the penalty is smaller than that discount, and the buyer's discount is capped at the penalty
+      // the buyer's discount is capped at the penalty, which is smaller when absorb() clamps the borrower's balance to 0
       let penaltyUsd = BigInt(0)
       let toLiquidatorsUsd = BigInt(0)
       for (const absorb of penalties[i]) {
@@ -191,7 +183,7 @@ const fetchComets: FetchV2 = async (options: FetchOptions): Promise<FetchResultV
         penaltyUsd += absorb.value
         toLiquidatorsUsd += discountUsd < absorb.value ? discountUsd : absorb.value
       }
-      // usdValue is in the Comet's price unit (USD, or the base asset on the WETH/wstETH/WBTC markets), 8 decimals
+      // usdValue is in the Comet's 8-decimal price unit (USD, or the base asset on WETH/wstETH/WBTC markets)
       const penalty = penaltyUsd * BigInt(baseScales[j]) / BigInt(basePrices[j])
       const toLiquidators = toLiquidatorsUsd * BigInt(baseScales[j]) / BigInt(basePrices[j])
       dailyFees.addTokenVannila(tokens[i], penalty, METRIC.LIQUIDATION_FEES)
