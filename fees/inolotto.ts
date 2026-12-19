@@ -19,10 +19,9 @@ const POLICY_GAS = "function gas() view returns (address tank, uint256 gasUsdc)"
 const BPS = 10000n;
 
 const METRIC = {
-  GAS: "Draw Automation Fees",
-  PLATFORM: "Ticket Fees",
-  OWNER: "Lottery Owner Fees",
-  OWNER_TO_CREATORS: "Lottery Owner Fees To Creators",
+  TICKET_FEES: "Ticket Fees",
+  TO_PROTOCOL: "Ticket Fees To Protocol",
+  TO_CREATORS: "Ticket Fees To Lottery Creators",
 } as const;
 
 const fetch = async (options: FetchOptions) => {
@@ -48,16 +47,14 @@ const fetch = async (options: FetchOptions) => {
       const gas = (paid * BigInt(gasUsdc)) / BigInt(round.priceUsdc);
       const platformFee = ((paid - gas) * BigInt(round.feeBps)) / BPS;
       const ownerFee = ((paid - gas) * BigInt(round.ownerBps)) / BPS;
+      const commission = gas + platformFee + ownerFee;
+      const creatorShare = owners[i].toLowerCase() === round.treasury.toLowerCase() ? 0n : ownerFee;
       // buyCro wraps native CRO and logs the zero address
       const token = asset === ADDRESSES.null ? ADDRESSES.cronos.WCRO_1 : asset;
 
-      dailyFees.add(token, gas, METRIC.GAS);
-      dailyFees.add(token, platformFee, METRIC.PLATFORM);
-      dailyFees.add(token, ownerFee, METRIC.OWNER);
-      dailyRevenue.add(token, gas, METRIC.GAS);
-      dailyRevenue.add(token, platformFee, METRIC.PLATFORM);
-      if (owners[i].toLowerCase() === round.treasury.toLowerCase()) dailyRevenue.add(token, ownerFee, METRIC.OWNER);
-      else dailySupplySideRevenue.add(token, ownerFee, METRIC.OWNER_TO_CREATORS);
+      dailyFees.add(token, commission, METRIC.TICKET_FEES);
+      dailyRevenue.add(token, commission - creatorShare, METRIC.TO_PROTOCOL);
+      if (creatorShare) dailySupplySideRevenue.add(token, creatorShare, METRIC.TO_CREATORS);
     });
   }
 
@@ -80,27 +77,19 @@ const methodology = {
 
 const breakdownMethodology = {
   Fees: {
-    [METRIC.GAS]: "Fixed per-ticket share, set by the lottery policy, that funds the robot running the draws.",
-    [METRIC.PLATFORM]: "Platform commission (the round's feeBps) on the ticket payment left after the draw automation share.",
-    [METRIC.OWNER]: "Lottery owner's share (the round's ownerBps) on the ticket payment left after the draw automation share.",
+    [METRIC.TICKET_FEES]: "Commission on each ticket: the draw automation share, the platform fee (the round's feeBps) and the lottery owner's share (the round's ownerBps).",
   },
   UserFees: {
-    [METRIC.GAS]: "Paid by ticket buyers inside the ticket price.",
-    [METRIC.PLATFORM]: "Paid by ticket buyers inside the ticket price.",
-    [METRIC.OWNER]: "Paid by ticket buyers inside the ticket price.",
+    [METRIC.TICKET_FEES]: "Paid by ticket buyers inside the ticket price.",
   },
   Revenue: {
-    [METRIC.GAS]: "Draw automation share, paid to the InoLotto gas tank that runs the draws.",
-    [METRIC.PLATFORM]: "Platform commission, paid to the InoLotto treasury.",
-    [METRIC.OWNER]: "Lottery owner's share on lotteries owned by the InoLotto treasury.",
+    [METRIC.TO_PROTOCOL]: "Draw automation share and platform fee, plus the owner's share on lotteries owned by the InoLotto treasury.",
   },
   ProtocolRevenue: {
-    [METRIC.GAS]: "Draw automation share, paid to the InoLotto gas tank that runs the draws.",
-    [METRIC.PLATFORM]: "Platform commission, paid to the InoLotto treasury.",
-    [METRIC.OWNER]: "Lottery owner's share on lotteries owned by the InoLotto treasury.",
+    [METRIC.TO_PROTOCOL]: "Draw automation share to the InoLotto gas tank, platform fee and treasury-owned lotteries' owner share to the InoLotto treasury.",
   },
   SupplySideRevenue: {
-    [METRIC.OWNER_TO_CREATORS]: "Lottery owner's share paid to third parties that created their own lottery.",
+    [METRIC.TO_CREATORS]: "Owner's share paid to third parties that created their own lottery.",
   },
 };
 
