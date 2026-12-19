@@ -1,32 +1,70 @@
-import * as sdk from "@defillama/sdk";
-import PromisePool from "@supercharge/promise-pool";
 import { ethers } from "ethers";
 import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import ADDRESSES from "../helpers/coreAssets.json";
-import { addTokensReceived, getETHReceived, nullAddress } from "../helpers/token";
+import { getWindowTransactions } from "../helpers/getTxReceipts";
+import { getETHReceived } from "../helpers/token";
 
 const feeWallets = [
   '0x39041f1b366fe33f9a5a79de5120f2aee2577ebc',
-  '0x9899F62ecF16b70bFFC88677023026c47E48C218',
+  '0x9899f62ecf16b70bffc88677023026c47e48c218',
 ]
-const feeWalletsLower = feeWallets.map((w) => w.toLowerCase())
-// EOA the active fee wallet sweeps collected fees to; its own swaps pay the 0.25% fee back into the fee wallet
+// EOA the fee wallets sweep collected fees to
 const sweepWallet = '0x57036764c4de3c55ffa0b5c4091a3d85bd05dba6'
-// Fee wallets plus the sweep EOA: inflows they send or initiate are Rabby moving its own fees, not user fees
-const ownWallets = [...feeWalletsLower, sweepWallet]
-const ownWalletSet = new Set(ownWallets)
+const ownWallets = [...feeWallets, sweepWallet]
 
 const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
-const TRANSFER_EVENT = 'event Transfer(address indexed from, address indexed to, uint256 value)'
-const feeWalletTopics = feeWallets.map((w) => ethers.zeroPadValue(w, 32))
-const ownWalletTopics = ownWallets.map((w) => ethers.zeroPadValue(w, 32))
-const INDEXER_MAX_BLOCK_RANGE = 10_000
+const toTopic = (address: string) => ethers.zeroPadValue(address, 32)
 
-// Arc's native USDC precompile emits 18-decimal Transfer logs for both native and ERC-20 USDC transfers;
-// the 6-decimal ERC-20 interface emits a duplicate Transfer in the same tx, so skip it and map the precompile to gas token.
-const ARC_NATIVE_USDC_PRECOMPILE = '0xfffffffffffffffffffffffffffffffffffffffe'
-const ARC_ERC20_USDC = ADDRESSES.arc.USDC.toLowerCase()
+// Arc logs every USDC move from this precompile (18 decimals); a USDC facade transfer adds a duplicate 6-decimal log
+const ARC_NATIVE_USDC = '0xfffffffffffffffffffffffffffffffffffffffe'
+
+// Arc and Celo log native coin moves as Transfers and Tempo has no native coin, so Transfer logs alone catch every fee and own swap
+const logsOnlyChains = new Set<string>([CHAIN.ARC, CHAIN.CELO, CHAIN.TEMPO])
+// Allium has no HyperEVM, Morph or Kaia tables
+const noAlliumChains = new Set<string>([CHAIN.HYPERLIQUID, CHAIN.MORPH, CHAIN.KLAYTN])
+
+const SWAP_AND_BRIDGE_FEES = 'Swap And Bridge Fees'
+
+const fetch = async (options: FetchOptions) => {
+  const dailyFees = options.createBalances()
+
+  // Celo RPCs return empty logs on wide ranges
+  const maxBlockRange = options.chain === CHAIN.CELO ? 5_000 : undefined
+  const [inLogs, outLogs] = await Promise.all([
+    options.getLogs({ topics: [TRANSFER_TOPIC, null, feeWallets.map(toTopic)] as any, noTarget: true, entireLog: true, maxBlockRange }),
+    options.getLogs({ topics: [TRANSFER_TOPIC, ownWallets.map(toTopic)] as any, noTarget: true, entireLog: true, maxBlockRange }),
+  ])
+
+  // Rabby moving or swapping its own fees: txs that send tokens out of its wallets or are sent by them
+  const ownTxs = new Set<string>(outLogs.map((log: any) => log.transactionHash.toLowerCase()))
+  const userLogs = inLogs.filter((log: any) => log.data !== '0x' && !ownTxs.has(log.transactionHash.toLowerCase()))
+  if (!logsOnlyChains.has(options.chain)) {
+    const hashes = [...new Set<string>(userLogs.map((log: any) => log.transactionHash.toLowerCase()))]
+    const txs = await getWindowTransactions(options, hashes)
+    if (txs.length !== hashes.length || txs.some((tx) => !tx)) throw new Error(`rabby: missing ${options.chain} transactions`)
+    txs.filter((tx) => ownWallets.includes(tx.from.toLowerCase())).forEach((tx) => ownTxs.add(tx.hash.toLowerCase()))
+  }
+
+  for (const log of userLogs) {
+    if (ownTxs.has(log.transactionHash.toLowerCase())) continue
+    const token = log.address.toLowerCase()
+    if (options.chain === CHAIN.ARC && token === ADDRESSES.arc.USDC.toLowerCase()) continue
+    if (token === ARC_NATIVE_USDC) dailyFees.addGasToken(log.data, SWAP_AND_BRIDGE_FEES)
+    else dailyFees.add(token, log.data, SWAP_AND_BRIDGE_FEES)
+  }
+
+  if (!logsOnlyChains.has(options.chain) && !noAlliumChains.has(options.chain)) {
+    const nativeReceived = await getETHReceived({ options, targets: feeWallets, notTxFromSenders: ownWallets, notInTxs: [...ownTxs] })
+    dailyFees.addBalances(nativeReceived, SWAP_AND_BRIDGE_FEES)
+  }
+
+  return {
+    dailyFees,
+    dailyRevenue: dailyFees,
+    dailyProtocolRevenue: dailyFees,
+  }
+}
 
 const chainConfig: Record<string, { start: string; deadFrom?: string }> = {
   [CHAIN.ETHEREUM]: { start: '2024-10-21' },
@@ -45,10 +83,10 @@ const chainConfig: Record<string, { start: string; deadFrom?: string }> = {
   [CHAIN.BERACHAIN]: { start: '2025-02-06' },
   [CHAIN.MANTLE]: { start: '2024-10-21' },
   [CHAIN.LINEA]: { start: '2024-10-21' },
-  [CHAIN.POLYGON_ZKEVM]: { start: '2024-10-21', deadFrom: '2026-07-02' }, // chain froze 2026-07-03 15:55 UTC (block 33391890); runner still runs the deadFrom day
+  [CHAIN.POLYGON_ZKEVM]: { start: '2024-10-21', deadFrom: '2026-07-02' }, // chain halted 2026-07-03
   [CHAIN.MANTA]: { start: '2024-10-21' },
   [CHAIN.ABSTRACT]: { start: '2025-01-27' },
-  [CHAIN.BLAST]: { start: '2024-10-21', deadFrom: '2026-10-28' }, // chain stopped 2026-10-29 15:36 UTC (block 42239181); runner still runs the deadFrom day
+  [CHAIN.BLAST]: { start: '2024-10-21', deadFrom: '2026-12-02' }, // chain halted 2026-12-02
   [CHAIN.MONAD]: { start: '2025-11-24' },
   [CHAIN.HYPERLIQUID]: { start: '2025-09-01' },
   [CHAIN.ROBINHOOD]: { start: '2026-07-02' },
@@ -65,138 +103,6 @@ const chainConfig: Record<string, { start: string; deadFrom?: string }> = {
   [CHAIN.KLAYTN]: { start: '2025-03-15' },
   [CHAIN.TEMPO]: { start: '2026-04-15' },
   [CHAIN.MEGAETH]: { start: '2026-04-08' },
-  // [CHAIN.TAIKO]: { start: '2025-02-15' },
-  // [CHAIN.CRONOS]: { start: '2024-10-21' },
-}
-
-// Chains that do not call getETHReceived:
-// - ARC: native USDC is already counted via its 18-decimal Transfer precompile above
-// - CELO: native CELO is an ERC-20 precompile that emits Transfer logs (getETHReceived would double-count)
-// - TEMPO: no native gas token (gas is paid in TIP-20 stablecoins)
-// - MORPH, KLAYTN (Kaia): not indexed by Allium
-const noNativeAlliumChains = new Set<string>([CHAIN.ARC, CHAIN.CELO, CHAIN.TEMPO, CHAIN.MORPH, CHAIN.KLAYTN])
-
-const fetchTokenFees = async (options: FetchOptions, dailyFees: sdk.Balances) => {
-  // Celo RPCs reject large eth_getLogs ranges and fall through to a public node that returns []
-  const maxBlockRange = options.chain === CHAIN.CELO ? 5_000 : undefined
-  const outLogs = await options.getLogs({
-    topics: [TRANSFER_TOPIC, ownWalletTopics] as any,
-    noTarget: true,
-    eventAbi: TRANSFER_EVENT,
-    entireLog: true,
-    maxBlockRange,
-  })
-  const excludedTxs = new Set<string>(outLogs.map((log: any) => String(log.transactionHash).toLowerCase()))
-
-  if (sdk.indexer.isIndexerEnabled(options.chain)) {
-    const fromBlock = await options.getFromBlock()
-    const toBlock = await options.getToBlock()
-    const ranges: Array<[number, number]> = []
-    for (let start = fromBlock; start <= toBlock; start += INDEXER_MAX_BLOCK_RANGE) {
-      ranges.push([start, Math.min(start + INDEXER_MAX_BLOCK_RANGE - 1, toBlock)])
-    }
-    const { errors } = await PromisePool.withConcurrency(5)
-      .for(ranges)
-      .process(async ([from_block, to_block]) => {
-        const txs = await sdk.indexer.getTransactions({
-          chain: options.chain,
-          transactionType: 'from',
-          addresses: ownWallets,
-          from_block,
-          to_block,
-        })
-        for (const tx of txs ?? []) excludedTxs.add(String(tx.hash).toLowerCase())
-      })
-    if (errors.length) throw errors[0]
-
-    await addTokensReceived({
-      options,
-      targets: feeWallets,
-      balances: dailyFees,
-      tokenTransform: options.chain === CHAIN.ARC
-        ? (token) => token.toLowerCase() === ARC_NATIVE_USDC_PRECOMPILE ? nullAddress : token
-        : undefined,
-      logFilter: (log: any) =>
-        !ownWalletSet.has(log.from) &&
-        !excludedTxs.has(String(log.transactionHash).toLowerCase()) &&
-        !(options.chain === CHAIN.ARC && log.token === ARC_ERC20_USDC),
-    })
-  } else {
-    const inLogs = await options.getLogs({
-      topics: [TRANSFER_TOPIC, null, feeWalletTopics] as any,
-      noTarget: true,
-      eventAbi: TRANSFER_EVENT,
-      entireLog: true,
-      maxBlockRange,
-    })
-
-    const candidateHashes = [...new Set(
-      (inLogs as any[])
-        .filter((log) => {
-          if (!log.data || log.data === '0x') return false
-          const from = ('0x' + String(log.topics[1]).slice(-40)).toLowerCase()
-          if (ownWalletSet.has(from)) return false
-          return !excludedTxs.has(String(log.transactionHash).toLowerCase())
-        })
-        .map((log) => String(log.transactionHash).toLowerCase())
-    )]
-
-    if (candidateHashes.length) {
-      const provider = sdk.getProvider(options.chain)
-      const { errors } = await PromisePool.withConcurrency(5)
-        .for(candidateHashes)
-        .process(async (hash) => {
-          // LlamaProvider rotates across public RPCs; retry if a pruned node returns null
-          let tx: any = null
-          for (let attempt = 0; attempt < 10 && !tx; attempt++) {
-            tx = await provider.getTransaction(hash)
-          }
-          if (!tx) throw new Error(`rabby: transaction ${hash} not found on ${options.chain}`)
-          if (ownWalletSet.has(tx.from.toLowerCase())) excludedTxs.add(hash)
-        })
-      if (errors.length) throw errors[0]
-    }
-
-    for (const log of inLogs as any[]) {
-      if (!log.data || log.data === '0x') continue
-      const from = ('0x' + String(log.topics[1]).slice(-40)).toLowerCase()
-      if (ownWalletSet.has(from)) continue
-      if (excludedTxs.has(String(log.transactionHash).toLowerCase())) continue
-      const token = String(log.address).toLowerCase()
-      if (options.chain === CHAIN.ARC) {
-        if (token === ARC_ERC20_USDC) continue
-        if (token === ARC_NATIVE_USDC_PRECOMPILE) {
-          dailyFees.addGasToken(log.data)
-          continue
-        }
-      }
-      dailyFees.add(log.address, log.data)
-    }
-  }
-
-  return excludedTxs
-}
-
-const fetch = async (options: FetchOptions) => {
-  const dailyFees = options.createBalances()
-  const excludedTxs = await fetchTokenFees(options, dailyFees)
-
-  if (!noNativeAlliumChains.has(options.chain)) {
-    await getETHReceived({
-      options,
-      balances: dailyFees,
-      targets: feeWallets,
-      notFromSenders: [sweepWallet],
-      notTxFromSenders: ownWallets,
-      notInTxs: [...excludedTxs],
-    })
-  }
-
-  return {
-    dailyFees,
-    dailyRevenue: dailyFees,
-    dailyProtocolRevenue: dailyFees,
-  }
 }
 
 const adapter: SimpleAdapter = {
@@ -207,9 +113,20 @@ const adapter: SimpleAdapter = {
   isExpensiveAdapter: true,
   dependencies: [Dependencies.ALLIUM],
   methodology: {
-    Fees: 'Swap and bridge fees paid by users in Rabby Wallet into Rabby fee wallets across supported EVM chains, excluding tokens and native coins received in transactions initiated by or transferring out of a fee wallet or the EOA the fees are swept to.',
-    Revenue: 'Swap and bridge fees paid by users in Rabby Wallet and retained by Rabby, excluding swaps Rabby makes with its own fee balances from the fee wallets or the sweep EOA.',
-    ProtocolRevenue: 'All swap and bridge fees collected by Rabby Wallet go to the protocol treasury.',
+    Fees: 'Swap and bridge fees paid by Rabby Wallet users, excluding Rabby swapping or moving fees it already collected and native-coin fees on HyperEVM, Morph and Kaia.',
+    Revenue: 'All swap and bridge fees paid by Rabby Wallet users, kept by Rabby.',
+    ProtocolRevenue: "All swap and bridge fees paid by Rabby Wallet users, collected in Rabby's fee wallets.",
+  },
+  breakdownMethodology: {
+    Fees: {
+      [SWAP_AND_BRIDGE_FEES]: 'Fees Rabby Wallet charges on in-wallet swaps and bridges.',
+    },
+    Revenue: {
+      [SWAP_AND_BRIDGE_FEES]: 'All swap and bridge fees, kept by Rabby.',
+    },
+    ProtocolRevenue: {
+      [SWAP_AND_BRIDGE_FEES]: "All swap and bridge fees, collected in Rabby's fee wallets.",
+    },
   },
 }
 
