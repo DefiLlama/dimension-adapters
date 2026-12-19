@@ -172,38 +172,33 @@ const fetch = async (options: FetchOptions) => {
     })
   ).flat();
 
-  const exchangeRates: String | null[] = [];
-  const assetInfos: (string[] | null)[] = [];
-  for (const sy of sys) {
-    try {
-      const exchangeRate = await api.call({
-        target: sy,
-        abi: ABI.exchangeRate,
-      });
-      const assetInfo = await api.call({ target: sy, abi: ABI.assetInfo });
-      exchangeRates.push(exchangeRate);
-      assetInfos.push(assetInfo);
-    } catch (e) {
-      exchangeRates.push(null);
-      assetInfos.push(null);
-    }
-  }
+  const [rawExchangeRates, rawAssetInfos] = await Promise.all([
+    api.multiCall({ abi: ABI.exchangeRate, calls: sys, permitFailure: true }),
+    api.multiCall({ abi: ABI.assetInfo, calls: sys, permitFailure: true }),
+  ]);
+  const exchangeRates: (string | null)[] = rawExchangeRates.map((r: any, i: number) => (r != null && rawAssetInfos[i] != null ? r : null));
+  const assetInfos: (string[] | null)[] = rawAssetInfos.map((info: any, i: number) => (rawExchangeRates[i] != null && info != null ? info : null));
+
+  const marketToSyLower = new Map<string, string>();
+  for (const [market, sy] of marketToSy) marketToSyLower.set(market.toLowerCase(), sy);
 
   const allSwapEvents = await getLogs({
-    targets: markets,
+    noTarget: true,
     eventAbi: ABI.marketSwapEvent,
-    flatten: false,
+    entireLog: true,
+    parseLog: true,
+    maxBlockRange: 400_000,
   });
 
-  markets.forEach((market, i) => {
-    const token = marketToSy.get(market);
-    const logs = allSwapEvents[i]
-    logs.forEach((log: any) => {
-      const netSyFee = log.netSyFee;
-      const netSyToReserve = log.netSyToReserve;
-      dailySupplySideRevenue.add(token!, netSyFee - netSyToReserve, 'AMM Swap Fees To LPs'); // excluding revenue fee
-    })
-  })
+  for (const log of allSwapEvents) {
+    const addr = String(log.address ?? log.source ?? '').toLowerCase();
+    const token = marketToSyLower.get(addr);
+    if (!token) continue;
+    const args = log.args ?? log;
+    const netSyFee = BigInt(args.netSyFee);
+    const netSyToReserve = BigInt(args.netSyToReserve);
+    dailySupplySideRevenue.add(token, netSyFee - netSyToReserve, 'AMM Swap Fees To LPs'); // excluding revenue fee
+  }
 
 
   const nonFeeInflows = new Set(Object.entries(chainConfig[chain].nonFeeInflows ?? {}).flatMap(([hash, tokens]) => tokens.map((token) => `${hash}:${token}`.toLowerCase())))
