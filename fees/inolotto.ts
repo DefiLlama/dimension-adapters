@@ -8,12 +8,13 @@ import { CHAIN } from "../helpers/chains";
  *
  * Each lottery is its own draw contract that holds the reward token it pays to
  * winners. A ticket is a six-digit combination bought with CRO, WCRO or USDC at a
- * price quoted in USDC. Every ticket payment is split on-chain by the round's basis
- * points: feeBps to the platform, ownerBps to whoever runs that lottery, futureBps
- * to the next round's jackpot, and the rest to the current round's prize pool.
+ * price quoted in USDC. LotteryV4._allocate splits every ticket payment on-chain,
+ * in this order: a fixed share to the robot that runs the draws, then feeBps to the
+ * platform and ownerBps to whoever runs that lottery, both taken from what is left,
+ * and the remainder buys back the reward token the winners are paid in.
  *
- * Only feeBps + ownerBps leave the players: futureBps and the prize share stay in
- * the pools and are paid out to winners.
+ * The robot's share, feeBps and ownerBps are the three that leave the players; the
+ * buyback share funds the prizes and is not counted.
  */
 const LOTTERIES = {
   ino: "0x61185B947AE741b5980225e1Eee03CA3182EDCb6",
@@ -32,9 +33,14 @@ const PURCHASED =
 const GET_ROUND =
   "function getRound(uint64 id) view returns ((uint8 state, uint64 start, uint64 end, uint64 beaconRound, uint64 deadline, uint128 priceUsdc, uint16 feeBps, uint16 futureBps, uint16 ownerBps, address treasury, uint256 tickets, uint256 prize, uint256 openingJackpot, uint256 croReceipts, uint256 usdcReceipts, uint256 outstanding, uint32 finalNumber, uint16[6] weights, uint256[6] winners, uint256[6] payout, uint256 ticketRewardQuote) r)";
 
+/** The lottery reads the robot's share from the policy it points at. */
+const POLICY = "function POLICY() view returns (address)";
+const POLICY_GAS = "function gas() view returns (address tank, uint256 gasUsdc)";
+
 const BPS = 10000n;
 
 const METRIC = {
+  GAS: "Draw Automation Fees",
   PLATFORM: "Ticket Fees",
   OWNER: "Lottery Owner Fees",
 } as const;
@@ -46,38 +52,60 @@ const fetch = async (options: FetchOptions) => {
     const purchases = await options.getLogs({ target, eventAbi: PURCHASED });
     if (!purchases.length) continue;
 
-    // feeBps and ownerBps are fixed when a round opens, so read them per round.
+    // priceUsdc, feeBps and ownerBps are fixed when a round opens, so read them per round.
     const rounds = [...new Set(purchases.map(({ round }: any) => String(round)))];
-    const configs = await options.api.multiCall({
-      target,
-      abi: GET_ROUND,
-      calls: rounds.map((id) => ({ params: [id] })),
-    });
-    const bpsByRound = new Map<string, { fee: bigint; owner: bigint }>(
+    const [configs, policy] = await Promise.all([
+      options.api.multiCall({
+        target,
+        abi: GET_ROUND,
+        calls: rounds.map((id) => ({ params: [id] })),
+      }),
+      options.api.call({ target, abi: POLICY }),
+    ]);
+    // The robot's share is governance-set and rarely changed; read it at the window's block.
+    const { gasUsdc } = await options.api.call({ target: policy, abi: POLICY_GAS });
+
+    const configByRound = new Map<string, { fee: bigint; owner: bigint; price: bigint }>(
       rounds.map((id, i) => [
         id,
-        { fee: BigInt(configs[i].feeBps), owner: BigInt(configs[i].ownerBps) },
+        {
+          fee: BigInt(configs[i].feeBps),
+          owner: BigInt(configs[i].ownerBps),
+          price: BigInt(configs[i].priceUsdc),
+        },
       ])
     );
 
     for (const { round, asset, amount } of purchases) {
-      const bps = bpsByRound.get(String(round));
-      if (!bps) throw new Error(`InoLotto round ${round} of ${target} has no config`);
+      const config = configByRound.get(String(round));
+      if (!config) throw new Error(`InoLotto round ${round} of ${target} has no config`);
 
       const paid = BigInt(amount);
       // A native-CRO purchase is wrapped by the contract, so the zero address means WCRO.
       const token = asset.toLowerCase() === ADDRESSES.null ? WCRO : asset;
 
-      dailyFees.add(token, (paid * bps.fee) / BPS, METRIC.PLATFORM);
-      dailyFees.add(token, (paid * bps.owner) / BPS, METRIC.OWNER);
+      /**
+       * LotteryV4._allocate takes the robot's share off the top, pro-rated from the
+       * USDC ticket price into whichever asset was paid, and only then applies feeBps
+       * and ownerBps to what is left. Applying them to the whole payment overstates
+       * both shares, so the same order is followed here.
+       */
+      const gas = (paid * BigInt(gasUsdc)) / config.price;
+      const net = paid - gas;
+
+      dailyFees.add(token, gas, METRIC.GAS);
+      dailyFees.add(token, (net * config.fee) / BPS, METRIC.PLATFORM);
+      dailyFees.add(token, (net * config.owner) / BPS, METRIC.OWNER);
     }
   }
 
   /**
-   * The five lotteries above are InoLotto's own, and every one of them pays both
-   * shares to the same treasury, 0x5D361fA897042E0D4Ee0C0AF09D8d57fA054d963, so
-   * there is no third party to pay. A community-run lottery would send ownerBps to
-   * that community instead; none exists on-chain yet, and one would be added here as
+   * The five lotteries above are InoLotto's own, and every round that has sold a
+   * ticket pays both bps shares to the same treasury,
+   * 0x5D361fA897042E0D4Ee0C0AF09D8d57fA054d963, so there is no third party to pay.
+   * The robot's share is credited to InoLotto's own automation wallet, which pays
+   * the gas of the draws. A community-run lottery would send ownerBps to that
+   * community instead; none exists on-chain yet, and one would be added here as
    * supply-side revenue.
    */
   return {
@@ -90,27 +118,31 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "The commission taken out of every ticket payment: the platform share (feeBps) plus the lottery owner share (ownerBps), read from each round on-chain. The share that funds the current prize pool and the share rolled into the next jackpot stay with the players and are not counted.",
+  Fees: "The commission taken out of every ticket payment: a fixed share that pays the gas of the draws, then the platform share (feeBps) and the lottery owner share (ownerBps) taken from what is left, all three read from the contracts round by round. The share that buys the reward token the winners are paid in stays with the players and is not counted.",
   UserFees: "Players pay the whole commission in the ticket price.",
-  Revenue: "InoLotto keeps both shares: all five lotteries are its own and pay into a single treasury.",
-  ProtocolRevenue: "Both shares reach the InoLotto treasury.",
+  Revenue: "InoLotto keeps all three shares: all five lotteries are its own, the two bps shares pay into a single treasury and the gas share into its own automation wallet.",
+  ProtocolRevenue: "All three shares reach wallets InoLotto controls.",
   SupplySideRevenue: "No supply side: no community-run lottery exists on-chain yet, so no ownerBps share leaves the protocol.",
 };
 
 const breakdownMethodology = {
   Fees: {
-    [METRIC.PLATFORM]: "The platform share of each ticket payment (feeBps of the round).",
+    [METRIC.GAS]: "The fixed share of each ticket that funds the robot running the draws, taken before the two bps shares.",
+    [METRIC.PLATFORM]: "The platform share of what is left of a ticket payment (feeBps of the round).",
     [METRIC.OWNER]: "The share paid to whoever runs the lottery (ownerBps of the round).",
   },
   UserFees: {
+    [METRIC.GAS]: "Paid by the ticket buyer, inside the ticket price.",
     [METRIC.PLATFORM]: "Paid by the ticket buyer.",
     [METRIC.OWNER]: "Paid by the ticket buyer.",
   },
   Revenue: {
+    [METRIC.GAS]: "Kept by InoLotto to pay the gas of its draws.",
     [METRIC.PLATFORM]: "Kept by InoLotto.",
     [METRIC.OWNER]: "Kept by InoLotto, which runs all five lotteries.",
   },
   ProtocolRevenue: {
+    [METRIC.GAS]: "Credited to the InoLotto automation wallet.",
     [METRIC.PLATFORM]: "Sent to the InoLotto treasury.",
     [METRIC.OWNER]: "Sent to the InoLotto treasury.",
   },
