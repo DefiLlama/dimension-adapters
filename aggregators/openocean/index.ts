@@ -32,7 +32,7 @@ const chainConfig: Record<string, { chainCode: string; start: string; deadFrom?:
   [CHAIN.OP_BNB]: { chainCode: "opbnb", start: "2022-01-01", deadFrom: "2026-11-12" },
   [CHAIN.LINEA]: { chainCode: "linea", start: "2022-01-01" },
   [CHAIN.MANTLE]: { chainCode: "mantle", start: "2022-01-01" },
-  [CHAIN.MANTA]: { chainCode: "manta", start: "2022-01-01" },
+  [CHAIN.MANTA]: { chainCode: "manta", start: "2022-01-01", deadFrom: "2026-12-09" },
   [CHAIN.TELOS]: { chainCode: "telos", start: "2022-01-01" },
   [CHAIN.SCROLL]: { chainCode: "scroll", start: "2022-01-01" },
   [CHAIN.XDAI]: { chainCode: "xdai", start: "2022-01-01" },
