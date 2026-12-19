@@ -90,6 +90,8 @@ const adapter: SimpleAdapter = {
   version: 1,
   methodology,
   fetch,
+  // USTB NAV can fall day over day, producing negative daily yield that must be counted instead of rejected.
+  allowNegativeValue: true,
   chains: [CHAIN.ETHEREUM, CHAIN.PLUME, [CHAIN.SOLANA, { start: SOLANA_MINT_CREATED }]],
   start: "2024-02-14",
   dependencies: [Dependencies.ALLIUM],
