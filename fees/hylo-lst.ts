@@ -24,7 +24,7 @@ const getExploitFees = async (options: FetchOptions, feeAccount: string, lstMint
     GROUP BY action
   `);
   const sum = (filtered: any[]) => filtered.reduce((total, row) => total + Number(row.amount), 0);
-  return { inflows: sum(rows), userFees: sum(rows.filter((row: any) => row.action === 'transfer')) };
+  return { inflows: sum(rows), userFees: sum(rows) };
 };
 
 const fetch = async (options: FetchOptions) => {
@@ -58,7 +58,6 @@ const fetch = async (options: FetchOptions) => {
     const feeAccountInflows = amount('dailyRevenue') - exploitFees.inflows;
     const userFees = amount('dailyUserFees') - exploitFees.userFees;
 
-    // The fee account takes user transfers and the minted epoch fee, nothing else.
     const mintedFee = feeAccountInflows - userFees;
 
     dailyFees.addCGToken("solana", stakingRewards, METRIC.STAKING_REWARDS);
@@ -100,7 +99,7 @@ const fetch = async (options: FetchOptions) => {
 
 const methodology = {
   Fees: 'Staking rewards (inflation and Jito MEV tips) from staked SOL on Hylo and Hylo+ staked solana, plus deposit/withdrawal fees paid by users',
-  Revenue: 'Includes withdrawal fees and management fees collected by fee collector',
+  Revenue: 'Includes deposit and withdrawal fees and management fees collected by fee collector',
   ProtocolRevenue: 'Revenue going to treasury/team',
   SupplySideRevenue: 'Staking rewards distributed to LST stakers, net of the epoch fee',
 }
@@ -112,10 +111,10 @@ const breakdownMethodology = {
     [METRIC.DEPOSIT_WITHDRAW_FEES]: 'Deposit/withdrawal fees paid by users on their principal',
   },
   Revenue: {
-    [METRIC.MANAGEMENT_FEES]: 'Withdrawal and management fees collected by the Hylo fee collector',
+    [METRIC.MANAGEMENT_FEES]: 'Deposit, withdrawal and management fees collected by the Hylo fee collector',
   },
   ProtocolRevenue: {
-    [METRIC.MANAGEMENT_FEES]: 'Withdrawal and management fees going to the treasury/team',
+    [METRIC.MANAGEMENT_FEES]: 'Deposit, withdrawal and management fees going to the treasury/team',
   },
   SupplySideRevenue: {
     [STAKING_REWARDS_TO_STAKERS]: 'Staking rewards and MEV tips accruing to the LST stakers, less the epoch fee minted to the fee collector',
