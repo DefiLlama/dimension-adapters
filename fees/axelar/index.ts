@@ -30,7 +30,7 @@ const ABI = [
   "event NativeGasPaidForExpressCall(address indexed sourceAddress, string destinationChain, string destinationAddress, bytes32 indexed payloadHash, uint256 nativeGasAmount, address refundAddress)",
   "event GasAdded(bytes32 indexed txHash, uint256 indexed logIndex, address gasToken, uint256 gasFeeAmount, address refundAddress)",
   "event NativeGasAdded(bytes32 indexed txHash, uint256 indexed logIndex, uint256 gasFeeAmount, address refundAddress)",
-  "event Refunded(address indexed sourceAddress, bytes32 indexed transactionHash, address token, uint256 amount, address refundAddress)"
+  "event Refunded(bytes32 indexed transactionHash, uint256 indexed logIndex, address refundAddress, address token, uint256 amount)"
 ];
 
 const iface = new ethers.Interface(ABI);
@@ -100,9 +100,15 @@ const fetch = async (options: FetchOptions) => {
   }
 
   let totalRefunded = new BigNumber(0);
+  const paymentTxHashes = new Set<string>();
+  for (const log of allLogs) {
+    if (log?.transactionHash) paymentTxHashes.add(String(log.transactionHash).toLowerCase());
+  }
+
   for (const log of refundLogs) {
     const parsed = iface.parseLog(log);
     if (!parsed) continue;
+    if (!paymentTxHashes.has(String(parsed.args.transactionHash || '').toLowerCase())) continue;
     const refundedAmount = new BigNumber(parsed.args.amount || 0);
     totalRefunded = totalRefunded.plus(refundedAmount);
 
