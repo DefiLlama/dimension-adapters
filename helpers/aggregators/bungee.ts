@@ -134,8 +134,7 @@ export const BungeeGatewayContracts: {[key: string]: {
 export const BUNGEE_SWAP_V3_START = '2026-12-15'
 const ALLOWANCE_HOLDER = '0x50c4e75a512f2a14a7b304787adf79c4531a5909'
 const OPEN_ROUTER = '0x50cfe7c1938db66a1a6d2e86d36f39fbef3d5c4a'
-const OPEN_ROUTER_EVENTS = new ethers.Interface(['event RequestExecuted(bytes32 quoteId)'])
-const REQUEST_EXECUTED_TOPIC = OPEN_ROUTER_EVENTS.getEvent('RequestExecuted')!.topicHash
+const REQUEST_EXECUTED_EVENT = 'event RequestExecuted(bytes32 indexed quoteId)'
 const OPEN_ROUTER_CALLS = new ethers.Interface([
   'function bridge(bytes32 quoteId, (address user, address inputToken, uint256 inputAmount) input, (address receiver, uint256 amount) fee, (address target, address approvalSpender, uint256 value) bridgeData, bytes bridgeCallData)',
   'function swapAndBridge(bytes32 quoteId, uint256 flags, (address user, address inputToken, uint256 inputAmount) input, (address receiver, uint256 amount) fee, (address target, address approvalSpender, address outputToken, uint256 value, uint256 minOutput, uint256 returnDataWordOffset) swapData, bytes swapCallData, (address target, address approvalSpender, uint256 value) bridgeData, bytes bridgeCallData)',
@@ -400,8 +399,7 @@ export async function fetchBungeeOpenRouterBridgeVolume(options: FetchOptions): 
 
   const logs = await options.getLogs({
     target: OPEN_ROUTER,
-    topics: [REQUEST_EXECUTED_TOPIC],
-    entireLog: true,
+    eventAbi: REQUEST_EXECUTED_EVENT,
     onlyArgs: false,
   })
   const hashes = [...new Set(logs.map((log: any) => String(log.transactionHash).toLowerCase()))]
