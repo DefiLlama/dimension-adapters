@@ -1,10 +1,20 @@
-import { FetchOptions, SimpleAdapter } from "../../adapters/types";
+import { FetchGetLogsOptions, FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { Balances, ChainApi } from "@defillama/sdk";
-import { ethers } from "ethers";
 import { CHAIN } from "../../helpers/chains";
 import ADDRESSES from "../../helpers/coreAssets.json";
 
-const chainConfig = {
+type ChainConfig = {
+    start: string;
+    address: string;
+    centrifugeVaults?: { token: string; vault: string; name: string; tokenDecimals: number; assetDecimals: number; badDataDays?: string[] }[];
+    aaveHorizonVaults?: { aToken: string; underlying: string; name: string; badDataDays?: string[] }[];
+    securitizeVaults?: { token: string; priceFeed: string; feedType: string; name: string; tokenDecimals: number }[];
+    morphoVaults?: { vault: string; name: string; vaultDecimals: number; assetDecimals: number }[];
+    uniswapV3?: { start: string; nfpm: string; owners: string[] };
+    usdgRewards?: { token: string; payoutGroupId: number };
+};
+
+const chainConfig: Record<string, ChainConfig> = {
     [CHAIN.ETHEREUM]: {
         start: '2025-04-01',
         address: "0x491EDFB0B8b608044e227225C715981a30F3A44E",
@@ -162,12 +172,12 @@ const chainConfig = {
 }
 
 async function addCentrifugeYields(options: FetchOptions, dailyFees: Balances) {
-    const vaultAddresses = chainConfig[options.chain].centrifugeVaults.map(v => v.vault);
-    const tokenDecimals = chainConfig[options.chain].centrifugeVaults.map(v => v.tokenDecimals);
-    const assetDecimals = chainConfig[options.chain].centrifugeVaults.map(v => v.assetDecimals);
-    const tokenAddresses = chainConfig[options.chain].centrifugeVaults.map(v => v.token);
-    const groveWallet = chainConfig[options.chain].address;
-    const badDataDays = chainConfig[options.chain].centrifugeVaults.map(v => v.badDataDays);
+    const { address: groveWallet, centrifugeVaults = [] } = chainConfig[options.chain];
+    const vaultAddresses = centrifugeVaults.map(v => v.vault);
+    const tokenDecimals = centrifugeVaults.map(v => v.tokenDecimals);
+    const assetDecimals = centrifugeVaults.map(v => v.assetDecimals);
+    const tokenAddresses = centrifugeVaults.map(v => v.token);
+    const badDataDays = centrifugeVaults.map(v => v.badDataDays);
 
     const pricePerShareBefore = await options.fromApi.multiCall({
         abi: "uint256:pricePerShare",
@@ -200,9 +210,9 @@ async function addCentrifugeYields(options: FetchOptions, dailyFees: Balances) {
 }
 
 async function addAaveHorizonYields(options: FetchOptions, dailyFees: Balances) {
-    const aaveTokens = chainConfig[options.chain].aaveHorizonVaults.map(v => v.aToken);
-    const groveWallet = chainConfig[options.chain].address;
-    const badDataDays = chainConfig[options.chain].aaveHorizonVaults.map(v => v.badDataDays);
+    const { address: groveWallet, aaveHorizonVaults = [] } = chainConfig[options.chain];
+    const aaveTokens = aaveHorizonVaults.map(v => v.aToken);
+    const badDataDays = aaveHorizonVaults.map(v => v.badDataDays);
 
     const scaledBalances = await options.api.multiCall({
         abi: "function scaledBalanceOf(address account) view returns (uint256)",
@@ -236,11 +246,11 @@ async function addAaveHorizonYields(options: FetchOptions, dailyFees: Balances) 
 }
 
 async function addSecuritizeYields(options: FetchOptions, dailyFees: Balances) {
-    const groveWallet = chainConfig[options.chain].address;
-    const securitizeTokens = chainConfig[options.chain].securitizeVaults.map(v => v.token);
-    const priceFeeds = chainConfig[options.chain].securitizeVaults.map(v => v.priceFeed);
-    const feedTypes = chainConfig[options.chain].securitizeVaults.map(v => v.feedType);
-    const tokenDecimals = chainConfig[options.chain].securitizeVaults.map(v => v.tokenDecimals);
+    const { address: groveWallet, securitizeVaults = [] } = chainConfig[options.chain];
+    const securitizeTokens = securitizeVaults.map(v => v.token);
+    const priceFeeds = securitizeVaults.map(v => v.priceFeed);
+    const feedTypes = securitizeVaults.map(v => v.feedType);
+    const tokenDecimals = securitizeVaults.map(v => v.tokenDecimals);
 
     const tokenBalances = await options.api.multiCall({
         abi: "function balanceOf(address account) view returns (uint256)",
@@ -284,10 +294,10 @@ async function addSecuritizeYields(options: FetchOptions, dailyFees: Balances) {
 }
 
 async function addMorphoYields(options: FetchOptions, dailyFees: Balances) {
-    const morphoVaults = chainConfig[options.chain].morphoVaults.map(v => v.vault);
-    const groveWallet = chainConfig[options.chain].address;
-    const vaultDecimals = chainConfig[options.chain].morphoVaults.map(v => v.vaultDecimals);
-    const assetDecimals = chainConfig[options.chain].morphoVaults.map(v => v.assetDecimals);
+    const { address: groveWallet, morphoVaults: vaults = [] } = chainConfig[options.chain];
+    const morphoVaults = vaults.map(v => v.vault);
+    const vaultDecimals = vaults.map(v => v.vaultDecimals);
+    const assetDecimals = vaults.map(v => v.assetDecimals);
 
     const tokenBalances = await options.api.multiCall({
         abi: "function balanceOf(address account) view returns (uint256)",
@@ -327,9 +337,9 @@ async function addMorphoYields(options: FetchOptions, dailyFees: Balances) {
 // startOfDay, which is the same midnight for both, and every later run returns here without a request.
 // Rewards accrued = change in what is still unclaimed + what was claimed in between.
 async function addUsdgRewards(options: FetchOptions, dailyFees: Balances) {
-    if (Math.abs(options.fromTimestamp - options.startOfDay) > 60) return;
+    const { address, usdgRewards } = chainConfig[options.chain];
+    if (!usdgRewards || Math.abs(options.fromTimestamp - options.startOfDay) > 60) return;
 
-    const { address, usdgRewards } = chainConfig[CHAIN.ROBINHOOD];
     const [blockBefore, blockAfter] = await Promise.all([-1800, 1800].map(s => options.getBlock(options.startOfDay + s, options.chain, {})));
     if (!blockBefore || !blockAfter) throw new Error(`No block around ${options.dateString} 00:00 UTC on ${options.chain}`);
     const [availableBefore, availableAfter] = await Promise.all([blockBefore, blockAfter].map(block => new ChainApi({ chain: options.chain, block }).call({
@@ -364,21 +374,14 @@ const UNI_V3_ABI = {
     feeGrowthGlobal1X128: "function feeGrowthGlobal1X128() view returns (uint256)",
     ticks: "function ticks(int24 tick) view returns (uint128 liquidityGross, int128 liquidityNet, uint256 feeGrowthOutside0X128, uint256 feeGrowthOutside1X128, int56 tickCumulativeOutside, uint160 secondsPerLiquidityOutsideX128, uint32 secondsOutside, bool initialized)",
     collect: "event Collect(uint256 indexed tokenId, address recipient, uint256 amount0, uint256 amount1)",
-    increaseLiquidity: "event IncreaseLiquidity(uint256 indexed tokenId, uint128 liquidity, uint256 amount0, uint256 amount1)",
     decreaseLiquidity: "event DecreaseLiquidity(uint256 indexed tokenId, uint128 liquidity, uint256 amount0, uint256 amount1)",
     swap: "event Swap(address indexed sender, address indexed recipient, int256 amount0, int256 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick)",
-};
-
-const UNI_V3_TOPICS = {
-    collect: ethers.id("Collect(uint256,address,uint256,uint256)"),
-    increaseLiquidity: ethers.id("IncreaseLiquidity(uint256,uint128,uint256,uint256)"),
-    decreaseLiquidity: ethers.id("DecreaseLiquidity(uint256,uint128,uint256,uint256)"),
-    swap: ethers.id("Swap(address,address,int256,int256,uint160,uint128,int24)"),
 };
 
 const Q128 = 2n ** 128n;
 const U256 = 2n ** 256n;
 const wrapU256 = (x: bigint) => ((x % U256) + U256) % U256;
+const toTopic = (value: string) => '0x' + BigInt(value).toString(16).padStart(64, '0');
 
 type UniV3Position = {
     token0: string;
@@ -458,12 +461,11 @@ async function owedAt(api: ChainApi, positions: Record<string, UniV3Position>, p
     return result;
 }
 
-// Uniswap V3 LP fees accrued by Grove's Ethereum ALM and PAU proxies:
-// (collectable at end - collectable at start) + Collect - DecreaseLiquidity,
-// minus Grove's LP share of swap fees paid by swaps routed to Grove's own proxies (self-paid fees are not yield).
+// Uniswap V3 LP fees earned by Grove's Ethereum ALM and PAU proxies: (uncollected at end - uncollected at start) + Collect - DecreaseLiquidity.
+// Grove holds ~all of the pool's liquidity, so swaps sent to its own proxies pay their LP fee back to Grove: that fee is taken out.
 async function addUniswapV3Yields(options: FetchOptions, dailyFees: Balances) {
-    const { uniswapV3 } = chainConfig[CHAIN.ETHEREUM];
-    if (options.dateString < uniswapV3.start) return;
+    const { uniswapV3 } = chainConfig[options.chain];
+    if (!uniswapV3 || options.dateString < uniswapV3.start) return;
 
     const [idsBefore, idsAfter] = await Promise.all([
         getOwnedTokenIds(options.fromApi, uniswapV3.nfpm, uniswapV3.owners),
@@ -494,19 +496,18 @@ async function addUniswapV3Yields(options: FetchOptions, dailyFees: Balances) {
         poolMeta[pool] = { token0: p.token0, token1: p.token1, fee: p.fee };
     });
 
-    const idTopics = ids.map(id => ethers.zeroPadValue(ethers.toBeHex(BigInt(id)), 32));
+    const idTopics = ids.map(toTopic);
+    const ownerTopics = uniswapV3.owners.map(toTopic);
     const activePools = [...new Set(ids.filter(id => (posBefore[id]?.liquidity ?? 0n) > 0n || (posAfter[id]?.liquidity ?? 0n) > 0n).map(id => poolOf[id]))];
-    const ownerSet = new Set(uniswapV3.owners.map(owner => owner.toLowerCase()));
-    const ownerTopics = uniswapV3.owners.map(owner => ethers.zeroPadValue(owner, 32));
 
     const [owedBefore, owedAfter, collects, decreases, selfSwaps] = await Promise.all([
         owedAt(options.fromApi, posBefore, poolOf),
         owedAt(options.toApi, posAfter, poolOf),
-        options.getLogs({ target: uniswapV3.nfpm, eventAbi: UNI_V3_ABI.collect, topics: [UNI_V3_TOPICS.collect, idTopics] as any }),
-        options.getLogs({ target: uniswapV3.nfpm, eventAbi: UNI_V3_ABI.decreaseLiquidity, topics: [UNI_V3_TOPICS.decreaseLiquidity, idTopics] as any, entireLog: true, parseLog: true }),
+        options.getLogs({ target: uniswapV3.nfpm, eventAbi: UNI_V3_ABI.collect, extraTopics: [idTopics] } as FetchGetLogsOptions),
+        options.getLogs({ target: uniswapV3.nfpm, eventAbi: UNI_V3_ABI.decreaseLiquidity, extraTopics: [idTopics] } as FetchGetLogsOptions),
         activePools.length
-            ? options.getLogs({ targets: activePools, eventAbi: UNI_V3_ABI.swap, topics: [UNI_V3_TOPICS.swap, null as any, ownerTopics] as any, entireLog: true, parseLog: true })
-            : Promise.resolve([]),
+            ? options.getLogs({ targets: activePools, eventAbi: UNI_V3_ABI.swap, extraTopics: [null, ownerTopics], entireLog: true, parseLog: true } as FetchGetLogsOptions)
+            : [],
     ]);
 
     const earnedByPool: Record<string, [bigint, bigint]> = {};
@@ -525,60 +526,25 @@ async function addUniswapV3Yields(options: FetchOptions, dailyFees: Balances) {
         if (pool) addPool(pool, BigInt(l.amount0), BigInt(l.amount1));
     }
     for (const l of decreases) {
-        const pool = poolOf[String(l.args.tokenId)];
-        if (pool) addPool(pool, -BigInt(l.args.amount0), -BigInt(l.args.amount1));
+        const pool = poolOf[String(l.tokenId)];
+        if (pool) addPool(pool, -BigInt(l.amount0), -BigInt(l.amount1));
     }
 
-    const groveSwaps = selfSwaps.filter((l: any) => ownerSet.has(String(l.args.recipient).toLowerCase()));
-    if (groveSwaps.length) {
-        const swapPools = [...new Set(groveSwaps.map((l: any) => String(l.address).toLowerCase()))];
-        const [increases, swapSlot0s] = await Promise.all([
-            options.getLogs({ target: uniswapV3.nfpm, eventAbi: UNI_V3_ABI.increaseLiquidity, topics: [UNI_V3_TOPICS.increaseLiquidity, idTopics] as any, entireLog: true, parseLog: true }),
-            options.toApi.multiCall({ abi: UNI_V3_ABI.slot0, calls: swapPools }),
-        ]);
+    if (selfSwaps.length) {
+        const swapPools = [...new Set(selfSwaps.map((l: any) => String(l.address).toLowerCase()))];
+        const slot0s = await options.toApi.multiCall({ abi: UNI_V3_ABI.slot0, calls: swapPools });
         const feeProtocolByPool: Record<string, number> = {};
-        swapPools.forEach((pool, i) => { feeProtocolByPool[pool] = Number(swapSlot0s[i].feeProtocol); });
+        swapPools.forEach((pool, i) => { feeProtocolByPool[pool] = Number(slot0s[i].feeProtocol); });
 
-        const posKey = (l: any) => [Number(l.blockNumber), Number(l.logIndex ?? l.index ?? 0)] as const;
-        const cmp = (a: readonly [number, number], b: readonly [number, number]) => a[0] - b[0] || a[1] - b[1];
-        const liqChanges = [
-            ...increases.map((l: any) => ({ key: posKey(l), id: String(l.args.tokenId), delta: BigInt(l.args.liquidity) })),
-            ...decreases.map((l: any) => ({ key: posKey(l), id: String(l.args.tokenId), delta: -BigInt(l.args.liquidity) })),
-        ].sort((a, b) => cmp(a.key, b.key));
-        const sortedSwaps = [...groveSwaps].sort((a: any, b: any) => cmp(posKey(a), posKey(b)));
-
-        const curLiq: Record<string, bigint> = {};
-        for (const id of ids) curLiq[id] = posBefore[id]?.liquidity ?? 0n;
-        let liqIdx = 0;
-
-        for (const swap of sortedSwaps) {
-            const swapKey = posKey(swap);
-            while (liqIdx < liqChanges.length && cmp(liqChanges[liqIdx].key, swapKey) < 0) {
-                curLiq[liqChanges[liqIdx].id] = (curLiq[liqChanges[liqIdx].id] ?? 0n) + liqChanges[liqIdx].delta;
-                liqIdx++;
-            }
+        for (const swap of selfSwaps) {
             const pool = String(swap.address).toLowerCase();
-            const tick = Number(swap.args.tick);
-            const swapLiq = BigInt(swap.args.liquidity);
-            if (swapLiq === 0n) continue;
-            let inRangeLiq = 0n;
-            for (const id of ids) {
-                if (poolOf[id] !== pool) continue;
-                const p = posAfter[id] ?? posBefore[id];
-                if (p.tickLower <= tick && tick < p.tickUpper) inRangeLiq += curLiq[id];
-            }
-            if (inRangeLiq <= 0n) continue;
-            const a0 = BigInt(swap.args.amount0);
-            const a1 = BigInt(swap.args.amount1);
-            const k = a0 > 0n ? 0 : 1;
-            const amountIn = k === 0 ? a0 : a1;
-            if (amountIn <= 0n) continue;
-            const fpByte = feeProtocolByPool[pool];
-            const fp = k === 0 ? (fpByte & 0x0f) : (fpByte >> 4);
-            const totalFee = (amountIn * poolMeta[pool].fee) / 1_000_000n;
-            const lpFee = fp > 0 ? totalFee - totalFee / BigInt(fp) : totalFee;
-            const share = inRangeLiq < swapLiq ? inRangeLiq : swapLiq;
-            earnedByPool[pool][k] -= (lpFee * share) / swapLiq;
+            const amount0 = BigInt(swap.args.amount0);
+            const k = amount0 > 0n ? 0 : 1;
+            const amountIn = k === 0 ? amount0 : BigInt(swap.args.amount1);
+            const feeProtocol = k === 0 ? feeProtocolByPool[pool] % 16 : feeProtocolByPool[pool] >> 4;
+            const swapFee = (amountIn * poolMeta[pool].fee) / 1_000_000n;
+            const lpFee = feeProtocol ? swapFee - swapFee / BigInt(feeProtocol) : swapFee;
+            earnedByPool[pool][k] -= lpFee;
         }
     }
 
@@ -609,11 +575,11 @@ async function fetch(options: FetchOptions) {
         await addMorphoYields(options, dailyFees);
     }
 
-    if (options.chain === CHAIN.ETHEREUM) {
+    if (chainConfig[options.chain].uniswapV3) {
         await addUniswapV3Yields(options, dailyFees);
     }
 
-    if (options.chain === CHAIN.ROBINHOOD) {
+    if (chainConfig[options.chain].usdgRewards) {
         await addUsdgRewards(options, dailyFees);
     }
 
