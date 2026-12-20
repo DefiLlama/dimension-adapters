@@ -10,7 +10,14 @@ import { queryAllium } from "../../helpers/allium";
 
 const ORACLE_PRICE_ABI =
   "function latestRoundData() view returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound)";
+const ORACLE_ROUND_ABI =
+  "function getRoundData(uint80 _roundId) view returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound)";
 const YEAR_IN_SECONDS = 365 * 24 * 60 * 60;
+// Spiko NAV oracles publish on business days only, so weekends and holidays leave gaps of up to
+// ~5 days. A longer gap means the oracle stalled (all five Polygon NAV oracles froze from
+// 2026-07-15 to 2026-10-15 and resumed in one round), so the accumulated NAV growth is spread
+// over the days it accrued instead of being booked on the day it is published.
+const STALE_NAV_GAP_SECONDS = 7 * 24 * 60 * 60;
 const ORACLE_DECIMALS = 6;
 const TOKEN_DECIMALS = 5;
 
@@ -310,19 +317,28 @@ async function getSupplies(options: FetchOptions): Promise<Record<string, number
 
 // NAV (and the FX rates that convert non-USD NAVs to USD) is the same for every chain, so
 // resolve it once per period (keyed by from/to) and reuse across all chain fetches in the run.
+type NavChange = { before: number; after: number; delta: number };
 type NavResult = {
-  nav: Record<string, { before: number; after: number }>;
+  nav: Record<string, NavChange>;
   fx: Record<string, number>;
 };
+type OracleRound = { roundId: number; answer: number; updatedAt: number };
 const navCache: Record<string, Promise<NavResult>> = {};
+
+const toOracleRound = (result: any): OracleRound => ({
+  roundId: Number(result.roundId),
+  answer: Number(result.answer) / 10 ** ORACLE_DECIMALS,
+  updatedAt: Number(result.updatedAt),
+});
 
 async function getNavChanges(options: FetchOptions): Promise<NavResult> {
   const key = `${options.fromTimestamp}-${options.toTimestamp}`;
   if (!navCache[key]) {
     navCache[key] = (async () => {
       const fundKeys = Object.keys(FUNDS).filter((f) => FUNDS[f].oracle);
-      const nav: Record<string, { before: number; after: number }> = {};
+      const nav: Record<string, NavChange> = {};
       const afterBlocks: Record<string, number> = {};
+      const periodSeconds = options.toTimestamp - options.fromTimestamp;
 
       // Oracles span chains (most on Polygon, SAFO on Arbitrum), so read them once per chain.
       const oracleChains = [...new Set(fundKeys.map((f) => FUNDS[f].oracleChain ?? NAV_CHAIN))];
@@ -346,13 +362,43 @@ async function getNavChanges(options: FetchOptions): Promise<NavResult> {
             apiBefore.multiCall({ calls: oracles, abi: ORACLE_PRICE_ABI, permitFailure: true }),
             apiAfter.multiCall({ calls: oracles, abi: ORACLE_PRICE_ABI, permitFailure: true }),
           ]);
+          // Funds whose oracle did not publish during this period: look up the next round so a
+          // long stall can be accrued over its elapsed days (normal weekends stay at zero).
+          const pending: { fund: string; oracle: string; round: OracleRound }[] = [];
+
           funds.forEach((fund, i) => {
             if (!before[i] || !after[i]) return;
-            nav[fund] = {
-              before: Number(before[i].answer) / 10 ** ORACLE_DECIMALS,
-              after: Number(after[i].answer) / 10 ** ORACLE_DECIMALS,
-            };
+            const prev = toOracleRound(before[i]);
+            const curr = toOracleRound(after[i]);
+            if (curr.roundId > prev.roundId) {
+              const elapsed = curr.updatedAt - prev.updatedAt;
+              const delta =
+                elapsed > STALE_NAV_GAP_SECONDS
+                  ? ((curr.answer - prev.answer) * periodSeconds) / elapsed
+                  : curr.answer - prev.answer;
+              nav[fund] = { before: prev.answer, after: curr.answer, delta };
+            } else {
+              pending.push({ fund, oracle: oracles[i], round: curr });
+            }
           });
+
+          if (pending.length) {
+            const apiLatest = new sdk.ChainApi({ chain });
+            const nextRounds = await apiLatest.multiCall({
+              calls: pending.map(({ oracle, round }) => ({ target: oracle, params: [round.roundId + 1] })),
+              abi: ORACLE_ROUND_ABI,
+              permitFailure: true,
+            });
+            pending.forEach(({ fund, round }, i) => {
+              const next = nextRounds[i] ? toOracleRound(nextRounds[i]) : null;
+              const elapsed = next ? next.updatedAt - round.updatedAt : 0;
+              const delta =
+                next && elapsed > STALE_NAV_GAP_SECONDS
+                  ? ((next.answer - round.answer) * periodSeconds) / elapsed
+                  : 0;
+              nav[fund] = { before: round.answer, after: round.answer, delta };
+            });
+          }
         })
       );
 
@@ -386,7 +432,9 @@ async function getApiNav(fund: string, { fromTimestamp, toTimestamp }: FetchOpti
     if (!row) throw new Error(`Spiko: no ${fund} NAV published before ${new Date(timestamp * 1e3).toISOString()}`);
     return Number(row.amount.value);
   };
-  return { before: navAt(fromTimestamp), after: navAt(toTimestamp) };
+  const before = navAt(fromTimestamp);
+  const after = navAt(toTimestamp);
+  return { before, after, delta: after - before };
 }
 
 const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
@@ -415,7 +463,7 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
     if (fxKey && fxRate === undefined) continue;
 
     // Base-currency amounts: NAV growth distributed to holders, and the fee on AUM (supply x NAV).
-    const assetYield = Math.max(0, supply * (nav.after - nav.before));
+    const assetYield = Math.max(0, supply * nav.delta);
     const managementFee = supply * nav.after * managementFeeRate * periodInYears;
 
     if (asset) {
