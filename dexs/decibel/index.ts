@@ -1,13 +1,11 @@
 import ADDRESSES from '../../helpers/coreAssets.json'
+import * as sdk from "@defillama/sdk";
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { getEnv } from "../../helpers/env";
-import { httpGet, httpPost } from "../../utils/fetchURL";
+import { httpGet } from "../../utils/fetchURL";
 
 const API_URL = "https://api.mainnet.aptoslabs.com/decibel/api/v1/daily_stats";
-// The api.mainnet.aptoslabs.com gateway times out (HTTP 408 after 10s) on this treasury
-// query; the public indexer answers the same query in ~1s and does not take an API key.
-const APTOS_GRAPHQL = "https://indexer.mainnet.aptoslabs.com/v1/graphql";
 
 // matches fee_treasury::get_fee_vault_address() on the Decibel package
 const FEE_TREASURY_ADDRESS =
@@ -72,27 +70,31 @@ const getTreasuryDepositsUsd = async (
   let offset = 0;
 
   while (true) {
-    const response = await httpPost(
-      APTOS_GRAPHQL,
-      {
-        query,
-        variables: {
-          owner: FEE_TREASURY_ADDRESS,
-          fromDate,
-          toDate,
-          limit: PAGE_SIZE,
-          offset,
-        },
-      }
-    );
-    if (response.errors)
-      throw new Error(`decibel: treasury deposit query failed: ${response.errors.map((error: any) => error.message).join("; ")}`);
+    // The SDK transport retries 408/429 responses and rotates between the Aptos gateway
+    // and the public indexer, avoiding the gateway's intermittent 10s timeout.
+    const response = await sdk.chains.aptos.indexerQuery<{
+      fungible_asset_activities: {
+        amount: string;
+        asset_type: string;
+        entry_function_id_str: string | null;
+      }[];
+    }>({
+      chain: CHAIN.APTOS,
+      query,
+      variables: {
+        owner: FEE_TREASURY_ADDRESS,
+        fromDate,
+        toDate,
+        limit: PAGE_SIZE,
+        offset,
+      },
+      timeout: 60_000,
+      retries: 3,
+    });
+    if (!Array.isArray(response?.fungible_asset_activities))
+      throw new Error(`decibel: treasury deposit query returned no activities: ${JSON.stringify(response)}`);
 
-    const activities: {
-      amount: string;
-      asset_type: string;
-      entry_function_id_str: string | null;
-    }[] = response.data.fungible_asset_activities;
+    const activities = response.fungible_asset_activities;
 
     for (const activity of activities) {
       // deposits made inside Decibel's own transactions are per-trade fee routing, which the
