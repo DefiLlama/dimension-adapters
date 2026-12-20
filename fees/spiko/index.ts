@@ -439,9 +439,8 @@ const breakdownMethodology = {
 const adapter: Adapter = {
   methodology,
   breakdownMethodology,
-  version: 2,
-  // Spiko publishes NAVs once per business day, so hourly granularity adds no signal.
-  pullHourly: false,
+  // One NAV per business day, and Stellar/Starknet supply is read live, so run each UTC day once right after it ends.
+  version: 1,
   fetch,
   dependencies: [Dependencies.ALLIUM],
   adapter: {
