@@ -4,6 +4,7 @@ import { CHAIN } from "../../helpers/chains";
 import { ethers } from "ethers";
 import ADDRESSES from '../../helpers/coreAssets.json';
 import { queryDuneSql } from '../../helpers/dune';
+import { getTransactionsWithRetry } from '../../helpers/getTxReceipts';
 import { METRIC } from "../../helpers/metrics";
 
 const EETH = ADDRESSES.ethereum.EETH;
@@ -16,6 +17,13 @@ const REDEMPTION_MANAGER = "0xDadEf1fFBFeaAB4f68A9fD181395F68b4e4E7Ae0";
 // Upgrade 0xc9c80e5bc8a3f2eedfca80030eba7a5531bcb23774ca9da3e29a591032570314 (2026-07-14): before it, the third
 // data word of Redeemed is the eETH net to the receiver, after it the stakers' part of the fee.
 const REDEEMED_UPGRADE_BLOCK = 25533308;
+// Before this block (2024-10-07) oracle reports carried only the stakers' 90% of rewards and no protocol fee.
+const PROTOCOL_FEE_UPGRADE_BLOCK = 20916919;
+// Paid the 10% accumulated before the upgrade in one mint, already counted daily as it accrued:
+// https://etherscan.io/tx/0x6325f7044e039e22c9725687ea081549dde8901e1f35f83895b9f95cd1208c04
+const FEE_CATCH_UP_BLOCK = 20921808;
+// Protocol treasury in October 2024, its transfers to the current treasury are fees already counted when minted.
+const FORMER_TREASURY = "0xfd0718999a120633f783f59821f3b643ab276677";
 
 const MetricLabels = {
   WITHDRAW_FEES: 'Vault Withdraw Fees',
@@ -26,6 +34,9 @@ const MetricLabels = {
   SSV_STAKING_REWARDS: 'SSV Staking Rewards',
   OBOL_STAKING_REWARDS: 'Obol Staking Rewards',
   ETH_STAKING_REWARDS: 'Core ETH Staking Rewards',
+  ETH_STAKING_REWARDS_TO_TREASURY: 'Core ETH Staking Rewards To Treasury',
+  ETH_STAKING_REWARDS_TO_HOLDERS: 'Core ETH Staking Rewards To eETH Holders',
+  ETH_STAKING_REWARDS_TO_OPERATORS: 'Core ETH Staking Rewards To Node Operators',
   TOKEN_BUY_BACK: METRIC.TOKEN_BUY_BACK,
 }
 
@@ -126,6 +137,56 @@ const getInstantWithdrawalFees = async (options: FetchOptions) => {
   return { toTreasury, toStakers };
 }
 
+// EtherFiAdmin.executeTasks(OracleReport report, ...): the first word is the offset of the report, whose 6th and 7th fields
+// are accruedRewards and protocolFees. https://etherscan.io/address/0x0ef8fa4760db8f5cd4d993f3e3416f30f942d705#code
+const decodeOracleReport = (calldata: string) => {
+  const word = (index: number) => BigInt(`0x${calldata.slice(10 + index * 64, 74 + index * 64)}`);
+  const reportStart = Number(word(0)) / 32;
+  return {
+    accruedRewards: BigInt.asIntN(128, word(reportStart + 5)),
+    protocolFees: word(reportStart + 6),
+  };
+}
+
+const getEthStakingRewards = async (options: FetchOptions) => {
+  const rebaseLogs = await options.getLogs({
+    target: LIQUIDITY_POOL,
+    eventAbi: "event Rebase(uint256 totalEthLocked, uint256 totalEEthShares)",
+    entireLog: true,
+    parseLog: true,
+  });
+  const feeLogs = await options.getLogs({
+    target: LIQUIDITY_POOL,
+    eventAbi: "event ProtocolFeePaid(uint128 protocolFees)",
+  });
+  const reportTxs = await getTransactionsWithRetry(options.chain, rebaseLogs.map((log: any) => log.transactionHash));
+
+  let stakerRewards = 0n;
+  let protocolCut = 0n;
+  let reportedFees = 0n;
+  rebaseLogs.forEach(({ transactionHash, blockNumber }: any, index: number) => {
+    const reportTx = reportTxs[index];
+    if (!reportTx) throw new Error(`ether-fi-stake: oracle report tx ${transactionHash} not found`);
+    const { accruedRewards, protocolFees } = decodeOracleReport(reportTx.data);
+    stakerRewards += accruedRewards;
+
+    if (Number(blockNumber) < PROTOCOL_FEE_UPGRADE_BLOCK) {
+      protocolCut += accruedRewards / 9n;
+      return;
+    }
+    reportedFees += protocolFees;
+    if (Number(blockNumber) !== FEE_CATCH_UP_BLOCK) protocolCut += protocolFees;
+  });
+
+  const paidFees = feeLogs.reduce((acc: bigint, log: any) => acc + BigInt(log.protocolFees), 0n);
+  if (reportedFees !== paidFees) throw new Error(`ether-fi-stake: oracle reports show ${reportedFees} wei of fees but ${paidFees} wei was paid, the report layout may have changed`);
+
+  // EFIP-4 splits the protocol's cut equally between node operators and the treasury
+  // https://github.com/etherfi-protocol/smart-contracts/blob/d43f42ff2a76b672be70f379240d9e8b8bde66bf/proposals/EFIP-4.md
+  const operatorRewards = protocolCut / 2n;
+  return { stakerRewards, operatorRewards, treasuryRewards: protocolCut - operatorRewards };
+}
+
 const getMiscStakingRevenue = async (options: FetchOptions) => {
   const logs = await options.getLogs({
     target: ADDRESSES.ethereum.EETH, //eETH as WETH
@@ -139,7 +200,7 @@ const getMiscStakingRevenue = async (options: FetchOptions) => {
   });
 
   // mints are the protocol fee already counted from ProtocolFeePaid; transfers from the redemption manager are counted from Redeemed
-  const countedElsewhere = [ethers.ZeroAddress, REDEMPTION_MANAGER.toLowerCase()];
+  const countedElsewhere = [ethers.ZeroAddress, REDEMPTION_MANAGER.toLowerCase(), FORMER_TREASURY];
   const wethRevenue = logs.reduce((acc: bigint, log: any) => countedElsewhere.includes(log.from.toLowerCase()) ? acc : acc + BigInt(log.value), 0n);
   const eigenRevenue = logs2.reduce((acc: bigint, log: any) => acc + BigInt(log.value), 0n);
   return { wethRevenue, eigenRevenue };
@@ -200,7 +261,7 @@ const getAdditionalRevenueStreams = async (options: FetchOptions) => {
  * EtherFi Staking Revenue Stream Categories:
  *
  * STAKING_REWARDS: Consolidated category including:
- *   - Core ETH staking protocol fees (10% to protocol, 90% to stakers)
+ *   - Core ETH staking rewards (~90% to stakers, rest split equally between node operators and the protocol)
  *   - Eigenlayer restaking rewards from L2 claims (~11% to protocol, rest to stakers)
  *   - Restaking rewards from stETH holdings in restaker contracts (protocol only)
  *   - Lido stETH rebasing rewards (2.5% to protocol, rest to stakers)
@@ -220,16 +281,7 @@ const fetch = async (options: FetchOptions) => {
 
   const totalSteth = await getTotalSteth(options);
 
-  // get total staking fees earned
-  let totalStakeFees = BigInt(0);
-  const protocolFeesLog = await options.getLogs({
-    target: LIQUIDITY_POOL,
-    eventAbi: "event ProtocolFeePaid(uint128 protocolFees)",
-  });
-
-  for (const log of protocolFeesLog) {
-    totalStakeFees += log.protocolFees;
-  }
+  const { treasuryRewards, operatorRewards, stakerRewards } = await getEthStakingRewards(options);
   const stethFees = await getStethFees(options, totalSteth);
   const stethRevenue = totalSteth * 3.5 / 100 * 0.025 / 365
 
@@ -286,10 +338,11 @@ const fetch = async (options: FetchOptions) => {
   dailyRevenue.add(STETH, stethRevenue, MetricLabels.stETH_STAKING_REWARDS); // Protocol share (2.5%)
   dailySupplySideRevenue.add(STETH, stethFees, MetricLabels.stETH_STAKING_REWARDS); // Staker share (rebasing rewards)
 
-  // Core staking protocol fees from eETH staking operations
-  dailyRevenue.add(EETH, totalStakeFees, MetricLabels.ETH_STAKING_REWARDS);
-  dailyFees.add(EETH, totalStakeFees * BigInt(10), MetricLabels.ETH_STAKING_REWARDS); // 10x for total staking rewards
-  dailySupplySideRevenue.add(EETH, totalStakeFees * BigInt(9), MetricLabels.ETH_STAKING_REWARDS); // ~90% to stakers
+  // Core ETH staking rewards from oracle reports
+  dailyFees.add(EETH, treasuryRewards + operatorRewards + stakerRewards, MetricLabels.ETH_STAKING_REWARDS);
+  dailyRevenue.add(EETH, treasuryRewards, MetricLabels.ETH_STAKING_REWARDS_TO_TREASURY);
+  dailySupplySideRevenue.add(EETH, stakerRewards, MetricLabels.ETH_STAKING_REWARDS_TO_HOLDERS);
+  dailySupplySideRevenue.add(EETH, operatorRewards, MetricLabels.ETH_STAKING_REWARDS_TO_OPERATORS);
 
   return {
     dailyFees,
@@ -306,16 +359,17 @@ const adapter: Adapter = {
   chains: [CHAIN.ETHEREUM],
   dependencies: [Dependencies.DUNE],
   start: '2024-03-13',
+  allowNegativeValue: true, // validator slashing makes an oracle report's staking rewards negative
   methodology: {
     Fees: "Total rewards generated from ether.fi staking services: ETH staking, Eigenlayer restaking, validator operations, plus eETH withdrawal fees",
-    Revenue: "Protocol's share of fees including management fees from staking/restaking and validator operations rewards, plus the treasury's part of eETH withdrawal fees",
+    Revenue: "Protocol's share of fees including its half of the ~10% cut on ETH staking rewards, its share of restaking and validator operations rewards, plus the treasury's part of eETH withdrawal fees; excludes the half of the staking cut owed to node operators.",
     ProtocolRevenue: "ether.fi's share of staking, restaking and validator rewards, plus eETH withdrawal fees, all kept by the protocol treasury.",
-    SupplySideRevenue: "Portion of fees distributed to stakers.",
+    SupplySideRevenue: "Staking and restaking rewards passed on to eETH holders, the node operators' half of the ~10% cut on ETH staking rewards, and the part of instant withdrawal fees that goes to eETH holders.",
     HoldersRevenue: "ETHFI bought back on the open market by ether.fi's treasury, plus monthly off-chain buybacks from July 2024 to April 2025; excludes ETHFI bought since September 2026 to fund ether.fi Cash cashback, which the ether.fi Cash listing counts as a cost.",
   },
   breakdownMethodology: {
     Fees: {
-      [MetricLabels.ETH_STAKING_REWARDS]: 'All rewards from core ETH staking, derived from the protocol fees paid by the liquidity pool (protocol fee represents ~10% of total staking rewards).',
+      [MetricLabels.ETH_STAKING_REWARDS]: 'All rewards earned by ether.fi validators on staked ETH, before the ~10% cut for node operators and the treasury.',
       [MetricLabels.EIGEN_STAKING_REWARDS]: 'EigenLayer restaking rewards claimed weekly on Optimism (converted to daily), plus miscellaneous eETH/EIGEN transfers to the protocol treasury, excluding the core protocol fee mint and instant withdrawal fees.',
       [MetricLabels.stETH_STAKING_REWARDS]: 'Lido rebasing rewards accrued on the stETH/wstETH held by the EtherFiRestaker contract.',
       [MetricLabels.SSV_STAKING_REWARDS]: 'SSV token rewards earned for running SSV-based validators.',
@@ -324,7 +378,7 @@ const adapter: Adapter = {
       [MetricLabels.INSTANT_WITHDRAW_FEES]: 'Exit fees users pay on instant withdrawals through the redemption manager, treasury and staker parts together.',
     },
     Revenue: {
-      [MetricLabels.ETH_STAKING_REWARDS]: 'Protocol keeps ~10% of core ETH staking rewards.',
+      [MetricLabels.ETH_STAKING_REWARDS_TO_TREASURY]: 'The treasury\'s half of the ~10% cut on ETH staking rewards; the cut built up before October 2024 is counted on the days it was earned, not when it was paid out on 2024-10-08.',
       [MetricLabels.EIGEN_STAKING_REWARDS]: 'Protocol keeps ~11% of EigenLayer restaking rewards, plus miscellaneous eETH/EIGEN transfers to the protocol treasury, excluding the core protocol fee mint and instant withdrawal fees.',
       [MetricLabels.stETH_STAKING_REWARDS]: 'Protocol keeps a 2.5% share of the stETH staking rewards.',
       [MetricLabels.SSV_STAKING_REWARDS]: 'SSV validator rewards are retained by the protocol.',
@@ -333,7 +387,8 @@ const adapter: Adapter = {
       [MetricLabels.INSTANT_WITHDRAW_FEES]: 'Part of instant withdrawal fees sent to the treasury.',
     },
     SupplySideRevenue: {
-      [MetricLabels.ETH_STAKING_REWARDS]: 'The ~90% of core ETH staking rewards distributed to stakers.',
+      [MetricLabels.ETH_STAKING_REWARDS_TO_HOLDERS]: 'The ~90% of ETH staking rewards that raises the value of eETH for its holders.',
+      [MetricLabels.ETH_STAKING_REWARDS_TO_OPERATORS]: 'The node operators\' half of the ~10% cut on ETH staking rewards, paid for running the validators.',
       [MetricLabels.EIGEN_STAKING_REWARDS]: 'The ~89% of EigenLayer restaking rewards distributed to stakers.',
       [MetricLabels.stETH_STAKING_REWARDS]: 'stETH rebasing rewards passed on to stakers (everything above the 2.5% protocol share).',
       [MetricLabels.INSTANT_WITHDRAW_FEES_TO_STAKERS]: 'Part of instant withdrawal fees burned as eETH shares, which raises the rate for the remaining eETH holders.',

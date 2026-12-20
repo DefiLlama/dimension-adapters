@@ -57,6 +57,10 @@ const fetchV2Volume = async (retry = 0) => {
 
 const fetchV1Volume = async () => {
   const data = (await httpGet(v1VolumeAPI)) as { data: V1TickerItem[] };
+  // the aster ticker returns an empty list when the venue feed is degraded; a zero here would be
+  // published as a zero-volume day (as happened 2025-09-24..2025-10-06, 10-11 and 10-13)
+  if (!data?.data?.length) throw new Error("Aster ticker returned no pairs");
+
   const dailyVolume = data.data.reduce((p, c) => p + +c.quoteVolume, 0);
 
   return { dailyVolume };

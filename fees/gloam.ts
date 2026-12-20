@@ -28,11 +28,15 @@ const NAME_RENEWAL = "Name renewal fees";
 const STARKNET_RELAY = "0x4599d3c3b2563458752733b983e57d3df55decfbc66f33d432ca8f5db3ae4ec";
 const RELAY_FEES = "Relay fees";
 
-// Solana cash-outs run on Helius Privacy Rings (no pool fee); Gloam withdraws its 0.5% to this fee-only treasury.
+// Solana cash-outs run on Helius Privacy Rings (no pool fee); Gloam withdraws its 0.5% from the pool to this treasury.
 // Source: https://github.com/gloamtrade/gloam/blob/main/app/src/lib/solanaRings/cashOutFee.ts
 const SOLANA_TREASURY = "HzBmGsdh5WkKDg2ZAgn6yW9pyXR3qbUHNLL2Jb1F1gA8";
 const SOLANA_ZEC = "A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS"; // the ZEC mint Gloam lists on Privacy Rings
 const SOLANA_ASSETS = [ADDRESSES.solana.SOL, ADDRESSES.solana.USDC, ADDRESSES.solana.USDT, SOLANA_ZEC];
+// Privacy Rings pool authority (SPL tokens) and SOL vault: every withdrawal from the pool is sent by one of these,
+// e.g. fee tx qg7ZSPHu4yVMFooqwCAh6GMRes3oNrmnjSvriiGji1aTjPvXoWP7wCDhrCSVGrqasVotPMdapfyvtsVzFvVA6YE
+// Source: https://github.com/gloamtrade/gloam/blob/main/app/src/lib/solanaRings/metricsParse.ts
+const RINGS_POOL_SENDERS = ["CaM8DbtJ2mSecgaHYo9xeT7VSKq7AnaqEUm5p7e5LW4a", "CiNmas621VuyofiDSrEPfTXHKrdZuB6jMKECyNiMpLXE"];
 
 // Gloam pays Cloak half the cash-out fee on Cloak's Elysium withdrawals (sent by Cloak's keeper or calling a Cloak contract).
 // Source: https://github.com/cloakonelysium-beep/Cloak/blob/main/deployments (elysium-mainnet-gloam.json, elysium-mainnet-drops.json), docs/WALLETS.md
@@ -162,8 +166,8 @@ const fetchSolanaCashOutFees = async (options: FetchOptions) => {
     options,
     target: SOLANA_TREASURY,
     mints: SOLANA_ASSETS,
-    blacklists: [SOLANA_TREASURY],
     blacklist_signers: [SOLANA_TREASURY],
+    fromAddresses: RINGS_POOL_SENDERS,
   });
   const dailyFees = options.createBalances();
   dailyFees.addBalances(received, METRIC.DEPOSIT_WITHDRAW_FEES);

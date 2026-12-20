@@ -38,3 +38,5 @@ left join sparklend_reserve_factor rf
     on s.protocol_name = 'Sparklend'
     and rf.token_symbol = s.token_symbol
 where s.dt = date '{{dt}}'
+    -- swap rows hold the gain or loss on Spark's own stablecoin swaps, with no yield and no funding costs (https://dune.com/queries/5870774)
+    and s."protocol-token" not like '% Swap'

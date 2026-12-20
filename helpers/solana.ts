@@ -6,6 +6,10 @@ import "./env"; // copies the repo's default endpoints (SOLANA_RPC, ...) into pr
 
 const svm = sdk.chains.svm
 
+// Flat SOL transfers (lamports) that swaps made outside trading bots send to bot fee wallets whatever the trade size, e.g. tx
+// 4Uf8f5szgbVoRTKv4QsrpziyGXwDMbXEvy3mgUeDt8TKVdUYSYqAJFntWNsNp12K7Vd3XoacuS143X5VhNR8hY8d: a fee-wallet receipt of only these is no bot trade or fee.
+export const SOLANA_FLAT_TRANSFER_LAMPORTS = '1, 1000, 101000'
+
 // UI amount (already divided by decimals) of an SPL mint's total supply.
 export async function getTokenSupply(token: string): Promise<number> {
   const { uiAmount } = await svm.getTokenSupply({ token })

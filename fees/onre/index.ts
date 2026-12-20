@@ -23,7 +23,15 @@ const formatUTCDate = (ts: number): string => {
 };
 
 const ONYC_TOKEN_MINT = '5Y8NV33Vv7WbnLfq3zBcKSdYPrk7g2KoiQoe7M2tcxp5';
-const REDEEM_FEE = 0.25 / 100;
+// On each redemption and PropAMM sell the OnRe program burns the net ONyc from its redemption vault and moves the fee
+// from that vault to a fee account (programs/onreapp/src/instructions/redemption/redemption_utils.rs, prop_amm/sell.rs).
+// Burns from other accounts, such as the multisig's own inventory burns through Squads, pay no fee.
+const REDEMPTION_VAULT = 'CYTD1vpREHZ8eN2PS93jyrbuUkbKUv3dqbfgkzNEXMaV';
+const FEE_ACCOUNTS = [
+    '8zsURyRCuAA79C9fjjFaJh7QS3XWP2MKXyWaXPNyYSTJ', // multisig ONyc account, fee receiver until the 2026-08-27 program upgrade
+    '9Rz6BnrAUgr4DbwaFUeZCRTZy9W7BZMfyWRHkARn3EfF', // RedemptionFee vault
+    '7Yo3hoMZoPJKV4k29dE8BNQbatN8URoW4zDJHo3KxZkv', // PropAmmSellFee vault
+];
 
 const fetch = async (options: FetchOptions) => {
     const response = await fetchURL(NAV_API);
@@ -51,18 +59,20 @@ const fetch = async (options: FetchOptions) => {
 
     const query = `
         SELECT
-            COALESCE(SUM(usd_amount), 0) AS onyc_redeemed_amount_usd
+            COALESCE(SUM(raw_amount), 0) AS onyc_redeem_fees
         FROM solana.assets.transfers
-        WHERE type IN ('burn', 'burnChecked')
+        WHERE type IN ('transfer', 'transferChecked')
             AND mint = '${ONYC_TOKEN_MINT}'
+            AND token_acc_from = '${REDEMPTION_VAULT}'
+            AND token_acc_to IN ('${FEE_ACCOUNTS.join("', '")}')
             AND block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp})
             AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
     `;
 
     const queryResult = await queryAllium(query);
 
-    dailyFees.addUSDValue(queryResult[0].onyc_redeemed_amount_usd * REDEEM_FEE, METRIC.MINT_REDEEM_FEES);
-    dailyRevenue.addUSDValue(queryResult[0].onyc_redeemed_amount_usd * REDEEM_FEE, METRIC.MINT_REDEEM_FEES);
+    dailyFees.add(ONYC_TOKEN_MINT, queryResult[0].onyc_redeem_fees, METRIC.MINT_REDEEM_FEES);
+    dailyRevenue.add(ONYC_TOKEN_MINT, queryResult[0].onyc_redeem_fees, METRIC.MINT_REDEEM_FEES);
 
     return {
         dailyFees: dailyFees,
@@ -73,22 +83,22 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-    Fees: "Includes yield accrued to ONyc token holders as the NAV increases daily and 0.25% fees paid to redeem ONyc tokens.",
+    Fees: "Includes yield accrued to ONyc token holders as the NAV increases daily and the redemption fees in ONyc that the OnRe program moves to its fee accounts on each redemption and PropAMM sell.",
     SupplySideRevenue: "Yield accrued to ONyc token holders as the NAV increases daily.",
-    Revenue: "0.25% fees paid to redeem ONyc tokens.",
-    ProtocolRevenue: "0.25% fees paid to redeem ONyc tokens.",
+    Revenue: "Redemption fees in ONyc that the OnRe program moves to its fee accounts on each redemption and PropAMM sell.",
+    ProtocolRevenue: "Redemption fees in ONyc that the OnRe program moves to its fee accounts on each redemption and PropAMM sell.",
 };
 
 const breakdownMethodology = {
     Fees: {
-        [METRIC.MINT_REDEEM_FEES]: "0.25% fees paid to redeem ONyc tokens.",
+        [METRIC.MINT_REDEEM_FEES]: "Redemption fees in ONyc that the OnRe program moves to its fee accounts on each redemption and PropAMM sell.",
         [METRIC.ASSETS_YIELDS]: "Yield accrued to ONyc token holders as the NAV increases daily.",
     },
     Revenue: {
-        [METRIC.MINT_REDEEM_FEES]: "0.25% fees paid to redeem ONyc tokens.",
+        [METRIC.MINT_REDEEM_FEES]: "Redemption fees in ONyc that the OnRe program moves to its fee accounts on each redemption and PropAMM sell.",
     },
     ProtocolRevenue: {
-        [METRIC.MINT_REDEEM_FEES]: "0.25% fees paid to redeem ONyc tokens.",
+        [METRIC.MINT_REDEEM_FEES]: "Redemption fees in ONyc that the OnRe program moves to its fee accounts on each redemption and PropAMM sell.",
     },
     SupplySideRevenue: {
         [METRIC.ASSETS_YIELDS]: "Yield accrued to ONyc token holders as the NAV increases daily.",

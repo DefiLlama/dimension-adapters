@@ -16,6 +16,7 @@ import { getEnv } from "../env";
  */
 
 const MERKL_CAMPAIGNS_URL = "https://api.merkl.xyz/v4/campaigns";
+const MERKL_TOKENS_URL = "https://api.merkl.xyz/v4/tokens";
 const PAGE_SIZE = 100;
 const MAX_PAGES = 30;
 const MAX_PASSES = 6;
@@ -27,14 +28,13 @@ export interface MerklCampaign {
   endTimestamp: number;
   chainId?: number;
   computeChainId?: number;
-  // computedUntil = timestamp Merkl actually computed rewards through. Crediting up to
-  // min(computedUntil, endTimestamp) handles both live campaigns and FAILED-but-computed ones.
   campaignStatus?: { status?: string; computedUntil?: number; processingStarted?: number } | string;
   rewardToken?: {
     address?: string;
     chainId?: number;
     symbol?: string;
     decimals?: number;
+    underlyingTokenId?: string;
   };
 }
 
@@ -77,6 +77,7 @@ export type MerklProtocolConfig = {
 };
 
 const campaignCache = new Map<string, Promise<MerklCampaign[]>>();
+const tokenCache = new Map<string, Promise<MerklCampaign["rewardToken"]>>();
 
 function getMerklHeaders(): Record<string, string> {
   const key = getEnv("MERKL_API_KEY");
@@ -150,6 +151,27 @@ function getMerklCampaigns(rule: MerklCampaignRule): Promise<MerklCampaign[]> {
   return pending;
 }
 
+function getMerklToken(id: string): Promise<MerklCampaign["rewardToken"]> {
+  let pending = tokenCache.get(id);
+  if (!pending) {
+    pending = httpGet(`${MERKL_TOKENS_URL}/${id}`, { headers: getMerklHeaders(), timeout: 30000 }).catch((e: unknown) => {
+      tokenCache.delete(id);
+      throw e;
+    });
+    tokenCache.set(id, pending);
+  }
+  return pending;
+}
+
+async function getRewardTokenAddress(campaign: MerklCampaign, targetToken: string): Promise<string | undefined> {
+  const rewardToken = campaign.rewardToken;
+  const address = rewardToken?.address?.toLowerCase();
+  if (address === targetToken || !rewardToken?.underlyingTokenId) return address;
+  const underlying = await getMerklToken(rewardToken.underlyingTokenId);
+  if (underlying?.chainId !== rewardToken.chainId || underlying?.decimals !== rewardToken.decimals) return address;
+  return underlying?.address?.toLowerCase();
+}
+
 const getComputedUntil = (campaign: MerklCampaign): number => {
   const endTs = Number(campaign.endTimestamp);
   if (typeof campaign.campaignStatus !== "object" || campaign.campaignStatus?.computedUntil == null) {
@@ -165,6 +187,8 @@ const getComputedUntil = (campaign: MerklCampaign): number => {
   ) {
     return endTs;
   }
+  const status = campaign.campaignStatus.status;
+  if ((status === "SUCCESS" || status === "PROCESSING") && computedUntil > Number(campaign.startTimestamp)) return endTs;
   return computedUntil;
 };
 
@@ -191,8 +215,7 @@ export async function addMerklCampaignIncentives(
 
   for (const campaign of campaigns) {
     const tokenChainId = campaign.rewardToken?.chainId ?? campaign.chainId ?? campaign.computeChainId;
-    const tokenAddress = campaign.rewardToken?.address?.toLowerCase();
-    if (tokenChainId !== expectedTokenChainId || tokenAddress !== targetToken) continue;
+    if (tokenChainId !== expectedTokenChainId) continue;
     if (rule.rewardTokenChainId != null) {
       const campaignChainId = campaign.computeChainId ?? campaign.chainId;
       if (campaignChainId != null && campaignChainId !== rule.chainId) continue;
@@ -213,6 +236,9 @@ export async function addMerklCampaignIncentives(
 
     const rawAmount = BigInt(campaign.amount);
     if (rawAmount <= 0n) continue;
+
+    const tokenAddress = await getRewardTokenAddress(campaign, targetToken);
+    if (tokenAddress !== targetToken) continue;
 
     totalRaw += (rawAmount * BigInt(overlapSeconds)) / BigInt(duration);
   }

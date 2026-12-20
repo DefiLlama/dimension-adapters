@@ -8,11 +8,11 @@ const LABELS = {
   profitFeesToJupiter: 'Profit Fees To Jupiter',
 }
 
-// Fees are taken by the YOLO program yoLovHV5eT4DNPMG2Bu1NLmq8nVygEAPrNT1Rx6vWFA (renamed 1000x) and held in its fee
+// Fees are taken by the 1000x program yoLovHV5eT4DNPMG2Bu1NLmq8nVygEAPrNT1Rx6vWFA (formerly YOLO) and held in its fee
 // balance, separate from the house bankroll. They are the fee entries (YOLO_KIND.fee in helpers/jupiter-yolo.ts) of the
 // program's AccrueFee ledger events, in JupUSD: the win fee and the close fee of each close or liquidation,
 // https://docs.jup.ag/user-docs/trade/1000x/profit-and-fees.md.
-// Kept onchain instead of Jupiter's stats API (subproduct "yolo"): these events match the API to the dollar.
+// Kept onchain instead of Jupiter's stats API: these events match the API to the dollar.
 const fetch = async (options: FetchOptions) => {
   const { startTimestamp: start, endTimestamp: end } = options
   const [row] = await queryAllium(`

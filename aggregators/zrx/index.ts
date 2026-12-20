@@ -33,6 +33,7 @@ const CHAINS: TChain = {
   [CHAIN.ROBINHOOD]: 4663,
   [CHAIN.ARC]: 5042,
   [CHAIN.ELYSIUM]: 99901,
+  [CHAIN.XLAYER]: 196,
 };
 
 const inflatedVolume: Record<string, Array<string>> = {

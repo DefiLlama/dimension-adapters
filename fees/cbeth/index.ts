@@ -3,16 +3,38 @@ import * as sdk from "@defillama/sdk";
 import { Adapter, FetchOptions, FetchResultV2 } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
+import fetchURL from "../../utils/fetchURL";
 
 const cbETH = ADDRESSES.ethereum.cbETH;
 const MevFeeRecipient = "0x4675c7e5baafbffbca748158becba61ef3b0a263";
 
-const PROTOCOL_FEE = 0.10; // 10%
+// Coinbase's commission: 25% per the cbETH whitepaper (rewards x 0.75), 10% from the March 2025 cut.
+// https://resources.cryptocompare.com/asset-management/1707/1674464135407.pdf
+const COMMISSION_10_FROM = 1741651200; // 2025-03-11 00:00:00 UTC
 
 const ABIS = {
   exchangeRate: "uint256:exchangeRate",
-  totalSupply: "uint256:totalSupply", 
 };
+
+// The exchange rate is paid only on customer-held cbETH: on-chain totalSupply() also counts cbETH Coinbase pre-mints
+// and holds in abeyance. The ETH behind that float is staked too, but its rewards go to Coinbase's own staking
+// customers, not through cbETH. Circulating supply comes from Coinbase's wrapped-assets API (circulating_supply),
+// as stored daily by DefiLlama's TVL adapter for this listing from 2023-10-04: CBETH units until 2025-10-27,
+// then circulating_supply x conversion_rate as WETH.
+const CIRCULATING_SUPPLY_API = "https://api.llama.fi/protocol/coinbase-wrapped-staked-eth";
+
+async function prefetch() {
+  return fetchURL(CIRCULATING_SUPPLY_API);
+}
+
+function getCirculatingSupply(options: FetchOptions, rate: number): number {
+  const points: { date: number, tokens: Record<string, number> }[] = options.preFetchedResults?.chainTvls?.Ethereum?.tokens ?? [];
+  const point = points.filter((p) => p.date <= options.startTimestamp).pop();
+  if (!point || options.startTimestamp - point.date > 86400) throw new Error(`No cbETH circulating supply for ${options.dateString}`);
+  if (point.tokens.CBETH) return point.tokens.CBETH * 1e18;
+  if (point.tokens.WETH) return point.tokens.WETH * 1e18 / (rate / 1e18);
+  throw new Error(`No cbETH circulating supply for ${options.dateString}`);
+}
 
 async function fetch(options: FetchOptions): Promise<FetchResultV2> {
   const dailyFees = options.createBalances();
@@ -24,13 +46,11 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
     options.toApi.call({ target: cbETH, abi: ABIS.exchangeRate }),
   ]);
 
-  const totalSupply = await options.fromApi.call({
-    target: cbETH,
-    abi:  ABIS.totalSupply,
-  })
+  const circulatingSupply = getCirculatingSupply(options, rateBefore);
 
-  const netRewards = totalSupply * (rateAfter - rateBefore) / 1e18;
-  const grossRewards = netRewards / (1 - PROTOCOL_FEE);
+  const protocolFee = options.startTimestamp >= COMMISSION_10_FROM ? 0.10 : 0.25;
+  const netRewards = circulatingSupply * (rateAfter - rateBefore) / 1e18;
+  const grossRewards = netRewards / (1 - protocolFee);
 
   // MEV rewards
   let mevRewards = 0;
@@ -50,12 +70,12 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
   const dfExcludeMev = grossRewards - mevRewards;
 
   dailyFees.addGasToken(dfExcludeMev, METRIC.STAKING_REWARDS);
-  dailyRevenue.addGasToken(dfExcludeMev * PROTOCOL_FEE, METRIC.STAKING_REWARDS);
-  dailySupplySideRevenue.addGasToken(dfExcludeMev * (1 - PROTOCOL_FEE), METRIC.STAKING_REWARDS);
+  dailyRevenue.addGasToken(dfExcludeMev * protocolFee, METRIC.STAKING_REWARDS);
+  dailySupplySideRevenue.addGasToken(dfExcludeMev * (1 - protocolFee), METRIC.STAKING_REWARDS);
 
   dailyFees.addGasToken(mevRewards, METRIC.MEV_REWARDS);
-  dailyRevenue.addGasToken(mevRewards * PROTOCOL_FEE, METRIC.MEV_REWARDS);
-  dailySupplySideRevenue.addGasToken(mevRewards * (1 - PROTOCOL_FEE), METRIC.MEV_REWARDS);
+  dailyRevenue.addGasToken(mevRewards * protocolFee, METRIC.MEV_REWARDS);
+  dailySupplySideRevenue.addGasToken(mevRewards * (1 - protocolFee), METRIC.MEV_REWARDS);
 
   return {
     dailyFees,
@@ -66,10 +86,10 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
 }
 
 const methodology = {
-  Fees: "Total validators and MEV rewards from staked ETH.",
-  SupplySideRevenue: "90% of rewards accrue to cbETH holders via exchange rate.",
-  ProtocolRevenue: "Coinbase takes a 10% staking service fee for ETH.",
-  Revenue: "Coinbase takes a 10% staking service fee for ETH.",
+  Fees: "Total validators and MEV rewards from the staked ETH backing customer-held cbETH (Coinbase's circulating supply, not cbETH pre-minted and held by Coinbase).",
+  SupplySideRevenue: "cbETH holders' share of staking rewards: 75% until 11 March 2025, 90% from 11 March 2025.",
+  ProtocolRevenue: "Coinbase's commission on staking rewards: 25% until 11 March 2025, 10% from 11 March 2025.",
+  Revenue: "Coinbase's commission on staking rewards: 25% until 11 March 2025, 10% from 11 March 2025.",
 };
 
 const adapter: Adapter = {
@@ -78,9 +98,10 @@ const adapter: Adapter = {
   adapter: {
     [CHAIN.ETHEREUM]: {
       fetch,
-      start: "2022-08-01",
+      start: "2023-10-04", // first day of stored cbETH circulating supply
     },
   },
+  prefetch,
   methodology,
   breakdownMethodology: {
     Fees: {
@@ -88,16 +109,16 @@ const adapter: Adapter = {
       [METRIC.MEV_REWARDS]: "Execution-layer MEV tips sent to Coinbase validator fee recipient.",
     },
     Revenue: {
-      [METRIC.STAKING_REWARDS]: "10% commission on staking rewards kept by Coinbase.",
-      [METRIC.MEV_REWARDS]: "10% commission on MEV tips kept by Coinbase.",
+      [METRIC.STAKING_REWARDS]: "Coinbase's commission on staking rewards: 25% until 11 March 2025, 10% from 11 March 2025.",
+      [METRIC.MEV_REWARDS]: "Coinbase's commission on MEV rewards: 25% until 11 March 2025, 10% from 11 March 2025.",
     },
     ProtocolRevenue: {
-      [METRIC.STAKING_REWARDS]: "10% commission on staking rewards kept by Coinbase.",
-      [METRIC.MEV_REWARDS]: "10% commission on MEV tips kept by Coinbase.",
+      [METRIC.STAKING_REWARDS]: "Coinbase's commission on staking rewards: 25% until 11 March 2025, 10% from 11 March 2025.",
+      [METRIC.MEV_REWARDS]: "Coinbase's commission on MEV rewards: 25% until 11 March 2025, 10% from 11 March 2025.",
     },
     SupplySideRevenue: {
-      [METRIC.STAKING_REWARDS]: "90% of staking rewards accrue to cbETH holders.",
-      [METRIC.MEV_REWARDS]: "90% of MEV tips accrue to cbETH holders.",
+      [METRIC.STAKING_REWARDS]: "cbETH holders' share of staking rewards: 75% until 11 March 2025, 90% from 11 March 2025.",
+      [METRIC.MEV_REWARDS]: "cbETH holders' share of MEV rewards: 75% until 11 March 2025, 90% from 11 March 2025.",
     },
   },
 };

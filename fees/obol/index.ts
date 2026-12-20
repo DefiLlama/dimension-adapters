@@ -65,7 +65,7 @@ const adapter: SimpleAdapter = {
   start: '2026-02-17',
   methodology,
   breakdownMethodology,
-  allowNegativeValue: true,
+  allowNegativeValue: true, // the API's cumulative totals wobble ±2.5% day to day; small negative days net out against the next day's rebound
 };
 
 export default adapter;

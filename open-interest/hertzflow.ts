@@ -66,10 +66,11 @@ const fetch = async (options: FetchOptions) => {
   })
 
   return {
-    // pool venue with no single-sided field: average the two sides instead of summing them
-    openInterestAtEnd: usd30((longOpenInterest + shortOpenInterest) / 2n),
-    longOpenInterestAtEnd: usd30(longOpenInterest / 2n),
-    shortOpenInterestAtEnd: usd30(shortOpenInterest / 2n),
+    // Pool venue, as in gmx-v2: every position is its own contract against the pool (longs and shorts
+    // are not matched against each other), so long + short counts each open position exactly once.
+    openInterestAtEnd: usd30(longOpenInterest + shortOpenInterest),
+    longOpenInterestAtEnd: usd30(longOpenInterest),
+    shortOpenInterestAtEnd: usd30(shortOpenInterest),
   }
 }
 

@@ -91,7 +91,12 @@ async function fetch(options: FetchOptions): Promise<FetchResult> {
   };
 }
 
-async function fetchFethStaking(options: FetchOptions): Promise<FetchResult> {
+// beacon.validator_day_summaries lands ~05:14 UTC the next day: throwing here fails the whole run, so no Off Chain-only record is stored and the server retries
+const BEACON_DAY_SUMMARY_DELAY = 10 * 60 * 60;
+
+async function prefetch(options: FetchOptions) {
+  if (Date.now() / 1e3 < options.endTimestamp + BEACON_DAY_SUMMARY_DELAY)
+    throw new Error(`beacon.validator_day_summaries for ${options.dateString} lands ~05:14 UTC the next day, waiting before querying Dune`);
   const wallets = FETH_WALLETS.join(", ");
   const ownAddresses = FETH_WALLETS.concat(FETH_FUNDERS).join(", ");
   const day = options.dateString;
@@ -154,7 +159,14 @@ async function fetchFethStaking(options: FetchOptions): Promise<FetchResult> {
   const dayLastSlot = Math.floor((options.endTimestamp - 1 - BEACON_GENESIS) / 12);
   if (!(Number(consensus.last_slot) >= dayLastSlot - 32)) throw new Error(`Beacon blocks not fully loaded for ${day}`);
   if (!(Number(consensus.last_tx_time) >= options.endTimestamp - 600)) throw new Error(`Ethereum transactions not fully loaded for ${day}`);
+  for (const block of rows.filter((row: any) => row.source === "block")) {
+    if (block.indexed_block === null || (Number(block.gas_used) > 0 && block.traces === null))
+      throw new Error(`Block ${block.block_number} proposed by a FETH validator is not loaded in ethereum.blocks/traces on ${day}`);
+  }
+  return rows;
+}
 
+async function fetchFethStaking(options: FetchOptions): Promise<FetchResult> {
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
@@ -163,12 +175,8 @@ async function fetchFethStaking(options: FetchOptions): Promise<FetchResult> {
     dailySupplySideRevenue.addGasToken(eth * 1e18 * (1 - FETH_STAKING_FEE), STAKING_REWARDS_TO_HOLDERS);
     dailyRevenue.addGasToken(eth * 1e18 * FETH_STAKING_FEE, STAKING_FEES_TO_FIDELITY);
   };
-  addRewards(Number(consensus.eth));
-  for (const block of rows.filter((row: any) => row.source === "block")) {
-    if (block.indexed_block === null || (Number(block.gas_used) > 0 && block.traces === null))
-      throw new Error(`Block ${block.block_number} proposed by a FETH validator is not loaded in ethereum.blocks/traces on ${day}`);
-    addRewards(Number(block.eth ?? 0) + Number(block.tips_eth ?? 0));
-  }
+  for (const row of options.preFetchedResults)
+    addRewards(Number(row.eth ?? 0) + Number(row.tips_eth ?? 0));
 
   return {
     dailyFees,
@@ -209,6 +217,7 @@ const adapter: SimpleAdapter = {
     [CHAIN.OFF_CHAIN]: { fetch, start: "2024-07-31" },
     [CHAIN.ETHEREUM]: { fetch: fetchFethStaking, start: "2026-10-04" },
   },
+  prefetch,
   dependencies: [Dependencies.DUNE],
   methodology,
   breakdownMethodology,

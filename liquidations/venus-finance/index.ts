@@ -12,8 +12,19 @@ const abis = {
   exchangeRateStored: 'uint256:exchangeRateStored',
 }
 
-const chainConfig: Record<string, { start: string; eventAbi: string }> = {
-  [CHAIN.BSC]: { start: '2020-11-23', eventAbi: LiquidateBorrowEvent },
+const chainConfig: Record<string, { start: string; eventAbi: string; excludeTxHashes?: string[]; excludeBorrowers?: string[] }> = {
+  [CHAIN.BSC]: {
+    start: '2020-11-23',
+    eventAbi: LiquidateBorrowEvent,
+    excludeTxHashes: [
+      // 2025-09-02: emergency governance-forced liquidation to recover phished whale funds
+      '0xee9928b8d1a212f4d7b7e9dca97598394005a7b8fef56856e52351bc7921be43',
+    ],
+    excludeBorrowers: [
+      // 2026-03-15: vTHE donation / exchangeRate inflation exploit (8,039 bot liquidations at ~3.81x inflated rate)
+      '0x1a35bd28efd46cfc46c2136f878777d69ae16231',
+    ],
+  },
   [CHAIN.ETHEREUM]: { start: '2024-01-10', eventAbi: LiquidateBorrowIndexedEvent },
   [CHAIN.OP_BNB]: { start: '2024-02-16', eventAbi: LiquidateBorrowIndexedEvent },
   [CHAIN.ARBITRUM]: { start: '2024-05-30', eventAbi: LiquidateBorrowIndexedEvent },
@@ -25,7 +36,9 @@ const chainConfig: Record<string, { start: string; eventAbi: string }> = {
 
 const fetch = async (options: FetchOptions) => {
   const dailyCollateralLiquidated = options.createBalances()
-  const { eventAbi } = chainConfig[options.chain]
+  const { eventAbi, excludeTxHashes = [], excludeBorrowers = [] } = chainConfig[options.chain]
+  const excludedTxs = new Set(excludeTxHashes.map((tx) => tx.toLowerCase()))
+  const excludedBorrowers = new Set(excludeBorrowers.map((addr) => addr.toLowerCase()))
 
   const vTokens: string[] = await options.api.call({ target: configs[options.chain].comptroller, abi: abis.getAllMarkets })
   // vBNB has no underlying() and falls back to the native token
@@ -37,12 +50,14 @@ const fetch = async (options: FetchOptions) => {
     markets[vToken.toLowerCase()] = { underlying: underlyings[i] ?? ADDRESSES.null, exchangeRate: BigInt(exchangeRates[i]) }
   })
 
-  const events: any[] = await options.getLogs({ targets: vTokens, eventAbi })
-  for (const event of events) {
-    const market = markets[event.vTokenCollateral.toLowerCase()]
+  const logs: any[] = await options.getLogs({ targets: vTokens, eventAbi, onlyArgs: false })
+  for (const log of logs) {
+    if (excludedTxs.has(log.transactionHash.toLowerCase())) continue
+    if (excludedBorrowers.has(log.args.borrower.toLowerCase())) continue
+    const market = markets[log.args.vTokenCollateral.toLowerCase()]
     if (!market) continue
     // seizeTokens is in vToken units; exchangeRateStored is scaled by 1e18
-    dailyCollateralLiquidated.add(market.underlying, (BigInt(event.seizeTokens) * market.exchangeRate) / BigInt(1e18))
+    dailyCollateralLiquidated.add(market.underlying, (BigInt(log.args.seizeTokens) * market.exchangeRate) / BigInt(1e18))
   }
 
   return { dailyCollateralLiquidated }

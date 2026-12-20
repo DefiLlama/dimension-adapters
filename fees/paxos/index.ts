@@ -1,8 +1,10 @@
-import { FetchOptions, SimpleAdapter } from "../../adapters/types";
+import * as sdk from "@defillama/sdk";
+import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import fetchURL from "../../utils/fetchURL";
 import { getEnv } from "../../helpers/env";
 import { sleep } from "../../utils/utils";
+import { queryAllium } from "../../helpers/allium";
 
 // Ignoring Paxos USD as most of it is backed by cash.
 const stablecoinConfig = {
@@ -16,8 +18,34 @@ const stablecoinConfig = {
     },
     "Global Dollar": {
         id: 286,
-        start: '2025-07-12'
+        start: '2024-10-16' // first USDG mint on Ethereum (5,000,000 USDG)
     },
+}
+
+// stablecoins.llama.fi has Global Dollar (USDG) supply only from 2025-07-12; earlier days read it on chain
+const USDG_API_START = '2025-07-12'
+const USDG_ETHEREUM = '0xe343167631d89B6Ffc58B88d6b7fB0228795491D'
+const USDG_SOLANA_MINT = '2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH'
+const USDG_SOLANA_START = '2025-02-18' // first Solana mint 2025-02-17
+
+async function getUsdgSupplyOnChain(options: FetchOptions) {
+    const ethereumApi = new sdk.ChainApi({ chain: CHAIN.ETHEREUM, timestamp: options.fromTimestamp })
+    const ethereumSupply = await ethereumApi.call({ target: USDG_ETHEREUM, abi: 'erc20:totalSupply' })
+    if (options.dateString < USDG_SOLANA_START) return Number(ethereumSupply) / 1e6
+    const rows = await queryAllium(`
+        WITH latest AS (
+            SELECT raw_balance_str
+            FROM solana.assets.balances
+            WHERE mint = '${USDG_SOLANA_MINT}'
+              AND block_timestamp >= '2025-02-01'
+              AND block_timestamp < TO_TIMESTAMP_NTZ(${options.fromTimestamp})
+            QUALIFY ROW_NUMBER() OVER (PARTITION BY token_account ORDER BY block_slot DESC, txn_index DESC) = 1
+        )
+        SELECT COALESCE(SUM(raw_balance_str::NUMBER(38, 0)), 0)::VARCHAR AS supply_raw FROM latest
+    `)
+    if (!(Number(rows[0]?.supply_raw) > 0))
+        throw new Error(`paxos: no USDG Solana supply from Allium for ${options.dateString}`)
+    return (Number(ethereumSupply) + Number(rows[0].supply_raw)) / 1e6
 }
 
 const ONE_YEAR_IN_SECONDS = 365 * 24 * 60 * 60;
@@ -53,14 +81,19 @@ async function fetch(options: FetchOptions) {
             continue;
         }
 
-        const circulatingData = await fetchURL(`https://stablecoins.llama.fi/stablecoin/${config.id}`)
-        const closestCirculatingData = findClosest(circulatingData)
+        let circulating: number
+        if (name === "Global Dollar" && options.dateString < USDG_API_START) {
+            circulating = await getUsdgSupplyOnChain(options)
+        } else {
+            const circulatingData = await fetchURL(`https://stablecoins.llama.fi/stablecoin/${config.id}`)
+            const closestCirculatingData = findClosest(circulatingData)
 
-        if (!closestCirculatingData) {
-            throw new Error("No valid circulating data found");
+            if (!closestCirculatingData) {
+                throw new Error("No valid circulating data found");
+            }
+
+            circulating = closestCirculatingData.circulating.peggedUSD
         }
-
-        const circulating = closestCirculatingData.circulating.peggedUSD
 
         const fees = circulating * tbillYield * (options.toTimestamp - options.fromTimestamp) / (ONE_YEAR_IN_SECONDS * 100)
         dailyFees.addUSDValue(fees, `Yields from ${name} backing`)
@@ -112,6 +145,7 @@ const adapter: SimpleAdapter = {
     fetch,
     chains: [CHAIN.OFF_CHAIN],
     start: '2020-04-17',
+    dependencies: [Dependencies.ALLIUM],
     methodology,
     breakdownMethodology,
 }

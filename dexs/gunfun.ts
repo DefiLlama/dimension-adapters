@@ -3,8 +3,12 @@ import { CHAIN } from "../helpers/chains";
 import { queryAllium } from "../helpers/allium";
 import ADDRESSES from "../helpers/coreAssets.json";
 
-// Raydium LaunchLab SOL platform fee vault of the gun.fun platform config AmuQaqj2qvUnShNTLdTzkJgsDpBt9LFUWAYLVPsdgBHb.
-const PLATFORM_FEE_VAULT = "DoX6NFeLnSgeQsCYKAtUVCPtXZo6xBsyJFCBaXW3crQK";
+// Raydium LaunchLab SOL platform fee vaults of the gun.fun platform config AmuQaqj2qvUnShNTLdTzkJgsDpBt9LFUWAYLVPsdgBHb:
+// PDA of [config, WSOL], and of ['platform_fee_vault_seed', config, WSOL] since the 2026-12-07 LaunchLab upgrade.
+const PLATFORM_FEE_VAULTS = [
+  "DoX6NFeLnSgeQsCYKAtUVCPtXZo6xBsyJFCBaXW3crQK",
+  "C4GAm4yBWnZzge3KjycPRhKhX2U7J11fcBfddmYN3Fb7",
+];
 
 // feeRate of the platform config (10000 / 1e6): the vault receives 1% of every bonding curve trade.
 const PLATFORM_FEE_RATE = 0.01;
@@ -15,7 +19,8 @@ const fetch = async (options: FetchOptions) => {
   const [row] = await queryAllium(`
     SELECT
       (SELECT COALESCE(SUM(raw_amount), 0) FROM solana.assets.transfers
-        WHERE token_acc_to = '${PLATFORM_FEE_VAULT}'
+        WHERE token_acc_to IN (${PLATFORM_FEE_VAULTS.map(v => `'${v}'`).join(', ')})
+          AND from_address <> to_address -- the fee authority moving old vault balances to the new vault
           AND block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp})
           AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})) AS platform_fee,
       -- rows past the window end mean Allium has loaded the whole window

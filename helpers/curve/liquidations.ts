@@ -12,16 +12,25 @@ type NewVaultEvent = { id: bigint; collateral_token: string; borrowed_token: str
 /**
  * Sums hard liquidations across LLAMMA controllers for the fetch window.
  * @param markets controller address plus its collateral and borrowed token
+ * @param excludeTxHashes optional transaction hashes to exclude (e.g. exploit liquidations)
  * @returns dailyCollateralLiquidated with both halves of each liquidated position (collateral and borrowed token)
  */
-export async function fetchLlammaLiquidations(options: FetchOptions, markets: LlammaMarket[]) {
+export async function fetchLlammaLiquidations(options: FetchOptions, markets: LlammaMarket[], excludeTxHashes: string[] = []) {
   const dailyCollateralLiquidated = options.createBalances()
   if (!markets.length) return { dailyCollateralLiquidated }
 
-  const logs = await options.getLogs({ targets: markets.map((m) => m.controller), eventAbi: Liquidate, flatten: false })
-  logs.forEach((events: LiquidateEvent[], i: number) => {
+  const excludedTxs = new Set(excludeTxHashes.map((h) => h.toLowerCase()))
+  const logs = await options.getLogs({
+    targets: markets.map((m) => m.controller),
+    eventAbi: Liquidate,
+    flatten: false,
+    onlyArgs: excludedTxs.size === 0,
+  })
+  logs.forEach((events: any[], i: number) => {
     const { collateral, borrowed } = markets[i]
-    for (const event of events) {
+    for (const raw of events) {
+      if (excludedTxs.size > 0 && excludedTxs.has(String(raw.transactionHash).toLowerCase())) continue
+      const event: LiquidateEvent = excludedTxs.size > 0 ? raw.args : raw
       // liquidate() called by the borrower on their own loan skips the health check, it is a voluntary close, not a liquidation
       if (event.liquidator.toLowerCase() === event.user.toLowerCase()) continue
       dailyCollateralLiquidated.add(collateral, event.collateral_received)

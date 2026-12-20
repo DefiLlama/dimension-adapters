@@ -46,6 +46,7 @@ const COMBO_THETA_0085_START = Date.parse('2026-10-28T22:00:00-04:00'); // 10:00
 // and Table Tennis moves onto the same ladder. The trade files carry no account, so the lowest tier is applied.
 const TAKER_TIERS_START = Date.parse('2026-11-06T13:00:00-05:00');
 const COMBO_THETA_006_RETURN = Date.parse('2026-11-11T13:00:00-05:00'); // 1:00 PM ET Nov 11: combo second coefficient 0.085 -> 0.06
+const COMBO_MAKER_FEE_START = Date.parse('2026-11-14T00:00:00-05:00'); // 12:00 AM ET Nov 14: combo makers pay 0.03 × C × p × (1 - p), no rebate (Exchange Notice PMXN-2026-2)
 const STANDARD_THETA = 0.0695;    // standard Θ from Sep 16, the lowest taker tier (Tier 4) from Nov 6
 const TABLE_TENNIS_THETA = 0.10;
 
@@ -56,11 +57,19 @@ function comboSecondTheta(time: number) {
     return 0.06;
 }
 
+// Polymarket US rounds every fee to the cent half to even (docs.polymarket.us/fees, "What is banker's rounding?")
+function roundCentHalfEven(usd: number) {
+    const cents = usd * 100;
+    const floor = Math.floor(cents);
+    if (Math.abs(cents - floor - 0.5) < 1e-9) return (floor % 2 === 0 ? floor : floor + 1) / 100;
+    return Math.round(cents) / 100;
+}
+
 // Combo taker fee = C × p × [Θ × (1 - p) + comboTheta × (1 - p)^4]
 // Θ is fixed at 0.0695 until Nov 11, then it is the account's taker tier (0.0695 floor applied)
 function comboFee(trade: Trade, takerTheta: number) {
     const comboTheta = comboSecondTheta(trade.transactionTime);
-    return Math.round(trade.lastQuantity * trade.lastPrice * (takerTheta * (1 - trade.lastPrice) + comboTheta * (1 - trade.lastPrice) ** 4) * 100) / 100;
+    return roundCentHalfEven(trade.lastQuantity * trade.lastPrice * (takerTheta * (1 - trade.lastPrice) + comboTheta * (1 - trade.lastPrice) ** 4));
 }
 
 // busy days' files are larger than the max JS string length (20261108-time-and-sales.csv is 571 MB), so they are streamed line by line
@@ -165,14 +174,14 @@ async function fetch(options: FetchOptions) {
             // no fees
         }
         else if (time < THETA_005_START) {
-            fee = Math.round(trade.lastQuantity * trade.lastPrice * 0.01 * 100) / 100;
+            fee = roundCentHalfEven(trade.lastQuantity * trade.lastPrice * 0.01);
             dailyFees.addUSDValue(fee, 'Taker Fees');
             dailyRevenue.addUSDValue(fee, 'Protocol Revenue');
         }
         else if (time < THETA_006_START) {
             // Fee = 0.05 × C × p × (1 - p), effective from 2026-04-04
             const takerTheta = 0.05;
-            fee = Math.round(takerTheta * trade.lastQuantity * trade.lastPrice * (1 - trade.lastPrice) * 100) / 100;
+            fee = roundCentHalfEven(takerTheta * trade.lastQuantity * trade.lastPrice * (1 - trade.lastPrice));
             dailyFees.addUSDValue(fee, 'Taker Fees');
             dailySupplySideRevenue.addUSDValue(fee * 0.25, 'Maker Rebates');
             dailySupplySideRevenue.addUSDValue(fee * 0.5, 'Taker Rebates');
@@ -181,8 +190,8 @@ async function fetch(options: FetchOptions) {
         else if (time < THETA_00695_START) {
             const takerTheta = 0.06;
             const makerRebateTheta = 0.0125;
-            fee = Math.round(takerTheta * trade.lastQuantity * trade.lastPrice * (1 - trade.lastPrice) * 100) / 100;
-            const makerRebate = Math.round(makerRebateTheta * trade.lastQuantity * trade.lastPrice * (1 - trade.lastPrice) * 100) / 100;
+            fee = roundCentHalfEven(takerTheta * trade.lastQuantity * trade.lastPrice * (1 - trade.lastPrice));
+            const makerRebate = roundCentHalfEven(makerRebateTheta * trade.lastQuantity * trade.lastPrice * (1 - trade.lastPrice));
             const protocolRevenue = fee - makerRebate;
             dailyFees.addUSDValue(fee, isCombo(trade.symbol) ? 'Combo Taker Fees' : 'Taker Fees');
             dailySupplySideRevenue.addUSDValue(makerRebate, 'Maker Rebates');
@@ -194,8 +203,10 @@ async function fetch(options: FetchOptions) {
           if (isCombo(trade.symbol) && time >= COMBO_CURVE_START) {
             fee = comboFee(trade, takerTheta);
             dailyFees.addUSDValue(fee, 'Combo Taker Fees');
+            if (time >= COMBO_MAKER_FEE_START)
+              dailyFees.addUSDValue(roundCentHalfEven(0.03 * trade.lastQuantity * trade.lastPrice * (1 - trade.lastPrice)), 'Combo Maker Fees');
           } else {
-            fee = Math.round(takerTheta * trade.lastQuantity * trade.lastPrice * (1 - trade.lastPrice) * 100) / 100;
+            fee = roundCentHalfEven(takerTheta * trade.lastQuantity * trade.lastPrice * (1 - trade.lastPrice));
             dailyFees.addUSDValue(fee, isCombo(trade.symbol) ? 'Combo Taker Fees' : 'Taker Fees');
           }
         }
@@ -221,8 +232,8 @@ async function fetch(options: FetchOptions) {
 const methodology = {
     Volume: 'The total volume of trades on Polymarket US per UTC day, taken from the exchange\'s daily time-and-sales files (17:00 ET to 17:00 ET trading days) and filtered by trade time',
     NotionalVolume: 'The total notional volume of trades on Polymarket US per UTC day, taken from the exchange\'s daily time-and-sales files (17:00 ET to 17:00 ET trading days) and filtered by trade time',
-    Fees: 'Taker fees computed as Θ × C × p × (1 - p), where C is contracts and p is trade price. Θ = 0.0695 from 11:59 PM ET 2026-09-16, Θ = 0.06 from 12:00 AM ET 2026-07-01, Θ = 0.05 from 2026-04-04, flat 1% from 2026-01-09 to 2026-04-03. Table Tennis markets pay Θ = 0.10 from 10:00 AM ET 2026-10-07 until 1:00 PM ET 2026-11-06. From 1:00 PM ET 2026-11-06 Θ is set per account by trailing 30-day taker volume (0.095 below $10k down to 0.0695 at $250k+); the public trade files carry no account, so the lowest tier (0.0695) is applied to every trade and fees from that date are a lower bound. Combo trades (launched 2026-08-11) use the same formula until 11:59 PM ET 2026-09-24, then pay C × p × [Θ × (1 - p) + k × (1 - p)^4], with k = 0.04, raised to 0.06 from 10:00 AM ET 2026-10-01, to 0.085 from 10:00 PM ET 2026-10-28 and back to 0.06 from 1:00 PM ET 2026-11-11. Revenue breakdowns are not available due to lack of per-trader volume data.',
-    UserFees: 'Taker fees paid by users, computed as Θ × C × p × (1 - p), where C is contracts and p is trade price. Θ = 0.0695 from 11:59 PM ET 2026-09-16, Θ = 0.06 from 12:00 AM ET 2026-07-01, Θ = 0.05 from 2026-04-04, flat 1% from 2026-01-09 to 2026-04-03. Table Tennis markets pay Θ = 0.10 from 10:00 AM ET 2026-10-07 until 1:00 PM ET 2026-11-06. From 1:00 PM ET 2026-11-06 Θ is set per account by trailing 30-day taker volume (0.095 below $10k down to 0.0695 at $250k+); the public trade files carry no account, so the lowest tier (0.0695) is applied to every trade and fees from that date are a lower bound. Combo trades (launched 2026-08-11) use the same formula until 11:59 PM ET 2026-09-24, then pay C × p × [Θ × (1 - p) + k × (1 - p)^4], with k = 0.04, raised to 0.06 from 10:00 AM ET 2026-10-01, to 0.085 from 10:00 PM ET 2026-10-28 and back to 0.06 from 1:00 PM ET 2026-11-11. Revenue breakdowns are not available due to lack of per-trader volume data.',
+    Fees: 'Taker fees computed as Θ × C × p × (1 - p), where C is contracts and p is trade price. Θ = 0.0695 from 11:59 PM ET 2026-09-16, Θ = 0.06 from 12:00 AM ET 2026-07-01, Θ = 0.05 from 2026-04-04, flat 1% from 2026-01-09 to 2026-04-03. Table Tennis markets pay Θ = 0.10 from 10:00 AM ET 2026-10-07 until 1:00 PM ET 2026-11-06. From 1:00 PM ET 2026-11-06 Θ is set per account by trailing 30-day taker volume (0.095 below $10k down to 0.0695 at $250k+); the public trade files carry no account, so the lowest tier (0.0695) is applied to every trade and fees from that date are a lower bound. Combo trades (launched 2026-08-11) use the same formula until 11:59 PM ET 2026-09-24, then pay C × p × [Θ × (1 - p) + k × (1 - p)^4], with k = 0.04, raised to 0.06 from 10:00 AM ET 2026-10-01, to 0.085 from 10:00 PM ET 2026-10-28 and back to 0.06 from 1:00 PM ET 2026-11-11. From 12:00 AM ET 2026-11-14 the maker of each combo trade also pays 0.03 × C × p × (1 - p) on the combo execution price; combo makers get no rebate. Revenue breakdowns are not available due to lack of per-trader volume data.',
+    UserFees: 'Taker fees paid by users, computed as Θ × C × p × (1 - p), where C is contracts and p is trade price. Θ = 0.0695 from 11:59 PM ET 2026-09-16, Θ = 0.06 from 12:00 AM ET 2026-07-01, Θ = 0.05 from 2026-04-04, flat 1% from 2026-01-09 to 2026-04-03. Table Tennis markets pay Θ = 0.10 from 10:00 AM ET 2026-10-07 until 1:00 PM ET 2026-11-06. From 1:00 PM ET 2026-11-06 Θ is set per account by trailing 30-day taker volume (0.095 below $10k down to 0.0695 at $250k+); the public trade files carry no account, so the lowest tier (0.0695) is applied to every trade and fees from that date are a lower bound. Combo trades (launched 2026-08-11) use the same formula until 11:59 PM ET 2026-09-24, then pay C × p × [Θ × (1 - p) + k × (1 - p)^4], with k = 0.04, raised to 0.06 from 10:00 AM ET 2026-10-01, to 0.085 from 10:00 PM ET 2026-10-28 and back to 0.06 from 1:00 PM ET 2026-11-11. From 12:00 AM ET 2026-11-14 the maker of each combo trade also pays 0.03 × C × p × (1 - p) on the combo execution price; combo makers get no rebate. Revenue breakdowns are not available due to lack of per-trader volume data.',
     // Revenue: 'Protocol revenue after maker rebates are distributed at trade time. Volume-tier taker rebates (paid weekly) are not deducted.',
     // ProtocolRevenue: 'Net taker fees retained by the protocol after maker rebates (Θ = 0.0475 × C × p × (1 - p) from 2026-07-01)',
     // SupplySideRevenue: 'Maker rebates credited at trade time (Θ = 0.0125 × C × p × (1 - p) from 2026-07-01). Volume-tier taker rebates are excluded.',
@@ -232,6 +243,7 @@ const breakdownMethodology = {
     Fees: {
         'Taker Fees': 'Fees paid by the aggressor on each trade, computed as Θ × C × p × (1 - p), with Θ = 0.10 on Table Tennis markets from 10:00 AM ET 2026-10-07 until 1:00 PM ET 2026-11-06. From 1:00 PM ET 2026-11-06 the lowest account tier (Θ = 0.0695) is applied, so these fees are a lower bound',
         'Combo Taker Fees': 'Fees paid by the aggressor on each combo trade since combos launched on 2026-08-11, computed on the combo execution price as Θ × C × p × (1 - p) until 11:59 PM ET 2026-09-24, then C × p × [Θ × (1 - p) + k × (1 - p)^4], with k = 0.04, raised to 0.06 from 10:00 AM ET 2026-10-01, to 0.085 from 10:00 PM ET 2026-10-28 and back to 0.06 from 1:00 PM ET 2026-11-11. From 1:00 PM ET 2026-11-11 Θ is the account taker tier and the lowest (0.0695) is applied, so these fees are a lower bound',
+        'Combo Maker Fees': 'Fees paid by the maker of each combo trade from 12:00 AM ET 2026-11-14, computed on the combo execution price as 0.03 × C × p × (1 - p). Combo fills carry no maker rebate',
     },
     // Revenue: {
     //     'Protocol Revenue': 'Taker fees retained by the protocol after maker rebates at trade time',

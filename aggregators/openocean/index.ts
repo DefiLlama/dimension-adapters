@@ -32,7 +32,7 @@ const chainConfig: Record<string, { chainCode: string; start: string; deadFrom?:
   [CHAIN.OP_BNB]: { chainCode: "opbnb", start: "2022-01-01", deadFrom: "2026-11-12" },
   [CHAIN.LINEA]: { chainCode: "linea", start: "2022-01-01" },
   [CHAIN.MANTLE]: { chainCode: "mantle", start: "2022-01-01" },
-  [CHAIN.MANTA]: { chainCode: "manta", start: "2022-01-01" },
+  [CHAIN.MANTA]: { chainCode: "manta", start: "2022-01-01", deadFrom: "2026-12-09" },
   [CHAIN.TELOS]: { chainCode: "telos", start: "2022-01-01" },
   [CHAIN.SCROLL]: { chainCode: "scroll", start: "2022-01-01" },
   [CHAIN.XDAI]: { chainCode: "xdai", start: "2022-01-01" },
@@ -44,7 +44,7 @@ const chainConfig: Record<string, { chainCode: string; start: string; deadFrom?:
   [CHAIN.SEI]: { chainCode: "sei", start: "2022-01-01" },
   [CHAIN.GRAVITY]: { chainCode: "gravity", start: "2022-01-01" },
   [CHAIN.KAVA]: { chainCode: "kava", start: "2022-01-01", deadFrom: "2026-11-12" },
-  [CHAIN.METIS]: { chainCode: "metis", start: "2022-01-01" },
+  [CHAIN.METIS]: { chainCode: "metis", start: "2022-01-01", deadFrom: "2026-12-08" },
   [CHAIN.CELO]: { chainCode: "celo", start: "2022-01-01" },
   [CHAIN.MOONRIVER]: { chainCode: "moonriver", start: "2022-01-01" },
   [CHAIN.AURORA]: { chainCode: "aurora", start: "2022-01-01", deadFrom: "2026-11-12" },
@@ -63,7 +63,7 @@ const chainConfig: Record<string, { chainCode: string; start: string; deadFrom?:
   [CHAIN.STARKNET]: { chainCode: "starknet", start: "2025-05-17", deadFrom: "2026-11-12" },
   [CHAIN.ROBINHOOD]: { chainCode: "robinhood", start: "2026-05-17" },
   [CHAIN.PLASMA]: { chainCode: "plasma", start: "2026-01-01" },
-  [CHAIN.PLUME]: { chainCode: "plume", start: "2026-01-01" },
+  [CHAIN.PLUME]: { chainCode: "plume", start: "2026-01-01", deadFrom: "2026-12-09" },
   [CHAIN.INJECTIVE]: { chainCode: "injective", start: "2026-02-20" },
   [CHAIN.TAC]: { chainCode: "tac", start: "2026-01-01", deadFrom: "2026-11-12" },
   [CHAIN.ONTOLOGY_EVM]: { chainCode: "ont", start: "2026-01-01", deadFrom: "2026-11-18" },
@@ -81,6 +81,8 @@ const fetch = async (options: FetchOptions) => {
     `${URL}/${chainCode}/getDailyVolume?timestamp=${options.startOfDay}`,
     { headers: { apikey: apiKey } },
   );
+
+  if (res?.error) throw new Error(`OpenOcean API error for ${options.chain}: ${res.error}`);
 
   const dailyVolume = res?.data?.dailyVolume;
   if (dailyVolume == null) throw new Error(`OpenOcean API missing dailyVolume for ${options.chain}`);

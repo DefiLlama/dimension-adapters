@@ -213,6 +213,15 @@ const config: Record<string, Record<string, TokenConfig>> = {
 				"0xA0Fc8BDFb1E6a705C1375810989B1d70a982b01B",
 			],
 		},
+		mGLO: {
+			address: "0x1DD91a111606382B77A917633ED90feAf25E0F76",
+			oracle: "0x59313b6ae481e39B8E7710C8C26dC0ada3C532Ca",
+			vaults: [
+				"0xe6522C0B034Eb725BB03D5cf957abEC1D2566E91",
+				"0x55f3Ab43E49FFb6b1FFf5E2B310C21278bDAf0f5",
+				"0x027838c5f105490cadc36340Ff2Fe6c697690Adb",
+			],
+		},
 	},
 	[CHAIN.BASE]: {
 		mTBILL: {
@@ -393,6 +402,14 @@ const config: Record<string, Record<string, TokenConfig>> = {
 			oracle: "0x165d2E3C0A368988F497F649B6fe2134bE20FD8c",
 			denomination: "BTC",
 		},
+		mROX: {
+			address: "0x6CF55183eA297ba200Cf88419Bba156EBA2Ed206",
+			oracle: "0x47b301D6Fe113F97376B82D41E5CD1Ea79a8F6C4",
+			vaults: [
+				"0xDcd123ba4E0833380ce66A5BaD3a11de4CeD452B",
+				"0x3359F3ADB4a8844DfB4416f56A454b144332Dacb",
+			],
+		},
 	},
 	[CHAIN.PLASMA]: {
 		mHYPER: {
@@ -458,6 +475,16 @@ const config: Record<string, Record<string, TokenConfig>> = {
 			vaults: [
 				"0x2A3b139EA78CC54290C672162e2b6A8c486f4791",
 				"0x89db0aA579F0b136A295C427e8C0D35A3dcD0a2e",
+			],
+		},
+	},
+	[CHAIN.XLAYER]: {
+		mGLO: {
+			address: "0x45EC1A004142e1874Ceb8f022ee4Bb14eDF37b4A",
+			oracle: "0x09E9558636874200574C0933E74b448c0362267a",
+			vaults: [
+				"0x22dAa3A757CcFAD937c0eA0190Bc72B9F12E9430",
+				"0x2fB165667377869bC28c44aa1FC6335c11b09F8f",
 			],
 		},
 	},
@@ -607,6 +634,7 @@ const adapter: SimpleAdapter = {
 		// [CHAIN.ROOTSTOCK]: { fetch, start: "2025-03-01" },
 		// [CHAIN.OG]: { fetch, start: "2025-09-16" },
 		[CHAIN.ROBINHOOD]: { fetch, start: "2026-06-30" },
+		[CHAIN.XLAYER]: { fetch, start: "2026-11-13" },
 	},
 	allowNegativeValue: true,
 	methodology: {

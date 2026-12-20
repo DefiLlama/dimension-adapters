@@ -106,12 +106,26 @@ const EXCHANGE = "0x6cd5661646289fb6e65ea5c032310fded797d0a2"; // HyperEVM
 const BUILDER_FEES_ACCRUED = "event BuilderFeesAccrued(address indexed builder, address indexed user, uint256 amount)";
 const usd = (x: bigint) => Number(x / 10n ** 12n) / 1e6;
 
+// Consecutive windows tile by timestamp (fromTimestamp === previous toTimestamp + 1), but getBlock(fromTimestamp)
+// and getBlock(previous toTimestamp) often resolve to the same (or overlapping) HyperEVM block. Start one block after
+// the previous window's end block, matching adapters/utils/runAdapter.ts (which cannot run for CHAIN.OFF_CHAIN).
+export async function getPapertradeBlockRange(options: FetchOptions): Promise<[number, number]> {
+  const [previousToBlock, toBlock] = await Promise.all([
+    getBlock(options.fromTimestamp - 1, CHAIN.HYPERLIQUID),
+    getBlock(options.toTimestamp, CHAIN.HYPERLIQUID),
+  ]);
+  if (typeof previousToBlock !== "number" || typeof toBlock !== "number") {
+    throw new Error(`papertrade: failed to resolve HyperEVM block range for ${options.dateString}`);
+  }
+  return [previousToBlock + 1, toBlock];
+}
+
 export type PapertradeBuilderConfig = { builder: string; name: string; start: string };
 
 export function papertradeBuilderFeesExports({ builder, name, start }: PapertradeBuilderConfig): SimpleAdapter {
   builder = builder.toLowerCase();
   const fetch = async (options: FetchOptions) => {
-    const [fromBlock, toBlock] = await Promise.all([getBlock(options.fromTimestamp, CHAIN.HYPERLIQUID), getBlock(options.toTimestamp, CHAIN.HYPERLIQUID)]);
+    const [fromBlock, toBlock] = await getPapertradeBlockRange(options);
     const logs = await sdk.getEventLogs({ chain: CHAIN.HYPERLIQUID, target: EXCHANGE, fromBlock, toBlock, eventAbi: BUILDER_FEES_ACCRUED, onlyArgs: true });
     let fees = 0n;
     for (const log of logs) {

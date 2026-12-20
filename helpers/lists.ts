@@ -14,6 +14,8 @@ export const DefaultDexTokensBlacklisted: Record<string, Array<string>> = {
     "0xBC33B4D48f76d17A1800aFcB730e8a6AAada7Fe5", //vDOT
     "0x50bd66d59911f5e086ec87ae43c811e0d059dd11", // sBOLD - vault drained 2026-11-18 ~12:15 UTC, supply minted 3.1M -> 4.3e19
     "0x2a21f68b60156860615bd27ac958df817df45aa3", // PT-sBOLD-4FEB2027 - minted from the inflated sBOLD (240k -> 568M supply) and dumped through 99%-fee Uniswap v4 pools (e.g. tx 0x7c6ab40136191bf0393242f6ff8b1c6b65b17420019aecc70519c5be12a43b06)
+    "0xa50ad3a559a10f384a5bb2e27516f63e0b937b1a", // vKOIN - supply inflated to 1.05e57 tokens; a 245.89M positive-slippage trim on a 50 USDC swap (tx 0x152f25ac5314b31e8b735cce256561f6f9f7a0156bfc993d95a6c4ce3ed816ec) was valued at $1.09M from a stale coins quote
+    "0xe1406825186d63980fd6e2ec61888f7b91c4bae4", // VBTC (Strudel BTC) - coins quote ~$2k, its only market (Uniswap V2 0xcfdcd696) prices it ~$0.016
   ],
   [CHAIN.BSC]: [
     "0xac68931b666e086e9de380cfdb0fb5704a35dc2d", // old BNBTiger
@@ -70,6 +72,7 @@ export const DefaultDexTokensBlacklisted: Record<string, Array<string>> = {
     "0x96fb784986284cb6d4a8da6dd50dd7e85ef38f5d",
     "0x44F161aE29361E332dEA039DFA2F404E0bC5B5Cc",
     "0xac531eb26ca1d21b85126de8fb87e80e09002dcf", // SAND(hacked)
+    "0x544028231562a43b106fbceca722b65cb5c861b0", // OLY, dumped 2026-12-17; later swaps priced at the pre-crash price
   ],
   [CHAIN.ARBITRUM]: [
     "0x2fcAA28BE8549F3953FCf7cae4CC9FBe6Ab2E501",
@@ -197,6 +200,10 @@ export const DefaultDexTokensBlacklisted: Record<string, Array<string>> = {
     "0x9de13abc97d54814232ba1a9b18e7fc4718ed50a", // JEANUSDC $1.1M from 1 wallet
     "0xe071fdec0289fc1dfbc39552e5b5f67b4dd3bbfc", // CRCL $0.7M from 1 wallet
     "0x6fc424b3adbb3f94cdd2e97e2099148016fffada", // SI $0.6M from 1 wallet
+  ],
+  [CHAIN.XLAYER]: [
+    "0xe556Cd9D056000dd4B06760Ef4c963b4ACc635b7", // QIC - unpriced token paired with USDT0; drove $84.8M of $95.4M X Layer dexs volume on 2026-05-22 and dominated the May 2026 spikes
+    "0xc48E258b6dB8Bc00F6715B471BE48D4DD2B12533", // boost - unpriced token paired with USDT0 in the same X Layer May 2026 spike cluster ($5.3M on 2026-05-22)
   ],
 };
 

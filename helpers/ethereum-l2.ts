@@ -38,11 +38,8 @@ export async function getFees(options: FetchOptions, { feeVaults, gasToken, with
   return balances
 }
 
-// Same total as getFees without Withdrawal logs, for chains whose RPC rejects useful getLogs ranges:
-// every OP-stack FeeVault keeps totalProcessed(), the running sum of its withdrawals, so the fees the
-// vaults accrued are the change in balance + totalProcessed. Needs archive state only. The opening
-// state is read at the block before getFromBlock() (the previous window's last block) so hourly
-// windows tile without gaps. `CGToken` prices the gas token when the sdk has no mapping for the chain.
+// Use archive vault state when the RPC cannot serve Withdrawal logs reliably.
+// CGToken supplies a price for gas tokens without an SDK mapping.
 export async function getFeesFromVaultCounters(options: FetchOptions, { feeVaults, CGToken }: { feeVaults: string[], CGToken?: string }) {
   const accrued = await getVaultCountersAccruedWei(options, feeVaults)
   const balances = options.createBalances()
@@ -51,15 +48,27 @@ export async function getFeesFromVaultCounters(options: FetchOptions, { feeVault
   return balances
 }
 
+/** Return the change in (vault balance + cumulative withdrawals), in wei. */
 export async function getVaultCountersAccruedWei(options: FetchOptions, feeVaults: string[]): Promise<bigint> {
   const { chain } = options
+  const firstBlock = await options.getFromBlock()
+  const toBlock = await options.getToBlock()
+  // A missing block can make the SDK read the latest state for a historical window.
+  if (!Number.isSafeInteger(firstBlock) || firstBlock < 1 || !Number.isSafeInteger(toBlock) || toBlock < firstBlock - 1)
+    throw new Error(`${chain}: invalid fee vault block range (first block ${firstBlock}, last block ${toBlock})`)
+
+  // Start at the previous window's last block to include the first block's fees.
+  const fromBlock = firstBlock - 1
+  if (toBlock === fromBlock) return 0n
+
   const accruedAt = async (block: number) => {
     const { output: vaultBalances } = await sdk.api2.eth.getBalances({ targets: feeVaults, chain, block })
     const processed = await sdk.api2.abi.multiCall({ abi: 'uint256:totalProcessed', calls: feeVaults, chain, block })
-    return [...vaultBalances.map((b: any) => b.balance), ...processed].reduce((sum: bigint, value: any) => sum + BigInt(value), 0n)
+    let total = 0n
+    for (const { balance } of vaultBalances) total += BigInt(balance)
+    for (const value of processed) total += BigInt(value)
+    return total
   }
-  const fromBlock = (await options.getFromBlock()) - 1
-  const toBlock = await options.getToBlock()
   const accrued = (await accruedAt(toBlock)) - (await accruedAt(fromBlock))
   // balance + totalProcessed never decreases, a negative delta means a bad block lookup
   if (accrued < 0n) throw new Error(`${chain}: fee vault counters went down between blocks ${fromBlock} and ${toBlock}`)
@@ -442,14 +451,26 @@ const l2FeeVaultConfigs: Record<string, L2FeeVaultConfig> = {
 			Revenue: 'Total revenue on Soneium, calculated by subtracting the L1 Batch Costs from the total gas fees',
 		},
 	},
+	'zircuit': {
+		// rollup config genesis is the 2026-08-04 13:12 UTC migration (L2 block 32956468), no RPC serves earlier state
+		chain: CHAIN.ZIRCUIT, start: '2026-08-05',
+		// batch inbox from optimism_rollupConfig (batch_inbox_address)
+		ethereumWallets: ['0xff00000000000000000000000000000000048900'],
+		methodology: {
+			Fees: 'Transaction fees paid by users',
+			Revenue: 'Total revenue on Zircuit, calculated by subtracting the L1 Batch Costs from the total gas fees',
+		},
+	},
 };
 
 const l2FeeVaultProtocols: Record<string, Adapter> = {};
 for (const [name, { chain, start, ethereumWallets, feeVaults, gasToken, methodology, allowNegativeValue }] of Object.entries(l2FeeVaultConfigs)) {
 	l2FeeVaultProtocols[name] = {
 		version: 2,
+		pullHourly: true,
 		adapter: { [chain]: { fetch: L2FeesFetcher({ ethereumWallets, feeVaults, gasToken }), start } },
 		protocolType: ProtocolType.CHAIN,
+		dependencies: [Dependencies.ALLIUM],
 		...(methodology ? { methodology } : {}),
 		...(allowNegativeValue ? { allowNegativeValue } : {}),
 	};

@@ -66,6 +66,7 @@ export enum CHAIN {
   SOLANA = "solana",
   IOTEX = "iotex",
   KARDIA = "kardia",
+  KADENA = "kadena",
   TOMBCHAIN = "tombchain",
   CONFLUX = "conflux",
   TERRA = "terra", // terra classic
@@ -174,6 +175,7 @@ export enum CHAIN {
   METAL = "metall2",
   PERSISTENCE = "persistence",
   POLKADEX = "polkadex",
+  JASPERVAULT = "jaspervault",
   JBC = "jbc",
   ZKFAIR = "zkfair",
   ZETA = "zeta",

@@ -343,7 +343,8 @@ const configs: Record<string, Record<string, any>> = {
     // and scanning Sync logs of all 900+ pairs instead (useSyncReserves) does not complete for a day.
     // maxPairSize 100: 53 to 56 pools pass the $200 pooled value filter (2026-11-13), above the default cap of 42.
     // V2 pair runtime uses a 3/1000 swap invariant, verified on Anubis at block 20123775: https://browser.anubispace.org/address/0x32A4586797E3f561F41C0F47CA57eD08D64f3dC0
-    [CHAIN.ANUBI]: { factory: '0xaf6F4e641C86A25518509BC840051A8652Af598A', start: '2026-05-07', fees: 0.003, customLogic: grossSwapFeesOnly, maxPairSize: 100 },
+    // _mintFee denominator is rootK * 5 + rootKLast (1/6 of fee growth minted to feeTo). feeTo was set 2026-05-01, before this start.
+    [CHAIN.ANUBI]: { factory: '0xaf6F4e641C86A25518509BC840051A8652Af598A', start: '2026-05-07', fees: 0.003, userFeesRatio: 1, revenueRatio: 1 / 6, protocolRevenueRatio: 1 / 6, holdersRevenueRatio: 0, maxPairSize: 100 },
   },
   "bdex-v2": {
     // stock uniV2 fork on BOT Chain. Factory: https://dev-docs.botchain.ai/docs/DEX/contract-addresses/
@@ -395,7 +396,7 @@ const configs: Record<string, Record<string, any>> = {
     // uniV2 fork on Somnia; the api.subgraph.somnia.network subgraph no longer resolves. Factory from TVL registry uniswapV2.js.
     // 0.5% swap fee: swaps on pair 0x994570aa6a46d2bc0358f799634ae8db79b8cd73 match the 0.5% constant-product quote against the prior reserves (checked 2026-11-01).
     // fetch is overridden below to split log requests under the Somnia RPC log cap
-    [CHAIN.SOMNIA]: { factory: '0xaFd71143Fb155058e96527B07695D93223747ed1', start: '2025-09-02', fees: 0.005 },
+    [CHAIN.SOMNIA]: { factory: '0xaFd71143Fb155058e96527B07695D93223747ed1', start: '2025-09-02', fees: 0.005, scanLogsByTopic: true },
   },
   "reddex": {
     // uniV2 fork on Redbelly; replaces the rednode.elephantthink.com subgraph (host returns 502, last stored day 2026-10-18). Factory from TVL registry uniswapV2.js.
@@ -943,7 +944,7 @@ const configs: Record<string, Record<string, any>> = {
     [CHAIN.FANTOM]: { factory: '0xf6488205957f0b4497053d6422F49e27944eE3Dd', userFeesRatio: 1, revenueRatio: 0.5, protocolRevenueRatio: 0.5 },
   },
   "spookyswap": {
-    [CHAIN.FANTOM]: { factory: '0x152eE697f2E276fA89E96742e9bB9aB1F2E61bE3', start: '2021-04-18', fees: 0.002, userFeesRatio: 1, revenueRatio: 0.15, protocolRevenueRatio: 0, holdersRevenueRatio: 0.15 },
+    [CHAIN.FANTOM]: { factory: '0x152eE697f2E276fA89E96742e9bB9aB1F2E61bE3', start: '2021-04-18', fees: 0.002, userFeesRatio: 1, revenueRatio: 0.15, protocolRevenueRatio: 0, holdersRevenueRatio: 0.15, scanLogsByTopic: true, useSyncReserves: true, noStablePairs: true },
     [CHAIN.SONIC]: { factory: '0xEE4bC42157cf65291Ba2FE839AE127e3Cc76f741', start: '2024-12-12', fees: 0.002, userFeesRatio: 1, revenueRatio: 0.15, protocolRevenueRatio: 0, holdersRevenueRatio: 0.15 },
   },
   "biswap": {
@@ -1466,6 +1467,15 @@ const methodologyMap: Record<string, any> = {
     ProtocolRevenue: "Same as Revenue: the 0.05% treasury cut.",
     SupplySideRevenue: "The remaining 0.25% of each swap, which stays in the pool for liquidity providers.",
     HoldersRevenue: "No share of the swap fee is paid to token holders. FTSO LP rewards sit in a separate rewardReserve and are not counted here.",
+  },
+  "rocketswap-anubis": {
+    Volume: "Swap volume on RocketSwap pairs on Anubis.",
+    Fees: "Traders pay a 0.3% fee on every swap.",
+    UserFees: "Traders pay a 0.3% fee on every swap.",
+    Revenue: "One sixth of the 0.3% swap fee (0.05% of volume), minted as LP tokens to the RocketSwap feeTo wallet.",
+    ProtocolRevenue: "One sixth of the 0.3% swap fee (0.05% of volume), minted as LP tokens to the RocketSwap feeTo wallet.",
+    SupplySideRevenue: "Five sixths of the 0.3% swap fee (0.25% of volume), kept by liquidity providers.",
+    HoldersRevenue: "No share of the swap fee goes to token holders.",
   },
   "mochiswap": {
     Volume: "Swap volume on MochiSwap pairs.",
@@ -2790,6 +2800,15 @@ protocols['cubiswap'].breakdownMethodology = {
   ProtocolRevenue: { 'Protocol fees': methodologyMap['cubiswap'].ProtocolRevenue },
   SupplySideRevenue: { 'LP fees': methodologyMap['cubiswap'].SupplySideRevenue },
   HoldersRevenue: { 'Tokenholder fees': methodologyMap['cubiswap'].HoldersRevenue },
+}
+
+protocols['rocketswap-anubis'].breakdownMethodology = {
+  Fees: { 'Token Swap Fees': methodologyMap['rocketswap-anubis'].Fees },
+  UserFees: { 'Trading fees': methodologyMap['rocketswap-anubis'].UserFees },
+  Revenue: { 'Protocol fees': methodologyMap['rocketswap-anubis'].Revenue },
+  ProtocolRevenue: { 'Protocol fees': methodologyMap['rocketswap-anubis'].ProtocolRevenue },
+  SupplySideRevenue: { 'LP fees': methodologyMap['rocketswap-anubis'].SupplySideRevenue },
+  HoldersRevenue: { 'Tokenholder fees': methodologyMap['rocketswap-anubis'].HoldersRevenue },
 }
 
 protocols['ionex-v1'].breakdownMethodology = {

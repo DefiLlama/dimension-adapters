@@ -17,11 +17,13 @@ import { METRIC } from "../helpers/metrics";
  *  - Liquidation gas compensation (BTC + MUSD) -> paid to the liquidator
  *  - On liquidation, Stability Pool depositors absorb the debt and receive the
  *    liquidated BTC collateral; their net gain (collateral - MUSD burned) is
- *    supply-side revenue.
+ *    supply-side revenue, except the PCV's own deposit.
  *
  * All MUSD fees (borrow + refinancing + interest) are minted to the PCV
  * (Protocol Controlled Value) treasury, so we read total MUSD minted to the PCV
  * and back out interest = total - borrowing/refinancing fees (from events).
+ * The PCV passes part of its income on to MUSD Savings Vault (sMUSD) depositors,
+ * which is supply-side revenue.
  */
 
 const MUSD = ADDRESSES.mezo.MUSD;
@@ -33,11 +35,17 @@ const CONTRACTS = {
   pcv: "0x391EcC7ffEFc48cff41D0F2Bb36e38b82180B993",
 };
 
+// PCV upgrade that stopped passing its Stability Pool BTC on to savers: https://explorer.mezo.org/tx/0x4692a5a29539efa807c6ae03c73fd7fd459a3cf30555f95d8aa1b275ef075571
+const PCV_KEEPS_LIQUIDATION_PROFIT_FROM = "2026-05-20";
+
 const METRICS = {
   BorrowFees: "Borrow Fees",
   RedemptionFees: "Redemption Fees",
   GasCompensation: "Gas Compensation",
   LiquidationProfit: "Liquidation Profit",
+  BorrowFeesToSavers: "Borrow Fees To Savers",
+  BorrowInterestToSavers: "Borrow Interest To Savers",
+  RedemptionFeesToSavers: "Redemption Fees To Savers",
 };
 
 const events = {
@@ -52,6 +60,11 @@ const fetch = async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
+
+  // Share of the PCV's MUSD fees paid to savers, 0 before 2025-12-15
+  const saversShare = (await options.api.call({ target: CONTRACTS.pcv, abi: "uint8:feeSplitPercentage" })) / 100;
+  // The split only covers MUSD: once it is live, all BTC redemption fees go to savers
+  const btcGoesToSavers = saversShare > 0;
 
   // Borrowing + refinancing fees (MUSD), both minted to the PCV
   const borrowFeeLogs = await options.getLogs({ target: CONTRACTS.borrowerOperations, eventAbi: events.borrowingFeePaid });
@@ -68,14 +81,17 @@ const fetch = async (options: FetchOptions) => {
 
   dailyFees.addBalances(borrowFees, METRICS.BorrowFees);
   dailyFees.addBalances(interest, METRIC.BORROW_INTEREST);
-  dailyRevenue.addBalances(borrowFees, METRICS.BorrowFees);
-  dailyRevenue.addBalances(interest, METRIC.BORROW_INTEREST);
+  dailyRevenue.addBalances(borrowFees.clone(1 - saversShare), METRICS.BorrowFees);
+  dailyRevenue.addBalances(interest.clone(1 - saversShare), METRIC.BORROW_INTEREST);
+  dailySupplySideRevenue.addBalances(borrowFees.clone(saversShare), METRICS.BorrowFeesToSavers);
+  dailySupplySideRevenue.addBalances(interest.clone(saversShare), METRICS.BorrowInterestToSavers);
 
   // Redemption fees (BTC collateral), sent to the PCV 
   const redemptionLogs = await options.getLogs({ target: CONTRACTS.troveManager, eventAbi: events.redemption });
   redemptionLogs.forEach((log: any) => {
     dailyFees.addGasToken(log._collateralFee, METRICS.RedemptionFees);
-    dailyRevenue.addGasToken(log._collateralFee, METRICS.RedemptionFees);
+    if (btcGoesToSavers) dailySupplySideRevenue.addGasToken(log._collateralFee, METRICS.RedemptionFeesToSavers);
+    else dailyRevenue.addGasToken(log._collateralFee, METRICS.RedemptionFees);
   });
 
   // Liquidation gas compensation (BTC + MUSD), paid to liquidators
@@ -90,12 +106,16 @@ const fetch = async (options: FetchOptions) => {
   // Liquidation profit to Stability Pool depositors
   // depositors receive liquidated BTC collateral and burn their MUSD deposit;
   // net gain (collateral - MUSD burned)
+  // the PCV deposits the protocol's own MUSD, so the gain it keeps is protocol revenue
+  const pcvKeepsProfit = !btcGoesToSavers || options.dateString >= PCV_KEEPS_LIQUIDATION_PROFIT_FROM;
   const spGainLogs = await options.getLogs({ target: CONTRACTS.stabilityPool, eventAbi: events.collateralGainWithdrawn });
   spGainLogs.forEach((log: any) => {
     dailyFees.addGasToken(log._collateral, METRICS.LiquidationProfit);
     dailyFees.add(MUSD, BigInt(log._MUSDLoss) * -1n, METRICS.LiquidationProfit);
-    dailySupplySideRevenue.addGasToken(log._collateral, METRICS.LiquidationProfit);
-    dailySupplySideRevenue.add(MUSD, BigInt(log._MUSDLoss) * -1n, METRICS.LiquidationProfit);
+    const isPcv = log._depositor.toLowerCase() === CONTRACTS.pcv.toLowerCase();
+    const receiver = isPcv && pcvKeepsProfit ? dailyRevenue : dailySupplySideRevenue;
+    receiver.addGasToken(log._collateral, METRICS.LiquidationProfit);
+    receiver.add(MUSD, BigInt(log._MUSDLoss) * -1n, METRICS.LiquidationProfit);
   });
 
   return {
@@ -108,9 +128,9 @@ const fetch = async (options: FetchOptions) => {
 
 const methodology = {
   Fees: "Borrowing (0.1%) and refinancing (0.1%) fees plus interest (1-5% APR) paid in MUSD, redemption fees (0.75%) paid in BTC, liquidation gas compensation, and the net collateral gain absorbed by Stability Pool depositors.",
-  Revenue: "Borrowing fees, refinancing fees, interest and redemption fees collected by the Mezo PCV treasury (later distributed via a governable split between repaying the protocol bootstrap loan and the MUSD Savings Vault).",
-  ProtocolRevenue: "All borrowing fees, refinancing fees, interest and redemption fees accrue to the protocol-controlled Mezo PCV treasury.",
-  SupplySideRevenue: "Liquidation gas compensation paid to liquidators and net liquidation profit distributed to Stability Pool depositors.",
+  Revenue: "The part of borrowing fees, refinancing fees and interest kept by the Mezo PCV treasury (100% until 2025-12-15, 50% since, used to repay the protocol bootstrap loan), redemption fees until 2025-12-15, and the net liquidation gain the PCV keeps on its own Stability Pool deposit.",
+  ProtocolRevenue: "All revenue stays with the protocol-controlled Mezo PCV treasury.",
+  SupplySideRevenue: "The share of borrowing fees, refinancing fees and interest (50%) and all redemption fees paid to MUSD Savings Vault (sMUSD) depositors since 2025-12-15, liquidation gas compensation paid to liquidators, and the net liquidation gain of Stability Pool depositors.",
 };
 
 const breakdownMethodology = {
@@ -122,18 +142,23 @@ const breakdownMethodology = {
     [METRICS.LiquidationProfit]: "Net BTC collateral gain (minus MUSD burned) absorbed by Stability Pool depositors on liquidations.",
   },
   Revenue: {
-    [METRICS.BorrowFees]: "One-time borrowing and refinancing fees minted to the PCV treasury.",
-    [METRIC.BORROW_INTEREST]: "Interest on MUSD debt minted to the PCV treasury.",
-    [METRICS.RedemptionFees]: "Redemption fees sent to the PCV treasury.",
+    [METRICS.BorrowFees]: "Borrowing and refinancing fees kept by the PCV treasury, after the savers' share.",
+    [METRIC.BORROW_INTEREST]: "Interest on MUSD debt kept by the PCV treasury, after the savers' share.",
+    [METRICS.RedemptionFees]: "Redemption fees kept by the PCV treasury, until 2025-12-15.",
+    [METRICS.LiquidationProfit]: "Net BTC collateral gain (minus MUSD burned) the PCV keeps on its own Stability Pool deposit.",
   },
   ProtocolRevenue: {
-    [METRICS.BorrowFees]: "One-time borrowing and refinancing fees minted to the PCV treasury.",
-    [METRIC.BORROW_INTEREST]: "Interest on MUSD debt minted to the PCV treasury.",
-    [METRICS.RedemptionFees]: "Redemption fees sent to the PCV treasury.",
+    [METRICS.BorrowFees]: "Borrowing and refinancing fees kept by the PCV treasury, after the savers' share.",
+    [METRIC.BORROW_INTEREST]: "Interest on MUSD debt kept by the PCV treasury, after the savers' share.",
+    [METRICS.RedemptionFees]: "Redemption fees kept by the PCV treasury, until 2025-12-15.",
+    [METRICS.LiquidationProfit]: "Net BTC collateral gain (minus MUSD burned) the PCV keeps on its own Stability Pool deposit.",
   },
   SupplySideRevenue: {
+    [METRICS.BorrowFeesToSavers]: "Share of borrowing and refinancing fees paid to MUSD Savings Vault (sMUSD) depositors.",
+    [METRICS.BorrowInterestToSavers]: "Share of interest on MUSD debt paid to MUSD Savings Vault (sMUSD) depositors.",
+    [METRICS.RedemptionFeesToSavers]: "Redemption fees converted to MUSD and paid to MUSD Savings Vault (sMUSD) depositors, since 2025-12-15.",
     [METRICS.GasCompensation]: "Gas compensation paid to liquidators when triggering liquidations.",
-    [METRICS.LiquidationProfit]: "Net BTC collateral gain (minus MUSD burned) distributed to Stability Pool depositors.",
+    [METRICS.LiquidationProfit]: "Net BTC collateral gain (minus MUSD burned) of Stability Pool depositors, including the PCV's gain while it was still passed on to savers (until 2026-05-20).",
   },
 };
 
