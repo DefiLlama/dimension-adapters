@@ -226,6 +226,9 @@ const chainStart: Record<string, string> = {
 
 const invalidSpikes = {
   [CHAIN.TRON]: ["2026-06-24"],
+  // OKX API returned 471.2M for Polygon on 2025-10-24; on-chain router logs show 10.5M
+  // versus 7.99M and 10.66M published on adjacent days.
+  [CHAIN.POLYGON]: ["2025-10-24"],
   // OKX's Solana volume API returned isolated spikes on these days: 2025-12-19 was $384.5M (neighbors $71.5M/$62.8M)
   // and 2025-12-21 was $1.423B (neighbors $62.8M/$106.0M) while Solana DEX and Jupiter volume stayed flat.
   [CHAIN.SOLANA]: ["2025-12-19", "2025-12-21"],
