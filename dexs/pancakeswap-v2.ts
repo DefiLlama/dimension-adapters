@@ -388,7 +388,7 @@ async function addBscUnlistedPairsFeeShare(options: FetchOptions, v2Stats: any) 
   const protocolShare = options.createBalances();
   pairs.forEach((p, i) => {
     const supply = BigInt(totalSupplies[i]);
-    // fee LP at 10% or more of the day-end supply: the mint is too large to be a single day's fee at that liquidity and can cover accumulated fees since the last mint
+    // fee LP at 10%+ of the day-end supply = volume ~125x+ the pool's liquidity (wash), or LPs left so reserves can't value it
     if (lpMinted[p.pair] * 10n >= supply) return;
     // LP holds equal value of both tokens at the pool price, so it is worth twice its core-asset side
     protocolShare.add(p.coreToken, (2n * lpMinted[p.pair] * BigInt(reserves[i][p.coreIndex])) / supply);
@@ -527,7 +527,7 @@ const fetchV2 = async (options: FetchOptions) => {
 
 // --- Build adapter ---
 
-const BSC_NOTE = " On BSC, swaps that go through a pair and back within one transaction are not counted as volume, and their fees count only the tokens the pool kept. Pairs with a token outside the volume token lists are counted from the protocol's 0.08% share they pay, valued at the day's end; pairs whose fee LP minted that day is 10% or more of the day-end supply are excluded because the mint can cover accumulated fees since the last mint.";
+const BSC_NOTE = " On BSC, swaps that go through a pair and back within one transaction are not counted as volume, and their fees count only the tokens the pool kept. Pairs with a token outside the volume token lists are counted from the protocol's 0.08% share they pay, valued at the day's end; pairs whose protocol fee is too large for their liquidity are excluded.";
 
 const methodology = {
   UserFees: "User pays 0.25% fees on each swap." + BSC_NOTE,
