@@ -11,38 +11,32 @@ import { queryAllium } from "../../helpers/allium";
 const ORACLE_PRICE_ABI =
   "function latestRoundData() view returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound)";
 const YEAR_IN_SECONDS = 365 * 24 * 60 * 60;
-const ORACLE_DECIMALS = 6;
 const TOKEN_DECIMALS = 5;
 
-// NAV per share is identical across chains for a given fund, but Spiko's per-chain
-// oracles drift out of sync — the Ethereum feeds froze in Jan 2025 and Etherlink lags
-// by weeks — so NAV is always read from the canonical, live Polygon oracle for every chain.
-const NAV_CHAIN = CHAIN.POLYGON;
-
 // NAV priced to USD via a coingecko stablecoin (`asset`, USD/EUR funds) or an FX feed (`fx`,
-// GBP/CHF funds). `oracleChain` is where the NAV feed lives (defaults to Polygon; SAFO on Arbitrum).
-// Funds without an `oracle` (the SAFO D share classes) take their NAV from Spiko's public API.
-type Fund = { asset?: string; fx?: string; oracle?: string; oracleChain?: string; managementFeeRate: number };
+// GBP/CHF funds). NAVs come from Spiko's daily net-asset-values API, since the on-chain NAV
+// oracles go stale for weeks at a time.
+type Fund = { asset?: string; fx?: string; managementFeeRate: number };
 
 // Management fee: 0.25% for the T-bill funds, 0.10% for the Cash & Carry funds (which also charge a
-// 25% SOFR performance fee not captured here — only net NAV is on-chain). SAFO fee assumed 0.25%.
+// 25% SOFR performance fee not captured here — only net NAV is published). SAFO fee assumed 0.25%.
 // The SAFO D share classes charge 0.35% (managementFees in https://public-api.spiko.io/v0/share-classes).
 const FUNDS: Record<string, Fund> = {
-  USTBL: { asset: "usd-coin", oracle: "0x021289588cd81dC1AC87ea91e91607eEF68303F5", managementFeeRate: 0.25 / 100 },
-  EUTBL: { asset: "euro-coin", oracle: "0x29503f31B73F0734455942Eb888E13acA1588a4e", managementFeeRate: 0.25 / 100 },
-  UKTBL: { fx: "GBP", oracle: "0xf695Df6c0f3bB45918A7A82e83348FC59517734E", managementFeeRate: 0.25 / 100 },
-  SPKCC: { asset: "usd-coin", oracle: "0x4f33aCf823E6eEb697180d553cE0c710124C8D59", managementFeeRate: 0.10 / 100 },
-  eurSPKCC: { asset: "euro-coin", oracle: "0x3868D4e336d14D38031cf680329d31e4712e11cC", managementFeeRate: 0.10 / 100 },
-  SAFO: { asset: "usd-coin", oracle: "0x372e37cA79747A2d1671EDBC5f1e2853B96BA351", oracleChain: CHAIN.ARBITRUM, managementFeeRate: 0.25 / 100 },
-  eurSAFO: { asset: "euro-coin", oracle: "0x385D443ffA5b6Fb462b988D023a5DC3b37Ef1644", oracleChain: CHAIN.ARBITRUM, managementFeeRate: 0.25 / 100 },
-  gbpSAFO: { fx: "GBP", oracle: "0x835B48E97CBF727e23E7AA3bD40248818d20A2b0", oracleChain: CHAIN.ARBITRUM, managementFeeRate: 0.25 / 100 },
-  chfSAFO: { fx: "CHF", oracle: "0xD1F12049cC311DfB177f168046Ed8e2bd341a7AF", oracleChain: CHAIN.ARBITRUM, managementFeeRate: 0.25 / 100 },
+  USTBL: { asset: "usd-coin", managementFeeRate: 0.25 / 100 },
+  EUTBL: { asset: "euro-coin", managementFeeRate: 0.25 / 100 },
+  UKTBL: { fx: "GBP", managementFeeRate: 0.25 / 100 },
+  SPKCC: { asset: "usd-coin", managementFeeRate: 0.10 / 100 },
+  eurSPKCC: { asset: "euro-coin", managementFeeRate: 0.10 / 100 },
+  SAFO: { asset: "usd-coin", managementFeeRate: 0.25 / 100 },
+  eurSAFO: { asset: "euro-coin", managementFeeRate: 0.25 / 100 },
+  gbpSAFO: { fx: "GBP", managementFeeRate: 0.25 / 100 },
+  chfSAFO: { fx: "CHF", managementFeeRate: 0.25 / 100 },
   SAFOd: { asset: "usd-coin", managementFeeRate: 0.35 / 100 },
   eurSAFOd: { asset: "euro-coin", managementFeeRate: 0.35 / 100 },
   gbpSAFOd: { fx: "GBP", managementFeeRate: 0.35 / 100 },
 };
 
-// NAVs are published on business days only, so look back far enough to cross weekends and holidays.
+// Spiko publishes one NAV per fund per business day, so look back far enough to cross weekends and holidays.
 const NAV_API = "https://public-api.spiko.io/v0/net-asset-values";
 const NAV_API_LOOKBACK = 14 * 24 * 60 * 60;
 
@@ -119,8 +113,9 @@ const TOKENS: Record<string, Record<string, string | string[]>> = {
 };
 
 // Stellar (Soroban) and Starknet have no on-chain reader in this repo and only retain
-// recent state over RPC, so their supply is read at the latest ledger/block (not the
-// historical period boundary). NAV still comes from the canonical Polygon oracle above.
+// recent state over RPC, so their supply is read at the latest ledger/block and older
+// windows can't be backfilled.
+const LATEST_SUPPLY_MAX_AGE = 2 * 24 * 60 * 60;
 const STELLAR_TOKENS: Record<string, string> = {
   USTBL: "CARUUX2FZNPH6DGJOEUFSIUQWYHNL5AVDV7PMVSHWL7OBYIBFC76F4TO",
   EUTBL: "CBGV2QFQBBGEQRUKUMCPO3SZOHDDYO6SCP5CH6TW7EALKVHCXTMWDDOF",
@@ -282,6 +277,8 @@ async function getSupplies(options: FetchOptions): Promise<Record<string, number
   const out: Record<string, number> = {};
 
   if (chain === CHAIN.STELLAR || chain === CHAIN.STARKNET) {
+    if (Date.now() / 1e3 - options.toTimestamp > LATEST_SUPPLY_MAX_AGE)
+      throw new Error(`Spiko: ${chain} supply is only readable at the latest ledger, can't backfill ${new Date(options.toTimestamp * 1e3).toISOString()}`);
     const tokenMap = chain === CHAIN.STELLAR ? STELLAR_TOKENS : STARKNET_TOKENS;
     const read = chain === CHAIN.STELLAR ? getStellarSupply : getStarknetSupply;
     for (const [fund, contract] of Object.entries(tokenMap)) {
@@ -308,85 +305,58 @@ async function getSupplies(options: FetchOptions): Promise<Record<string, number
   return out;
 }
 
-// NAV (and the FX rates that convert non-USD NAVs to USD) is the same for every chain, so
-// resolve it once per period (keyed by from/to) and reuse across all chain fetches in the run.
-type NavResult = {
-  nav: Record<string, { before: number; after: number }>;
-  fx: Record<string, number>;
-};
-const navCache: Record<string, Promise<NavResult>> = {};
+// NAV and FX rates are the same for every chain, so resolve them once per period and reuse
+// across all chain fetches in the run.
+type NavPair = { before: number; after: number };
 
-async function getNavChanges(options: FetchOptions): Promise<NavResult> {
+// The last NAV Spiko had published for a fund at each end of the period.
+async function getApiNav(fund: string, { fromTimestamp, toTimestamp }: FetchOptions): Promise<NavPair> {
+  const startDay = new Date((fromTimestamp - NAV_API_LOOKBACK) * 1e3).toISOString().slice(0, 10);
+  const rows = await fetchURL(`${NAV_API}/${fund}?startDay=${startDay}`); // every NAV since startDay, oldest first
+  const publishedBy = (timestamp: number) => rows.filter((r: any) => Date.parse(r.updatedAt) <= timestamp * 1e3);
+  const afterRows = publishedBy(toTimestamp);
+  if (!afterRows.length) {
+    throw new Error(`Spiko: no ${fund} NAV published by ${new Date(toTimestamp * 1e3).toISOString()}`);
+  }
+  const beforeRows = publishedBy(fromTimestamp);
+  // A fund's launch day has no earlier NAV: start from its first one so that day books no yield.
+  const before = beforeRows.length ? Number(beforeRows[beforeRows.length - 1].amount.value) : Number(afterRows[0].amount.value);
+  const after = Number(afterRows[afterRows.length - 1].amount.value);
+  return { before, after };
+}
+
+const navCache: Record<string, Promise<NavPair>> = {};
+function getFundNav(fund: string, options: FetchOptions): Promise<NavPair> {
+  const key = `${fund}-${options.fromTimestamp}-${options.toTimestamp}`;
+  if (!navCache[key]) navCache[key] = getApiNav(fund, options);
+  return navCache[key];
+}
+
+const fxCache: Record<string, Promise<Record<string, number>>> = {};
+function getFxRates(options: FetchOptions): Promise<Record<string, number>> {
   const key = `${options.fromTimestamp}-${options.toTimestamp}`;
-  if (!navCache[key]) {
-    navCache[key] = (async () => {
-      const fundKeys = Object.keys(FUNDS).filter((f) => FUNDS[f].oracle);
-      const nav: Record<string, { before: number; after: number }> = {};
-      const afterBlocks: Record<string, number> = {};
-
-      // Oracles span chains (most on Polygon, SAFO on Arbitrum), so read them once per chain.
-      const oracleChains = [...new Set(fundKeys.map((f) => FUNDS[f].oracleChain ?? NAV_CHAIN))];
-      await Promise.all(
-        oracleChains.map(async (chain) => {
-          const funds = fundKeys.filter((f) => (FUNDS[f].oracleChain ?? NAV_CHAIN) === chain);
-          const [blockBefore, blockAfter] = await Promise.all([
-            getBlock(options.fromTimestamp, chain, {}),
-            getBlock(options.toTimestamp, chain, {}),
-          ]);
-          // getBlock returns null on failure; reading the oracle at a null block silently
-          // falls back to "latest" and corrupts the NAV delta, so fail loudly instead.
-          if (!blockBefore || !blockAfter) {
-            throw new Error(`Spiko: failed to resolve ${chain} blocks for NAV lookup`);
-          }
-          afterBlocks[chain] = blockAfter;
-          const oracles = funds.map((f) => FUNDS[f].oracle!);
-          const apiBefore = new sdk.ChainApi({ chain, block: blockBefore });
-          const apiAfter = new sdk.ChainApi({ chain, block: blockAfter });
-          const [before, after] = await Promise.all([
-            apiBefore.multiCall({ calls: oracles, abi: ORACLE_PRICE_ABI, permitFailure: true }),
-            apiAfter.multiCall({ calls: oracles, abi: ORACLE_PRICE_ABI, permitFailure: true }),
-          ]);
-          funds.forEach((fund, i) => {
-            if (!before[i] || !after[i]) return;
-            nav[fund] = {
-              before: Number(before[i].answer) / 10 ** ORACLE_DECIMALS,
-              after: Number(after[i].answer) / 10 ** ORACLE_DECIMALS,
-            };
-          });
-        })
-      );
-
-      // FX rates for the GBP/CHF funds at the period-end block (Polygon is always an oracle chain).
-      const fx: Record<string, number> = {};
+  if (!fxCache[key]) {
+    fxCache[key] = (async () => {
+      // FX rates for the GBP/CHF funds at the period-end block on Polygon.
+      const block = await getBlock(options.toTimestamp, FX_FEED_CHAIN, {});
+      if (!block) throw new Error(`Spiko: failed to resolve ${FX_FEED_CHAIN} block for FX lookup`);
       const fxKeys = Object.keys(FX_FEEDS);
-      const fxApi = new sdk.ChainApi({ chain: FX_FEED_CHAIN, block: afterBlocks[FX_FEED_CHAIN] });
+      const fxApi = new sdk.ChainApi({ chain: FX_FEED_CHAIN, block });
       const fxAnswers = await fxApi.multiCall({
         calls: fxKeys.map((k) => FX_FEEDS[k]),
         abi: ORACLE_PRICE_ABI,
         permitFailure: true,
       });
+      const fx: Record<string, number> = {};
       fxKeys.forEach((ccy, i) => {
         if (fxAnswers[i] && Number(fxAnswers[i].answer) > 0) {
           fx[ccy] = Number(fxAnswers[i].answer) / 10 ** FX_DECIMALS;
         }
       });
-
-      return { nav, fx };
+      return fx;
     })();
   }
-  return navCache[key];
-}
-
-// NAV of a fund without an oracle: the last one Spiko had published at each end of the period.
-async function getApiNav(fund: string, { fromTimestamp, toTimestamp }: FetchOptions) {
-  const startDay = new Date((fromTimestamp - NAV_API_LOOKBACK) * 1e3).toISOString().slice(0, 10);
-  const rows = await fetchURL(`${NAV_API}/${fund}?startDay=${startDay}`); // every NAV since startDay, oldest first
-  const navAt = (timestamp: number) => {
-    const row = rows.filter((r: any) => Date.parse(r.updatedAt) <= timestamp * 1e3).pop();
-    if (!row) throw new Error(`Spiko: no ${fund} NAV published before ${new Date(timestamp * 1e3).toISOString()}`);
-    return Number(row.amount.value);
-  };
-  return { before: navAt(fromTimestamp), after: navAt(toTimestamp) };
+  return fxCache[key];
 }
 
 const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
@@ -395,18 +365,20 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   const dailyRevenue = createBalances();
   const dailySupplySideRevenue = createBalances();
 
-  const [{ nav: navChanges, fx }, supplies] = await Promise.all([
-    getNavChanges(options),
+  const [supplies, fx] = await Promise.all([
     getSupplies(options),
+    getFxRates(options),
   ]);
 
-  const apiFunds = Object.keys(supplies).filter((fund) => supplies[fund] && !FUNDS[fund].oracle);
-  const apiNavs = await Promise.all(apiFunds.map((fund) => getApiNav(fund, options)));
+  const activeFunds = Object.keys(supplies).filter((fund) => supplies[fund] > 0);
+  const navs = await Promise.all(activeFunds.map((fund) => getFundNav(fund, options)));
+  const navByFund: Record<string, NavPair> = {};
+  activeFunds.forEach((fund, i) => { navByFund[fund] = navs[i]; });
 
   const periodInYears = (toTimestamp - fromTimestamp) / YEAR_IN_SECONDS;
 
   for (const [fund, supply] of Object.entries(supplies)) {
-    const nav = navChanges[fund] ?? apiNavs[apiFunds.indexOf(fund)];
+    const nav = navByFund[fund];
     if (!nav) continue;
     const { asset, fx: fxKey, managementFeeRate } = FUNDS[fund];
 
@@ -443,14 +415,14 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
 
 const methodology = {
   Fees: "Net NAV growth from Spiko funds (USTBL/EUTBL/UKTBL/SPKCC/eurSPKCC and the SAFO Amundi Overnight Swap funds, including their D share classes) distributed to holders, plus Spiko's annual management fee. The published NAV is already net of fees, so the management fee is added on top to reconstruct gross fees.",
-  Revenue: "Spiko management fees on assets under management: 0.25%/yr for the T-bill funds (USTBL/EUTBL/UKTBL), 0.10%/yr for the Cash & Carry funds (SPKCC/eurSPKCC), 0.25%/yr for the Amundi Overnight Swap funds (SAFO/eurSAFO/gbpSAFO/chfSAFO), and 0.35%/yr for their D share classes (SAFOd/eurSAFOd/gbpSAFOd). The Cash & Carry funds also charge a 25% performance fee above the risk-free rate (SOFR) that is not captured, since only the net NAV is published on-chain.",
+  Revenue: "Spiko management fees on assets under management: 0.25%/yr for the T-bill funds (USTBL/EUTBL/UKTBL), 0.10%/yr for the Cash & Carry funds (SPKCC/eurSPKCC), 0.25%/yr for the Amundi Overnight Swap funds (SAFO/eurSAFO/gbpSAFO/chfSAFO), and 0.35%/yr for their D share classes (SAFOd/eurSAFOd/gbpSAFOd). The Cash & Carry funds also charge a 25% performance fee above the risk-free rate (SOFR) that is not captured, since only the net NAV is published.",
   ProtocolRevenue: "Same as Revenue — all management fees accrue to Spiko.",
   SupplySideRevenue: "Net NAV growth from Spiko fund asset yields, distributed to token holders.",
 };
 
 const breakdownMethodology = {
   Fees: {
-    [METRIC.ASSETS_YIELDS]: "Net fund NAV growth read from Spiko's canonical on-chain oracle, or from Spiko's public API for the D share classes, which have no oracle (non-USD NAVs converted to USD via Chainlink FX feeds).",
+    [METRIC.ASSETS_YIELDS]: "Net fund NAV growth read from Spiko's public daily net-asset-values API for every fund (non-USD NAVs converted to USD via Chainlink FX feeds).",
     [METRIC.MANAGEMENT_FEES]: "Annual management fee on assets under management: 0.25% for the T-bill funds (USTBL/EUTBL/UKTBL) and the SAFO funds, 0.35% for the SAFO D share classes (SAFOd/eurSAFOd/gbpSAFOd), 0.10% for the Cash & Carry funds (SPKCC/eurSPKCC).",
   },
   Revenue: {
@@ -467,9 +439,8 @@ const breakdownMethodology = {
 const adapter: Adapter = {
   methodology,
   breakdownMethodology,
-  version: 2,
-  // NAV oracles publish once per day, so hourly granularity adds no signal.
-  pullHourly: false,
+  // One NAV per business day, and Stellar/Starknet supply is read live, so run each UTC day once right after it ends.
+  version: 1,
   fetch,
   dependencies: [Dependencies.ALLIUM],
   adapter: {
@@ -478,8 +449,8 @@ const adapter: Adapter = {
     [CHAIN.ARBITRUM]: { start: '2024-10-25' },
     [CHAIN.BASE]: { start: '2025-02-12' },
     [CHAIN.ETHERLINK]: { start: '2025-02-12' },
-    [CHAIN.STARKNET]: { start: '2024-11-26', runAtCurrTime: true },
-    [CHAIN.STELLAR]: { start: '2025-10-01', runAtCurrTime: true },
+    [CHAIN.STARKNET]: { start: '2024-11-26' },
+    [CHAIN.STELLAR]: { start: '2025-10-01' },
     [CHAIN.SOLANA]: { start: '2026-07-23' },
   },
 };
