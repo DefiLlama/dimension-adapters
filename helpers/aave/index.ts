@@ -17,6 +17,9 @@ export interface AaveLendingPoolConfig {
   ignoreLiquidation?: boolean;
   ignoreFlashloan?: boolean;
 
+  // read getReserveNormalizedIncome instead of the stored liquidityIndex, which freezes while a reserve is paused or idle
+  useNormalizedIncome?: boolean;
+
   // Events from these transactions are not fees. Only for an incident whose logs are not
   // fees someone paid (AGENTS.md: exploit fees are excluded, not whitelisted). A fixed list
   // of past transaction hashes, so any day replays the same way. Drops LiquidationCall and
@@ -209,6 +212,13 @@ export async function getPoolFees(pool: AaveLendingPoolConfig, options: FetchOpt
   throwIfReadAtHead(reserveDataBefore, options.fromTimestamp)
   throwIfReadAtHead(reserveDataAfter, options.toTimestamp)
 
+  const normalizedIncomeBefore: Array<string> | null = pool.useNormalizedIncome
+    ? await options.fromApi.multiCall({ abi: AaveAbis.getReserveNormalizedIncome, target: pool.lendingPoolProxy, calls: reservesList })
+    : null
+  const normalizedIncomeAfter: Array<string> | null = pool.useNormalizedIncome
+    ? await options.toApi.multiCall({ abi: AaveAbis.getReserveNormalizedIncome, target: pool.lendingPoolProxy, calls: reservesList })
+    : null
+
   const highReserveFactorIndexes = pool.version === 1 ? [] : reserveFactors
     .map((reserveFactor, reserveIndex) => ({ reserveFactor: reserveFactor / PercentageMathDecimals, reserveIndex }))
     .filter(({ reserveFactor }) => reserveFactor >= HIGH_RESERVE_FACTOR && reserveFactor < 1)
@@ -334,8 +344,8 @@ export async function getPoolFees(pool: AaveLendingPoolConfig, options: FetchOpt
       balances.dailyProtocolRevenue.add(token, revenueAccrued, METRIC.BORROW_INTEREST)
     } else {
       // normal reserves
-      const reserveLiquidityIndexBefore = BigInt(reserveDataBefore[reserveIndex].liquidityIndex)
-      const reserveLiquidityIndexAfter = BigInt(reserveDataAfter[reserveIndex].liquidityIndex)
+      const reserveLiquidityIndexBefore = BigInt(normalizedIncomeBefore?.[reserveIndex] ?? reserveDataBefore[reserveIndex].liquidityIndex)
+      const reserveLiquidityIndexAfter = BigInt(normalizedIncomeAfter?.[reserveIndex] ?? reserveDataAfter[reserveIndex].liquidityIndex)
       const growthLiquidityIndex = reserveLiquidityIndexAfter - reserveLiquidityIndexBefore - (excludedLiquidityIndexGrowth.get(token) ?? 0n)
       if (excludedLiquidityIndexGrowth.has(token) && growthLiquidityIndex < 0n) throw new Error(`aave: excluded index growth exceeds window growth for ${token}`)
 
@@ -345,7 +355,9 @@ export async function getPoolFees(pool: AaveLendingPoolConfig, options: FetchOpt
       // time between the two lastUpdateTimestamps, not the run window. Annualize over that span, otherwise
       // an hourly window in which an idle reserve catches up on days of interest looks like a 1000%+ APR
       // and the sanity guard below drops real interest (hourly runs undercounted lendle by ~40%).
-      const accrualSeconds = Number(reserveDataAfter[reserveIndex].lastUpdateTimestamp ?? 0) - Number(reserveDataBefore[reserveIndex].lastUpdateTimestamp ?? 0)
+      const accrualSeconds = normalizedIncomeBefore
+        ? windowSeconds
+        : Number(reserveDataAfter[reserveIndex].lastUpdateTimestamp ?? 0) - Number(reserveDataBefore[reserveIndex].lastUpdateTimestamp ?? 0)
       const annualizeSeconds = accrualSeconds > 0 ? accrualSeconds : windowSeconds
 
       const periodSupplyRate = Number(growthLiquidityIndex) / Number(reserveLiquidityIndexBefore)
@@ -858,6 +870,7 @@ export const aaveProtocolConfigs: Record<string, { config: {[key: string]: AaveA
             version: 3,
             lendingPoolProxy: '0x2816cf15F6d2A220E789aA011D5EE4eB6c47FEbA',
             dataProvider: '0x96086C25d13943C80Ff9a19791a40Df6aFC08328',
+            useNormalizedIncome: true,
           },
         ],
       },
