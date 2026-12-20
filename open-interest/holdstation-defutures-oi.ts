@@ -54,11 +54,9 @@ const fetch = async (options: FetchOptions) => {
     openInterestAtEnd.add(collateral, shortOi);
   }
 
-  // pool venue with no single-sided field: average the two sides instead of summing them
-  openInterestAtEnd.resizeBy(0.5);
-  longOpenInterestAtEnd.resizeBy(0.5);
-  shortOpenInterestAtEnd.resizeBy(0.5);
-
+  // Pool venue, as in the gTrade v5 original: every position is its own contract against the vault
+  // (longs and shorts are not matched against each other), so long + short counts each open position
+  // exactly once.
   return { openInterestAtEnd, longOpenInterestAtEnd, shortOpenInterestAtEnd };
 };
 
@@ -69,7 +67,7 @@ const adapter: SimpleAdapter = {
   fetch,
   adapter: chainConfig,
   methodology: {
-    OpenInterest: "Leveraged notional of open trader positions, read from the Holdstation trading storage contract at the end of the period and valued at the collateral price (WLD on World Chain, USD stablecoins on BSC). Long and short are averaged into one figure because traders trade against the vault and there is no single-sided field.",
+    OpenInterest: "Leveraged notional of open trader positions, read from the Holdstation trading storage contract at the end of the period and valued at the collateral price (WLD on World Chain, USD stablecoins on BSC). Long and short are summed because traders trade against the vault rather than against each other, so each open position is counted once.",
   },
 };
 
