@@ -141,6 +141,12 @@ async function fillsForOwner(owner: string, orders: Order[]) {
   return fills;
 }
 
+// An unavailable valuation invalidates that metric for the day, never the independent settlement counts.
+export function addOphisUsd(total: number | null, amount: number | null): number | null {
+  if (total === null || amount === null || !Number.isFinite(total + amount)) return null;
+  return total + amount;
+}
+
 async function fetchSolanaDay(date: string) {
   const start = Date.parse(date + "T00:00:00Z") / 1000;
   const signatures = await signaturesInDay(start, start + 86400);
@@ -151,7 +157,7 @@ async function fetchSolanaDay(date: string) {
       owners.get(order.owner)!.push(order);
     }
   }
-  let volumeUsd = 0, feesUsd: number | null = 0, trades = 0;
+  let volumeUsd: number | null = 0, feesUsd: number | null = 0, trades = 0;
   const transactions = new Set<string>();
   for (const [owner, orders] of owners) {
     for (const { order, fill } of await fillsForOwner(owner, orders)) {
@@ -165,9 +171,9 @@ async function fetchSolanaDay(date: string) {
         try {
           prices = (await fetchURL(`https://coins.llama.fi/prices/historical/${order.time}/${requested.join(",")}?searchWidth=4h`)).coins;
           if (!prices || typeof prices !== "object") throw new Error("ophis: invalid historical price response");
-        } catch (error) {
-          if (!stableSide) throw error;
-          prices = {}; // The stable-side volume is known. Missing fee prices propagate as null to the fees adapter.
+        } catch {
+          console.warn(`ophis: unavailable Solana historical prices on ${date} at ${order.time}`);
+          prices = {}; // Keep independently priced stablecoin amounts and finalized counts.
         }
       }
       const usd = (mint: string, atoms: string): number | null => {
@@ -180,11 +186,10 @@ async function fetchSolanaDay(date: string) {
       };
       const volume = STABLES.has(fill.buyToken) && !STABLES.has(fill.sellToken)
         ? usd(fill.buyToken, fill.buyAmount) : usd(fill.sellToken, fill.sellAmount) ?? usd(fill.buyToken, fill.buyAmount);
-      if (volume === null || !Number.isFinite(volume)) throw new Error("ophis: unpriced Solana settlement");
       const fee = typeof fill.protocolFee === "string" && /^\d{1,20}$/.test(fill.protocolFee) && fill.feeMint
         ? usd(fill.feeMint, fill.protocolFee) : null;
-      feesUsd = feesUsd === null || fee === null ? null : feesUsd + fee;
-      volumeUsd += volume;
+      feesUsd = addOphisUsd(feesUsd, fee);
+      volumeUsd = addOphisUsd(volumeUsd, volume);
       trades++;
       transactions.add(order.signature);
     }
