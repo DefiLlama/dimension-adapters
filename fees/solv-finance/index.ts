@@ -10,6 +10,16 @@ import BigNumber from "bignumber.js";
 const feesConfig =
   "https://raw.githubusercontent.com/solv-finance/solv-protocol-defillama/main/solv-fees-v2.json";
 
+const NAV_ABI =
+  "function getSubscribeNav(bytes32 poolId_, uint256 time_) view returns (uint256 nav_, uint256 navTime_)";
+const SECONDS_PER_DAY = 86400;
+// Solv's NAV oracle normally posts a daily NAV per pool, but it skips days at times and posts the
+// accumulated NAV later. Carrying the last accrual rate forward stops those skipped days from
+// reading 0 and the catch-up day from booking the whole gap. Pools whose latest record is older
+// than MAX_NAV_RATE_AGE_DAYS are treated as inactive instead of projected.
+const MAX_NAV_RATE_AGE_DAYS = 14;
+const MAX_PREV_NAV_LOOKBACK_DAYS = 14;
+
 // `configKey` is Solv's key in solv-fees-v2.json when it differs from the
 // DefiLlama chain name (options.chain). Without it the config lookup silently
 // misses and the chain reports $0.
@@ -85,14 +95,14 @@ async function fees(options: FetchOptions, pools: any[]) {
 
   const [yesterdayNavs, todayNavs, poolBaseInfos, todayShareTotalValues] = await Promise.all([
     options.fromApi.multiCall({
-      abi: "function getSubscribeNav(bytes32 poolId_, uint256 time_) view returns (uint256 nav_, uint256 navTime_)",
+      abi: NAV_ABI,
       calls: pools.map((pool: { navOracle: string; poolId: string }) => ({
         target: pool.navOracle,
         params: [pool.poolId, fromTimestamp],
       })),
     }),
     options.toApi.multiCall({
-      abi: "function getSubscribeNav(bytes32 poolId_, uint256 time_) view returns (uint256 nav_, uint256 navTime_)",
+      abi: NAV_ABI,
       calls: pools.map((pool: { navOracle: string; poolId: string }) => ({
         target: pool.navOracle,
         params: [pool.poolId, toTimestamp],
@@ -113,6 +123,9 @@ async function fees(options: FetchOptions, pools: any[]) {
       })),
     })
   ]);
+
+  const navRates = await getNavRates(options, pools, yesterdayNavs, todayNavs);
+  const windowSeconds = options.toTimestamp - options.fromTimestamp + 1;
 
   const currencyAddresses = poolBaseInfos.map((poolBaseInfo: any) => poolBaseInfo.currency);
 
@@ -173,7 +186,9 @@ async function fees(options: FetchOptions, pools: any[]) {
     }
 
     // fee = net value increase after on-chain deduction * today's shares / (1 - corresponding fund's revenue_ratio)
-    let fee = (todayNav.minus(yesterdayNav)).times(todayShares.div(1e18)).div(BigNumber(1).minus(revenueRatio));
+    const navRate = navRates[i];
+    const navGrowth = navRate ? navRate.times(windowSeconds) : todayNav.minus(yesterdayNav);
+    let fee = navGrowth.times(todayShares.div(1e18)).div(BigNumber(1).minus(revenueRatio));
 
     dailyFees.add(poolBaseInfo.currency, fee.toNumber(), METRIC.STAKING_REWARDS);
     dailyRevenue.add(poolBaseInfo.currency, Math.max(0, fee.times(revenueRatio).toNumber()), METRIC.STAKING_REWARDS);
@@ -193,6 +208,55 @@ async function fees(options: FetchOptions, pools: any[]) {
   }
 
   return { dailyFees, dailyRevenue, dailySupplySideRevenue };
+}
+
+// NAV per second accrued since the previous published NAV record, or null when the pool has no
+// recent record to derive a rate from.
+async function getNavRates(
+  options: FetchOptions,
+  pools: any[],
+  yesterdayNavs: any[],
+  todayNavs: any[],
+): Promise<(BigNumber | null)[]> {
+  const rates: (BigNumber | null)[] = pools.map((_, i) => {
+    const todayNavTime = Number(todayNavs[i].navTime_);
+    const yesterdayNavTime = Number(yesterdayNavs[i].navTime_);
+    // a new NAV was published during this window: its growth accrued over the time since the record before it
+    if (todayNavTime > yesterdayNavTime && yesterdayNavTime > 0)
+      return BigNumber(todayNavs[i].nav_).minus(yesterdayNavs[i].nav_).div(todayNavTime - yesterdayNavTime);
+    return null;
+  });
+
+  let pending = pools
+    .map((_, i) => i)
+    .filter((i) => {
+      const todayNavTime = Number(todayNavs[i].navTime_);
+      return rates[i] === null && todayNavTime > 0 && options.toTimestamp - todayNavTime <= MAX_NAV_RATE_AGE_DAYS * SECONDS_PER_DAY;
+    });
+
+  // the oracle maps a timestamp in seconds to the record stored for that day, falling back to the
+  // latest record, so walk back day by day until the record before the latest one is found
+  for (let daysBack = 1; daysBack <= MAX_PREV_NAV_LOOKBACK_DAYS && pending.length > 0; daysBack++) {
+    const previousNavs = await options.toApi.multiCall({
+      abi: NAV_ABI,
+      calls: pending.map((i) => ({
+        target: pools[i].navOracle,
+        params: [pools[i].poolId, Number(todayNavs[i].navTime_) - daysBack * SECONDS_PER_DAY],
+      })),
+    });
+    const stillPending: number[] = [];
+    pending.forEach((i, j) => {
+      const todayNavTime = Number(todayNavs[i].navTime_);
+      const previousNavTime = Number(previousNavs[j].navTime_);
+      if (previousNavTime > 0 && previousNavTime < todayNavTime)
+        rates[i] = BigNumber(todayNavs[i].nav_).minus(previousNavs[j].nav_).div(todayNavTime - previousNavTime);
+      else
+        stillPending.push(i);
+    });
+    pending = stillPending;
+  }
+
+  return rates;
 }
 
 async function received(
