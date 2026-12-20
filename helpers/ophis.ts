@@ -6,17 +6,15 @@ import fetchURL from "../utils/fetchURL";
 const API = "https://rebates.ophis.fi/defillama";
 export const OPHIS_START = "2026-05-14";
 
-// Canonical reporting-chain list and IDs:
-// https://github.com/ophis-fi/ophis/blob/main/apps/rebate-indexer/src/scan/chains.ts
+// Keep the reporting scope explicit. A failed request on any included chain still throws.
+// Restore and refill paused chains only after historical reconciliation.
+// https://github.com/DefiLlama/dimension-adapters/pull/11674
+export const OPHIS_COVERAGE = "Coverage includes Ethereum, Gnosis, Polygon, Arc, Base, Plasma, Arbitrum, Avalanche and Solana. Reporting is paused for Optimism, BSC, Robinhood Chain, Ink, Linea and Unichain.";
+
 export const ophisChainConfig: Record<string, { id: number; start: string }> = {
   [CHAIN.ETHEREUM]: { id: 1, start: OPHIS_START },
-  [CHAIN.OPTIMISM]: { id: 10, start: OPHIS_START },
-  [CHAIN.BSC]: { id: 56, start: OPHIS_START },
   [CHAIN.XDAI]: { id: 100, start: OPHIS_START },
-  // Temporarily excluded while its sovereign source/audits are unavailable; restore after recovery.
-  // [CHAIN.UNICHAIN]: { id: 130, start: OPHIS_START },
   [CHAIN.POLYGON]: { id: 137, start: OPHIS_START },
-  [CHAIN.ROBINHOOD]: { id: 4663, start: OPHIS_START },
   [CHAIN.ARC]: { id: 5042, start: "2026-09-24" },
   // First mainnet program transaction: https://explorer.solana.com/tx/2D77TXmCUc6RgPLeUVaWvzDHpL9fj1bT1UosZfUycJLErUVfyCU5QSWPhg7NPQajDAxZcJdDkhYSyGY2RmPH8qwn
   [CHAIN.SOLANA]: { id: -1, start: "2026-11-23" },
@@ -24,8 +22,6 @@ export const ophisChainConfig: Record<string, { id: number; start: string }> = {
   [CHAIN.PLASMA]: { id: 9745, start: OPHIS_START },
   [CHAIN.ARBITRUM]: { id: 42161, start: OPHIS_START },
   [CHAIN.AVAX]: { id: 43114, start: OPHIS_START },
-  [CHAIN.INK]: { id: 57073, start: OPHIS_START },
-  [CHAIN.LINEA]: { id: 59144, start: OPHIS_START },
 };
 
 export interface OphisChainDay {
@@ -130,6 +126,8 @@ const fetchOphisDay = (date: string, chainIds: number[]): Promise<OphisDayRespon
     for (const row of chains) {
       if (!chainIds.includes(row.chainId))
         throw new Error(`ophis: unexpected chain ${row.chainId} for requested scope on ${date}`);
+      if (!supportedChainIds.has(row.chainId))
+        throw new Error(`ophis: unsupported chain ${row.chainId} returned for ${date}`);
       if (returnedChainIds.has(row.chainId))
         throw new Error(`ophis: duplicate chain ${row.chainId} returned for ${date}`);
       returnedChainIds.add(row.chainId);
