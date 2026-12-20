@@ -7,6 +7,8 @@ import { isCoreAsset } from "../../helpers/prices";
 const ORDENFI_ROUTER_V1 = "0x11A77a75f468E57Fa8C009F54764E389B4f3fE32";
 // Verified OrdenFiRouterV2 on Arc Mainnet: https://explorer.arc.io/address/0x0123735279dbF2E327B7ac1071fB470bd72e9CA5?tab=contract
 const ORDENFI_ROUTER_V2 = "0x0123735279dbF2E327B7ac1071fB470bd72e9CA5";
+// Verified OrdenFiRouterV3 on Arc Mainnet: https://explorer.arc.io/address/0xa207bb7c8550311a5d255eb6f78207935f2e7523?tab=contract
+const ORDENFI_ROUTER_V3 = "0xa207bb7c8550311a5d255eb6f78207935f2e7523";
 const ACTION_SWAP = "0x497a7733c30c446bed91d579fce5ede8c3e0fbcdbe90a491d0a07e91d5b88b71"; // keccak256("SWAP")
 
 const ORDENFI_ACTION_EVENT =
@@ -32,8 +34,11 @@ const fetch = async (options: FetchOptions) => {
     .filter((log) => log.actionType === ACTION_SWAP)
     .forEach((log) => dailyVolume.add(log.tokenIn, log.amountIn));
 
-  const v2Logs = await options.getLogs({ target: ORDENFI_ROUTER_V2, eventAbi: SWAP_EXECUTED_V2_EVENT });
-  v2Logs.forEach((log) => {
+  const v2v3Logs = await options.getLogs({
+    targets: [ORDENFI_ROUTER_V2, ORDENFI_ROUTER_V3],
+    eventAbi: SWAP_EXECUTED_V2_EVENT,
+  });
+  v2v3Logs.forEach((log) => {
     if (!isPriced(log.tokenIn) && isPriced(log.tokenOut)) dailyVolume.add(log.tokenOut, log.grossOut);
     else dailyVolume.add(log.tokenIn, log.amountIn);
 
@@ -49,21 +54,21 @@ const fetch = async (options: FetchOptions) => {
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
-  doublecounted: true, // swaps settle through LI.FI or Uniswap, which already count them
+  doublecounted: true, // swaps settle through LI.FI, KyberSwap, or Uniswap, which already count them
   chains: [CHAIN.ARC],
   start: "2026-12-05",
   fetch,
   methodology: {
-    Volume: "Value of tokens swapped through the OrdenFi routers on Arc, settled via LI.FI or Uniswap. Cross-chain bridges and plain USDC sends are not included.",
-    Fees: "Protocol fee and partner integrator fee taken from the output of swaps routed through OrdenFiRouterV2.",
-    Revenue: "Protocol fee taken from OrdenFiRouterV2 swaps, sent to the OrdenFi treasury.",
-    ProtocolRevenue: "Protocol fee taken from OrdenFiRouterV2 swaps, sent to the OrdenFi treasury.",
-    SupplySideRevenue: "Partner integrator fee taken from OrdenFiRouterV2 swaps, paid to the partner's recipient address.",
+    Volume: "Value of tokens swapped through the OrdenFi routers (v1, v2, and v3) on Arc, settled via LI.FI, KyberSwap, or Uniswap. Cross-chain bridges and plain USDC sends are not included.",
+    Fees: "Protocol fee and partner integrator fee taken from the output of swaps routed through OrdenFiRouterV2 and OrdenFiRouterV3.",
+    Revenue: "Protocol fee taken from OrdenFiRouterV2 and OrdenFiRouterV3 swaps, sent to the OrdenFi treasury.",
+    ProtocolRevenue: "Protocol fee taken from OrdenFiRouterV2 and OrdenFiRouterV3 swaps, sent to the OrdenFi treasury.",
+    SupplySideRevenue: "Partner integrator fee taken from OrdenFiRouterV2 and OrdenFiRouterV3 swaps, paid to the partner's recipient address.",
   },
   breakdownMethodology: {
     Fees: {
-      [PROTOCOL_FEES]: "OrdenFi protocol fee (up to 1%) taken from the swap output on OrdenFiRouterV2.",
-      [PARTNER_FEES]: "Partner integrator fee (up to 1%) taken from the swap output on OrdenFiRouterV2.",
+      [PROTOCOL_FEES]: "OrdenFi protocol fee (up to 1%) taken from the swap output on OrdenFiRouterV2 and OrdenFiRouterV3.",
+      [PARTNER_FEES]: "Partner integrator fee (up to 1%) taken from the swap output on OrdenFiRouterV2 and OrdenFiRouterV3.",
     },
     Revenue: {
       [PROTOCOL_FEES_TO_TREASURY]: "Protocol fee sent to the OrdenFi treasury.",
