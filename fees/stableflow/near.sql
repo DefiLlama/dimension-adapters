@@ -1,11 +1,9 @@
--- The referral and the payment are logged separately for the same intent.
+-- The referral (token_diff) and the fee payment (transfer) are separate entries of the same intent.
 WITH readiness AS (
-  -- Check the same feed for logs beyond the end of this day.
   SELECT EXISTS (
     SELECT 1 FROM near.logs WHERE block_date = DATE '{{day}}' + INTERVAL '1' DAY
   ) AS indexed
 ), intent_events AS (
-  -- Strip the EVENT_JSON: prefix before parsing the log.
   SELECT receipt_id, json_parse(substr(log, 12)) AS event
   FROM near.logs
   WHERE block_date = DATE '{{day}}'
@@ -32,7 +30,7 @@ WITH readiness AS (
   FROM intent_entries
   WHERE intent_hash IS NOT NULL
 ), fees AS (
-  -- Count the DIP4 transfer once. The contract also emits an NEP-245 transfer for the same credit.
+  -- DIP4 transfer only: the NEP-245 mt_transfer logs the same credit again.
   SELECT token, CAST(SUM(CAST(amount AS DECIMAL(38, 0))) AS VARCHAR) AS amount
   FROM attributed_entries
   CROSS JOIN UNNEST(CAST(json_extract(entry, '$.tokens') AS MAP(VARCHAR, VARCHAR))) AS tokens(token, amount)
