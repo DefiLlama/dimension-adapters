@@ -264,9 +264,10 @@ const fetch = async (options: FetchOptions) => {
     const advisorFee =
       Number(assets) * (feeBps.advisor / BPS_DENOMINATOR) * periodInYears;
 
-    // Net yield distributed to depositors (after fees already deducted from exchange rate)
+    // Net yield distributed to depositors (after fees already deducted from exchange rate).
+    // Keep negative deltas so an intraday drawdown and later recovery net out across hourly runs.
     const rateDelta = Number(rateAfter) - Number(rateBefore);
-    const netYield = rateDelta > 0 ? (rateDelta * Number(supply)) / 1e18 : 0;
+    const netYield = (rateDelta * Number(supply)) / 1e18;
 
     // Total fees = management fees (applied to total collateral)
     dailyFees.add(vault.asset, protocolFee + advisorFee, METRIC.MANAGEMENT_FEES);
@@ -274,7 +275,7 @@ const fetch = async (options: FetchOptions) => {
     dailySupplySideRevenue.add(vault.asset, advisorFee, METRIC.CURATORS_FEES);
 
     // Yields distributed to depositors
-    if (netYield > 0) {
+    if (netYield !== 0) {
       dailyFees.add(vault.asset, netYield, METRIC.ASSETS_YIELDS);
       dailySupplySideRevenue.add(vault.asset, netYield, METRIC.ASSETS_YIELDS);
     }
@@ -322,6 +323,7 @@ const breakdownMethodology = {
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
+  allowNegativeValue: true, // hourly exchange-rate drawdowns reduce depositor yield and must net against later recoveries
   fetch,
   adapter: {
     [CHAIN.AVAX]: {
