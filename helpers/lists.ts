@@ -201,6 +201,10 @@ export const DefaultDexTokensBlacklisted: Record<string, Array<string>> = {
     "0xe071fdec0289fc1dfbc39552e5b5f67b4dd3bbfc", // CRCL $0.7M from 1 wallet
     "0x6fc424b3adbb3f94cdd2e97e2099148016fffada", // SI $0.6M from 1 wallet
   ],
+  [CHAIN.XLAYER]: [
+    "0xe556Cd9D056000dd4B06760Ef4c963b4ACc635b7", // QIC - unpriced token paired with USDT0; drove $84.8M of $95.4M X Layer dexs volume on 2026-05-22 and dominated the May 2026 spikes
+    "0xc48E258b6dB8Bc00F6715B471BE48D4DD2B12533", // boost - unpriced token paired with USDT0 in the same X Layer May 2026 spike cluster ($5.3M on 2026-05-22)
+  ],
 };
 
 export function getDefaultDexTokensBlacklisted(chain: string): Array<string> {
