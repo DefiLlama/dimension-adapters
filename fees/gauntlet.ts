@@ -36,7 +36,11 @@ const curatorConfig: CuratorConfig = {
       morphoVaultOwners: [
         '0x09346F40e324458A8E211C5317981C78FAcDEc57',
       ],
-      start: '2025-09-25',
+      // created with another initialOwner and handed to 0x09346F40... on 2025-05-07, so owner discovery misses it
+      morpho: [
+        '0x0571362ba5EA9784a97605f57483f865A37dBEAA', // gtuETH
+      ],
+      start: '2025-05-07',
     },
     [CHAIN.OPTIMISM]: {
       morphoVaultOwners: [
