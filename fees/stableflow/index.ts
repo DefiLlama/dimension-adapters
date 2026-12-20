@@ -31,7 +31,11 @@ const chainConfig: Record<string, { start: string } | CctpConfig> = {
     start: '2025-11-07', // Deployed at block 23744912.
   },
   [CHAIN.ARBITRUM]: { start: START, wrapper: sharedWrapper, usdc: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831' },
-  [CHAIN.OPTIMISM]: { start: START, wrapper: sharedWrapper, usdc: '0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85' },
+  [CHAIN.OPTIMISM]: {
+    wrapper: sharedWrapper,
+    usdc: '0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85',
+    start: '2025-11-04', // Deployed at block 143328036.
+  },
   [CHAIN.POLYGON]: { start: START, wrapper: '0x7A18854b695BA7efB7229c17D0E1Cd2679481D28', usdc: '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359' },
   [CHAIN.AVAX]: {
     wrapper: '0xB6E3a1165aC3E0c370e316C27E959482460dBeDD',
