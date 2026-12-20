@@ -21,22 +21,29 @@ type UserRow = {
   project: string;
   users: string | number;
   txs: string | number;
+  gas?: string | number | null;
+};
+
+type DexGasRow = {
+  chain: string;
+  project: string;
+  gas: string | number | null;
 };
 
 // One entry per query text (one per day window), so adapters sharing a window
 // share one run. Bounded so backfills don't retain every window.
 const MAX_CACHED_WINDOWS = 8;
-const inflight = new Map<string, Promise<UserRow[]>>();
+const inflight = new Map<string, Promise<unknown[]>>();
 
-function runOnce(query: string): Promise<UserRow[]> {
+function runOnce<T>(query: string): Promise<T[]> {
   const cached = inflight.get(query);
   if (cached) {
     inflight.delete(query);
     inflight.set(query, cached);
-    return cached;
+    return cached as Promise<T[]>;
   }
 
-  const run = queryAllium(query).catch((e: any) => {
+  const run = (queryAllium(query) as Promise<unknown[]>).catch((e: any) => {
     inflight.delete(query);
     throw e;
   });
@@ -45,22 +52,50 @@ function runOnce(query: string): Promise<UserRow[]> {
   while (inflight.size > MAX_CACHED_WINDOWS) {
     inflight.delete(inflight.keys().next().value as string);
   }
-  return run;
+  return run as Promise<T[]>;
 }
 
-function getDexUserRows(options: FetchOptions): Promise<UserRow[]> {
-  const query = `
+async function getDexUserRows(options: FetchOptions): Promise<UserRow[]> {
+  const window = `block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp})
+  AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})`;
+
+  const usersQuery = `
 SELECT
   COALESCE(chain, '${CHAIN.CHAIN_GLOBAL}') AS chain,
   project,
   COUNT(DISTINCT transaction_from_address) AS users,
   COUNT(DISTINCT transaction_hash) AS txs
 FROM crosschain.dex.trades
-WHERE block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp})
-  AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
+WHERE ${window}
 GROUP BY GROUPING SETS ((chain, project), (project))`;
 
-  return runOnce(query);
+  // transaction_fees is the native-token fee for the whole transaction and
+  // swap_count counts the swaps in that transaction, so dividing by swap_count
+  // avoids attributing the full fee once per hop.
+  const gasQuery = `
+SELECT
+  chain,
+  project,
+  SUM(TRY_CAST(transaction_fees AS DOUBLE) / COALESCE(NULLIF(swap_count, 0), 1)) AS gas
+FROM crosschain.dex.trades_evm
+WHERE ${window}
+  AND chain IS NOT NULL
+GROUP BY chain, project`;
+
+  const [rows, gasRows] = await Promise.all([
+    runOnce<UserRow>(usersQuery),
+    runOnce<DexGasRow>(gasQuery),
+  ]);
+
+  const gasByChainAndProject = new Map(gasRows.map((row) => [`${row.chain}|${row.project}`, row.gas]));
+  for (const row of rows) {
+    if (row.chain === CHAIN.CHAIN_GLOBAL) continue;
+    const gas = gasByChainAndProject.get(`${row.chain}|${row.project}`);
+    if (gas === undefined) continue;
+    row.gas = gas;
+  }
+
+  return rows;
 }
 
 // Liquidations excluded: the actor is a liquidator bot, not a user.
@@ -83,7 +118,7 @@ ${LENDING_EVENTS.map((event) => `  SELECT chain, COALESCE(project, protocol) AS 
 )
 GROUP BY GROUPING SETS ((chain, project), (project))`;
 
-  return runOnce(query);
+  return runOnce<UserRow>(query);
 }
 
 const ZERO_ADDRESS = ADDRESSES.null;
@@ -129,7 +164,7 @@ WHERE block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp})
   )
 GROUP BY 1, 2`;
 
-  return runOnce(query);
+  return runOnce<UserRow>(query);
 }
 
 export function alliumTokenUsersExport(config: TokenUsersConfig): SimpleAdapter {
@@ -162,9 +197,15 @@ function buildUsersAdapter({ project, chains, start, getRows, methodology, empty
     const row = rows.find((r) => r.project === project && alliumToLlamaChain(r.chain) === options.chain);
     if (!row) return { dailyActiveUsers: 0, dailyTransactionsCount: 0 };
 
+    const gas = options.chain === CHAIN.CHAIN_GLOBAL ? undefined : row.gas;
+    if (gas === null) {
+      throw new Error(`Allium returned no transaction fees for ${project} on ${options.chain}`);
+    }
+
     return {
       dailyActiveUsers: Number(row.users),
       dailyTransactionsCount: Number(row.txs),
+      ...(gas != null ? { dailyGasUsed: Number(gas) } : {}),
     };
   };
 
@@ -202,6 +243,7 @@ export function alliumDexUsersExport(config: {
     methodology: {
       ActiveUsers: "Unique wallets that swapped on the protocol that day. Counted per chain, plus an all-chains total that counts a wallet trading on several chains only once.",
       TransactionsCount: "Number of transactions containing at least one swap on the protocol.",
+      GasUsed: "Network fees paid in the chain's native token by transactions containing a swap on the protocol on EVM chains, with each transaction's fee split across its swaps.",
     },
   });
 }
