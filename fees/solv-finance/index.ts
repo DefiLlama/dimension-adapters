@@ -7,7 +7,7 @@ import { Balances } from "@defillama/sdk";
 import { getConfig } from "../../helpers/cache";
 import BigNumber from "bignumber.js";
 
-const feesConfig =
+export const feesConfig =
   "https://raw.githubusercontent.com/solv-finance/solv-protocol-defillama/main/solv-fees-v2.json";
 
 // `configKey` = Solv's chain key in solv-fees-v2.json when it differs from options.chain
@@ -48,6 +48,13 @@ const extraPools: { [chain: Chain]: any[] } = {
   })),
 };
 
+// Funds whose TVL is on the Solv Basis Trading listing (projects/solv-protocol-funds counts their token supply),
+// so fees/solv-basis-trading counts their fees and this adapter skips them.
+export const basisTradingPoolIds = new Set([
+  "0x4d4a6c1ec2386c5149c520a3c278dec0044bdac5798cfbb63ce224227b9899c5", // SolvBTC Trading Strategy Vault, BSC
+  "0x08fc00105d8daadd85946ab00e1d3e2f20b04008a00fbe6e0fac7c956cd5846f", // SolvBTC.JUP, BSC
+]);
+
 const fetch: FetchV2 = async (options) => {
   const contracts: {
     [chain: Chain]: Array<{
@@ -76,7 +83,7 @@ const fetch: FetchV2 = async (options) => {
   const listedPools = contracts[configKey] ?? [];
   const listedPoolIds = new Set(listedPools.map((pool) => pool.poolId.toLowerCase()));
   const newPools = (extraPools[options.chain] ?? []).filter((pool) => pool.createTime <= options.fromTimestamp && !listedPoolIds.has(pool.poolId));
-  const pools = [...listedPools, ...newPools];
+  const pools = [...listedPools, ...newPools].filter((pool) => !basisTradingPoolIds.has(pool.poolId.toLowerCase()));
 
   const { dailyFees, dailyRevenue, dailySupplySideRevenue } = await fees(options, pools);
 
@@ -88,7 +95,7 @@ const fetch: FetchV2 = async (options) => {
   };
 };
 
-async function fees(options: FetchOptions, pools: any[]) {
+export async function fees(options: FetchOptions, pools: any[], yieldLabel: string = METRIC.STAKING_REWARDS) {
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
@@ -191,9 +198,9 @@ async function fees(options: FetchOptions, pools: any[]) {
     // NAV growth is net of Solv's cut, grossed up by the pool's revenueRatio
     let fee = (todayNav.minus(yesterdayNav)).times(todayShares.div(1e18)).div(BigNumber(1).minus(revenueRatio));
 
-    dailyFees.add(poolBaseInfo.currency, fee.toNumber(), METRIC.STAKING_REWARDS);
-    dailyRevenue.add(poolBaseInfo.currency, Math.max(0, fee.times(revenueRatio).toNumber()), METRIC.STAKING_REWARDS);
-    dailySupplySideRevenue.add(poolBaseInfo.currency, fee.times(BigNumber(1).minus(revenueRatio)).toNumber(), METRIC.STAKING_REWARDS);
+    dailyFees.add(poolBaseInfo.currency, fee.toNumber(), yieldLabel);
+    dailyRevenue.add(poolBaseInfo.currency, Math.max(0, fee.times(revenueRatio).toNumber()), yieldLabel);
+    dailySupplySideRevenue.add(poolBaseInfo.currency, fee.times(BigNumber(1).minus(revenueRatio)).toNumber(), yieldLabel);
   }
 
   if (Object.keys(redemptionFees).length > 0) {
