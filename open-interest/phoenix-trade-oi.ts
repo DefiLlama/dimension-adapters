@@ -13,6 +13,7 @@ async function fetch(options: FetchOptions) {
 
     await PromisePool.withConcurrency(1)
         .for(markets)
+        .handleError((error) => { throw error; })
         .process(async (market) => {
             const marketData = await fetchURLAutoHandleRateLimit(`${PHOENIX_TRADE_API_URL}/market/${market}`);
             // Phoenix API reports one-sided open interest, so no need to divide by 2
