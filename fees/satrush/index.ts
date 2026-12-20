@@ -1,13 +1,8 @@
 import ADDRESSES from "../../helpers/coreAssets.json";
-import {
-  Dependencies,
-  FetchOptions,
-  FetchResult,
-  SimpleAdapter,
-} from "../../adapters/types";
+import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { queryAllium } from "../../helpers/allium";
-import { u64 } from "../../helpers/alliumSolanaEvents";
+import { assertComplete, u64 } from "../../helpers/alliumSolanaEvents";
 
 const USDC_MINT = ADDRESSES.solana.USDC;
 
@@ -24,11 +19,6 @@ const EPOCH_VAULT_PDA = "Ei1gqB9fyR7F7JBPz49YjkAD5karR4iqxPoyYczJGk8Q";
 const ONE_BTC_VAULT_PDA = "9xMBPy3aRD92QvkhYZfVwJ6ZvfLTzM84pX6ZbjBnHfGP";
 // Treasury collecting the protocol fees
 const TREASURY_PDA = "FP7MRz61w5HEhFa3s4ifn26A3yQGHVdvPjhqu34jfQPt";
-
-// ---------------------------------------------------------------------------
-// Legacy V2 fee model, before the 2026-12-17 program upgrade. Kept for
-// historical windows so refills before the upgrade stay reproducible.
-// ---------------------------------------------------------------------------
 
 // blockTime of the update_deploy_fees config tx that set the V2 fee rates.
 // https://solscan.io/tx/28aFtbspjjdDB7Ags2q7tEWFME6zm1RZeBhnXaA1XQx3GaJYT8Ha28hT1F4TD5bSwFWm1CArGaLnAC3F4VLF4p4B
@@ -72,40 +62,25 @@ const V2_STAKING_BTC_BUYBACK_SHARE = 0.29;
 // at the transfer's block_timestamp; nothing was reserved before the fee update.
 const BUYBACK_SHARE_SQL = `CASE WHEN block_timestamp >= TO_TIMESTAMP_NTZ(${V2_FEE_RATE_SLOT}) THEN ${V2_BUYBACK_RESERVE_BPS} / ${V2_PROTOCOL_FEE_BPS} ELSE 0 END`;
 
-// ---------------------------------------------------------------------------
-// Current fee model (program upgrade at slot 482659717, blockTime
-// 2026-12-17T15:42:04Z). The program now charges a protocol fee on every
-// deploy and the remaining fee legs on losing tiles at rotation, and emits
-// them in the roundRevealed event.
-// ---------------------------------------------------------------------------
+// blockTime of program upgrade slot 482659717, after which every fee leg is emitted in the roundRevealed event
+const EVENT_FEES_FROM = 1797522124;
 
-const CURRENT_FEE_MODEL_FROM = 1797522124; // 2026-12-17T15:42:04Z, slot 482659717
-
-// Anchor emit_cpi tag, followed by the event discriminator (8 bytes) and the
-// Borsh payload. Source: https://github.com/Sat-Rush/satrush-sdk/blob/main/idl/satrush.json
+// Anchor emit_cpi tag, event discriminators and byte offsets of the u64 USD amounts (6 decimals),
+// from https://github.com/Sat-Rush/satrush-sdk/blob/main/idl/satrush.json
 const EVENT_CPI_TAG = "e445a52e51cb9a1d";
-
-// publicDeployCreated: deployedUsdAmount (u64, USD base units) at byte 52;
-// fixed 75-byte payload (16 tag+discriminator, 32 authority, 4 round_id,
-// 8 deployed_usd, 8 total_stake_usd, 4 selection_mask, 3 bools).
-const PUBLIC_DEPLOY_CREATED = "a315fedb4bc6b96e";
-const PUBLIC_DEPLOY_CREATED_LENGTH = 75;
-const PUBLIC_DEPLOY_DEPLOYED_OFFSET = 52;
-
-// roundRevealed: 198-byte payload. Fee legs are u64 amounts in USD base units
-// (6 decimals) at the following offsets from the start of data_hex:
-const ROUND_REVEALED = "63d5760537d33947";
-const ROUND_REVEALED_LENGTH = 198;
-const ROUND_REVEALED_FEE_OFFSETS = {
+const PUBLIC_DEPLOY_CREATED = { discriminator: "a315fedb4bc6b96e", bytes: 75 };
+const ROUND_REVEALED = { discriminator: "63d5760537d33947", bytes: 198 };
+const DEPLOYED_USD_OFFSET = 52;
+const FEE_LEG_OFFSETS = {
   epoch: 86,
-  oneBtc: 94,
+  one_btc: 94,
   protocol: 102,
   affiliates: 110,
   buybacks: 118,
   strike: 174,
   staking: 182,
   sats: 190,
-} as const;
+};
 
 const SAT_STRIKE_FEES = "Mining fees to Sat Strike";
 const EPOCH_VAULT_FEES = "Mining fees to Epoch Vault";
@@ -116,19 +91,20 @@ const STAKING_BTC_BUYBACKS = "Mining fees to Staking BTC buybacks & rewards";
 const AFFILIATE_FEES = "Mining fees to Affiliates";
 const ROUND_SATS_FEES = "Mining fees to Round BTC rewards";
 
-const VAULT_PDAS = [
-  BOARD_PDA,
-  EPOCH_VAULT_PDA,
-  ONE_BTC_VAULT_PDA,
-  TREASURY_PDA,
-];
+type Balances = ReturnType<FetchOptions["createBalances"]>;
+type Results = {
+  dailyVolume: Balances;
+  dailyFees: Balances;
+  dailySupplySideRevenue: Balances;
+  dailyRevenue: Balances;
+  dailyProtocolRevenue: Balances;
+  dailyHoldersRevenue: Balances;
+};
 
-const legacyFetch = async (
-  options: FetchOptions,
-  from: number,
-  to: number
-): Promise<FetchResult> => {
-  const vaultPdaList = VAULT_PDAS.map((a) => `'${a}'`).join(", ");
+const addTransferFees = async (results: Results, from: number, to: number) => {
+  const vaultPdaList = [BOARD_PDA, EPOCH_VAULT_PDA, ONE_BTC_VAULT_PDA, TREASURY_PDA]
+    .map((a) => `'${a}'`)
+    .join(", ");
 
   // Miners deploy USDC to the board; the board later forwards the epoch,
   // 1 BTC and protocol fee cuts to their vaults, so board inflows are
@@ -148,12 +124,8 @@ const legacyFetch = async (
       SUM(raw_amount * (${BUYBACK_SHARE_SQL})) AS buyback_amount
     FROM solana.assets.transfers
     WHERE mint = '${USDC_MINT}'
-      AND (
-        block_timestamp >=
-        TO_TIMESTAMP_NTZ(${from})
-        AND block_timestamp <
-        TO_TIMESTAMP_NTZ(${to})
-      )
+      AND block_timestamp >= TO_TIMESTAMP_NTZ(${from})
+      AND block_timestamp < TO_TIMESTAMP_NTZ(${to})
       AND to_address IN (${vaultPdaList})
       AND outer_program_id = '${SATRUSH_PROGRAM}'
     GROUP BY to_address
@@ -178,278 +150,144 @@ const legacyFetch = async (
   const tokenBuybacks = buybackReserve * V2_TOKEN_BUYBACK_SHARE;
   const stakingBtcBuybacks = buybackReserve * V2_STAKING_BTC_BUYBACK_SHARE;
 
-  const dailyVolume = options.createBalances();
-  dailyVolume.add(USDC_MINT, boardInflow);
+  results.dailyVolume.add(USDC_MINT, boardInflow);
 
-  const dailyFees = options.createBalances();
-  dailyFees.add(USDC_MINT, strikeFees, SAT_STRIKE_FEES);
-  dailyFees.add(USDC_MINT, epochFees, EPOCH_VAULT_FEES);
-  dailyFees.add(USDC_MINT, oneBtcFees, ONE_BTC_VAULT_FEES);
-  dailyFees.add(USDC_MINT, protocolFees, PROTOCOL_FEES);
-  dailyFees.add(USDC_MINT, tokenBuybacks, TOKEN_BUYBACKS);
-  dailyFees.add(USDC_MINT, stakingBtcBuybacks, STAKING_BTC_BUYBACKS);
+  results.dailyFees.add(USDC_MINT, strikeFees, SAT_STRIKE_FEES);
+  results.dailyFees.add(USDC_MINT, epochFees, EPOCH_VAULT_FEES);
+  results.dailyFees.add(USDC_MINT, oneBtcFees, ONE_BTC_VAULT_FEES);
+  results.dailyFees.add(USDC_MINT, protocolFees, PROTOCOL_FEES);
+  results.dailyFees.add(USDC_MINT, tokenBuybacks, TOKEN_BUYBACKS);
+  results.dailyFees.add(USDC_MINT, stakingBtcBuybacks, STAKING_BTC_BUYBACKS);
 
-  const dailySupplySideRevenue = options.createBalances();
-  dailySupplySideRevenue.add(USDC_MINT, strikeFees, SAT_STRIKE_FEES);
-  dailySupplySideRevenue.add(USDC_MINT, epochFees, EPOCH_VAULT_FEES);
-  dailySupplySideRevenue.add(USDC_MINT, oneBtcFees, ONE_BTC_VAULT_FEES);
+  results.dailySupplySideRevenue.add(USDC_MINT, strikeFees, SAT_STRIKE_FEES);
+  results.dailySupplySideRevenue.add(USDC_MINT, epochFees, EPOCH_VAULT_FEES);
+  results.dailySupplySideRevenue.add(USDC_MINT, oneBtcFees, ONE_BTC_VAULT_FEES);
 
-  const dailyProtocolRevenue = options.createBalances();
-  dailyProtocolRevenue.add(USDC_MINT, protocolFees, PROTOCOL_FEES);
+  results.dailyProtocolRevenue.add(USDC_MINT, protocolFees, PROTOCOL_FEES);
 
-  const dailyHoldersRevenue = options.createBalances();
-  dailyHoldersRevenue.add(USDC_MINT, tokenBuybacks, TOKEN_BUYBACKS);
-  dailyHoldersRevenue.add(USDC_MINT, stakingBtcBuybacks, STAKING_BTC_BUYBACKS);
+  results.dailyHoldersRevenue.add(USDC_MINT, tokenBuybacks, TOKEN_BUYBACKS);
+  results.dailyHoldersRevenue.add(USDC_MINT, stakingBtcBuybacks, STAKING_BTC_BUYBACKS);
 
-  const dailyRevenue = options.createBalances();
-  dailyRevenue.add(USDC_MINT, protocolFees, PROTOCOL_FEES);
-  dailyRevenue.add(USDC_MINT, tokenBuybacks, TOKEN_BUYBACKS);
-  dailyRevenue.add(USDC_MINT, stakingBtcBuybacks, STAKING_BTC_BUYBACKS);
-
-  return {
-    dailyVolume,
-    dailyFees,
-    dailySupplySideRevenue,
-    dailyRevenue,
-    dailyProtocolRevenue,
-    dailyHoldersRevenue,
-  };
+  results.dailyRevenue.add(USDC_MINT, protocolFees, PROTOCOL_FEES);
+  results.dailyRevenue.add(USDC_MINT, tokenBuybacks, TOKEN_BUYBACKS);
+  results.dailyRevenue.add(USDC_MINT, stakingBtcBuybacks, STAKING_BTC_BUYBACKS);
 };
 
-const eventFetch = async (
-  options: FetchOptions,
-  from: number,
-  to: number
-): Promise<FetchResult> => {
+const addEventFees = async (results: Results, options: FetchOptions, from: number) => {
+  const sumOf = (event: { discriminator: string }, offset: number) =>
+    `COALESCE(SUM(IFF(discriminator = '${event.discriminator}', ${u64("data_hex", offset)}, 0)), 0)`;
+
   const [row] = await queryAllium(`
-    WITH deploys AS (
-      SELECT
-        COALESCE(SUM(${u64("data_hex", PUBLIC_DEPLOY_DEPLOYED_OFFSET)}), 0)::VARCHAR AS deployed,
-        COUNT_IF(LENGTH(data_hex) / 2 <> ${PUBLIC_DEPLOY_CREATED_LENGTH}) AS deploy_unknown_layout
-      FROM solana.raw.inner_instructions
-      WHERE program_id = '${SATRUSH_PROGRAM}'
-        AND parent_tx_success
-        AND block_timestamp >= TO_TIMESTAMP_NTZ(${from})
-        AND block_timestamp < TO_TIMESTAMP_NTZ(${to})
-        AND LEFT(data_hex, 16) = '${EVENT_CPI_TAG}'
-        AND SUBSTR(data_hex, 17, 16) = '${PUBLIC_DEPLOY_CREATED}'
-    ),
-    rounds AS (
-      SELECT
-        COALESCE(SUM(${u64("data_hex", ROUND_REVEALED_FEE_OFFSETS.epoch)}), 0)::VARCHAR AS epoch_fees,
-        COALESCE(SUM(${u64("data_hex", ROUND_REVEALED_FEE_OFFSETS.oneBtc)}), 0)::VARCHAR AS one_btc_fees,
-        COALESCE(SUM(${u64("data_hex", ROUND_REVEALED_FEE_OFFSETS.protocol)}), 0)::VARCHAR AS protocol_fees,
-        COALESCE(SUM(${u64("data_hex", ROUND_REVEALED_FEE_OFFSETS.affiliates)}), 0)::VARCHAR AS affiliate_fees,
-        COALESCE(SUM(${u64("data_hex", ROUND_REVEALED_FEE_OFFSETS.buybacks)}), 0)::VARCHAR AS buybacks_fees,
-        COALESCE(SUM(${u64("data_hex", ROUND_REVEALED_FEE_OFFSETS.strike)}), 0)::VARCHAR AS strike_fees,
-        COALESCE(SUM(${u64("data_hex", ROUND_REVEALED_FEE_OFFSETS.staking)}), 0)::VARCHAR AS staking_fees,
-        COALESCE(SUM(${u64("data_hex", ROUND_REVEALED_FEE_OFFSETS.sats)}), 0)::VARCHAR AS sats_fees,
-        COUNT_IF(LENGTH(data_hex) / 2 <> ${ROUND_REVEALED_LENGTH}) AS round_unknown_layout
-      FROM solana.raw.inner_instructions
-      WHERE program_id = '${SATRUSH_PROGRAM}'
-        AND parent_tx_success
-        AND block_timestamp >= TO_TIMESTAMP_NTZ(${from})
-        AND block_timestamp < TO_TIMESTAMP_NTZ(${to})
-        AND LEFT(data_hex, 16) = '${EVENT_CPI_TAG}'
-        AND SUBSTR(data_hex, 17, 16) = '${ROUND_REVEALED}'
-    ),
-    checks AS (
-      SELECT EXISTS (
-        SELECT 1 FROM solana.assets.transfers
-        WHERE block_timestamp >= TO_TIMESTAMP_NTZ(${to})
-          AND block_timestamp < TO_TIMESTAMP_NTZ(${to + 900})
-      ) AS indexed
-    )
     SELECT
-      d.deployed,
-      d.deploy_unknown_layout,
-      r.epoch_fees,
-      r.one_btc_fees,
-      r.protocol_fees,
-      r.affiliate_fees,
-      r.buybacks_fees,
-      r.strike_fees,
-      r.staking_fees,
-      r.sats_fees,
-      r.round_unknown_layout,
-      c.indexed
-    FROM deploys d, rounds r, checks c
+      ${sumOf(PUBLIC_DEPLOY_CREATED, DEPLOYED_USD_OFFSET)} AS deployed,
+      ${Object.entries(FEE_LEG_OFFSETS).map(([leg, offset]) => `${sumOf(ROUND_REVEALED, offset)} AS ${leg}`).join(",\n      ")},
+      EXISTS (
+        SELECT 1 FROM solana.assets.transfers
+        WHERE block_timestamp >= TO_TIMESTAMP_NTZ(${options.endTimestamp})
+          AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp + 900})
+      ) AS indexed
+    FROM (
+      SELECT SUBSTR(data_hex, 17, 16) AS discriminator, data_hex
+      FROM solana.raw.inner_instructions
+      WHERE program_id = '${SATRUSH_PROGRAM}'
+        AND parent_tx_success
+        AND block_timestamp >= TO_TIMESTAMP_NTZ(${from})
+        AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
+        AND data_hex_first16 = '${EVENT_CPI_TAG}'
+    )
+    WHERE (discriminator = '${PUBLIC_DEPLOY_CREATED.discriminator}' AND LENGTH(data_hex) = ${2 * PUBLIC_DEPLOY_CREATED.bytes})
+      OR (discriminator = '${ROUND_REVEALED.discriminator}' AND LENGTH(data_hex) = ${2 * ROUND_REVEALED.bytes})
   `);
+  assertComplete(row, "satrush", options);
 
-  if (!row) throw new Error("satrush: empty Allium response");
-  if (!row.indexed)
-    throw new Error(
-      `satrush: Allium has not indexed Solana past ${new Date(
-        to * 1e3
-      ).toISOString()} yet`
-    );
-  if (Number(row.deploy_unknown_layout) > 0)
-    throw new Error(
-      `satrush: ${row.deploy_unknown_layout} publicDeployCreated events with an unknown layout`
-    );
-  if (Number(row.round_unknown_layout) > 0)
-    throw new Error(
-      `satrush: ${row.round_unknown_layout} roundRevealed events with an unknown layout`
-    );
+  results.dailyVolume.add(USDC_MINT, row.deployed);
 
-  const deployed = BigInt(row.deployed);
-  const strikeFees = BigInt(row.strike_fees);
-  const epochFees = BigInt(row.epoch_fees);
-  const oneBtcFees = BigInt(row.one_btc_fees);
-  const protocolFees = BigInt(row.protocol_fees);
-  const affiliateFees = BigInt(row.affiliate_fees);
-  const buybacksFees = BigInt(row.buybacks_fees);
-  const stakingFees = BigInt(row.staking_fees);
-  const satsFees = BigInt(row.sats_fees);
+  results.dailyFees.add(USDC_MINT, row.strike, SAT_STRIKE_FEES);
+  results.dailyFees.add(USDC_MINT, row.epoch, EPOCH_VAULT_FEES);
+  results.dailyFees.add(USDC_MINT, row.one_btc, ONE_BTC_VAULT_FEES);
+  results.dailyFees.add(USDC_MINT, row.protocol, PROTOCOL_FEES);
+  results.dailyFees.add(USDC_MINT, row.affiliates, AFFILIATE_FEES);
+  results.dailyFees.add(USDC_MINT, row.buybacks, TOKEN_BUYBACKS);
+  results.dailyFees.add(USDC_MINT, row.staking, STAKING_BTC_BUYBACKS);
+  results.dailyFees.add(USDC_MINT, row.sats, ROUND_SATS_FEES);
 
-  const dailyVolume = options.createBalances();
-  dailyVolume.add(USDC_MINT, deployed.toString());
+  results.dailySupplySideRevenue.add(USDC_MINT, row.strike, SAT_STRIKE_FEES);
+  results.dailySupplySideRevenue.add(USDC_MINT, row.epoch, EPOCH_VAULT_FEES);
+  results.dailySupplySideRevenue.add(USDC_MINT, row.one_btc, ONE_BTC_VAULT_FEES);
+  results.dailySupplySideRevenue.add(USDC_MINT, row.affiliates, AFFILIATE_FEES);
+  results.dailySupplySideRevenue.add(USDC_MINT, row.sats, ROUND_SATS_FEES);
 
-  const dailyFees = options.createBalances();
-  dailyFees.add(USDC_MINT, strikeFees.toString(), SAT_STRIKE_FEES);
-  dailyFees.add(USDC_MINT, epochFees.toString(), EPOCH_VAULT_FEES);
-  dailyFees.add(USDC_MINT, oneBtcFees.toString(), ONE_BTC_VAULT_FEES);
-  dailyFees.add(USDC_MINT, protocolFees.toString(), PROTOCOL_FEES);
-  dailyFees.add(USDC_MINT, affiliateFees.toString(), AFFILIATE_FEES);
-  dailyFees.add(USDC_MINT, buybacksFees.toString(), TOKEN_BUYBACKS);
-  dailyFees.add(USDC_MINT, stakingFees.toString(), STAKING_BTC_BUYBACKS);
-  dailyFees.add(USDC_MINT, satsFees.toString(), ROUND_SATS_FEES);
+  results.dailyProtocolRevenue.add(USDC_MINT, row.protocol, PROTOCOL_FEES);
 
-  const dailySupplySideRevenue = options.createBalances();
-  dailySupplySideRevenue.add(USDC_MINT, strikeFees.toString(), SAT_STRIKE_FEES);
-  dailySupplySideRevenue.add(USDC_MINT, epochFees.toString(), EPOCH_VAULT_FEES);
-  dailySupplySideRevenue.add(USDC_MINT, oneBtcFees.toString(), ONE_BTC_VAULT_FEES);
-  dailySupplySideRevenue.add(USDC_MINT, affiliateFees.toString(), AFFILIATE_FEES);
-  dailySupplySideRevenue.add(USDC_MINT, satsFees.toString(), ROUND_SATS_FEES);
+  results.dailyHoldersRevenue.add(USDC_MINT, row.buybacks, TOKEN_BUYBACKS);
+  results.dailyHoldersRevenue.add(USDC_MINT, row.staking, STAKING_BTC_BUYBACKS);
 
-  const dailyProtocolRevenue = options.createBalances();
-  dailyProtocolRevenue.add(USDC_MINT, protocolFees.toString(), PROTOCOL_FEES);
+  results.dailyRevenue.add(USDC_MINT, row.protocol, PROTOCOL_FEES);
+  results.dailyRevenue.add(USDC_MINT, row.buybacks, TOKEN_BUYBACKS);
+  results.dailyRevenue.add(USDC_MINT, row.staking, STAKING_BTC_BUYBACKS);
+};
 
-  const dailyHoldersRevenue = options.createBalances();
-  dailyHoldersRevenue.add(USDC_MINT, buybacksFees.toString(), TOKEN_BUYBACKS);
-  dailyHoldersRevenue.add(USDC_MINT, stakingFees.toString(), STAKING_BTC_BUYBACKS);
-
-  const dailyRevenue = options.createBalances();
-  dailyRevenue.add(USDC_MINT, protocolFees.toString(), PROTOCOL_FEES);
-  dailyRevenue.add(USDC_MINT, buybacksFees.toString(), TOKEN_BUYBACKS);
-  dailyRevenue.add(USDC_MINT, stakingFees.toString(), STAKING_BTC_BUYBACKS);
-
-  return {
-    dailyVolume,
-    dailyFees,
-    dailySupplySideRevenue,
-    dailyRevenue,
-    dailyProtocolRevenue,
-    dailyHoldersRevenue,
+const fetch = async (options: FetchOptions) => {
+  const results: Results = {
+    dailyVolume: options.createBalances(),
+    dailyFees: options.createBalances(),
+    dailySupplySideRevenue: options.createBalances(),
+    dailyRevenue: options.createBalances(),
+    dailyProtocolRevenue: options.createBalances(),
+    dailyHoldersRevenue: options.createBalances(),
   };
-};
-
-const RESULT_KEYS = [
-  "dailyVolume",
-  "dailyFees",
-  "dailySupplySideRevenue",
-  "dailyRevenue",
-  "dailyProtocolRevenue",
-  "dailyHoldersRevenue",
-] as const;
-
-type BalancesResult = ReturnType<FetchOptions["createBalances"]>;
-
-const combineResults = (
-  options: FetchOptions,
-  results: FetchResult[]
-): FetchResult => {
-  const combined: Record<string, BalancesResult> = {};
-  for (const key of RESULT_KEYS) {
-    const balances = options.createBalances();
-    for (const result of results) {
-      const part = (result as Record<string, BalancesResult | undefined>)[key];
-      if (part) balances.addBalances(part);
-    }
-    combined[key] = balances;
-  }
-  return combined;
-};
-
-const fetch = async (options: FetchOptions): Promise<FetchResult> => {
-  if (options.endTimestamp <= CURRENT_FEE_MODEL_FROM)
-    return legacyFetch(options, options.startTimestamp, options.endTimestamp);
-  if (options.startTimestamp >= CURRENT_FEE_MODEL_FROM)
-    return eventFetch(options, options.startTimestamp, options.endTimestamp);
-
-  const legacy = await legacyFetch(
-    options,
-    options.startTimestamp,
-    CURRENT_FEE_MODEL_FROM
-  );
-  const current = await eventFetch(
-    options,
-    CURRENT_FEE_MODEL_FROM,
-    options.endTimestamp
-  );
-  return combineResults(options, [legacy, current]);
+  if (options.startTimestamp < EVENT_FEES_FROM)
+    await addTransferFees(results, options.startTimestamp, Math.min(options.endTimestamp, EVENT_FEES_FROM));
+  if (options.endTimestamp > EVENT_FEES_FROM)
+    await addEventFees(results, options, Math.max(options.startTimestamp, EVENT_FEES_FROM));
+  return results;
 };
 
 const breakdownMethodology = {
   Fees: {
-    [SAT_STRIKE_FEES]: "Fees accumulated in the Sat Strike prize pool.",
-    [EPOCH_VAULT_FEES]: "Fees accumulated in the Epoch prize pool.",
-    [ONE_BTC_VAULT_FEES]: "Fees accumulated in the One BTC prize pool.",
-    [PROTOCOL_FEES]: "Fees retained by the protocol.",
-    [AFFILIATE_FEES]: "Affiliate share of the protocol fee, paid to referring affiliates.",
-    [TOKEN_BUYBACKS]: "Fees reserved for token buybacks & burn.",
-    [STAKING_BTC_BUYBACKS]:
-      "Fees reserved for BTC buybacks distributed as staking rewards.",
-    [ROUND_SATS_FEES]:
-      "Losing tiles' round sats fee, used to buy BTC for the round's winners.",
+    [SAT_STRIKE_FEES]: "0.5% of the USDC deployed on losing tiles, funding the Sat Strike jackpot.",
+    [EPOCH_VAULT_FEES]: "Share of losing tiles' USDC funding the Epoch Vault prize pool, currently 0%.",
+    [ONE_BTC_VAULT_FEES]: "1% of the USDC deployed on losing tiles, funding the 1 BTC Vault prize draw.",
+    [PROTOCOL_FEES]: "1% protocol fee on every deploy, net of the affiliate share.",
+    [AFFILIATE_FEES]: "Affiliate share of the 1% protocol fee on deploys made by referred miners.",
+    [TOKEN_BUYBACKS]: "8% of the USDC deployed on losing tiles, reserved for RUSH buybacks and burns.",
+    [STAKING_BTC_BUYBACKS]: "0.5% of the USDC deployed on losing tiles, reserved for BTC staking rewards.",
+    [ROUND_SATS_FEES]: "1% of the USDC deployed on losing tiles, swapped to BTC for each round's winners.",
   },
   SupplySideRevenue: {
-    [SAT_STRIKE_FEES]:
-      "Share of the value deployed by miners that goes to the Sat Strike prize pool, paid out to participating miners.",
-    [EPOCH_VAULT_FEES]:
-      "Share of the value deployed by miners that goes to the Epoch prize pool, paid out to participating miners.",
-    [ONE_BTC_VAULT_FEES]:
-      "Share of the value deployed by miners that goes to the One BTC prize pool, paid out to participating miners.",
-    [AFFILIATE_FEES]:
-      "Affiliate share of the protocol fee, paid to referring affiliates.",
-    [ROUND_SATS_FEES]:
-      "Share of the value deployed by miners that buys BTC for the round's winners, paid out to participating miners.",
+    [SAT_STRIKE_FEES]: "Losing tiles' Sat Strike fee, paid out as the BTC and RUSH jackpot to the winners of the round it triggers in.",
+    [EPOCH_VAULT_FEES]: "Losing tiles' Epoch Vault fee, paid out to the miners drawn in each epoch.",
+    [ONE_BTC_VAULT_FEES]: "Losing tiles' 1 BTC Vault fee, swapped to BTC and paid out to the miner drawn for the 1 BTC prize.",
+    [AFFILIATE_FEES]: "Affiliate share of the protocol fee, paid to the referrers of the miners who deployed.",
+    [ROUND_SATS_FEES]: "Losing tiles' round BTC fee, swapped to BTC and paid to the miners on each round's winning tile.",
   },
   Revenue: {
-    [PROTOCOL_FEES]:
-      "Share of the value deployed by miners that funds protocol operations and treasury.",
-    [TOKEN_BUYBACKS]: "Fees reserved for token buybacks & burn.",
-    [STAKING_BTC_BUYBACKS]:
-      "Fees reserved for BTC buybacks distributed as staking rewards.",
+    [PROTOCOL_FEES]: "1% protocol fee on every deploy, net of the affiliate share, kept by the Sat Rush treasury.",
+    [TOKEN_BUYBACKS]: "8% losing-tile fee, spent by the Sat Rush treasury buying back and burning RUSH.",
+    [STAKING_BTC_BUYBACKS]: "0.5% losing-tile fee, swapped by the Sat Rush treasury to BTC staking rewards.",
   },
   ProtocolRevenue: {
-    [PROTOCOL_FEES]:
-      "Share of the value deployed by miners that funds protocol operations and treasury.",
+    [PROTOCOL_FEES]: "1% protocol fee on every deploy, net of the affiliate share, collected in the Sat Rush treasury.",
   },
   HoldersRevenue: {
-    [TOKEN_BUYBACKS]:
-      "Share of fees reserved for token buybacks & burn.",
-    [STAKING_BTC_BUYBACKS]:
-      "Share of fees reserved for BTC buybacks paid out as staking rewards.",
+    [TOKEN_BUYBACKS]: "8% losing-tile fee used to buy back and burn RUSH.",
+    [STAKING_BTC_BUYBACKS]: "0.5% losing-tile fee swapped to BTC and paid to Sat Rush stakers.",
   },
 };
 
 const methodology = {
-  Volume: "Total value deployed by miners participating in the rounds.",
-  Fees: "Fees paid by miners on deployed value. Since 2026-12-17, a 1% protocol fee is charged on every deploy plus losing-tile fees for the Sat Strike, Epoch, 1 BTC, RUSH buyback and burn, staking reward and round BTC reward pools; before that date, the V2 deploy fee distribution applies.",
-  SupplySideRevenue:
-    "Fees paid to miners: the Sat Strike, Epoch, 1 BTC and round BTC reward pools, plus the affiliate share of the protocol fee since 2026-12-17.",
-  Revenue:
-    "Fees kept by the protocol and its token holders: protocol fees, RUSH buybacks and burn, and staking rewards.",
-  ProtocolRevenue: "Protocol fees retained by the protocol.",
-  HoldersRevenue:
-    "Fees reserved for RUSH token buybacks and burn and for staking rewards.",
+  Volume: "Gross USDC deployed by miners on the board tiles each round.",
+  Fees: "Paid by miners: a 1% protocol fee on every deploy, plus 11% of the USDC on losing tiles at the end of each round (8% RUSH buybacks and burns, 1% round BTC rewards, 1% 1 BTC Vault, 0.5% Sat Strike, 0.5% staking rewards, 0% Epoch Vault). The rest of the losing tiles' USDC is refunded and winning-tile stakes are returned, so neither counts; RUSH emissions are counted as incentives, not fees.",
+  SupplySideRevenue: "Fees paid back to miners as BTC prizes (round BTC rewards, Sat Strike jackpot, 1 BTC Vault and Epoch Vault draws), plus the affiliate share of the protocol fee paid to referrers.",
+  Revenue: "The protocol fee net of the affiliate share, plus the 8% RUSH buyback and burn fee and the 0.5% staking reward fee.",
+  ProtocolRevenue: "The 1% protocol fee on deploys, net of the affiliate share, collected in the Sat Rush treasury.",
+  HoldersRevenue: "The 8% losing-tile fee spent on RUSH buybacks and burns, plus the 0.5% losing-tile fee paid to Sat Rush stakers in BTC.",
 };
 
 const adapter: SimpleAdapter = {
-  version: 2,
+  // v1: the Allium readiness check would fail most hourly runs
+  version: 1,
   fetch,
-  pullHourly: true,
   chains: [CHAIN.SOLANA],
   dependencies: [Dependencies.ALLIUM],
   start: "2026-08-02",
