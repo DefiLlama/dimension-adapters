@@ -9,54 +9,19 @@ const openinterest_subgraphs: Record<string, string> = {
   [CHAIN.MEGAETH]: "https://gmx.squids.live/gmx-synthetics-megaeth:prod/api/graphql",
 }
 
-const SNAPSHOT_INTERVAL_SECONDS = 60 * 60
-const MAX_SNAPSHOT_LAG_SECONDS = 2 * SNAPSHOT_INTERVAL_SECONDS
-
 const fetchOpenInterest = async (options: FetchOptions) => {
-  const endpoint = openinterest_subgraphs[options.chain]
-
-  // Squids writes hourly per-market OI snapshots. A completed daily window closes at the next
-  // UTC midnight, so that snapshot timestamp is the end-of-window OI.
-  const latestSnapshotQuery = gql`
-    query LatestSnapshot($endTimestamp: Int!) {
-      fundingBalanceOiSnapshots(
-        limit: 1
-        orderBy: snapshotTimestamp_DESC
-        where: { snapshotTimestamp_lte: $endTimestamp }
-      ) {
-        snapshotTimestamp
-      }
-    }
-  `
-  const latestSnapshotRes = await request(endpoint, latestSnapshotQuery, { endTimestamp: options.endTimestamp })
-  const latestSnapshotTimestamp = latestSnapshotRes.fundingBalanceOiSnapshots?.[0]?.snapshotTimestamp
-  if (!latestSnapshotTimestamp) {
-    throw new Error(`No GMX open-interest snapshot for ${options.chain} at or before ${options.endTimestamp}`)
-  }
-  if (options.endTimestamp % SNAPSHOT_INTERVAL_SECONDS === 0 && latestSnapshotTimestamp !== options.endTimestamp) {
-    throw new Error(`No GMX open-interest snapshot for ${options.chain} at ${options.endTimestamp}`)
-  }
-  if (options.endTimestamp - latestSnapshotTimestamp > MAX_SNAPSHOT_LAG_SECONDS) {
-    throw new Error(`Stale GMX open-interest snapshot for ${options.chain}: ${latestSnapshotTimestamp} for ${options.endTimestamp}`)
-  }
-
-  const snapshotQuery = gql`
+  const snapshotTimestamp = Math.floor(options.endTimestamp / 3600) * 3600
+  const query = gql`
     query OpenInterestSnapshot($snapshotTimestamp: Int!) {
-      fundingBalanceOiSnapshots(
-        limit: 1000
-        orderBy: snapshotTimestamp_DESC
-        where: { snapshotTimestamp_eq: $snapshotTimestamp }
-      ) {
+      fundingBalanceOiSnapshots(limit: 1000, where: { snapshotTimestamp_eq: $snapshotTimestamp }) {
         longOpenInterestUsd
         shortOpenInterestUsd
       }
     }
   `
-  const res = await request(endpoint, snapshotQuery, { snapshotTimestamp: latestSnapshotTimestamp })
+  const res = await request(openinterest_subgraphs[options.chain], query, { snapshotTimestamp })
   const snapshots = res.fundingBalanceOiSnapshots || []
-  if (!snapshots.length) {
-    throw new Error(`No GMX market open-interest rows for ${options.chain} at ${latestSnapshotTimestamp}`)
-  }
+  if (!snapshots.length) throw new Error(`No GMX open-interest snapshot for ${options.chain} at ${snapshotTimestamp}`)
   const longOI = snapshots.reduce((acc: number, m: any) => acc + Number(m.longOpenInterestUsd), 0)
   const shortOI = snapshots.reduce((acc: number, m: any) => acc + Number(m.shortOpenInterestUsd), 0)
   // Pool venue: every position is its own contract against the pool (longs and shorts are not
@@ -74,8 +39,8 @@ const adapter: SimpleAdapter = {
   pullHourly: false, // Open interest is a snapshot at the window end; hourly pulls would sum it
   fetch,
   adapter: {
-    [CHAIN.ARBITRUM]: { start: '2021-08-31', },
-    [CHAIN.AVAX]: { start: '2021-12-22', },
+    [CHAIN.ARBITRUM]: { start: '2023-07-05', },
+    [CHAIN.AVAX]: { start: '2023-07-14', },
     // GMX sunset Botanix on 2026-08-01 and the chain itself shut down, the botanix squid endpoint now 404s
     [CHAIN.BOTANIX]: { start: '2025-05-30', deadFrom: '2026-08-01', },
     [CHAIN.MEGAETH]: { start: '2026-04-08', },
