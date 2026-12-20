@@ -31,14 +31,19 @@ import { METRIC } from '../helpers/metrics'
  * giving us accurate daily changes for fee calculation.
  */
 
-const chainConfig: Record<string, { tokens: string[]; start: string; feeRates: number[] }> = {
+// underlyings: price key of what each ratio() is quoted in; default gas token, ankrPOL uses polygon WPOL (priced since 2021)
+const MATIC_POL_PRICE_KEY = `${CHAIN.POLYGON}:${ADDRESSES.polygon.WMATIC_2}`
+const chainConfig: Record<string, { tokens: string[]; underlyings?: (string | undefined)[]; start: string; feeRates: number[] }> = {
   [CHAIN.ETHEREUM]: {
     tokens: ['0xE95A203B1a91a908F9B9CE46459d101078c2c3cb', '0x26dcfbfa8bc267b250432c01c982eaf81cc5480c'],
+    underlyings: [undefined, MATIC_POL_PRICE_KEY],
     start: '2021-12-01',
     feeRates: [0.1, 0.05],
   },
   [CHAIN.FLOW]: {
     tokens: [ADDRESSES.flow.ankrFLOWEVM],
+    // the flow gas token has no price, WFLOW does
+    underlyings: [`${CHAIN.FLOW}:${ADDRESSES.flow.WFLOW}`],
     start: '2024-09-06',
     feeRates: [0.1],
   },
@@ -76,11 +81,13 @@ const fetch = async (options: FetchOptions) => {
     const exchangeRateBefore = 1e18/ratioBefore
     const exchangeRateAfter = 1e18/ratioAfter
     const exchangeRateChange = (exchangeRateAfter - exchangeRateBefore)
+    // supply * change in underlying per token = rewards in the underlying, so price them as the underlying, not the LST
     const df = (totalSupply * exchangeRateChange)
+    const priceKey = chainConfig[options.chain].underlyings?.[i] ?? `${options.chain}:${ADDRESSES.null}`
 
-    dailyFees.add(token, Number(df), METRIC.STAKING_REWARDS)
-    dailyRevenue.add(token, Number(df) * chainConfig[options.chain].feeRates[i], METRIC.PROTOCOL_FEES)
-    dailySupplySideRevenue.add(token, Number(df) * (1 - chainConfig[options.chain].feeRates[i]), METRIC.STAKING_REWARDS)
+    dailyFees.addTokenVannila(priceKey, Number(df), METRIC.STAKING_REWARDS)
+    dailyRevenue.addTokenVannila(priceKey, Number(df) * chainConfig[options.chain].feeRates[i], METRIC.PROTOCOL_FEES)
+    dailySupplySideRevenue.addTokenVannila(priceKey, Number(df) * (1 - chainConfig[options.chain].feeRates[i]), METRIC.STAKING_REWARDS)
   }
 
   return {
