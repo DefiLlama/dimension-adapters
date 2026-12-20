@@ -17,10 +17,8 @@ export interface AaveLendingPoolConfig {
   ignoreLiquidation?: boolean;
   ignoreFlashloan?: boolean;
 
-  // Use the pool's normalized income index instead of the stored liquidity index so interest accrues
-  // on idle reserves instead of showing a zero run followed by a catch-up on the next reserve touch.
-  // Applies to the standard liquidity-index branch; do not combine with excludeTxHashes.
-  useNormalizedIndexes?: boolean;
+  // read getReserveNormalizedIncome instead of the stored liquidityIndex, which freezes while a reserve is paused or idle
+  useNormalizedIncome?: boolean;
 
   // Events from these transactions are not fees. Only for an incident whose logs are not
   // fees someone paid (AGENTS.md: exploit fees are excluded, not whitelisted). A fixed list
@@ -214,16 +212,12 @@ export async function getPoolFees(pool: AaveLendingPoolConfig, options: FetchOpt
   throwIfReadAtHead(reserveDataBefore, options.fromTimestamp)
   throwIfReadAtHead(reserveDataAfter, options.toTimestamp)
 
-  // Normalized indexes include the interest accrued since the last reserve touch, so an idle reserve
-  // still accrues daily. Opt-in per pool; other pools keep the stored-index behavior.
-  const normalizedIncomeIndexes = new Map<number, { before: bigint, after: bigint }>()
-  if (pool.useNormalizedIndexes) {
-    const before = await options.fromApi.multiCall({ abi: AaveAbis.getReserveNormalizedIncome, target: pool.lendingPoolProxy, calls: reservesList })
-    const after = await options.toApi.multiCall({ abi: AaveAbis.getReserveNormalizedIncome, target: pool.lendingPoolProxy, calls: reservesList })
-    reservesList.forEach((_, reserveIndex) => {
-      normalizedIncomeIndexes.set(reserveIndex, { before: BigInt(before[reserveIndex]), after: BigInt(after[reserveIndex]) })
-    })
-  }
+  const normalizedIncomeBefore: Array<string> | null = pool.useNormalizedIncome
+    ? await options.fromApi.multiCall({ abi: AaveAbis.getReserveNormalizedIncome, target: pool.lendingPoolProxy, calls: reservesList })
+    : null
+  const normalizedIncomeAfter: Array<string> | null = pool.useNormalizedIncome
+    ? await options.toApi.multiCall({ abi: AaveAbis.getReserveNormalizedIncome, target: pool.lendingPoolProxy, calls: reservesList })
+    : null
 
   const highReserveFactorIndexes = pool.version === 1 ? [] : reserveFactors
     .map((reserveFactor, reserveIndex) => ({ reserveFactor: reserveFactor / PercentageMathDecimals, reserveIndex }))
@@ -240,9 +234,6 @@ export async function getPoolFees(pool: AaveLendingPoolConfig, options: FetchOpt
   }
 
   const excludedTxHashes = excludedTxSet(pool)
-  if (pool.useNormalizedIndexes && excludedTxHashes && !pool.ignoreFlashloan) {
-    throw new Error('aave: useNormalizedIndexes does not support excludeTxHashes')
-  }
   // Remove premium index jumps on the same opening-supply basis as the interest below.
   const excludedLiquidityIndexGrowth = new Map<string, bigint>()
   let includedFlashloanEvents: Array<any> | null = null
@@ -353,19 +344,18 @@ export async function getPoolFees(pool: AaveLendingPoolConfig, options: FetchOpt
       balances.dailyProtocolRevenue.add(token, revenueAccrued, METRIC.BORROW_INTEREST)
     } else {
       // normal reserves
-      const normalizedIncome = normalizedIncomeIndexes.get(reserveIndex)
-      const reserveLiquidityIndexBefore = normalizedIncome ? normalizedIncome.before : BigInt(reserveDataBefore[reserveIndex].liquidityIndex)
-      const reserveLiquidityIndexAfter = normalizedIncome ? normalizedIncome.after : BigInt(reserveDataAfter[reserveIndex].liquidityIndex)
-      const excludedGrowth = normalizedIncome ? 0n : (excludedLiquidityIndexGrowth.get(token) ?? 0n)
-      const growthLiquidityIndex = reserveLiquidityIndexAfter - reserveLiquidityIndexBefore - excludedGrowth
-      if (!normalizedIncome && excludedLiquidityIndexGrowth.has(token) && growthLiquidityIndex < 0n) throw new Error(`aave: excluded index growth exceeds window growth for ${token}`)
+      const reserveLiquidityIndexBefore = BigInt(normalizedIncomeBefore?.[reserveIndex] ?? reserveDataBefore[reserveIndex].liquidityIndex)
+      const reserveLiquidityIndexAfter = BigInt(normalizedIncomeAfter?.[reserveIndex] ?? reserveDataAfter[reserveIndex].liquidityIndex)
+      const growthLiquidityIndex = reserveLiquidityIndexAfter - reserveLiquidityIndexBefore - (excludedLiquidityIndexGrowth.get(token) ?? 0n)
+      if (excludedLiquidityIndexGrowth.has(token) && growthLiquidityIndex < 0n) throw new Error(`aave: excluded index growth exceeds window growth for ${token}`)
 
       const windowSeconds = options.toTimestamp - options.fromTimestamp
 
       // The stored liquidityIndex only moves when the reserve is touched, so the growth we read spans the
-      // time between the two lastUpdateTimestamps, not the run window. Normalized income spans the run
-      // window instead. Annualize over the matching span so the sanity guard does not drop real interest.
-      const accrualSeconds = normalizedIncome
+      // time between the two lastUpdateTimestamps, not the run window. Annualize over that span, otherwise
+      // an hourly window in which an idle reserve catches up on days of interest looks like a 1000%+ APR
+      // and the sanity guard below drops real interest (hourly runs undercounted lendle by ~40%).
+      const accrualSeconds = normalizedIncomeBefore
         ? windowSeconds
         : Number(reserveDataAfter[reserveIndex].lastUpdateTimestamp ?? 0) - Number(reserveDataBefore[reserveIndex].lastUpdateTimestamp ?? 0)
       const annualizeSeconds = accrualSeconds > 0 ? accrualSeconds : windowSeconds
@@ -880,8 +870,7 @@ export const aaveProtocolConfigs: Record<string, { config: {[key: string]: AaveA
             version: 3,
             lendingPoolProxy: '0x2816cf15F6d2A220E789aA011D5EE4eB6c47FEbA',
             dataProvider: '0x96086C25d13943C80Ff9a19791a40Df6aFC08328',
-            // Ink reserve touches are sparse; normalized income accrues daily instead of zero runs and catch-up spikes.
-            useNormalizedIndexes: true,
+            useNormalizedIncome: true,
           },
         ],
       },
