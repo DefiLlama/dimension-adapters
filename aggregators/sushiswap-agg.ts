@@ -451,31 +451,31 @@ const RP13_ADDRESS = addressByChain('0x82595Fc9B72C0A3e5E0D4d83759cB3E56191BeFb'
 ])
 
 interface Log {
+  from: string;
+  to: string;
   tokenIn: string;
   amountIn: string;
   tokenOut: string;
   amountOut: string;
-  from?: string;
-  to?: string;
-  blockNumber?: number;
-  logIndex?: number;
+  blockNumber: number;
+  logIndex: number;
 }
 
-// Wallets repeating a near-identical losing buy/sell round trip in one window are wash trading, not routed volume.
+// A sender/recipient pair repeating near-identical losing round trips in one window is wash trading, not routed volume.
 const MIN_WASH_ROUND_TRIPS = 50
 const ROUND_TRIP_TOLERANCE_BPS = 100n
 const ROUND_TRIP_SCAN_LIMIT = 200
 
-type RoutedSwap = {
-  from: string
-  to: string
+type Swap = {
+  trader: string
   tokenIn: string
   tokenOut: string
   amountIn: bigint
   amountOut: bigint
-  blockNumber: number
-  logIndex: number
+  used: boolean
 }
+
+const traderKey = (log: Log) => `${log.from}|${log.to}`.toLowerCase()
 
 function isSameRoundTripAmount(a: bigint, b: bigint) {
   const high = a > b ? a : b
@@ -484,61 +484,43 @@ function isSameRoundTripAmount(a: bigint, b: bigint) {
   return diff * 10_000n <= high * ROUND_TRIP_TOLERANCE_BPS
 }
 
-function findWashSenders(logs: Log[]) {
-  const ordered: RoutedSwap[] = []
-  for (const log of logs) {
-    if (!log.from || !log.to || log.blockNumber === undefined || log.logIndex === undefined) continue
-    if (Number(log.amountIn) < 0 || Number(log.amountOut) < 0) continue
-    ordered.push({
-      from: log.from.toLowerCase(),
-      to: log.to.toLowerCase(),
+function findWashTraders(logs: Log[]) {
+  const swaps: Swap[] = [...logs]
+    .sort((a, b) => a.blockNumber - b.blockNumber || a.logIndex - b.logIndex)
+    .map(log => ({
+      trader: traderKey(log),
       tokenIn: log.tokenIn.toLowerCase(),
       tokenOut: log.tokenOut.toLowerCase(),
       amountIn: BigInt(log.amountIn),
       amountOut: BigInt(log.amountOut),
-      blockNumber: Number(log.blockNumber),
-      logIndex: Number(log.logIndex),
-    })
-  }
-  ordered.sort((a, b) => a.blockNumber - b.blockNumber || a.logIndex - b.logIndex)
+      used: false,
+    }))
 
-  const pending = new Map<string, Array<{ swap: RoutedSwap; used: boolean }>>()
-  const lossRoundTripsBySender = new Map<string, number>()
+  const openSwaps = new Map<string, Swap[]>()
+  const lossRoundTrips = new Map<string, number>()
 
-  for (const swap of ordered) {
-    const reverseKey = `${swap.from}|${swap.to}|${swap.tokenOut}|${swap.tokenIn}`
-    const candidates = pending.get(reverseKey)
-    let matched = false
-    if (candidates) {
-      const start = Math.max(0, candidates.length - ROUND_TRIP_SCAN_LIMIT)
-      for (let index = candidates.length - 1; index >= start; index--) {
-        const candidate = candidates[index]
-        if (candidate.used) continue
-        if (!isSameRoundTripAmount(candidate.swap.amountOut, swap.amountIn)) continue
-        if (!isSameRoundTripAmount(candidate.swap.amountIn, swap.amountOut)) continue
-        candidate.used = true
-        matched = true
-        if (candidate.swap.amountIn * swap.amountIn >= candidate.swap.amountOut * swap.amountOut)
-          lossRoundTripsBySender.set(swap.from, (lossRoundTripsBySender.get(swap.from) ?? 0) + 1)
+  for (const swap of swaps) {
+    const candidates = openSwaps.get(`${swap.trader}|${swap.tokenOut}|${swap.tokenIn}`) ?? []
+    let opening: Swap | undefined
+    for (let i = candidates.length - 1; i >= Math.max(0, candidates.length - ROUND_TRIP_SCAN_LIMIT); i--) {
+      const candidate = candidates[i]
+      if (!candidate.used && isSameRoundTripAmount(candidate.amountOut, swap.amountIn) && isSameRoundTripAmount(candidate.amountIn, swap.amountOut)) {
+        opening = candidate
         break
       }
     }
-    if (matched) continue
-
-    const key = `${swap.from}|${swap.to}|${swap.tokenIn}|${swap.tokenOut}`
-    let list = pending.get(key)
-    if (!list) {
-      list = []
-      pending.set(key, list)
+    if (opening) {
+      opening.used = true
+      if (opening.amountIn * swap.amountIn >= opening.amountOut * swap.amountOut)
+        lossRoundTrips.set(swap.trader, (lossRoundTrips.get(swap.trader) ?? 0) + 1)
+      continue
     }
-    list.push({ swap, used: false })
+    const key = `${swap.trader}|${swap.tokenIn}|${swap.tokenOut}`
+    if (!openSwaps.has(key)) openSwaps.set(key, [])
+    openSwaps.get(key)!.push(swap)
   }
 
-  return new Set(
-    [...lossRoundTripsBySender.entries()]
-      .filter(([, count]) => count >= MIN_WASH_ROUND_TRIPS)
-      .map(([sender]) => sender)
-  )
+  return new Set([...lossRoundTrips].filter(([, count]) => count >= MIN_WASH_ROUND_TRIPS).map(([trader]) => trader))
 }
 
 const fetch: FetchV2 = async ({ getLogs, createBalances, chain }): Promise<FetchResultV2> => {
@@ -581,10 +563,10 @@ const fetch: FetchV2 = async ({ getLogs, createBalances, chain }): Promise<Fetch
     logs = logs.filter((log: Log) => (whitelistedTokens.includes(formatAddress(log.tokenIn)) && whitelistedTokens.includes(formatAddress(log.tokenOut))))
   }
 
-  const washSenders = findWashSenders(logs)
+  const washTraders = findWashTraders(logs)
   for (const log of logs) {
     if (Number(log.amountIn) < 0) continue;
-    if (log.from && washSenders.has(log.from.toLowerCase())) continue;
+    if (washTraders.has(traderKey(log))) continue;
     if (log.tokenIn.toLowerCase() === ADDRESSES.GAS_TOKEN_2.toLowerCase())
       dailyVolume.addGasToken(log.amountIn)
     else {
