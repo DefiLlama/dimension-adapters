@@ -33,6 +33,21 @@ const superxConfig: BuilderConfig = {
 // factory export. The DefiLlama dimension framework picks the appropriate
 // fields (volume vs fees) based on each protocol's metadata adapter type.
 const builderConfigs: Record<string, BuilderConfig> = {
+  stryx: {
+    // https://stryx.xyz; Hyperliquid referral state identifies this builder as STRYX.
+    addresses: ["0x60bce92a6f6685a8e7cc721ed025c7b848dd52c2"],
+    // Earliest verified public archive, not an assertion that earlier activity is zero.
+    start: "2026-03-05",
+    market: "perps",
+    methodology: {
+      Volume: "Executed notional of perpetual fills carrying the Stryx Hyperliquid builder code, including HIP-3 perps. Uses the shared builder factory convention; excludes spot, outcome markets, deposits and unfilled orders.",
+      Fees: "Builder-code fees reported for the Stryx builder address by the Hyperliquid indexer. Excludes Hyperliquid base trading fees and referral reward claims; no fixed fee rate is applied to volume.",
+    },
+    // Do not inherit the helper's assumption that the builder retains all fees.
+    // Stryx shares fees with sub-builders; net attribution requires indexer verification.
+    extraReturnFields: { dailyRevenue: undefined, dailyProtocolRevenue: undefined },
+    note: "Revenue is not reported until sub-builder allocation is verified. The earliest verified public archive is 2026-03-05; earlier coverage requires indexer confirmation.",
+  },
   "gte-perps": {
     // GTE's production app bootstraps this builder address at https://app.gte.xyz/portfolio.
     addresses: ["0x09db8a3500c63c4792c171b6b15eb8635e3638f1"],
