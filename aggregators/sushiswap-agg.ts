@@ -455,6 +455,90 @@ interface Log {
   amountIn: string;
   tokenOut: string;
   amountOut: string;
+  from?: string;
+  to?: string;
+  blockNumber?: number;
+  logIndex?: number;
+}
+
+// Wallets repeating a near-identical losing buy/sell round trip in one window are wash trading, not routed volume.
+const MIN_WASH_ROUND_TRIPS = 50
+const ROUND_TRIP_TOLERANCE_BPS = 100n
+const ROUND_TRIP_SCAN_LIMIT = 200
+
+type RoutedSwap = {
+  from: string
+  to: string
+  tokenIn: string
+  tokenOut: string
+  amountIn: bigint
+  amountOut: bigint
+  blockNumber: number
+  logIndex: number
+}
+
+function isSameRoundTripAmount(a: bigint, b: bigint) {
+  const high = a > b ? a : b
+  if (high === 0n) return false
+  const diff = a > b ? a - b : b - a
+  return diff * 10_000n <= high * ROUND_TRIP_TOLERANCE_BPS
+}
+
+function findWashSenders(logs: Log[]) {
+  const ordered: RoutedSwap[] = []
+  for (const log of logs) {
+    if (!log.from || !log.to || log.blockNumber === undefined || log.logIndex === undefined) continue
+    if (Number(log.amountIn) < 0 || Number(log.amountOut) < 0) continue
+    ordered.push({
+      from: log.from.toLowerCase(),
+      to: log.to.toLowerCase(),
+      tokenIn: log.tokenIn.toLowerCase(),
+      tokenOut: log.tokenOut.toLowerCase(),
+      amountIn: BigInt(log.amountIn),
+      amountOut: BigInt(log.amountOut),
+      blockNumber: Number(log.blockNumber),
+      logIndex: Number(log.logIndex),
+    })
+  }
+  ordered.sort((a, b) => a.blockNumber - b.blockNumber || a.logIndex - b.logIndex)
+
+  const pending = new Map<string, Array<{ swap: RoutedSwap; used: boolean }>>()
+  const lossRoundTripsBySender = new Map<string, number>()
+
+  for (const swap of ordered) {
+    const reverseKey = `${swap.from}|${swap.to}|${swap.tokenOut}|${swap.tokenIn}`
+    const candidates = pending.get(reverseKey)
+    let matched = false
+    if (candidates) {
+      const start = Math.max(0, candidates.length - ROUND_TRIP_SCAN_LIMIT)
+      for (let index = candidates.length - 1; index >= start; index--) {
+        const candidate = candidates[index]
+        if (candidate.used) continue
+        if (!isSameRoundTripAmount(candidate.swap.amountOut, swap.amountIn)) continue
+        if (!isSameRoundTripAmount(candidate.swap.amountIn, swap.amountOut)) continue
+        candidate.used = true
+        matched = true
+        if (candidate.swap.amountIn * swap.amountIn >= candidate.swap.amountOut * swap.amountOut)
+          lossRoundTripsBySender.set(swap.from, (lossRoundTripsBySender.get(swap.from) ?? 0) + 1)
+        break
+      }
+    }
+    if (matched) continue
+
+    const key = `${swap.from}|${swap.to}|${swap.tokenIn}|${swap.tokenOut}`
+    let list = pending.get(key)
+    if (!list) {
+      list = []
+      pending.set(key, list)
+    }
+    list.push({ swap, used: false })
+  }
+
+  return new Set(
+    [...lossRoundTripsBySender.entries()]
+      .filter(([, count]) => count >= MIN_WASH_ROUND_TRIPS)
+      .map(([sender]) => sender)
+  )
 }
 
 const fetch: FetchV2 = async ({ getLogs, createBalances, chain }): Promise<FetchResultV2> => {
@@ -467,7 +551,8 @@ const fetch: FetchV2 = async ({ getLogs, createBalances, chain }): Promise<Fetch
 
   async function addRouteLogs(target: string | undefined, eventAbi: string) {
     if (!target) return
-    logs = logs.concat(await getLogs({ target, eventAbi }))
+    const routeLogs = await getLogs({ target, eventAbi, onlyArgs: false })
+    logs = logs.concat(routeLogs.map((log: any) => ({ ...log, ...log.args })))
   }
 
   await addRouteLogs(RP4_ADDRESS[chain], ROUTE_RP45_EVENT)
@@ -496,8 +581,10 @@ const fetch: FetchV2 = async ({ getLogs, createBalances, chain }): Promise<Fetch
     logs = logs.filter((log: Log) => (whitelistedTokens.includes(formatAddress(log.tokenIn)) && whitelistedTokens.includes(formatAddress(log.tokenOut))))
   }
 
+  const washSenders = findWashSenders(logs)
   for (const log of logs) {
     if (Number(log.amountIn) < 0) continue;
+    if (log.from && washSenders.has(log.from.toLowerCase())) continue;
     if (log.tokenIn.toLowerCase() === ADDRESSES.GAS_TOKEN_2.toLowerCase())
       dailyVolume.addGasToken(log.amountIn)
     else {
