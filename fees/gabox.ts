@@ -27,7 +27,6 @@ interface PackQuote {
   volume: string;
   fees: string;
   protocolFees: string;
-  holderFees: string;
   referrerFees: string;
   creatorFees: string;
 }
@@ -51,7 +50,6 @@ const LABELS = {
   CURVE_FEES: "Bonding Curve Trading Fees",
   LP_FEES: "DAMM v2 LP Fees",
   PACK_TO_GABOX: "Pack Fees To Gabox",
-  PACK_TO_HOLDERS: "Pack Fees To Coin Holders",
   PACK_TO_REFERRERS: "Pack Fees To Referrers",
   PACK_TO_CREATORS: "Pack Fees To Creators",
   CURVE_TO_GABOX: "Bonding Curve Fees To Gabox",
@@ -72,22 +70,26 @@ const fetch = async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
   const dailyProtocolRevenue = options.createBalances();
-  const dailyHoldersRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
+  const sum = (...xs: string[]) => xs.reduce((a, x) => a + BigInt(x), 0n);
   for (const q of data.quotes) {
+    if (BigInt(q.fees) !== sum(q.protocolFees, q.referrerFees, q.creatorFees))
+      throw new Error(`gabox: pack fee parts do not add up for ${q.quoteMint} on ${options.dateString}`);
     dailyVolume.add(q.quoteMint, q.volume);
     dailyFees.add(q.quoteMint, q.fees, LABELS.PACK_FEES);
     dailyRevenue.add(q.quoteMint, q.protocolFees, LABELS.PACK_TO_GABOX);
-    dailyRevenue.add(q.quoteMint, q.holderFees, LABELS.PACK_TO_HOLDERS);
     dailyProtocolRevenue.add(q.quoteMint, q.protocolFees, LABELS.PACK_TO_GABOX);
-    dailyHoldersRevenue.add(q.quoteMint, q.holderFees, LABELS.PACK_TO_HOLDERS);
     dailySupplySideRevenue.add(q.quoteMint, q.referrerFees, LABELS.PACK_TO_REFERRERS);
     dailySupplySideRevenue.add(q.quoteMint, q.creatorFees, LABELS.PACK_TO_CREATORS);
   }
 
   for (const t of data.trading.quotes) {
     const { curve, graduated } = t;
+    if (BigInt(curve.fees) !== sum(curve.meteoraFees, curve.referralFees, curve.creatorFees, curve.gaboxFees))
+      throw new Error(`gabox: curve fee parts do not add up for ${t.quoteMint} on ${options.dateString}`);
+    if (BigInt(graduated.gaboxFees) > BigInt(graduated.lpFees))
+      throw new Error(`gabox: Gabox LP fees exceed total LP fees for ${t.quoteMint} on ${options.dateString}`);
     dailyFees.add(t.quoteMint, curve.fees, LABELS.CURVE_FEES);
     dailyFees.add(t.quoteMint, graduated.lpFees, LABELS.LP_FEES);
 
@@ -109,7 +111,6 @@ const fetch = async (options: FetchOptions) => {
     dailyUserFees: dailyFees,
     dailyRevenue,
     dailyProtocolRevenue,
-    dailyHoldersRevenue,
     dailySupplySideRevenue,
   };
 };
@@ -117,10 +118,8 @@ const fetch = async (options: FetchOptions) => {
 const methodology = {
   Volume: "Total value of packs bought on Gabox machines, including the pack fee.",
   Fees: "Pack fees, trading fees on Gabox coins' Meteora DBC bonding curves, and LP fees of their graduated Meteora DAMM v2 pools.",
-  UserFees: "Pack fees, bonding curve trading fees and DAMM v2 LP fees paid by users.",
-  Revenue: "Gabox's part of pack fees, bonding curve fees and DAMM v2 LP fees, plus the part of pack fees credited to coin holders.",
+  Revenue: "Gabox's part of pack fees, bonding curve fees (after the creator's share) and DAMM v2 LP fees from its locked liquidity.",
   ProtocolRevenue: "Gabox's part of pack fees, bonding curve fees (after the creator's share) and DAMM v2 LP fees from its locked liquidity.",
-  HoldersRevenue: "Part of pack fees credited to a coin's holders through Mega Packs.",
   SupplySideRevenue: "Pack fees to referrers and creators, bonding curve fees to creators, Meteora and referrals, and DAMM v2 LP fees to other LPs.",
 };
 
@@ -132,7 +131,6 @@ const breakdownMethodology = {
   },
   Revenue: {
     [LABELS.PACK_TO_GABOX]: "Part of the pack fee sent to the Gabox platform admin.",
-    [LABELS.PACK_TO_HOLDERS]: "Part of the pack fee credited to a machine's Mega Pack for the coin's holders.",
     [LABELS.CURVE_TO_GABOX]: "Gabox's partner share of bonding curve trading fees, after the creator's share.",
     [LABELS.LP_TO_GABOX]: "LP fees earned by Gabox's permanently locked liquidity in graduated pools.",
   },
@@ -140,9 +138,6 @@ const breakdownMethodology = {
     [LABELS.PACK_TO_GABOX]: "Part of the pack fee sent to the Gabox platform admin.",
     [LABELS.CURVE_TO_GABOX]: "Gabox's partner share of bonding curve trading fees, after the creator's share.",
     [LABELS.LP_TO_GABOX]: "LP fees earned by Gabox's permanently locked liquidity in graduated pools.",
-  },
-  HoldersRevenue: {
-    [LABELS.PACK_TO_HOLDERS]: "Part of the pack fee credited to a machine's Mega Pack for the coin's holders.",
   },
   SupplySideRevenue: {
     [LABELS.PACK_TO_REFERRERS]: "Part of the pack fee paid to the buyer's referrer.",
