@@ -5,7 +5,9 @@ import { getEnv } from "../../helpers/env";
 import { httpGet, httpPost } from "../../utils/fetchURL";
 
 const API_URL = "https://api.mainnet.aptoslabs.com/decibel/api/v1/daily_stats";
-const APTOS_GRAPHQL = "https://api.mainnet.aptoslabs.com/v1/graphql";
+// The api.mainnet.aptoslabs.com gateway times out (HTTP 408 after 10s) on this treasury
+// query; the public indexer answers the same query in ~1s and does not take an API key.
+const APTOS_GRAPHQL = "https://indexer.mainnet.aptoslabs.com/v1/graphql";
 
 // matches fee_treasury::get_fee_vault_address() on the Decibel package
 const FEE_TREASURY_ADDRESS =
@@ -81,8 +83,7 @@ const getTreasuryDepositsUsd = async (
           limit: PAGE_SIZE,
           offset,
         },
-      },
-      { headers: { Authorization: `Bearer ${getEnv("DECIBEL_API_KEY")}` } }
+      }
     );
     if (response.errors)
       throw new Error(`decibel: treasury deposit query failed: ${response.errors.map((error: any) => error.message).join("; ")}`);
