@@ -48,8 +48,7 @@ const extraPools: { [chain: Chain]: any[] } = {
   })),
 };
 
-// Funds whose TVL is on the Solv Basis Trading listing (projects/solv-protocol-funds counts their token supply),
-// so fees/solv-basis-trading counts their fees and this adapter skips them.
+// funds whose TVL is on the Solv Basis Trading listing: fees/solv-basis-trading counts them, this adapter skips them
 export const basisTradingPoolIds = new Set([
   "0x4d4a6c1ec2386c5149c520a3c278dec0044bdac5798cfbb63ce224227b9899c5", // SolvBTC Trading Strategy Vault, BSC
   "0x08fc00105d8daadd85946ab00e1d3e2f20b04008a00fbe6e0fac7c956cd5846f", // SolvBTC.JUP, BSC
@@ -95,19 +94,31 @@ const fetch: FetchV2 = async (options) => {
   };
 };
 
-export async function fees(options: FetchOptions, pools: any[], yieldLabel: string = METRIC.STAKING_REWARDS) {
+export async function fees(options: FetchOptions, configPools: any[], yieldLabel: string = METRIC.STAKING_REWARDS) {
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  if (!pools || pools.length === 0)
+  if (!configPools || configPools.length === 0)
     return { dailyFees, dailyRevenue, dailySupplySideRevenue };
-  
-  const shareConcretes = await concrete(pools, options);
+
+  const shareConcretes = await concrete(configPools, options);
+  const slotBaseInfos = await options.api.multiCall({
+    abi: `function slotBaseInfo(uint256 slot_) view returns (tuple(address issuer, address currency, uint64 valueDate, uint64 maturity, uint64 createTime, bool transferable, bool isValid))`,
+    calls: configPools.map((pool: { openFundShareAddress: string; openFundShareSlot: string }) => ({
+      target: shareConcretes[pool.openFundShareAddress],
+      params: [pool.openFundShareSlot],
+    })),
+  });
+  // a fund's slot reads createTime 0 until the fund is created; count a fund from the first window that starts after its creation
+  const isLive = (info: any) => Number(info.createTime) > 0 && Number(info.createTime) <= options.fromTimestamp;
+  const pools = configPools.filter((_, i) => isLive(slotBaseInfos[i]));
+  const poolBaseInfos = slotBaseInfos.filter(isLive);
+
   const fromTimestamp = options.fromTimestamp * 1000;
   const toTimestamp = options.toTimestamp * 1000;
 
-  const [yesterdayNavs, todayNavs, poolBaseInfos, todayShareTotalValues] = await Promise.all([
+  const [yesterdayNavs, todayNavs, todayShareTotalValues] = await Promise.all([
     options.fromApi.multiCall({
       abi: "function getSubscribeNav(bytes32 poolId_, uint256 time_) view returns (uint256 nav_, uint256 navTime_)",
       calls: pools.map((pool: { navOracle: string; poolId: string }) => ({
@@ -120,13 +131,6 @@ export async function fees(options: FetchOptions, pools: any[], yieldLabel: stri
       calls: pools.map((pool: { navOracle: string; poolId: string }) => ({
         target: pool.navOracle,
         params: [pool.poolId, toTimestamp],
-      })),
-    }),
-    options.api.multiCall({
-      abi: `function slotBaseInfo(uint256 slot_) view returns (tuple(address issuer, address currency, uint64 valueDate, uint64 maturity, uint64 createTime, bool transferable, bool isValid))`,
-      calls: pools.map((pool: { openFundShareAddress: string; openFundShareSlot: string }) => ({
-        target: shareConcretes[pool.openFundShareAddress],
-        params: [pool.openFundShareSlot],
       })),
     }),
     options.toApi.multiCall({
