@@ -3,8 +3,7 @@ import { CHAIN } from "../helpers/chains";
 
 const LEVERUP_DIAMOND = '0xea1b8E4aB7f14F7dCA68c5B214303B13078FC5ec';
 
-// LeverUp V2 reports open interest through an on-chain view. Periods before the V2 upgrade
-// fall back to the original method so existing history stays unchanged.
+// V2 upgrade, which added the tradingOpenInterestUsd view; earlier days read per-market sides.
 const OI_VIEW_FROM_TIME = 1782291416;
 
 const oiAbi =
@@ -15,18 +14,15 @@ const getMarketInfosAbi =
   'function getMarketInfos(address[] pairBases) view returns ((address pairBase, uint256 longQty, uint256 shortQty, uint128 lpLongAvgPrice, uint128 lpShortAvgPrice, int256 fundingFeeRate)[])';
 
 async function fetch(options: FetchOptions) {
-  // LeverUp V2: read open interest from the on-chain view.
   if (options.startTimestamp >= OI_VIEW_FROM_TIME) {
     const oi = await options.api.call({
       target: LEVERUP_DIAMOND,
       abi: oiAbi,
     });
-    // totalUsd is longUsd + shortUsd, and the two sides are independent, so the one-sided
-    // figure is their average.
+    // totalUsd counts every position on both sides (longUsd always equals shortUsd), so halve it.
     return { openInterestAtEnd: Number(oi.totalUsd) / 1e18 / 2 };
   }
 
-  // Pre-V2 days: original method, so existing history is reproduced unchanged.
   const pairs = await options.api.call({
     target: LEVERUP_DIAMOND,
     abi: pairsV4Abi,
@@ -53,13 +49,13 @@ async function fetch(options: FetchOptions) {
     shortOpenInterest += (sQty * sPrice) / 1e28;
   });
 
-  // The two sides are independent (they have run 37% apart historically), so the one-sided
-  // figure is their average rather than either leg.
-  return { openInterestAtEnd: (longOpenInterest + shortOpenInterest) / 2 };
+  // Pool venue: traders' longs and shorts each face the LP, so long + short counts each position once.
+  return { openInterestAtEnd: longOpenInterest + shortOpenInterest };
 }
 
 const adapter: SimpleAdapter = {
   version: 2,
+  pullHourly: false, // OI is a snapshot; hourly records would be summed into the daily value
   chains: [CHAIN.MONAD],
   fetch,
   start: '2025-11-23',
