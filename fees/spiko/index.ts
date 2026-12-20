@@ -14,10 +14,8 @@ const YEAR_IN_SECONDS = 365 * 24 * 60 * 60;
 const TOKEN_DECIMALS = 5;
 
 // NAV priced to USD via a coingecko stablecoin (`asset`, USD/EUR funds) or an FX feed (`fx`,
-// GBP/CHF funds). NAVs come from Spiko's public daily net-asset-values API: the per-chain NAV
-// oracles have drifted out of sync (the Ethereum feeds froze in Jan 2025, Etherlink lags by
-// weeks and the Polygon feeds froze from 2026-07-15 to 2026-10-15), and a stale oracle books
-// months of NAV growth on the day it finally updates.
+// GBP/CHF funds). NAVs come from Spiko's daily net-asset-values API, since the on-chain NAV
+// oracles go stale for weeks at a time.
 type Fund = { asset?: string; fx?: string; managementFeeRate: number };
 
 // Management fee: 0.25% for the T-bill funds, 0.10% for the Cash & Carry funds (which also charge a
@@ -115,8 +113,9 @@ const TOKENS: Record<string, Record<string, string | string[]>> = {
 };
 
 // Stellar (Soroban) and Starknet have no on-chain reader in this repo and only retain
-// recent state over RPC, so their supply is read at the latest ledger/block (not the
-// historical period boundary). NAV still comes from the canonical Polygon oracle above.
+// recent state over RPC, so their supply is read at the latest ledger/block and older
+// windows can't be backfilled.
+const LATEST_SUPPLY_MAX_AGE = 2 * 24 * 60 * 60;
 const STELLAR_TOKENS: Record<string, string> = {
   USTBL: "CARUUX2FZNPH6DGJOEUFSIUQWYHNL5AVDV7PMVSHWL7OBYIBFC76F4TO",
   EUTBL: "CBGV2QFQBBGEQRUKUMCPO3SZOHDDYO6SCP5CH6TW7EALKVHCXTMWDDOF",
@@ -278,6 +277,8 @@ async function getSupplies(options: FetchOptions): Promise<Record<string, number
   const out: Record<string, number> = {};
 
   if (chain === CHAIN.STELLAR || chain === CHAIN.STARKNET) {
+    if (Date.now() / 1e3 - options.toTimestamp > LATEST_SUPPLY_MAX_AGE)
+      throw new Error(`Spiko: ${chain} supply is only readable at the latest ledger, can't backfill ${new Date(options.toTimestamp * 1e3).toISOString()}`);
     const tokenMap = chain === CHAIN.STELLAR ? STELLAR_TOKENS : STARKNET_TOKENS;
     const read = chain === CHAIN.STELLAR ? getStellarSupply : getStarknetSupply;
     for (const [fund, contract] of Object.entries(tokenMap)) {
@@ -308,9 +309,7 @@ async function getSupplies(options: FetchOptions): Promise<Record<string, number
 // across all chain fetches in the run.
 type NavPair = { before: number; after: number };
 
-// The last NAV Spiko had published for a fund at each end of the period. Spiko publishes one
-// NAV per fund per business day, so reading the daily series also avoids a frozen on-chain oracle
-// bunching several months of NAV growth into the day it finally updates.
+// The last NAV Spiko had published for a fund at each end of the period.
 async function getApiNav(fund: string, { fromTimestamp, toTimestamp }: FetchOptions): Promise<NavPair> {
   const startDay = new Date((fromTimestamp - NAV_API_LOOKBACK) * 1e3).toISOString().slice(0, 10);
   const rows = await fetchURL(`${NAV_API}/${fund}?startDay=${startDay}`); // every NAV since startDay, oldest first
@@ -320,8 +319,7 @@ async function getApiNav(fund: string, { fromTimestamp, toTimestamp }: FetchOpti
     throw new Error(`Spiko: no ${fund} NAV published by ${new Date(toTimestamp * 1e3).toISOString()}`);
   }
   const beforeRows = publishedBy(fromTimestamp);
-  // A fund's first NAV is published during its launch day, with no earlier print for the start
-  // of that window; use the first NAV in the window as the start so the launch day books no yield.
+  // A fund's launch day has no earlier NAV: start from its first one so that day books no yield.
   const before = beforeRows.length ? Number(beforeRows[beforeRows.length - 1].amount.value) : Number(afterRows[0].amount.value);
   const after = Number(afterRows[afterRows.length - 1].amount.value);
   return { before, after };
@@ -372,8 +370,6 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
     getFxRates(options),
   ]);
 
-  // Resolve NAV only for funds that actually hold supply on this chain; the per-fund cache
-  // shares the API response across chain fetches for the same period.
   const activeFunds = Object.keys(supplies).filter((fund) => supplies[fund] > 0);
   const navs = await Promise.all(activeFunds.map((fund) => getFundNav(fund, options)));
   const navByFund: Record<string, NavPair> = {};
@@ -419,7 +415,7 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
 
 const methodology = {
   Fees: "Net NAV growth from Spiko funds (USTBL/EUTBL/UKTBL/SPKCC/eurSPKCC and the SAFO Amundi Overnight Swap funds, including their D share classes) distributed to holders, plus Spiko's annual management fee. The published NAV is already net of fees, so the management fee is added on top to reconstruct gross fees.",
-  Revenue: "Spiko management fees on assets under management: 0.25%/yr for the T-bill funds (USTBL/EUTBL/UKTBL), 0.10%/yr for the Cash & Carry funds (SPKCC/eurSPKCC), 0.25%/yr for the Amundi Overnight Swap funds (SAFO/eurSAFO/gbpSAFO/chfSAFO), and 0.35%/yr for their D share classes (SAFOd/eurSAFOd/gbpSAFOd). The Cash & Carry funds also charge a 25% performance fee above the risk-free rate (SOFR) that is not captured, since only the net NAV is published on-chain.",
+  Revenue: "Spiko management fees on assets under management: 0.25%/yr for the T-bill funds (USTBL/EUTBL/UKTBL), 0.10%/yr for the Cash & Carry funds (SPKCC/eurSPKCC), 0.25%/yr for the Amundi Overnight Swap funds (SAFO/eurSAFO/gbpSAFO/chfSAFO), and 0.35%/yr for their D share classes (SAFOd/eurSAFOd/gbpSAFOd). The Cash & Carry funds also charge a 25% performance fee above the risk-free rate (SOFR) that is not captured, since only the net NAV is published.",
   ProtocolRevenue: "Same as Revenue — all management fees accrue to Spiko.",
   SupplySideRevenue: "Net NAV growth from Spiko fund asset yields, distributed to token holders.",
 };
@@ -454,8 +450,8 @@ const adapter: Adapter = {
     [CHAIN.ARBITRUM]: { start: '2024-10-25' },
     [CHAIN.BASE]: { start: '2025-02-12' },
     [CHAIN.ETHERLINK]: { start: '2025-02-12' },
-    [CHAIN.STARKNET]: { start: '2024-11-26', runAtCurrTime: true },
-    [CHAIN.STELLAR]: { start: '2025-10-01', runAtCurrTime: true },
+    [CHAIN.STARKNET]: { start: '2024-11-26' },
+    [CHAIN.STELLAR]: { start: '2025-10-01' },
     [CHAIN.SOLANA]: { start: '2026-07-23' },
   },
 };
