@@ -87,6 +87,12 @@ interface IPool {
 const SwapEvent = 'event Swap(bytes32 indexed id, address indexed sender, int128 amount0, int128 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick, uint24 fee)';
 const ModifyLiquidityEvent = 'event ModifyLiquidity(bytes32 indexed id, address indexed sender, int24 tickLower, int24 tickUpper, int256 liquidityDelta, bytes32 salt)';
 const FunctionPoolKeys = 'function poolKeys(bytes25) view returns(address currency0, address currency1, uint24 fee, int24 tickSpacing, address hooks)';
+// Uniswap v4 allows an LP fee up to 100% (1_000_000 pips). Pools charging an
+// extreme fee are spam/honeypot pools - a swap that gives up nearly the whole
+// input as fee is not a market. Fake-ticker DOGE pools charging 99.9996% turned
+// single swaps into $167M of daily fees on 2026-12-20, while organic v4 pools
+// on the day stayed under 1.25%. Skip pools whose applied fee is above 10%.
+const MAX_LP_FEE_PIPS = 100_000
 
 const Configs: Record<string, IUniswapConfig> = {
   [CHAIN.ETHEREUM]: {
@@ -448,13 +454,18 @@ async function fetch(options: FetchOptions) {
             continue;
           }
 
+          const feePips = Number(event.fee)
+          if (feePips > MAX_LP_FEE_PIPS) {
+            continue;
+          }
+
           // price via the native coin (currency0 is the zero address in native pools)
           // or a core asset where possible, so long-tail tokens with thin liquidity
           // don't set the USD value - same preference addOneToken applies for v2/v3
           const useToken0 = currency0 === ADDRESSES.null || isCoreAsset(options.chain, currency0) || !isCoreAsset(options.chain, currency1)
           const token = useToken0 ? currency0 : currency1
           const amount = Math.abs(Number(useToken0 ? event.amount0 : event.amount1))
-          dailyFees.add(token, amount * (Number(event.fee) / 1e6), METRIC.SWAP_FEES)
+          dailyFees.add(token, amount * (feePips / 1e6), METRIC.SWAP_FEES)
           dailyVolume.add(token, amount)
         }
       }
