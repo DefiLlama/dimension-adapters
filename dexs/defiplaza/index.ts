@@ -18,6 +18,9 @@ const thegraph_endpoints = sdk.graph.modifyEndpoint('4z9FBF12CrfoQJhAkWicqzY2fKY
 const radix_endpoint = "https://radix.defiplaza.net/api/defillama/volume";
 // Days the source published a bad figure; store 0 instead of that day.
 const badDays: Record<string, string[]> = {
+  [CHAIN.ETHEREUM]: [
+    '2024-07-05', // 13:15 UTC swap-logic exploit: the subgraph daily bucket holds ~$43.7M swapUSD from 23 exploit swaps
+  ],
   [CHAIN.RADIXDLT]: [
     '2026-10-03',
   ],
@@ -33,6 +36,15 @@ const adapter: SimpleAdapter = {
   adapter: {
     [CHAIN.ETHEREUM]: {
       fetch: async (options: FetchOptions): Promise<FetchResultGeneric> => {
+        if (badDays[options.chain]?.includes(options.dateString)) {
+          return {
+            dailyVolume: 0,
+            dailyFees: 0,
+            dailyUserFees: 0,
+            dailySupplySideRevenue: 0,
+          }
+        }
+
         const graphData = (await request(thegraph_endpoints, gql`
 {
   factories(first: 1) {
@@ -40,13 +52,22 @@ const adapter: SimpleAdapter = {
     totalTradeVolumeUSD
     totalFeesEarnedUSD
   }
-  dailies(first: 1, where:{date_lte: ${options.toTimestamp}}, orderBy: date, orderDirection:desc) {
+  dailies(first: 1, where:{date_lt: ${options.endTimestamp}, date_gte: ${options.startTimestamp}}, orderBy: date, orderDirection:desc) {
     date
     tradeVolumeUSD
     swapUSD
     feesUSD
   }
 }`));
+        // The subgraph only writes a dailies row on days with at least one swap.
+        if (graphData.dailies.length === 0) {
+          return {
+            dailyVolume: 0,
+            dailyFees: 0,
+            dailyUserFees: 0,
+            dailySupplySideRevenue: 0,
+          }
+        }
         const dailySupplySideRevenue = graphData.dailies[0].feesUSD;
         const dailyFees = dailySupplySideRevenue;
         const dailyUserFees = dailyFees;
