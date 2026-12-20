@@ -13,6 +13,13 @@ const LIDO_ORACLE_V1 = '0x442af784A788A5bd6F42A01Ebe9F287a871243fb'
 const LIDO_STAKING_ROUTER = '0xFdDf38947aFB03C621C71b06C9C70bce73f12999';
 const LIDO_AGENT = '0x3e40D73EB977Dc6a537aF587D48316feE66E9C8c'
 const BUYBACKS_SAFE = '0xf6F0732c1e9971497342C295141566E6F1A31e96'
+// Swaps and instant stETH/wstETH exits in the Lido dApp and Staking Widget run through the CoW Swap widget with a 30 bps
+// partner fee to the Agent (app codes 'Lido dApp Staking', 'Lido dApp Swap', 'Lido Staking Widget', e.g.
+// https://api.cow.fi/mainnet/api/v1/app_data/0x155fa56a9b3d278c53a36e6b67cc69640e83bf6f1200f1ed6f7b12f691537f65).
+// CoW Protocol pays it weekly, net of its cut, from its "Solver payouts" Safe (https://docs.cow.fi/governance/multisigs):
+// in ETH to the Agent until 2026-08-06, then to a Safe that turns it into stETH and sends it to the Agent
+const COW_PAYOUT_SAFE = '0xA03be496e67Ec29bC62F01a428683D7F9c204930'
+const COW_PARTNER_FEE_FORWARDER = '0x0a61B9f341A3eC8a8112D7dd6FBBC62B7fdf437e'
 // FEE_DISTRIBUTOR() of the StakingRouter modules that have one. rebateRecipient() on each is the Agent: on a performance-oracle
 // report with a rebate, processOracleReport sends it the part of the module fee that is not distributed to operators
 const MODULE_FEE_DISTRIBUTORS = [
@@ -61,6 +68,7 @@ const POST_TOTAL_SHARES_EVENT = 'event PostTotalShares(uint256 postTotalPooledEt
 const EL_REWARDS_RECEIVED_EVENT = 'event ELRewardsReceived(uint256 amount)'
 const STAKING_ROUTER_FEE_DISTRIBUTION_ABI = 'function getStakingFeeAggregateDistributionE4Precision() view returns (uint16 modulesFee, uint16 treasuryFee)';
 const VAULT_TRANSFER_EVENT = 'event VaultTransfer(address indexed token, address indexed to, uint256 amount)'
+const VAULT_DEPOSIT_EVENT = 'event VaultDeposit(address indexed token, address indexed sender, uint256 amount)'
 const SPENDABLE_AMOUNT_CHANGED_EVENT = 'event SpendableAmountChanged(uint256 _alreadySpentAmount, uint256 _spendableBalance, uint256 indexed _periodStartTimestamp, uint256 _periodEndTimestamp)'
 const GET_ALLOWED_RECIPIENTS_ABI = 'function getAllowedRecipients() view returns (address[])'
 
@@ -211,9 +219,27 @@ const fetch = async (options: FetchOptions) => {
   dailyProtocolRevenue.addBalances(dailyRevenue, 'DAO treasury share')
   dailyProtocolRevenue.subtract(dailyHoldersRevenue, 'DAO treasury share')
 
+  // CoW Swap partner fee, booked on the day the Agent receives it: stETH from the forwarding Safe, and ETH paid to the Agent
+  // directly (VaultDeposit with token 0x0)
+  const cowPartnerFees = await addTokensReceived({
+    options,
+    target: LIDO_AGENT,
+    fromAdddesses: [COW_PARTNER_FEE_FORWARDER],
+    tokens: [STETH]
+  })
+  const ethDeposits = await options.getLogs({ target: LIDO_AGENT, eventAbi: VAULT_DEPOSIT_EVENT })
+  for (const log of ethDeposits) {
+    if (log.token.toLowerCase() === ADDRESSES.null && log.sender.toLowerCase() === COW_PAYOUT_SAFE.toLowerCase()) cowPartnerFees.addGasToken(log.amount)
+  }
+  const dailyUserFees = options.createBalances()
+  dailyFees.addBalances(cowPartnerFees, 'CoW Swap Partner Fees')
+  dailyUserFees.addBalances(cowPartnerFees, 'CoW Swap Partner Fees')
+  dailyRevenue.addBalances(cowPartnerFees, 'CoW Swap Partner Fees')
+  dailyProtocolRevenue.addBalances(cowPartnerFees, 'CoW Swap Partner Fees')
+
   return {
     dailyFees,
-    dailyUserFees: 0,
+    dailyUserFees,
     dailyRevenue,
     dailyProtocolRevenue,
     dailySupplySideRevenue,
@@ -229,25 +255,31 @@ const adapter: Adapter = {
   start: '2020-12-19',
   allowNegativeValue: true, // revenue nets out Rewards Share and tier-rebate batches on their payment day; protocol revenue also nets out lumpy LDO buybacks
   methodology: {
-    Fees: "Staking rewards earned by all ETH staked with Lido: consensus-layer validator rewards plus execution-layer rewards (priority fees and MEV), as booked by each daily oracle report.",
-    UserFees: "Lido takes no fees from users.",
-    Revenue: "Lido takes a 10% fee on staking rewards; Revenue is only the DAO-treasury portion of that fee (net of the node-operator share, which is a cost of production booked as SupplySideRevenue). From Lido V2 (first report 2023-05-16) the treasury/operator split is the validator-share-weighted aggregate read from the StakingRouter at the oracle report's block; before V2 the split was a fixed 5%/5%, so half the fee is treasury. Rewards Share payouts to partners and Curated Module tier rebates, which the DAO pays out of its share through the Rewards Share Easy Track, are deducted on the day they are paid. The part of the module fee that staking modules do not distribute to operators and send back to the DAO treasury (rebates) is added on the day it is received.",
+    Fees: "Staking rewards earned by all ETH staked with Lido: consensus-layer validator rewards plus execution-layer rewards (priority fees and MEV), as booked by each daily oracle report, plus the CoW Swap partner fee on swaps and instant withdrawals made in the Lido dApp and Staking Widget, net of CoW Protocol's share, on the day CoW Protocol's payout reaches the DAO treasury.",
+    UserFees: "Users pay a 0.3% partner fee on swaps and instant stETH/wstETH withdrawals made through the CoW Swap widget in the Lido dApp and Staking Widget. CoW Protocol keeps its share and pays the rest weekly to the DAO treasury; it is counted on the day the treasury receives it. Lido takes no other fee from users.",
+    Revenue: "Lido takes a 10% fee on staking rewards; Revenue is only the DAO-treasury portion of that fee (net of the node-operator share, which is a cost of production booked as SupplySideRevenue). From Lido V2 (first report 2023-05-16) the treasury/operator split is the validator-share-weighted aggregate read from the StakingRouter at the oracle report's block; before V2 the split was a fixed 5%/5%, so half the fee is treasury. Rewards Share payouts to partners and Curated Module tier rebates, which the DAO pays out of its share through the Rewards Share Easy Track, are deducted on the day they are paid. The part of the module fee that staking modules do not distribute to operators and send back to the DAO treasury (rebates) is added on the day it is received. The CoW Swap partner fee from the Lido dApp, which CoW Protocol pays to the DAO treasury net of its share, is added on the day it is received.",
     HoldersRevenue: "Tracks LIDO bought back by the DAO as part of the LDO Accumulation Program",
-    ProtocolRevenue: "DAO-treasury portion of the 10% fee, plus the module fee rebates it receives from staking modules, minus the Rewards Share payouts and Curated Module tier rebates paid from it and the LDO bought back under the LDO Accumulation Program; excludes the node-operator share net of those rebates.",
+    ProtocolRevenue: "DAO-treasury portion of the 10% fee, plus the module fee rebates it receives from staking modules and the CoW Swap partner fee from the Lido dApp, minus the Rewards Share payouts and Curated Module tier rebates paid from it and the LDO bought back under the LDO Accumulation Program; excludes the node-operator share net of those rebates.",
     SupplySideRevenue: "Staking rewards earned by stETH holders, the node-operator share of the 10% fee (paid to operators for running validators) minus the part staking modules send back to the DAO treasury, and the Rewards Share payouts and Curated Module tier rebates the DAO pays out of its share."
   },
   breakdownMethodology: {
     Fees: {
       [METRIC.STAKING_REWARDS]: 'ETH rewards from running Beacon chain validators (consensus-layer balance change plus withdrawals, net of principal), as booked by each oracle report.',
       [METRIC.MEV_REWARDS]: 'Execution-layer rewards (priority fees and MEV tips paid by block builders) withdrawn from the Lido Execution Layer Rewards Vault at each oracle report.',
+      'CoW Swap Partner Fees': 'The 0.3% partner fee on swaps and instant withdrawals made through the CoW Swap widget in the Lido dApp and Staking Widget, net of CoW Protocol\'s share, on the day CoW Protocol\'s weekly payout reaches the DAO treasury (Lido Agent).',
+    },
+    UserFees: {
+      'CoW Swap Partner Fees': 'The 0.3% partner fee users pay on swaps and instant withdrawals made through the CoW Swap widget in the Lido dApp and Staking Widget, net of CoW Protocol\'s share, on the day it reaches the DAO treasury.',
     },
     Revenue: {
       [METRIC.STAKING_REWARDS]: 'DAO treasury share of staking rewards. From Lido V2 (first report 2023-05-16) the ratio is read from StakingRouter.getStakingFeeAggregateDistributionE4Precision() at the oracle report block — treasuryFee / (modulesFee + treasuryFee); before V2 it is the fixed 5%/5% split (treasury share 0.5). Net of the Rewards Share payouts and tier rebates paid that day (see SupplySideRevenue), so negative on some payout days.',
       [METRIC.MEV_REWARDS]: 'DAO treasury share of MEV rewards.',
       'Module fee rebates to DAO treasury': 'Part of the module fee not distributed to node operators: stETH the fee distributors of the Community Staking modules and Curated Module v2 send to the DAO treasury, on the day it is received.',
+      'CoW Swap Partner Fees': 'All of the CoW Swap partner fee CoW Protocol pays out for Lido dApp orders goes to the DAO treasury, on the day it is received.',
     },
     ProtocolRevenue: {
       'DAO treasury share': 'DAO treasury share of the 10% fee on staking and MEV rewards, plus the module fee rebates received from staking modules, minus Rewards Share payouts and tier rebates and minus LDO bought back under the LDO Accumulation Program (negative on some payout and buyback days).',
+      'CoW Swap Partner Fees': 'All of the CoW Swap partner fee CoW Protocol pays out for Lido dApp orders goes to the DAO treasury, on the day it is received.',
     },
     SupplySideRevenue: {
       'Staking rewards to ETH stakers': 'Share of ETH rewards from running Beacon chain validators to stakers.',

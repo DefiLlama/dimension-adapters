@@ -181,6 +181,7 @@ type LiquityV1Config = {
   start?: string;
   troveManager: string
   stableCoin: string
+  stableCoinAtPar?: boolean
   holderRevenuePercentage?: number
   protocolRevenuePercentage?: number
   redemptionEvent?: string
@@ -207,6 +208,11 @@ export const getLiquityV1LogAdapter: any = (config: LiquityV1Config): FetchV2 =>
 
     const redemptionEvent = config.redemptionEvent || RedemptionEvent
     const borrowingEvent = config.borrowingEvent || BorrowingEvent
+
+    const addStable = (balances: ReturnType<FetchOptions['createBalances']>, amount: bigint, label?: string) => {
+      if (config.stableCoinAtPar) balances.addUSDValue(Number(amount) / 1e18, label)
+      else balances.add(config.stableCoin, amount, label)
+    }
 
     // Get brrower operator contract
     const borrowerOperator = await api.call({ abi: 'address:borrowerOperationsAddress', target: config.troveManager })
@@ -246,16 +252,16 @@ export const getLiquityV1LogAdapter: any = (config: LiquityV1Config): FetchV2 =>
 
     // get _LUSDFee from event - borrow fees are revenue
     borrowingLogs.forEach((logs) => {
-      dailyFees.add(config.stableCoin, BigInt(logs['_LUSDFee']), METRICS.BorrowFees)
-      dailyRevenue.add(config.stableCoin, BigInt(logs['_LUSDFee']) * BigInt(revenueRatio), METRICS.BorrowFees)
-      dailyProtocolRevenue.add(config.stableCoin, BigInt(logs['_LUSDFee']) * BigInt(protocolRevenueratio), METRICS.BorrowFees)
-      dailyHoldersRevenue.add(config.stableCoin, BigInt(logs['_LUSDFee']) * BigInt(holdersRevenueRatio), METRICS.BorrowFees)
+      addStable(dailyFees, BigInt(logs['_LUSDFee']), METRICS.BorrowFees)
+      addStable(dailyRevenue, BigInt(logs['_LUSDFee']) * BigInt(revenueRatio), METRICS.BorrowFees)
+      addStable(dailyProtocolRevenue, BigInt(logs['_LUSDFee']) * BigInt(protocolRevenueratio), METRICS.BorrowFees)
+      addStable(dailyHoldersRevenue, BigInt(logs['_LUSDFee']) * BigInt(holdersRevenueRatio), METRICS.BorrowFees)
     })
 
     // get _LUSDGasCompensation from event - gas compensations are supplySideRevenue
     liquidationLogs.forEach((logs) => {
-      dailyFees.add(config.stableCoin, BigInt(logs['_LUSDGasCompensation']), METRICS.GasCompensation)
-      dailySupplySideRevenue.add(config.stableCoin, BigInt(logs['_LUSDGasCompensation']), METRICS.GasCompensation)
+      addStable(dailyFees, BigInt(logs['_LUSDGasCompensation']), METRICS.GasCompensation)
+      addStable(dailySupplySideRevenue, BigInt(logs['_LUSDGasCompensation']), METRICS.GasCompensation)
 
       if (config.collateralCoin) {
         dailyFees.addToken(config.collateralCoin, BigInt(logs['_collGasCompensation']), METRICS.GasCompensation)
@@ -274,9 +280,11 @@ export const getLiquityV1LogAdapter: any = (config: LiquityV1Config): FetchV2 =>
     liquidationLogs.forEach((logs) => {
       if (config.collateralCoin) liquidationGain.add(config.collateralCoin, BigInt(logs['_liquidatedColl']))
       else liquidationGain.addGasToken(BigInt(logs['_liquidatedColl']))
-      liquidationLoss.add(config.stableCoin, BigInt(logs['_liquidatedDebt']))
+      addStable(liquidationLoss, BigInt(logs['_liquidatedDebt']))
     })
-    const liquidationProfitUsd = (await liquidationGain.getUSDValue()) - (await liquidationLoss.getUSDValue())
+    const liquidationLossUsd = await liquidationLoss.getUSDValue()
+    if (liquidationLogs.length && !liquidationLossUsd) throw new Error(`no price for ${config.stableCoin}`)
+    const liquidationProfitUsd = (await liquidationGain.getUSDValue()) - liquidationLossUsd
     if (liquidationProfitUsd > 0) {
       dailyFees.addUSDValue(liquidationProfitUsd, METRICS.LiquidationProfit)
       dailySupplySideRevenue.addUSDValue(liquidationProfitUsd, METRICS.LiquidationProfit)
@@ -383,6 +391,7 @@ const v1Entries: Record<string, any> = {
       redemptionEvent: 'event Redemption(uint256 _attemptedTHUSDAmount, uint256 _actualTHUSDAmount, uint256 _collateralSent, uint256 _ETHFee)',
       borrowingEvent: 'event THUSDBorrowingFeePaid(address indexed _borrower, uint256 _LUSDFee)',
       stableCoin: '0xCFC5bD99915aAa815401C5a41A927aB7a38d29cf',
+      stableCoinAtPar: true, // thUSD trades too rarely to be priced; valued at its $1 redemption par
       collateralCoin: ADDRESSES.ethereum.tBTC, // tBTC
       protocolRevenuePercentage: 100,
     },

@@ -51,7 +51,7 @@ const blockscoutStatsChains: Record<string, ChainConfig> = {
   lisk: { chain: CHAIN.LISK, baseUrl: "https://blockscout.lisk.com", version: 2 },
   lumia: { chain: CHAIN.LUMIA, baseUrl: "https://explorer.lumia.org", version: 2 },
   // matchain: { chain: CHAIN.MATCHAIN, baseUrl: "https://matchscan.io", version: 2 }, // explorer no longer runs blockscout (lite mode, stats api 503 since Oct 2026); moved to RPC metrics in feeHistoryUsers.ts
-  mode: { chain: CHAIN.MODE, baseUrl: "https://explorer.mode.network", version: 2 },
+  // mode: { chain: CHAIN.MODE, baseUrl: "https://explorer.mode.network", version: 2 }, // explorer no longer runs blockscout (every /api path 404 since 2026-11-29); no replacement: 15,818 of 43,200 blocks a day hold user txs, so the feeHistoryUsers route is ~1,300 receipt batches a day and did not finish in 15 minutes on the public RPCs
   neon: { chain: CHAIN.NEON, baseUrl: "https://neon.blockscout.com", version: 2 },
   "orderly-network": { chain: CHAIN.ORDERLY, baseUrl: "https://explorer.orderly.network", version: 2, start: "2023-10-06" },
   perennial: { chain: CHAIN.PERENNIAL, baseUrl: "https://explorer.perennial.foundation", version: 1 },

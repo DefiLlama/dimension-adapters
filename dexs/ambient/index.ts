@@ -63,5 +63,6 @@ export default {
   adapter,
   version: 2,
   pullHourly: false, // passes the window, source unreachable 2026-11, unverified
+  deadFrom: '2026-12-09', // Ambient removed the swap proxy on Ethereum and Scroll on 2026-12-08 (Withdraw-only DEX); last volume day 2026-12-08
   methodology
 };

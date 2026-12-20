@@ -594,7 +594,10 @@ export const getUniV2LogAdapter: any = (v2Config: UniV2Config): FetchV2 => {
       : await filterPools({ api, pairs: pairsToFilter, createBalances, maxPairSize, minUSDValue, enforceBalanceFailureRatio })
     const pairIds = Object.keys(filteredPairs)
     api.log(`uniV2RunLog: Filtered to ${pairIds.length}/${pairs.length} pairs Factory: ${factory} Chain: ${chain}`)
-    const isStablePair = noStablePairs ? [] : await api.multiCall({ abi: 'bool:stable', calls: pairIds, permitFailure: true })
+    // useSyncReserves marks a chain whose RPCs cannot serve state at the window's block, and an RPC failure fails
+    // the multiCall even with permitFailure. A pair's stable flag never changes, so read it at the head there.
+    const stableApi = useSyncReserves ? new ChainApi({ chain }) : api
+    const isStablePair = noStablePairs ? [] : await stableApi.multiCall({ abi: 'bool:stable', calls: pairIds, permitFailure: true })
     const pairFeeRates: number[] | undefined = pairFee && (await api.multiCall({ abi: pairFee.abi, calls: pairIds })).map((fee: string) => Number(fee) / pairFee.denominator)
 
     if (!pairIds.length) return {
@@ -674,7 +677,7 @@ const defaultFeeChangeEvent = 'event SetFee(uint24 feeOld, uint24 feeNew)'
 // Algebra Constants.COMMUNITY_FEE_DENOMINATOR, same on V1.9 and Integral
 const COMMUNITY_FEE_DENOMINATOR = 1e3
 
-export const getUniV3LogAdapter: any = ({ factory, poolCreatedEvent, swapEvent = defaultV3SwapEvent, customLogic, isAlgebraV3 = false, isAlgebraV2 = false, feeFromSlot0 = false, feeChangeEvent = defaultFeeChangeEvent, userFeesRatio, revenueRatio, protocolRevenueRatio, holdersRevenueRatio, blacklistPools, blacklistTokens, blacklistedAddresses, pools, getRevenueRatio, dynamicProtocolFees = false, algebraCommunityFee = false, noStateReads = false, protocolFeesInSwapEvent = false }: UniV3Config): FetchV2 => {
+export const getUniV3LogAdapter: any = ({ factory, extraKey, poolCreatedEvent, swapEvent = defaultV3SwapEvent, customLogic, isAlgebraV3 = false, isAlgebraV2 = false, feeFromSlot0 = false, feeChangeEvent = defaultFeeChangeEvent, userFeesRatio, revenueRatio, protocolRevenueRatio, holdersRevenueRatio, blacklistPools, blacklistTokens, blacklistedAddresses, pools, getRevenueRatio, dynamicProtocolFees = false, algebraCommunityFee = false, noStateReads = false, protocolFeesInSwapEvent = false }: UniV3Config): FetchV2 => {
   const blacklistedAddressesSet = blacklistedAddresses ? new Set(blacklistedAddresses.map(i => i.toLowerCase())) : null
   if (noStateReads && (!factory || isAlgebraV3 || isAlgebraV2 || algebraCommunityFee || dynamicProtocolFees || feeFromSlot0))
     throw new Error('noStateReads needs factory pools whose fee tier is in the PoolCreated log, every other option reads pool state')
@@ -695,7 +698,7 @@ export const getUniV3LogAdapter: any = ({ factory, poolCreatedEvent, swapEvent =
       const eventToUse = poolCreatedEvent ?? (isAlgebraV3 ? defaultAlgebraV3PoolCreatedEvent : defaultPoolCreatedEvent)
 
       factory = factory.toLowerCase()
-      const cacheKey = `tvl-adapter-cache/cache/logs/${chain}/${factory}.json`
+      const cacheKey = `tvl-adapter-cache/cache/logs/${chain}/${factory}${extraKey ? '-' + extraKey : ''}.json`
       const iface = new ethers.Interface([eventToUse])
       let { logs } = await cache.readCache(cacheKey, { readFromR2Cache: true })
       if (!logs?.length) throw new Error('No pairs found, is there TVL adapter for this already?')
@@ -998,6 +1001,7 @@ export interface UniGetRevenueRatioProps {
 
 type UniV3Config = {
   factory: string,
+  extraKey?: string,
   poolCreatedEvent?: string,
   swapEvent?: string,
   customLogic?: any,

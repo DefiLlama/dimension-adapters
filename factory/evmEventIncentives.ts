@@ -10,6 +10,19 @@ import { createFactoryExports } from "./registry";
 
 const padAddress = (address: string) => ethers.zeroPadValue(address.toLowerCase(), 32);
 
+const TOKENLON_TEAM_CLAIMANTS = [
+  "0xcc734cebf6bd685e1d74ac6b09bf2fca867d7791",
+  "0xd3b1617c0fbec30ad3451f113fddc9380815e1a7",
+];
+
+// Fables team Safes (same set as dexs/fables.ts); Kind.LIQUID claims to Seeder/Treasury Safe are the company's share, not LP incentives
+const FABLES_TEAM_SAFES = [
+  "0x385bc909ca7efd34788216ea97346d3ba75c94de", // Seeder Safe (company share weeks 1-2)
+  "0x9f887b9930e9e716286333bd8e291f64a8710f6f", // Treasury Safe (company share week 3+)
+  "0x215f159881964f1e924dbfe40e9e64181b0d4b73", // Team Safe
+  "0xb6bf951dfa853f365e7b9979701dd95f969d5b0d", // Admin Safe
+];
+
 const PENDLE_ETH = "ethereum:0x808507121b80c02388fad14726482e061b8da827";
 const PENDLE_MARKET_CLAIM_ABI = "event MarketClaimReward(address indexed market, uint256 amount)";
 const PENDLE_GAUGE_CONTROLLERS: Array<[string, string, string]> = [
@@ -28,6 +41,19 @@ const ETHFI_ETH = "ethereum:0xfe0c30065b384f05761f15d0cc899d4f9f9cc0eb";
 const ETHFI_MERKLE_CLAIMED_ABI = "event Claimed(uint256 index, address account, uint256 amount)";
 const ETHFI_SCROLL_TOKEN = "0x056a5fa5da84ceb7f93d36e545c5905607d8bd81";
 const ETHFI_OP_TOKEN = "0xe0080d2f853ecddbd81a643dc10da075df26fd3f";
+
+const EQB_ARBITRUM = "arbitrum:0xbfbcfe8873fe28dfa25f1099282b088d52bbad9c";
+const EQB_MINTED_ABI = "event Minted(address indexed to, uint256 amount)";
+const EQUILIBRIA_MINTERS: Array<[string, string, string]> = [
+  [CHAIN.ETHEREUM, "0x52f0bbe0325097ac93e1ec85c32a950e47789ca5", "2023-05-26"],
+  [CHAIN.ARBITRUM, "0x09bae4c38b1a9142726c6f08dc4d1260b0c8e94d", "2023-05-26"],
+  [CHAIN.BSC, "0xd6ecfd0d5f1dfd3ad30f267a3a29b3e1bc4fd54f", "2023-05-26"],
+  [CHAIN.OPTIMISM, "0x52f0bbe0325097ac93e1ec85c32a950e47789ca5", "2023-05-26"],
+  [CHAIN.BASE, "0x660e0d05bfbc46c6644af7e06de202762dcc9fa9", "2023-08-01"],
+  [CHAIN.SONIC, "0x09bae4c38b1a9142726c6f08dc4d1260b0c8e94d", "2024-12-02"],
+  [CHAIN.BERACHAIN, "0x52f0bbe0325097ac93e1ec85c32a950e47789ca5", "2025-01-21"],
+  [CHAIN.HYPERLIQUID, "0x0140de476f49b6b42f7b73612b6dc317ab91d3bc", "2025-02-19"],
+];
 
 const configs: Record<string, EvmEventProtocolConfig> = {
   "sky": {
@@ -196,7 +222,7 @@ const configs: Record<string, EvmEventProtocolConfig> = {
   "tokenlon": {
     methodology: "Tracks LON claimed by users through Tokenlon's continuous mining program.",
     breakdownMethodology: {
-      "Continious Mining": "Claimed events from the Tokenlon MerkleRedeem contract on Ethereum.",
+      "Continious Mining": "Claimed events from the Tokenlon MerkleRedeem contract on Ethereum, excluding claims by Tokenlon's own multisig signer and the team wallet that forwards its LON to the team multisig.",
     },
     chains: {
       [CHAIN.ETHEREUM]: {
@@ -207,6 +233,7 @@ const configs: Record<string, EvmEventProtocolConfig> = {
             eventAbi: "event Claimed(address indexed _claimant, uint256 _balance)",
             amountArg: "_balance",
             token: "0x0000000000095413afc295d19edeb1ad7b71c952", // LON
+            filter: (args: any) => !TOKENLON_TEAM_CLAIMANTS.includes(String(args._claimant).toLowerCase()),
             label: "Continious Mining",
           },
         ],
@@ -409,6 +436,28 @@ const configs: Record<string, EvmEventProtocolConfig> = {
     },
   },
 
+  "fables": {
+    methodology: "Tracks FABLES LP gauge emissions claimed by staked liquidity providers from FablesEmissionStream on Robinhood Chain, excluding veFABLES rebases and the team's share.",
+    breakdownMethodology: {
+      "LP Gauge Emissions": "Kind.LIQUID (kind = 0) Claimed events from FablesEmissionStream on Robinhood Chain, excluding claims to Fables team Safes.",
+    },
+    chains: {
+      [CHAIN.ROBINHOOD]: {
+        start: "2026-10-21",
+        events: [
+          {
+            targets: ["0x4aa54fa62bc8f6052fb4d3494a3fa79741bda14c"], // FablesEmissionStream (Sourcify verified, chain 4663)
+            eventAbi: "event Claimed(bytes32 indexed key, uint8 kind, uint256 indexed id, uint256 amount, address indexed to, uint64 asOf)",
+            amountArg: "amount",
+            token: "0xb63d07cef74be747231d601bb2faa6b252c68106", // FABLES
+            filter: (args: any) => Number(args.kind) === 0 && !FABLES_TEAM_SAFES.includes(String(args.to).toLowerCase()),
+            label: "LP Gauge Emissions",
+          },
+        ],
+      },
+    },
+  },
+
   "pendle": {
     methodology: "Tracks PENDLE incentive distributions via GaugeController MarketClaimReward events across 9 chains, plus legacy Ethereum LP mining and Merkle distributor claims.",
     breakdownMethodology: {
@@ -574,7 +623,7 @@ const configs: Record<string, EvmEventProtocolConfig> = {
               "0x380b2e96799405be6e3d965f4044099891881acb",
               "0x357b440cfcd9677a99f2f85d5297c141b8837a9b",
             ],
-            eventAbi: "event Cashback(address indexed safe, uint256 spendingInUsd, address indexed recipient, address cashbackToken, uint256 cashbackAmountInToken, uint256 cashbackInUsd, uint256 cashbackType, bool paid)",
+            eventAbi: "event Cashback(address indexed safe, uint256 spendingInUsd, address indexed recipient, address cashbackToken, uint256 cashbackAmountInToken, uint256 cashbackInUsd, uint256 cashbackType, bool indexed paid)",
             amountArg: "cashbackAmountInToken",
             priceToken: ETHFI_ETH,
             filter: (args: any) => String(args.cashbackToken).toLowerCase() === ETHFI_SCROLL_TOKEN,
@@ -597,6 +646,57 @@ const configs: Record<string, EvmEventProtocolConfig> = {
             amountArg: "amount",
             priceToken: ETHFI_ETH,
             label: "Optimism Cashback",
+          },
+        ],
+      },
+    },
+  },
+
+  "equilibria": {
+    methodology: "Tracks EQB tokens minted and distributed to Pendle LP stakers across Equilibria minter contracts.",
+    breakdownMethodology: {
+      "Pendle LP Incentives": "Minted events from Equilibria minter contracts across Ethereum, Arbitrum, BNB Chain, Optimism, Base, Sonic, Berachain, and HyperEVM.",
+    },
+    chains: Object.fromEntries(
+      EQUILIBRIA_MINTERS.map(([chain, minter, start]) => [
+        chain,
+        {
+          ...(start ? { start } : {}),
+          events: [
+            {
+              targets: [minter],
+              eventAbi: EQB_MINTED_ABI,
+              amountArg: "amount",
+              priceToken: EQB_ARBITRUM,
+              label: "Pendle LP Incentives",
+            },
+          ],
+        },
+      ]),
+    ),
+  },
+
+  "eloscape": {
+    methodology: "Tracks ELO tokens minted to miners claiming mining rewards from the Eloscape grid on Elysium.",
+    breakdownMethodology: {
+      "Mining": "ELO Transfer mint events (from zero address) emitted when miners claim rewards from the Eloscape grid (0xFa5856b6f352C0E7863D7F5502564130215bf80F), excluding the 120,000 ELO genesis mint.",
+    },
+    chains: {
+      [CHAIN.ELYSIUM]: {
+        start: "2026-11-12",
+        events: [
+          {
+            targets: ["0xe107e5D99910F544f88ef961E3cA6d88F06f29DD"], // ELO token (minter = Eloscape grid 0xFa5856b6f352C0E7863D7F5502564130215bf80F)
+            eventAbi: "event Transfer(address indexed from, address indexed to, uint256 value)",
+            topics: [
+              ethers.id("Transfer(address,address,uint256)"),
+              ethers.ZeroHash,
+            ],
+            amountArg: "value",
+            token: "0xe107e5D99910F544f88ef961E3cA6d88F06f29DD",
+            // Exclude the one-time 120,000 ELO genesis mint in tx 0xfce6e3cc0d5187e6ea8ce8058eeb782a40972a73e0bb805978eb680db1e514c6
+            filter: (args: any) => String(args.to).toLowerCase() !== "0x2c5496096ffd4ebea62a0d1fe6bb0ea9b7f684cf",
+            label: "Mining",
           },
         ],
       },

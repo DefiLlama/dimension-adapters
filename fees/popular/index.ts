@@ -9,16 +9,21 @@ import { getStarknetBlockRange, getStarknetEvents, starknetCall, STARKNET_TRANSF
 const START = "2026-09-15";
 const POPULAR = "0x918d32f8a0b349584e96113ec425708374161d4798f8c28d63362602831b33ef"; // SUI bonding curves and graduation
 const LAUNCH_OPTIONS = "0x1db1337c289900d612897510ea47baddcb631530463fe1ee381480aefa167ad5"; // creator tax events
-const QUOTE = "0xfe9f27187eff1c0d1bb236166df360d0c12be4c0bd99d40ce1d3a51771cbe428"; // curves priced in USDC, wBTC, ETH, XAUM
+const QUOTE = "0xfe9f27187eff1c0d1bb236166df360d0c12be4c0bd99d40ce1d3a51771cbe428"; // curves priced in USDC, wBTC, ETH, XAUM and approved memecoins
+const BLUEFIN_QUOTE = "0xa318d5042991db2944316dfc038594a355a1352721cb9fdc3b6dbb602932e95a"; // curves priced in memecoins that graduate into Bluefin
 const LEND = "0xed3220b79cb14da863fe5cb746a3a69a47c1be4080ddc60b63c1defdff98f8c3"; // popular_p2p lending
 const CONFIG = "0xc5ebd57da4387a39b5af7cd149242d437c0d195471b4e0534c08d868e77e7015"; // config::Config, holds the curve fee split
 
 const FEE_WALLET = "0x81a73ddedd642dad2dc375110e7cddefc4a52cb872c2f5c2c1e54ebcf798324a";
+// Sends half of each fee it receives to FEE_WALLET, swaps the other half to $POP and burns it, e.g. tx 4x4H51hxZbnYftBYiJRPzzCkTZut37qVY1u4rDwZrr36
+const FEE_ROUTER = "0xbee2791557ec2507de9a50d2b69eccd912b8c3ae23de12cc50af8721b691180a";
+const FEE_WALLETS = [FEE_WALLET, FEE_ROUTER];
 const KEEPER = "0x39b92261afb72aecca4b5d84443e95c2cfb21d7910b78801d8dfb7daf902b8a1";
 // Pays gas for wallets without SUI, which repay it to the fee wallet in the same tx; those txs are skipped.
 const GAS_SPONSOR = "0x3a3b5fdc0fd212aa2dd61ab8d1c58bc3741705bc24e5099b2d75aee3263c207d";
 const OWN_WALLETS = new Set([
   FEE_WALLET,
+  FEE_ROUTER,
   "0x9106a25c0e0093c30a143cbe7ef8ae1f9936720d585d16355d4c39b3834caad6", // deployer
   "0x528b697707a6c9037f98b64c9cf2e76e550b00041dcbf743429b521cf9d164d8", // 2-of-3 multisig
   "0x2258eb58ce26517325f86993635ba15dbde17ffeb179b7066f70d7c0665145ba", // Walrus site publisher
@@ -30,13 +35,13 @@ const KEEPER_PACKAGES = new Set([
   "0xb10e2b3a89243649f812d681331565ba6715042b935b6d68d3bbdfacd3060977", // DLMM open vaults, e.g. tx 9u3WDMJnJavGr8JRdwvMD8cvqyUXtRKgTe1KSrk5DmUg
   LEND,
   "0x5ca9b9dcbfef0dc82d04ebaace5c7917f407c208c879fcf2d175c9b59b4c9998", // limit, stop and DCA orders
+  "0x20ea839b3ddd963aef5bf7cb022b5dc5807a62c78230c59e12a921a01f2d251a", // POP pairs: the keeper's collect pays POPULAR's share
 ]);
 const USER_PACKAGES = new Set([
   ...KEEPER_PACKAGES,
   POPULAR,
   "0xf332e48e1c3ca49e806ebd3cbca0fdb6de213f5906503cffdd7d74a9f28da3e1", // Amped
   "0x5de2cf01feac4de63e94605f74830741d1a8d56efeccf7c9d795e18c4b95c183", // index tokens
-  "0x20ea839b3ddd963aef5bf7cb022b5dc5807a62c78230c59e12a921a01f2d251a", // POP pairs
   "0xf7805603f871976fe85dd3ce5c9c60f7853805ed97f7813c32ea35b398134bf1", // OTC
   "0x33ec64e9bb369bf045ddc198c81adbf2acab424da37465d95296ee02045d2b17", // Cetus aggregator router, e.g. tx 3K84UBi6f7GQx8eWRAa9FA4YwR4CaJv9WdUykz3FRxLp
   "0x9c2cef371c0e80648136f7ae65378ac9476e3fdb860538d00290e6e4f975b192", // Blast launchpad, e.g. tx 4TVzmTPgPNhMFr5MwysjKNxUYnTtskFoFBiaMSFxAdCA
@@ -210,6 +215,9 @@ const SUPPLY = {
   lenders: "Lending interest to lenders",
   pool: "Graduated pool fees to creators",
   callers: "Graduation and harvest rewards to callers",
+};
+const HOLDERS = {
+  buyback: "Fees to $POP buyback and burn",
 };
 const REVENUE = {
   curve: "Bonding curve trading fees to POPULAR",
@@ -427,11 +435,16 @@ async function fetch(options: FetchOptions) {
   };
   await graduations(`${POPULAR}::graduation::Graduated`, async () => ADDRESSES.sui.SUI);
   await graduations(`${QUOTE}::qgraduation::QuoteGraduated`, (json) => quoteCoinOf(json.curve_id));
+  await graduations(`${BLUEFIN_QUOTE}::qgraduation_bluefin::QuoteGraduatedOnBluefin`, (json) => quoteCoinOf(json.curve_id));
 
   // POPULAR's lending cuts also land in the fee wallet in the same tx; they are subtracted from its receipts below.
   // Loans POPULAR's own wallets borrow are self-paid and skipped.
   const lendingCuts: Record<string, bigint> = {};
-  const addCut = (digest: string, coin: string, cut: bigint) => { lendingCuts[`${digest}:${coin}`] = (lendingCuts[`${digest}:${coin}`] ?? 0n) + cut; };
+  const cutLabels: Record<string, string> = {}; // revenue label of each digest:coin lending cut
+  const addCut = (digest: string, coin: string, cut: bigint, label: string) => {
+    lendingCuts[`${digest}:${coin}`] = (lendingCuts[`${digest}:${coin}`] ?? 0n) + cut;
+    cutLabels[`${digest}:${coin}`] = label;
+  };
   const repayments: [string, number][] = [[`${LEND}::loan::LoanRepaid`, 1], [`${LEND}::safe::SafeRepaid`, 0]]; // index of the loan coin
   for (const [eventType, loanCoinArg] of repayments) {
     for (const { json, type, digest } of await queryEventNodesInWindow(eventType, options)) {
@@ -441,7 +454,7 @@ async function fetch(options: FetchOptions) {
       dailyFees.add(coin, interest, LABELS.interest);
       dailyRevenue.add(coin, cut, REVENUE.interest);
       dailySupplySideRevenue.add(coin, interest - cut, SUPPLY.lenders);
-      addCut(digest, coin, cut);
+      addCut(digest, coin, cut, REVENUE.interest);
     }
   }
   for (const { json, type, digest } of await queryEventNodesInWindow(`${LEND}::loan::LoanDefaulted`, options)) {
@@ -449,70 +462,89 @@ async function fetch(options: FetchOptions) {
     const coin = typeArgs(type)[0]; // collateral coin
     dailyFees.add(coin, json.platform_cut, LABELS.defaults);
     dailyRevenue.add(coin, json.platform_cut, REVENUE.defaults);
-    addCut(digest, coin, BigInt(json.platform_cut));
+    addCut(digest, coin, BigInt(json.platform_cut), REVENUE.defaults);
   }
 
-  let after: string | null = null;
-  while (true) {
-    const { transactions }: any = await graphqlCall(`query ($after: String) {
-      transactions(first: 50, after: $after, filter: { affectedAddress: "${FEE_WALLET}", afterCheckpoint: ${fromCp}, beforeCheckpoint: ${toCp + 1} }) {
-        pageInfo { hasNextPage endCursor }
-        nodes {
-          digest
-          sender { address }
-          gasInput { gasSponsor { address } }
-          effects { status balanceChanges(first: 50) { pageInfo { hasNextPage endCursor } nodes { owner { address } amount coinType { repr } } } }
-          kind { ... on ProgrammableTransaction { commands(first: 50) { pageInfo { hasNextPage endCursor } nodes { ... on MoveCallCommand { function { module { package { address } } } } } } } }
+  const dailyHoldersRevenue = options.createBalances();
+  // The buyback half of each fee router receipt, by the revenue label it was counted under (netted out of ProtocolRevenue there).
+  const buybackByLabel: Record<string, ReturnType<typeof options.createBalances>> = {};
+  const addBuyback = (coin: string, amount: bigint, label: string) => {
+    if (amount <= 0n) return;
+    dailyHoldersRevenue.add(coin, amount, HOLDERS.buyback);
+    (buybackByLabel[label] ??= options.createBalances()).add(coin, amount);
+  };
+  for (const wallet of FEE_WALLETS) {
+    let after: string | null = null;
+    while (true) {
+      const { transactions }: any = await graphqlCall(`query ($after: String) {
+        transactions(first: 50, after: $after, filter: { affectedAddress: "${wallet}", afterCheckpoint: ${fromCp}, beforeCheckpoint: ${toCp + 1} }) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            digest
+            sender { address }
+            gasInput { gasSponsor { address } }
+            effects { status balanceChanges(first: 50) { pageInfo { hasNextPage endCursor } nodes { owner { address } amount coinType { repr } } } }
+            kind { ... on ProgrammableTransaction { commands(first: 50) { pageInfo { hasNextPage endCursor } nodes { ... on MoveCallCommand { function { module { package { address } } } } } } } }
+          }
+        }
+      }`, { after });
+      for (const tx of transactions.nodes) {
+        const sender = tx.sender?.address;
+        if (tx.effects?.status !== "SUCCESS" || !sender || OWN_WALLETS.has(sender)) continue;
+        if (tx.gasInput?.gasSponsor?.address === GAS_SPONSOR) continue;
+
+        const commandsConn = tx.kind?.commands;
+        const commands = [...(commandsConn?.nodes ?? [])];
+        if (commandsConn?.pageInfo?.hasNextPage) commands.push(...await restOf(tx.digest, "commands", commandsConn.pageInfo.endCursor));
+        const packages = [...new Set<string>(commands.filter((c: any) => c.function).map((c: any) => c.function.module.package.address))];
+
+        const isKeeper = sender === KEEPER;
+        if (!await callsAny(packages, isKeeper ? KEEPER_PACKAGES : USER_PACKAGES)) continue;
+        const [label, revenueLabel] = isKeeper ? [LABELS.keeper, REVENUE.keeper] : [LABELS.site, REVENUE.site];
+
+        const changesConn = tx.effects.balanceChanges;
+        const changes = [...(changesConn?.nodes ?? [])];
+        if (changesConn?.pageInfo?.hasNextPage) changes.push(...await restOf(tx.digest, "balanceChanges", changesConn.pageInfo.endCursor));
+        for (const change of changes) {
+          if (change.owner?.address !== wallet || BigInt(change.amount) <= 0n) continue;
+          const coin = shortType(change.coinType.repr);
+          const key = `${tx.digest}:${coin}`;
+          const counted = min(lendingCuts[key] ?? 0n, BigInt(change.amount));
+          lendingCuts[key] = (lendingCuts[key] ?? 0n) - counted;
+          const amount = BigInt(change.amount) - counted;
+          if (wallet === FEE_ROUTER) {
+            addBuyback(coin, counted / 2n, cutLabels[key]);
+            addBuyback(coin, amount / 2n, revenueLabel);
+          }
+          if (amount <= 0n) continue;
+          dailyFees.add(coin, amount, label);
+          dailyRevenue.add(coin, amount, revenueLabel);
         }
       }
-    }`, { after });
-    for (const tx of transactions.nodes) {
-      const sender = tx.sender?.address;
-      if (tx.effects?.status !== "SUCCESS" || !sender || OWN_WALLETS.has(sender)) continue;
-      if (tx.gasInput?.gasSponsor?.address === GAS_SPONSOR) continue;
-
-      const commandsConn = tx.kind?.commands;
-      const commands = [...(commandsConn?.nodes ?? [])];
-      if (commandsConn?.pageInfo?.hasNextPage) commands.push(...await restOf(tx.digest, "commands", commandsConn.pageInfo.endCursor));
-      const packages = [...new Set<string>(commands.filter((c: any) => c.function).map((c: any) => c.function.module.package.address))];
-
-      const isKeeper = sender === KEEPER;
-      if (!await callsAny(packages, isKeeper ? KEEPER_PACKAGES : USER_PACKAGES)) continue;
-      const [label, revenueLabel] = isKeeper ? [LABELS.keeper, REVENUE.keeper] : [LABELS.site, REVENUE.site];
-
-      const changesConn = tx.effects.balanceChanges;
-      const changes = [...(changesConn?.nodes ?? [])];
-      if (changesConn?.pageInfo?.hasNextPage) changes.push(...await restOf(tx.digest, "balanceChanges", changesConn.pageInfo.endCursor));
-      for (const change of changes) {
-        if (change.owner?.address !== FEE_WALLET || BigInt(change.amount) <= 0n) continue;
-        const coin = shortType(change.coinType.repr);
-        const key = `${tx.digest}:${coin}`;
-        const counted = min(lendingCuts[key] ?? 0n, BigInt(change.amount));
-        lendingCuts[key] = (lendingCuts[key] ?? 0n) - counted;
-        const amount = BigInt(change.amount) - counted;
-        if (amount <= 0n) continue;
-        dailyFees.add(coin, amount, label);
-        dailyRevenue.add(coin, amount, revenueLabel);
-      }
+      if (!transactions.pageInfo.hasNextPage) break;
+      after = transactions.pageInfo.endCursor;
     }
-    if (!transactions.pageInfo.hasNextPage) break;
-    after = transactions.pageInfo.endCursor;
   }
 
+  // The buyback is paid out of POPULAR's revenue: ProtocolRevenue = Revenue - HoldersRevenue.
+  const dailyProtocolRevenue = dailyRevenue.clone();
+  for (const [label, buyback] of Object.entries(buybackByLabel)) dailyProtocolRevenue.subtract(buyback, label);
   return {
     dailyFees,
     dailyUserFees: dailyFees.clone(),
     dailyRevenue,
-    dailyProtocolRevenue: dailyRevenue.clone(),
+    dailyProtocolRevenue,
     dailySupplySideRevenue,
+    dailyHoldersRevenue,
   };
 }
 
 const methodology = {
-  Fees: "Trading fees on POPULAR bonding curves (1% plus any creator tax and the anti-snipe fee of a launch's first seconds), the 1% graduation fee, interest and default fees on POPULAR lending, and fees paid to POPULAR's fee wallet for trades routed through the site (Cetus aggregator, Blast, SuiPump, Perpsplexity), OTC, index tokens, orders, loan openings, launches and open vaults; excludes gas-sponsored trades and loans taken by POPULAR's own wallets. On Elysium: the 0.5% fee on trades routed through KyberSwap from the site, excluding POPULAR's own wallets. On Starknet: trading fees on POPULAR bonding curves (1% plus any creator tax and the anti-snipe fee of a launch's first seconds), the launch fee (about $1 in the curve's quote), the 2% graduation fee plus the 0.1% reward to the graduation caller, the quote side of the 1% fees of graduated Ekubo pools collected by POPULAR's graduator, the 0.3% fee on limit and DCA orders POPULAR's keeper fills, and the 0.3% site fee on trades routed from the site (other launchpads' tokens, paying or selling in another coin, swaps) paid in STRK, ETH, USDC, USDT, WBTC or strkBTC, excluding POPULAR's own accounts.",
+  Fees: "Trading fees on POPULAR bonding curves (1% plus any creator tax and the anti-snipe fee of a launch's first seconds), the 1% graduation fee, interest and default fees on POPULAR lending, and fees paid to POPULAR's fee wallets for trades routed through the site (Cetus aggregator, Blast, SuiPump, Perpsplexity), OTC, index tokens, orders, loan openings, launches, POP pairs and open vaults; excludes gas-sponsored trades and loans taken by POPULAR's own wallets. On Elysium: the 0.5% fee on trades routed through KyberSwap from the site, excluding POPULAR's own wallets. On Starknet: trading fees on POPULAR bonding curves (1% plus any creator tax and the anti-snipe fee of a launch's first seconds), the launch fee (about $1 in the curve's quote), the 2% graduation fee plus the 0.1% reward to the graduation caller, the quote side of the 1% fees of graduated Ekubo pools collected by POPULAR's graduator, the 0.3% fee on limit and DCA orders POPULAR's keeper fills, and the 0.3% site fee on trades routed from the site (other launchpads' tokens, paying or selling in another coin, swaps) paid in STRK, ETH, USDC, USDT, WBTC or strkBTC, excluding POPULAR's own accounts.",
   UserFees: "Fees paid by traders, token launchers, borrowers and open vault depositors.",
   Revenue: "POPULAR's share: 0.3% of curve trades (0.25% with a referrer) plus half of the anti-snipe fee, 0.4% of a graduating raise, 10% of lending interest, lending default fees, and everything paid to its fee wallets (Sui and Elysium). On Starknet: 0.4% of curve trades (0.3% with a referrer) plus the anti-snipe fee, launch fees, the 2% graduation fee, 45% of graduated pool fees, all order fees and all site fees.",
-  ProtocolRevenue: "POPULAR's share of curve, launch, graduation, graduated pool and lending fees plus everything paid to its fee wallets, kept by POPULAR.",
+  ProtocolRevenue: "POPULAR's share of curve, launch, graduation, graduated pool and lending fees plus everything paid to its fee wallets, less the half of its fee router's receipts spent on $POP buybacks since 2026-12-15.",
+  HoldersRevenue: "Since 2026-12-15, half of what POPULAR's fee router receives (site trading fees, orders, OTC, index tokens, lending, vaults and POP pairs) is swapped to $POP every hour and burned.",
   SupplySideRevenue: "Curve fees to creators (0.5% plus the creator tax), referrers (0.1%), the trading season rewards pool (0.1% plus half of the anti-snipe fee) and the graduated pool's liquidity (0.1%), 0.6% of a graduating raise to the creator, and 90% of lending interest to lenders. On Starknet: curve fees to creators (0.5% plus the creator tax), referrers (0.1%) and the graduated pool's liquidity (0.1%), half of graduated pool fees to creators, and the graduation (0.1% of the raise) and harvest (5% of pool fees) rewards to their callers.",
 };
 
@@ -528,11 +560,11 @@ const adapter: SimpleAdapter = {
   breakdownMethodology: {
     Fees: {
       [LABELS.curve]: "Fees charged on buys and sells against POPULAR bonding curves, including creator tax and the anti-snipe fee.",
-      [LABELS.graduation]: "1% of the raise taken when a curve graduates to its Cetus pool on Sui; on Starknet 2% of the raise plus the 0.1% graduation caller reward when it graduates to its Ekubo pool.",
+      [LABELS.graduation]: "1% of the raise taken when a curve graduates to its Cetus pool on Sui (a curve quoted in a memecoin: its Bluefin pool); on Starknet 2% of the raise plus the 0.1% graduation caller reward when it graduates to its Ekubo pool.",
       [LABELS.interest]: "Interest paid on repaid P2P and vault loans.",
       [LABELS.defaults]: "POPULAR's cut of a defaulted P2P loan's collateral.",
-      [LABELS.site]: "Fees paid to POPULAR's fee wallet in users' transactions: trades routed through the site, OTC, index tokens, orders, loan openings and launches; on Starknet the 0.3% fee on trades routed from the site through AVNU, Ekubo or ETP.",
-      [LABELS.keeper]: "POPULAR's share of open vault pool fees, lending fees on sold collateral and the fee of orders its keeper fills (on Starknet 0.3% of each limit or DCA fill, in the order's quote coin).",
+      [LABELS.site]: "Fees paid to POPULAR's fee wallets in users' transactions: trades routed through the site, OTC, index tokens, orders, loan openings and launches; on Starknet the 0.3% fee on trades routed from the site through AVNU, Ekubo or ETP.",
+      [LABELS.keeper]: "POPULAR's share of open vault and POP pair pool fees, lending fees on sold collateral and the fee of orders its keeper fills (on Starknet 0.3% of each limit or DCA fill, in the order's quote coin).",
       [LABELS.elysium]: "0.5% of the HYPE side of Elysium token trades routed through KyberSwap from the site, paid by the router to POPULAR's Elysium fee wallet.",
       [LABELS.launch]: "Launch fee of about $1, paid in the curve's quote when a token launches on Starknet.",
       [LABELS.pool]: "Quote side of the 1% fees of graduated Starknet tokens' Ekubo pools, collected by POPULAR's graduator when harvested; the token side is burned.",
@@ -543,10 +575,24 @@ const adapter: SimpleAdapter = {
       [REVENUE.interest]: "POPULAR's 10% of the interest on repaid loans.",
       [REVENUE.defaults]: "All lending default fees.",
       [REVENUE.site]: "All site trading and service fees.",
-      [REVENUE.keeper]: "All open vault, lending and order fees collected by the keeper.",
+      [REVENUE.keeper]: "All open vault, POP pair, lending and order fees collected by the keeper.",
       [REVENUE.elysium]: "All Elysium trading fees.",
       [REVENUE.launch]: "All Starknet launch fees.",
       [REVENUE.pool]: "POPULAR's half of graduated pool fees less the 10% of that half paid to the harvest caller.",
+    },
+    ProtocolRevenue: {
+      [REVENUE.curve]: "Platform share of curve trading fees plus half of the anti-snipe fee (all of it on Starknet), kept by POPULAR.",
+      [REVENUE.graduation]: "0.4% of a graduating raise on Sui, 2% on Starknet, kept by POPULAR.",
+      [REVENUE.interest]: "POPULAR's 10% of the interest on repaid loans, less the half spent on $POP buybacks since 2026-12-15.",
+      [REVENUE.defaults]: "Lending default fees, less the half spent on $POP buybacks since 2026-12-15.",
+      [REVENUE.site]: "Site trading and service fees, less the half spent on $POP buybacks on Sui since 2026-12-15.",
+      [REVENUE.keeper]: "Open vault, POP pair, lending and order fees collected by the keeper, less the half spent on $POP buybacks on Sui since 2026-12-15.",
+      [REVENUE.elysium]: "All Elysium trading fees, kept by POPULAR.",
+      [REVENUE.launch]: "All Starknet launch fees, kept by POPULAR.",
+      [REVENUE.pool]: "POPULAR's half of graduated pool fees less the 10% of that half paid to the harvest caller.",
+    },
+    HoldersRevenue: {
+      [HOLDERS.buyback]: "Half of each receipt of POPULAR's fee router, swapped to $POP through the Cetus aggregator and burned (coin_registry::burn).",
     },
     SupplySideRevenue: {
       [SUPPLY.creator]: "Creator share of curve trading fees plus any creator tax, routed by the token's fee mode to the creator, a buyback and burn or holders.",

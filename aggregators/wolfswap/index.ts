@@ -15,6 +15,7 @@ const contracts: Record<string, string> = {
   [CHAIN.BLAST]: '0xb86a6e5702C327c5C051Bf5323Cb2bAb5E628d0c',
   [CHAIN.SONIC]: '0x222680A4fCcFE131acAf7a26301FC929364a881E',
   [CHAIN.ABSTRACT]: '0x74bAf6450B8E862Ed8daAE385E12704E4882927A',
+  [CHAIN.INK]: '0x849196B358d2709144ae029aC2D24f8693C05c16',
 }
 
 const fetch = async ({ createBalances, getLogs, chain }: FetchOptions) => {
@@ -39,6 +40,7 @@ const adapter: any = {
     [CHAIN.BLAST]: { fetch, start: '2024-03-07', },
     [CHAIN.SONIC]: { fetch, start: '2024-12-16', },
     [CHAIN.ABSTRACT]: { fetch, start: '2025-01-27', },
+    [CHAIN.INK]: { fetch, start: '2026-12-18', },
   },
 };
 

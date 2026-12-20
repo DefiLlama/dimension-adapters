@@ -131,7 +131,8 @@ const addFeesAndYield = async (options: FetchOptions, b: Balances, totalSupply: 
   b.dailyFees.addUSDValue(mngmtFee, METRIC.ManagementFeesBuidl);
   b.dailyRevenue.addUSDValue(mngmtFee, METRIC.ManagementFeesBuidl);
 
-  const annualYield = options.preFetchedResults.annualizedYieldWithFeeBps;
+  // the feed's gross yield already contains the management fee, so holders get gross minus this class's fee
+  const annualYield = options.preFetchedResults.annualizedYieldWithFeeBps - (bps / 10_000);
   const yieldForPeriod = getSupplyInUsd(totalSupply) * annualYield * getPeriodFraction(options, SECONDS_PER_YEAR);
   b.dailyFees.addUSDValue(yieldForPeriod, METRIC.AssetYields);
   b.dailySupplySideRevenue.addUSDValue(yieldForPeriod, METRIC.AssetYieldsToHolders);
@@ -247,7 +248,7 @@ const adapters: SimpleAdapter = {
     },
   },
   methodology: {
-    Fees: "Total yields generated from the fund's underlying assets (U.S. Treasuries and repo agreements) plus the management fees charged by BlackRock",
+    Fees: "Total yields generated from the fund's underlying assets (U.S. Treasuries and repo agreements): the net yields accrued to BUIDL holders plus the management fees charged by BlackRock out of them",
     Revenue: "Management fees (18-50 bps depending on the blockchain and BUIDL share class)",
     ProtocolRevenue: "Management fees (18-50 bps depending on the blockchain and BUIDL share class)",
     SupplySideRevenue: "Net yields accrued to BUIDL holders (fund yield after management fees)",
@@ -255,7 +256,7 @@ const adapters: SimpleAdapter = {
 
   breakdownMethodology: {
     Fees: {
-      [METRIC.AssetYields]: "Gross yields generated from the fund's underlying assets",
+      [METRIC.AssetYields]: "Yields generated from the fund's underlying assets that accrue to BUIDL holders after management fees",
       [METRIC.ManagementFeesBuidl]: "18-50 bps Management fees depending on the blockchain and BUIDL share class",
     },
     Revenue: {

@@ -74,8 +74,12 @@ export const fetch = async (options: FetchOptions) => {
   const chainId = options.api.chainId
   const fromBlock = Number(await options.getFromBlock())
 
-  // delay 50 blocks is acceptable on ethereum from the indexer
-  const safeBlock = Number(options.toApi.block) - 50
+  // the indexer can trail the chain head by up to 50 blocks (~10 minutes): retry a window that ended less than that ago
+  if (Date.now() / 1000 - options.endTimestamp < 50 * 12)
+    throw new Error(`ethereum: window ending ${options.endTimestamp} is within 50 blocks of the chain head, the indexer may not have its last blocks yet`)
+
+  // include the window's last block, the next window starts at toApi.block + 1
+  const safeBlock = Number(options.toApi.block) + 1
 
   if (safeBlock <= fromBlock) {
     const dailyFees = options.createBalances();

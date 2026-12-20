@@ -111,10 +111,13 @@ const curatorConfig: CuratorConfig = {
     // Moolah (Morpho V1 fork), 10% performance fee
     [CHAIN.BSC]: {
       morpho: [
+        '0x6d6783c146f2b0b2774c1725297f1845dc502525', // vGauntletUSDT
+      ],
+      // Lista-run, feeRecipient = Lista LendingFeeRecipient, so the fee is Lista's revenue (fees/lista-lending)
+      externalCuratorMorpho: [
         '0xfa27f172e0b6ebcef9c51abf817e2cb142fbe627', // vGauntletUSD1
         '0x57134a64b7cd9f9eb72f8255a671f5bf2fe3e2d0', // vGauntletBNB
         '0x9a17fd5cb8efc25d11567e713ae795a89775a759', // vGauntletU
-        '0x6d6783c146f2b0b2774c1725297f1845dc502525', // vGauntletUSDT
       ],
       start: '2026-04-27',
     },

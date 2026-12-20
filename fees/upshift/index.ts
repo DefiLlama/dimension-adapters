@@ -1,3 +1,4 @@
+import { PromisePool } from "@supercharge/promise-pool";
 import { METRIC } from "../../helpers/metrics";
 import { Adapter, FetchOptions, FetchResultV2 } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
@@ -65,7 +66,7 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
 
   const currentChainVaults = vaultsData.filter((vault: any) => vault.chain === CHAIN_ID_MAP[options.chain]);
 
-  await Promise.allSettled(currentChainVaults.map(async (vault: any) => {
+  const { errors } = await PromisePool.for(currentChainVaults).process(async (vault: any) => {
     const { address, weekly_performance_fee_bps, platform_fee_override, internal_type } = vault;
     const management_fee = platform_fee_override?.management_fee ?? 0;
 
@@ -128,7 +129,8 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
       dailyFees.add(asset, dailyManagementFee, METRIC.MANAGEMENT_FEES);
       dailyRevenue.add(asset, dailyManagementFee, METRIC.MANAGEMENT_FEES);
     }
-  }))
+  });
+  if (errors.length) throw errors[0];
 
   return {
     dailyFees,

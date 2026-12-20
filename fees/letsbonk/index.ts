@@ -34,16 +34,70 @@ Protocol Revenue (42% of total, split between Letsbonk and Graphite):
 
 import { CHAIN } from '../../helpers/chains'
 import { Dependencies, FetchOptions, SimpleAdapter } from '../../adapters/types'
-import { getSolanaReceived } from '../../helpers/token'
+import { queryAllium } from '../../helpers/allium'
 import fetchURL from '../../utils/fetchURL';
 import { getTimestampAtStartOfDayUTC } from '../../utils/date'
 
 const PERCENTAGE_CHANGE_TIMESTAMP = 1749513600;
 
+// Raydium LaunchLab. These two program-wide authorities own the fee vaults of every launchpad built on it, not only LetsBonk's.
+const LAUNCHLAB_PROGRAM = 'LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj';
 const PLATFORM_FEE_WALLET = '56XVRVAsgWv6ADaxzoNnbL38LMoWKM5WiSAhrAWUbd2p';
 const CREATOR_FEE_WALLET = '9sHpTfmVpCfP2zexRNK6j38NBchMv1RWpdXPK5NEcZan';
 
+// Every LaunchLab platform config whose platform fee wallet is LetsBonk's YvWXoyyRpD5fPVZHZV6SY8NS1nuTFmyewxudD3mwuE3
+const LETSBONK_PLATFORM_CONFIGS = [
+    'FfYek5vEz23cMkWsdJwG2oa6EphsvXSHrGpdALN4g6W1',
+    'BuM6KDpWiTcxvrpXywWFiw45R2RNH8WURdvqoTDV1BW4',
+    '82NMHVCKwehXgbXMyzL41mvv3sdkypaMCtTxvJ4CtTzm',
+    '4xR4cDGRtxLgha8AYiQ4vWEYuUkVGFghmpjVXWfR8nPT',
+    '2bRkaGe364TLuNrTDvnvAnFH3aVDiGGwoyAWnwNHNT2W',
+    '98u2SJXQi3X8Yq1zSXiuRVqwvN7mLDbCvjDALbfEVzvq',
+];
+
+export const getLetsbonkFees = async (options: FetchOptions) => {
+    const platformFees = options.createBalances()
+    const creatorFees = options.createBalances()
+
+    const timeFilter = `block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp}) AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})`
+    // LaunchLab buy/sell accounts: [3] platform config, [8] the pool's quote vault, which pays both fees
+    const letsbonkQuoteVaults = (table: string) => `
+        SELECT accounts[8]::STRING FROM ${table}
+        WHERE program_id = '${LAUNCHLAB_PROGRAM}'
+            AND parent_tx_success
+            AND accounts[3]::STRING IN (${LETSBONK_PLATFORM_CONFIGS.map(c => `'${c}'`).join(', ')})
+            AND ${timeFilter}`
+    const rows = await queryAllium(`
+        SELECT mint, to_address, SUM(raw_amount) AS amount
+        FROM solana.assets.transfers
+        WHERE to_address IN ('${PLATFORM_FEE_WALLET}', '${CREATOR_FEE_WALLET}')
+            AND token_acc_from IN (${letsbonkQuoteVaults('solana.raw.instructions')} UNION ${letsbonkQuoteVaults('solana.raw.inner_instructions')})
+            AND ${timeFilter}
+        GROUP BY 1, 2
+    `)
+    rows.forEach(({ mint, to_address, amount }: any) => {
+        const balances = to_address === PLATFORM_FEE_WALLET ? platformFees : creatorFees
+        balances.add(mint, amount)
+    })
+
+    return { platformFees, creatorFees }
+}
+
+// From 2026-03-20, 20% of platform fees go back to coin creators through 8aQGN8FNTUR1tEeLrtNHotYujuRqycBLT9N9qfh91m8t; the shares below split the rest
+const CREATOR_REBATE_START = 1773964800;
+const CREATOR_REBATE_SHARE = 0.2;
+
+// Shares of platform fees by date, from the Distribution Changes Timeline on https://revenue.letsbonk.fun/
 const getLetsbonkPercentages = (timestamp: number) => {
+    if (timestamp >= 1764720000) { // 2025-12-03: only BonkRewards 2% left, Buy for BNKK 51% goes to Bonk, Inc.'s treasury
+        return { holdersRevenuePercentage: 0.02, protocolRevenuePercentage: 0.58, totalPercentage: 0.60 };
+    }
+    if (timestamp >= 1757462400) { // 2025-09-10: Buy/Burn 35% + SBR 4% + BonkRewards 4%
+        return { holdersRevenuePercentage: 0.43, protocolRevenuePercentage: 0.17, totalPercentage: 0.60 };
+    }
+    if (timestamp >= 1754870400) { // 2025-08-11: Buy/Burn 40% + SBR 4% + BonkRewards 4%, Bonk, Inc. 10%
+        return { holdersRevenuePercentage: 0.48, protocolRevenuePercentage: 0.12, totalPercentage: 0.60 };
+    }
     if (timestamp >= PERCENTAGE_CHANGE_TIMESTAMP) {
         return { holdersRevenuePercentage: 0.58, protocolRevenuePercentage: 0.02, totalPercentage: 0.60 };
     }
@@ -95,11 +149,7 @@ const fetchFromApi = async (options: FetchOptions) => {
 
 const fetchAllium = async (options: FetchOptions) => {
     const timestamp = options.startOfDay;
-    const platformFees = options.createBalances()
-    const creatorFees = options.createBalances()
-
-    await getSolanaReceived({ options, balances: platformFees, target: PLATFORM_FEE_WALLET })
-    await getSolanaReceived({ options, balances: creatorFees, target: CREATOR_FEE_WALLET })
+    const { platformFees, creatorFees } = await getLetsbonkFees(options)
 
     const { holdersRevenuePercentage, protocolRevenuePercentage, totalPercentage } = getLetsbonkPercentages(timestamp);
 
@@ -109,12 +159,16 @@ const fetchAllium = async (options: FetchOptions) => {
     dailyFees.addBalances(platformFees, "BonkFun Trading Fees")
     dailyFees.addBalances(creatorFees, "BonkFun Creator Fees")
 
-    const graphitePortion = platformFees.clone(1 - totalPercentage)
+    const creatorRebateShare = timestamp >= CREATOR_REBATE_START ? CREATOR_REBATE_SHARE : 0
+    dailySupplySideRevenue.addBalances(platformFees.clone(creatorRebateShare), "BonkFun Creator Fees")
+    const splitFees = platformFees.clone(1 - creatorRebateShare)
+
+    const graphitePortion = splitFees.clone(1 - totalPercentage)
     dailySupplySideRevenue.addBalances(graphitePortion, "Graphite's share of BonkFun fees")
 
-    const dailyRevenue = platformFees.clone(totalPercentage, "BonkFun Trading Fees")
-    const dailyProtocolRevenue = platformFees.clone(protocolRevenuePercentage, "BonkFun Trading Fees")
-    const dailyHoldersRevenue = platformFees.clone(holdersRevenuePercentage, "BonkFun Trading Fees")
+    const dailyRevenue = splitFees.clone(totalPercentage, "BonkFun Trading Fees")
+    const dailyProtocolRevenue = splitFees.clone(protocolRevenuePercentage, "BonkFun Trading Fees")
+    const dailyHoldersRevenue = splitFees.clone(holdersRevenuePercentage, "BonkFun Trading Fees")
 
     return {
         dailyFees,
@@ -141,10 +195,10 @@ const adapter: SimpleAdapter = {
     dependencies: [Dependencies.ALLIUM],
     methodology: {
         Fees: "Fees are collected from users and distributed to holders and protocol.",
-        Revenue: "Total Letsbonk Protocol Revenue and Holders Revenue",
-        SupplySideRevenue: "Fees for coin creators.",
-        ProtocolRevenue: "2% of total fees for marketing.",
-        HoldersRevenue: "Before 10th jun 2025: 43% of total fees (Buy/burn 35% + SBR 4% + BonkRewards 4%). After 10th jun 2025: 58% of total fees (Buy/burn 50% + SBR 4% + BonkRewards 4%)."
+        Revenue: "LetsBONK's share of platform fees: 45% before 10th jun 2025, then 60%. From 20th mar 2026 LetsBONK pays 20% of platform fees back to coin creators and the shares split the other 80%, so 48%.",
+        SupplySideRevenue: "Creator fees, Graphite Protocol's share of platform fees (40%, 32% from 20th mar 2026), and from 20th mar 2026 the 20% of platform fees LetsBONK pays back to coin creators.",
+        ProtocolRevenue: "The part of LetsBONK's share not paid to BONK holders. Before 11th aug 2025: 2% of total fees (marketing). From 11th aug 2025: 12% (marketing 2% + Bonk, Inc. 10%). From 10th sep 2025: 17% (also the 5 points Buy/burn gave up to community marketing). From 3rd dec 2025: 58% (Buy for BNKK 51%, BONK bought for the treasury of Bonk, Inc., plus marketing and community marketing). From 20th mar 2026: 46.4% (58% of the 80% left after the 20% creator rebate).",
+        HoldersRevenue: "Before 10th jun 2025: 43% of total fees (Buy/burn 35% + SBR 4% + BonkRewards 4%). From 10th jun 2025: 58% (Buy/burn 50% + SBR 4% + BonkRewards 4%). From 11th aug 2025: 48% (Buy/burn 40% + SBR 4% + BonkRewards 4%). From 10th sep 2025: 43% (Buy/burn 35% + SBR 4% + BonkRewards 4%). From 3rd dec 2025: 2% (BonkRewards only; burns and SBR stopped). From 20th mar 2026: 1.6% (BonkRewards 2% of the 80% left after the 20% creator rebate)."
     },
     breakdownMethodology: {
         Fees: {
@@ -155,14 +209,14 @@ const adapter: SimpleAdapter = {
             "BonkFun Trading Fees": "The portion of trading fees kept by LetsBONK.",
         },
         ProtocolRevenue: {
-            "BonkFun Trading Fees": "The portion of trading fees kept by LetsBONK.",
+            "BonkFun Trading Fees": "The part of LetsBONK's share not paid to BONK holders. Before 11th aug 2025: 2% of total fees (marketing). From 11th aug 2025: 12% (marketing 2% + Bonk, Inc. 10%). From 10th sep 2025: 17% (also the 5 points Buy/burn gave up to community marketing). From 3rd dec 2025: 58% (Buy for BNKK 51%, BONK bought for the treasury of Bonk, Inc., plus marketing and community marketing). From 20th mar 2026: 46.4% (58% of the 80% left after the 20% creator rebate).",
         },
         SupplySideRevenue: {
-            "BonkFun Creator Fees": "Fees paid to coin creators.",
+            "BonkFun Creator Fees": "Fees paid to coin creators, and from 20th mar 2026 the 20% of platform fees LetsBONK pays back to them.",
             "Graphite's share of BonkFun fees": "Graphite Protocol's share of platform fees (BONKsol staking, hiring/growth, development, GP reserve, and partial marketing)."
         },
         HoldersRevenue: {
-            "BonkFun Trading Fees": "Before 10th jun 2025: 43% of total fees (Buy/burn 35% + SBR 4% + BonkRewards 4%). After 10th jun 2025: 58% of total fees (Buy/burn 50% + SBR 4% + BonkRewards 4%).",
+            "BonkFun Trading Fees": "Before 10th jun 2025: 43% of total fees (Buy/burn 35% + SBR 4% + BonkRewards 4%). From 10th jun 2025: 58% (Buy/burn 50% + SBR 4% + BonkRewards 4%). From 11th aug 2025: 48% (Buy/burn 40% + SBR 4% + BonkRewards 4%). From 10th sep 2025: 43% (Buy/burn 35% + SBR 4% + BonkRewards 4%). From 3rd dec 2025: 2% (BonkRewards only; burns and SBR stopped). From 20th mar 2026: 1.6% (BonkRewards 2% of the 80% left after the 20% creator rebate).",
         }
     },
 };

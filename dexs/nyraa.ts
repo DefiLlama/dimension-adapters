@@ -24,8 +24,8 @@ import { base58Decode, base58Encode, findProgramAddress, getAccountBuffers, getP
 // Nyraa's revenue wallet, and the fee claimer of its DBC configs
 // https://solscan.io/account/HB62sq7jc85nGZMAMZZRa6pyWU1k2FniZdN1Qy7q3L4b
 const FEE_CLAIMER = "HB62sq7jc85nGZMAMZZRa6pyWU1k2FniZdN1Qy7q3L4b";
-const DBC_PROGRAM = "dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN";
-const DAMM_PROGRAM = "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG";
+export const DBC_PROGRAM = "dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN";
+export const DAMM_PROGRAM = "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG";
 const TOKEN_2022_PROGRAM = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
 
 // Anchor account discriminators: the first 8 bytes of sha256("account:<Name>")
@@ -47,7 +47,7 @@ const DBC_EVT_SWAP2_LENGTH = 195;
 const DBC_EVT_SWAP3_LENGTH = 172;
 const DAMM_EVT_SWAP2_LENGTH = 196;
 
-// Fees are counted in a config's quote token when it is one of these. Nyraa's only config is quoted in SOL.
+// Only configs quoted in one of these are counted; Nyraa's configs quoted in tokenized stocks and commodities have no reliable price.
 const QUOTE_MINTS = [ADDRESSES.solana.SOL, ADDRESSES.solana.USDC];
 
 const LABELS = {
@@ -75,7 +75,7 @@ type GraduatedPool = { quoteMint: string; nyraaLiquidity: bigint; sqrtMinPrice: 
 // DBC PoolConfig (MeteoraAg/dynamic-bonding-curve state/config.rs): quote_mint at 8, fee_claimer at 40,
 // collect_fee_mode at 232, creator_trading_fee_percentage at 245. A config is immutable, so its current values apply
 // to every past swap.
-const getConfigs = async (): Promise<Record<string, Config>> => {
+export const getConfigs = async (quoteMints?: string[]): Promise<Record<string, Config>> => {
   const accounts = await getProgramAccounts({
     programId: DBC_PROGRAM,
     encoding: "base64",
@@ -91,8 +91,7 @@ const getConfigs = async (): Promise<Record<string, Config>> => {
     // collect_fee_mode 0: the curve fee is always taken in the quote token
     if (data.readUInt8(232) !== 0) throw new Error(`nyraa: DBC config ${pubkey} does not collect fees in the quote token`);
     const quoteMint = base58Encode(data.subarray(8, 40));
-    // quote tokens with no reliable price are left out
-    if (!QUOTE_MINTS.includes(quoteMint)) return;
+    if (quoteMints && !quoteMints.includes(quoteMint)) return;
     configs[pubkey] = { quoteMint, creatorPercentage: data.readUInt8(245) };
   });
   return configs;
@@ -102,7 +101,7 @@ const getConfigs = async (): Promise<Record<string, Config>> => {
 // locks the partner's share of the liquidity (partner_permanent_locked_liquidity_percentage 50 in Nyraa's config) in
 // a position whose NFT (Token-2022, amount 1) goes to the config's fee claimer. Locked liquidity can never be
 // withdrawn, so reading it now gives the amount Nyraa held at any earlier time the pool existed.
-const getGraduatedPools = async (configs: Record<string, Config>): Promise<Record<string, GraduatedPool>> => {
+export const getGraduatedPools = async (configs: Record<string, Config>): Promise<Record<string, GraduatedPool>> => {
   // SPL token account: mint at 0, amount at 64
   const nfts = await solanaRpc("getTokenAccountsByOwner", [FEE_CLAIMER, { programId: TOKEN_2022_PROGRAM }, { encoding: "base64" }]);
   const positions: string[] = nfts.value
@@ -157,7 +156,8 @@ const getGraduatedPools = async (configs: Record<string, Config>): Promise<Recor
 };
 
 const fetch = async (options: FetchOptions) => {
-  const configs = await getConfigs();
+  // quote tokens with no reliable price are left out
+  const configs = await getConfigs(QUOTE_MINTS);
   const graduatedPools = await getGraduatedPools(configs);
 
   const configByHex: Record<string, string> = {};
@@ -199,9 +199,11 @@ const fetch = async (options: FetchOptions) => {
         )
     ),
     curve AS (
-      -- EvtSwap3 (state/event.rs): fee_on_base_token at 83, trading_fee at 116, protocol_fee at 124, referral_fee at 132
+      -- EvtSwap3 (state/event.rs): trade_direction at 80 (1 = buy), fee_on_base_token at 83, amount_in at 84,
+      -- amount_out at 100, trading_fee at 116, protocol_fee at 124, referral_fee at 132
       SELECT e.txn_id, c.config, ${u64("e.data_hex", 116)} AS trading_fee, c.creator_pct,
-        ${u64("e.data_hex", 124)} AS protocol_fee, ${u64("e.data_hex", 132)} AS referral_fee
+        ${u64("e.data_hex", 124)} AS protocol_fee, ${u64("e.data_hex", 132)} AS referral_fee,
+        IFF(${u8("e.data_hex", 80)} = '01', ${u64("e.data_hex", 84)}, ${u64("e.data_hex", 100)}) AS volume
       FROM events e
       JOIN configs c ON c.config = SUBSTR(e.data_hex, 97, 64)
       WHERE e.program_id = '${DBC_PROGRAM}' AND e.event = '${DBC_EVT_SWAP3}' AND e.len = ${DBC_EVT_SWAP3_LENGTH}
@@ -255,18 +257,19 @@ const fetch = async (options: FetchOptions) => {
           WHERE block_timestamp >= TO_TIMESTAMP_NTZ(${options.endTimestamp}) AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp + 900})) AS indexed
     )
     SELECT 'check' AS kind, unexpected_count, unexpected_tx, unpaired_count, unpaired_tx, indexed,
-      NULL AS id, NULL AS fee, NULL AS share, NULL AS protocol, NULL AS referral
+      NULL AS id, NULL AS fee, NULL AS share, NULL AS protocol, NULL AS referral, NULL AS volume
     FROM checks
     UNION ALL
     -- sums are returned as text so they reach BigInt exactly
     SELECT 'curve', NULL, NULL, NULL, NULL, NULL, config,
-      TO_VARCHAR(SUM(trading_fee)), TO_VARCHAR(SUM(FLOOR(trading_fee * creator_pct / 100))), TO_VARCHAR(SUM(protocol_fee)), TO_VARCHAR(SUM(referral_fee))
+      TO_VARCHAR(SUM(trading_fee)), TO_VARCHAR(SUM(FLOOR(trading_fee * creator_pct / 100))), TO_VARCHAR(SUM(protocol_fee)), TO_VARCHAR(SUM(referral_fee)),
+      TO_VARCHAR(SUM(volume))
     FROM curve
     GROUP BY config
     UNION ALL
     SELECT 'pool', NULL, NULL, NULL, NULL, NULL, pool,
       TO_VARCHAR(FLOOR(SUM(lp_fee))::NUMBER(38, 0)), TO_VARCHAR(FLOOR(SUM(lp_fee * LEAST(nyraa_share, 1)))::NUMBER(38, 0)),
-      TO_VARCHAR(FLOOR(SUM(protocol_fee))::NUMBER(38, 0)), TO_VARCHAR(FLOOR(SUM(referral_fee))::NUMBER(38, 0))
+      TO_VARCHAR(FLOOR(SUM(protocol_fee))::NUMBER(38, 0)), TO_VARCHAR(FLOOR(SUM(referral_fee))::NUMBER(38, 0)), NULL
     FROM amm
     GROUP BY pool
   `);
@@ -279,6 +282,7 @@ const fetch = async (options: FetchOptions) => {
   if (Number(check.unpaired_count) > 0)
     throw new Error(`nyraa: DBC swaps in ${check.unpaired_tx} (and ${Number(check.unpaired_count) - 1} others) do not emit one EvtSwap3 per EvtSwap2`);
 
+  const dailyVolume = options.createBalances();
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
@@ -296,6 +300,7 @@ const fetch = async (options: FetchOptions) => {
       const config = configByHex[id];
       if (!config) throw new Error(`nyraa: Allium returned fees for unknown DBC config ${row.id}`);
       const { quoteMint } = configs[config];
+      dailyVolume.add(quoteMint, row.volume);
       // share: the creator's part of the trading fee
       dailyFees.add(quoteMint, (fee + protocol + referral).toString(), LABELS.CURVE_FEES);
       dailyRevenue.add(quoteMint, (fee - share).toString(), LABELS.CURVE_FEES_TO_NYRAA);
@@ -317,6 +322,7 @@ const fetch = async (options: FetchOptions) => {
   });
 
   return {
+    dailyVolume,
     dailyFees,
     dailyUserFees: dailyFees.clone(),
     dailyRevenue,
@@ -326,6 +332,7 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
+  Volume: "The quote-token (SOL) side of every buy and sell on the Meteora DBC bonding curves of coins launched on Nyraa, through any app or router. Trading after a coin graduates to its Meteora DAMM v2 pool is Meteora DAMM v2 volume and is not counted.",
   Fees: "Trading fees paid by traders on the bonding curves of coins launched on Nyraa and in the Meteora DAMM v2 pools those coins graduate to, including Meteora's protocol fee and referral fees. Excludes the flat 0.005 SOL launch fee and the 0.25% interface fee on token buys and sells made in Nyraa's app.",
   UserFees: "Trading fees paid by traders on the bonding curves of coins launched on Nyraa and in the Meteora DAMM v2 pools those coins graduate to, including Meteora's protocol fee and referral fees.",
   Revenue: "Nyraa's share of trading fees: what is left of the bonding-curve trading fee after Meteora's protocol fee, referral fees and the coin creator's 50%, plus the part of graduated-pool LP fees earned by Nyraa's locked liquidity.",
@@ -368,7 +375,7 @@ const adapter: SimpleAdapter = {
   start: "2026-10-28", // Nyraa's config was created on 2026-10-28 07:39 UTC, its first coin the same day
   dependencies: [Dependencies.ALLIUM],
   isExpensiveAdapter: true,
-  doublecounted: true, // Nyraa coins trade on Meteora DBC curves and DAMM v2 pools, also counted on Meteora's listings
+  doublecounted: true, // curve volume is also counted by Meteora DBC
   methodology,
   breakdownMethodology,
 };

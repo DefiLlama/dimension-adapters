@@ -24,6 +24,9 @@ const chainConfig: Record<string, { start: string; routers: string[]; swapEvent?
       "0xd36b6d646ac6e23672e9eedec558164c7f2d6deb",
       "0x296b00198dc7ec3410e12da814d9267bb8df506a",
       "0x34a61953419751a99fca665dbea6670d532d64ad",
+      // newer BSC routers, same ProxyAdmin and implementation as 0x296b0019..
+      "0xe971d5fcdcb48c88e9ff3a89130e8bc7199888f9",
+      "0xacce36f51f4c0a88d3058632fee083a095c1b37b",
     ],
     swapEvent: "event Swap(address trader, address tokenIn, address tokenOut, address recipient, uint256 amountIn, uint256 amountOut)",
     // Limit-order routers, listed in fees/aveai with the same ProxyAdmin and owner: they emit an order-filled event, not Swap.

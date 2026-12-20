@@ -9,6 +9,7 @@ const FuturesManager = '0x0b848a8A5eC8950E67d19E7a21A6Be29F44F685e';
 export const inflatedMarkets: Record<string, bigint[]> = {
   "2026-04-23": [62n],
   "2026-04-24": [62n], //1000PEPE actual price 0.003 , but showing as 5$ due to glitch
+  "2026-09-08": [3n], // market 3 closeFee 51.8k USDC after entryPrice 752.75 -> indexPrice 103.27 in 8 blocks
   "2026-09-15": [21n],
 }
 

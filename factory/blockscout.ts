@@ -44,7 +44,7 @@ const protocolChainMap: Record<string, string> = {
   "story": CHAIN.STORY,
   "swellchain": CHAIN.SWELLCHAIN,
   "syscoin": CHAIN.SYSCOIN,
-  "telos": CHAIN.TELOS,
+  // "telos": CHAIN.TELOS, moved to fees/telos.ts: teloscan.io daily stats end at 2026-12-01 (totalfees null after), fees now come from RPC receipts
   "thundercore": CHAIN.THUNDERCORE,
   "velas": CHAIN.VELAS,
   "winr": CHAIN.WINR,
@@ -114,7 +114,7 @@ const protocolChainMap: Record<string, string> = {
   "coti": CHAIN.COTI,
   "mezo": CHAIN.MEZO,
   // "world-mobile": CHAIN.WORLD_MOBILE, moved to fees/world-mobile.ts to report revenue
-  "rise": CHAIN.RISE,
+  // "rise": CHAIN.RISE, moved to fees/rise.ts to account for Ethereum settlement costs
   "citrea": CHAIN.CITREA,
   "moca": CHAIN.MOCA,
   "fluent": CHAIN.FLUENT,
