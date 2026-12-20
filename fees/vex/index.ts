@@ -49,16 +49,21 @@ const LISTING_ABI =
 // Fee rates are stored against 1e18 = 100%.
 const BASIS_PRECISION = BigInt(1e18);
 
+const FEES_LABEL = "Marketplace Fees";
+const REVENUE_LABEL = "Marketplace Fees To Protocol";
+
 async function fetch(options: FetchOptions) {
   const dailyFees = options.createBalances();
+  const dailyRevenue = options.createBalances();
   const { markets } = MARKETS[options.chain];
 
   for (const market of markets) {
     const sales = await options.getLogs({ target: market, eventAbi: NFT_SOLD_ABI });
     if (!sales.length) continue;
 
-    // The sale event carries only the listing id. The price, the currency and the fee rate
-    // fixed when the listing was created are read from the listing, which cannot change once sold.
+    // The sale event carries only the listing id, which is the listing's index in the market.
+    // The price, the currency and the fee rate fixed when the listing was created are read
+    // from the listing, which cannot change once sold.
     const listings = await options.api.multiCall({
       abi: LISTING_ABI,
       target: market,
@@ -68,26 +73,39 @@ async function fetch(options: FetchOptions) {
     listings.forEach((listing) => {
       const fee = (BigInt(listing.price) * BigInt(listing.fee)) / BASIS_PRECISION;
       // fundingToken is the zero address when the sale was paid in the chain's native coin
-      dailyFees.add(listing.fundingToken, fee);
+      dailyFees.add(listing.fundingToken, fee, FEES_LABEL);
+      dailyRevenue.add(listing.fundingToken, fee, REVENUE_LABEL);
     });
   }
 
-  return { dailyFees, dailyRevenue: dailyFees, dailyProtocolRevenue: dailyFees };
+  return { dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue };
 }
 
 const methodology = {
-  Fees: "Marketplace fee taken from the sale price of each veNFT sold on veX. The rate is set per collection (1% to 2.5%) and fixed when the listing is created.",
+  Fees: "Marketplace fee taken from the sale price of each veNFT sold on veX. The rate is set per collection (0.5% to 2.5%) and fixed when the listing is created.",
   Revenue: "All of the marketplace fee is revenue.",
   ProtocolRevenue: "All of the marketplace fee goes to the protocol's fee recipient.",
+};
+
+const breakdownMethodology = {
+  Fees: {
+    [FEES_LABEL]: "Fee taken from the sale price of each veNFT sold, at the rate fixed on the listing.",
+  },
+  Revenue: {
+    [REVENUE_LABEL]: "The whole marketplace fee, paid to the protocol's fee recipient.",
+  },
+  ProtocolRevenue: {
+    [REVENUE_LABEL]: "The whole marketplace fee, paid to the protocol's fee recipient.",
+  },
 };
 
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
-  adapter: Object.fromEntries(
-    Object.entries(MARKETS).map(([chain, { start }]) => [chain, { fetch, start }]),
-  ),
+  fetch,
+  adapter: MARKETS,
   methodology,
+  breakdownMethodology,
 };
 
 export default adapter;
