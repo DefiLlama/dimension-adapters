@@ -19,7 +19,7 @@ export type DeriveTrade = {
   trade_amount: string;
   index_price: string;
   trade_fee: string;
-  extra_fee: string; // builder fee set by the submitting app, paid to that app
+  extra_fee: string; // builder fee paid to the submitting app; included in trade_fee
   expected_rebate: string; // maker rebate
   batch_status: string | null;
 };
@@ -107,8 +107,8 @@ export async function getDeriveFees(options: FetchOptions, instrumentType: "perp
 
   for (const trade of await getDeriveTrades(options, instrumentType)) {
     if (!isTracked(trade)) continue;
-    const fee = Number(trade.trade_fee);
     const builderFee = Number(trade.extra_fee);
+    const fee = Number(trade.trade_fee) - builderFee;
     const rebate = Number(trade.expected_rebate);
     dailyFees.addUSDValue(fee, "Trading Fees");
     dailyFees.addUSDValue(builderFee, "Builder Fees");
@@ -124,16 +124,16 @@ export const deriveFeesMethodology = (market: string) => ({
   methodology: {
     Fees: `Trading fees and builder fees paid on Derive ${market} trades.`,
     UserFees: `Trading fees and builder fees paid on Derive ${market} trades.`,
-    Revenue: `Trading fees minus maker rebates.`,
-    ProtocolRevenue: `Trading fees minus maker rebates.`,
+    Revenue: `Exchange trading fees, excluding builder fees, minus maker rebates.`,
+    ProtocolRevenue: `Exchange trading fees, excluding builder fees, minus maker rebates.`,
     SupplySideRevenue: `Maker rebates and builder fees.`,
   },
   breakdownMethodology: {
     Fees: {
-      "Trading Fees": `Trading fees on ${market} trades.`,
+      "Trading Fees": `Exchange trading fees on ${market} trades, excluding builder fees.`,
       "Builder Fees": `Fees set by third-party apps on the orders they submit.`,
     },
-    Revenue: { "Trading Fees Net Of Rebates": "Trading fees minus maker rebates." },
+    Revenue: { "Trading Fees Net Of Rebates": "Exchange trading fees, excluding builder fees, minus maker rebates." },
     SupplySideRevenue: {
       "Maker Rebates": "Rebates paid to market makers.",
       "Builder Fees To Builders": "Builder fees paid to the apps that set them.",
