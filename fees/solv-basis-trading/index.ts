@@ -6,8 +6,8 @@ import { basisTradingPoolIds, fees, feesConfig } from "../solv-finance";
 
 const fetch = async (options: FetchOptions) => {
   const contracts = await getConfig('solv-fi/fees', feesConfig);
-  const pools = contracts[CHAIN.BSC].filter((pool: any) => basisTradingPoolIds.has(pool.poolId.toLowerCase()));
-  if (pools.length !== basisTradingPoolIds.size)
+  const pools = [...basisTradingPoolIds].map((poolId) => contracts[CHAIN.BSC].find((pool: any) => pool.poolId.toLowerCase() === poolId));
+  if (pools.some((pool) => !pool))
     throw new Error("solv-basis-trading: a fund is missing from Solv's fee config");
 
   const { dailyFees, dailyRevenue, dailySupplySideRevenue } = await fees(options, pools, METRIC.ASSETS_YIELDS);
@@ -21,7 +21,7 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "Yield earned by the SolvBTC Trading Strategy Vault and SolvBTC.JUP funds on BSC, before Solv's share.",
+  Fees: "Yield earned by the SolvBTC Trading Strategy Vault and SolvBTC.JUP funds on BSC, before Solv's share. Solv posts NAV with gaps, so the yield of several days can land on one day.",
   Revenue: "Solv's share of the yield earned by the SolvBTC Trading Strategy Vault and SolvBTC.JUP funds.",
   ProtocolRevenue: "Solv's share of the yield earned by the SolvBTC Trading Strategy Vault and SolvBTC.JUP funds, kept by Solv.",
   SupplySideRevenue: "Yield earned by the SolvBTC Trading Strategy Vault and SolvBTC.JUP funds that stays with their depositors.",
@@ -45,13 +45,14 @@ const breakdownMethodology = {
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
+  fetch,
+  chains: [CHAIN.BSC],
+  // first NAV move of the SolvBTC Trading Strategy Vault (created 2024-05-30)
+  start: "2024-07-31",
   // NAV can be marked down, as in fees/solv-finance
   allowNegativeValue: true,
   methodology,
   breakdownMethodology,
-  adapter: {
-    [CHAIN.BSC]: { fetch, start: "2024-05-30" }, // SolvBTC Trading Strategy Vault created
-  },
 };
 
 export default adapter;
