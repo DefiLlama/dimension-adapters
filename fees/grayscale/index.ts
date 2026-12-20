@@ -18,13 +18,13 @@ const GRAYSCALE_ETP_IDS = [
     "66737f7b-eba9-46e1-bd57-80d618c77fca", //GXRP
 ];
 
-const NON_ROBIHOOD_LISTED_ETPS_EXPENSE_RATIO: Record<string, number> = {
+// ETPs without Robinhood etp-details: their Robinhood market cap stands in for AUM
+const MARKET_CAP_ETPS_EXPENSE_RATIO: Record<string, number> = {
     "GDLC": 0.59
 }
 
 const ROBINHOOD_API_URL = "https://bonfire.robinhood.com/instruments";
-const NASDAQ_API_URL = "https://api.nasdaq.com/api/quote";
-const headers = { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/90.0.4430.212 Safari/537.36" }
+const ROBINHOOD_FUNDAMENTALS_URL = "https://api.robinhood.com/fundamentals";
 const AUM_SNAPSHOT_MAX_AGE = 2 * 24 * 60 * 60;
 const BEACON_DAY_SUMMARY_DELAY = 10 * 60 * 60; // beacon.validator_day_summaries lands ~05:14 UTC the next day
 const BEACON_GENESIS = 1606824023; // slot 0; slots are 12 seconds
@@ -211,14 +211,12 @@ async function fetch(options: FetchOptions): Promise<FetchResult> {
 
     const etpsInfo = await Promise.all(GRAYSCALE_ETP_IDS.map(etp => limit(() => httpGet(`${ROBINHOOD_API_URL}/${etp}/etp-details`))));
 
-    const additionalEtpsInfo = await Promise.all(Object.keys(NON_ROBIHOOD_LISTED_ETPS_EXPENSE_RATIO).map(etp => limit(() => httpGet(`${NASDAQ_API_URL}/${etp}/summary?assetclass=etf`, {
-        headers
-    }))));
-
-    additionalEtpsInfo.forEach(etp => etpsInfo.push({
-        aum: etp.data.summaryData.MarketCap.value.replaceAll(",", ""),
-        gross_expense_ratio: NON_ROBIHOOD_LISTED_ETPS_EXPENSE_RATIO[etp.data.symbol]
-    }));
+    const marketCapEtpsInfo = await Promise.all(Object.entries(MARKET_CAP_ETPS_EXPENSE_RATIO).map(([symbol, expenseRatio]) => limit(async () => {
+        const { market_cap } = await httpGet(`${ROBINHOOD_FUNDAMENTALS_URL}/${symbol}/`);
+        if (!Number(market_cap)) throw new Error(`No Robinhood market cap for ${symbol}`);
+        return { aum: market_cap, gross_expense_ratio: expenseRatio };
+    })));
+    etpsInfo.push(...marketCapEtpsInfo);
 
     const feeAmount = etpsInfo.reduce((acc, curr) => acc + +curr.aum * +curr.gross_expense_ratio * durationWrtYear / 100, 0);
     const dailyFees = options.createBalances();
