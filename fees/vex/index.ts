@@ -1,8 +1,7 @@
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 
-// veX (ve.exchange) VeMarket contracts. Each chain lists the current market first,
-// followed by earlier deployments that still hold historical sales.
+// current + legacy markets from https://api.ve.exchange/tracking/chains; BSC legacy 0x5F65 isn't listed there but shares the BSC market's owner and fee recipient
 const MARKETS: Record<string, { start: string; markets: string[] }> = {
   [CHAIN.BASE]: {
     start: "2025-10-07",
@@ -57,45 +56,36 @@ async function fetch(options: FetchOptions) {
   const dailyRevenue = options.createBalances();
   const { markets } = MARKETS[options.chain];
 
-  for (const market of markets) {
-    const sales = await options.getLogs({ target: market, eventAbi: NFT_SOLD_ABI });
-    if (!sales.length) continue;
+  const salesByMarket = await options.getLogs({ targets: markets, eventAbi: NFT_SOLD_ABI, flatten: false });
+  const calls = salesByMarket.flatMap((sales: any[], i: number) =>
+    sales.map((sale) => ({ target: markets[i], params: [sale.listingID.toString()] }))
+  );
+  const listings = await options.api.multiCall({ abi: LISTING_ABI, calls });
 
-    // The sale event carries only the listing id, which is the listing's index in the market.
-    // The price, the currency and the fee rate fixed when the listing was created are read
-    // from the listing, which cannot change once sold.
-    const listings = await options.api.multiCall({
-      abi: LISTING_ABI,
-      target: market,
-      calls: sales.map((sale) => ({ params: [sale.listingID.toString()] })),
-    });
+  listings.forEach((listing) => {
+    const fee = (BigInt(listing.price) * BigInt(listing.fee)) / BASIS_PRECISION;
+    dailyFees.add(listing.fundingToken, fee, FEES_LABEL);
+    dailyRevenue.add(listing.fundingToken, fee, REVENUE_LABEL);
+  });
 
-    listings.forEach((listing) => {
-      const fee = (BigInt(listing.price) * BigInt(listing.fee)) / BASIS_PRECISION;
-      // fundingToken is the zero address when the sale was paid in the chain's native coin
-      dailyFees.add(listing.fundingToken, fee, FEES_LABEL);
-      dailyRevenue.add(listing.fundingToken, fee, REVENUE_LABEL);
-    });
-  }
-
-  return { dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue };
+  return { dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue.clone() };
 }
 
 const methodology = {
-  Fees: "Marketplace fee taken from the sale price of each veNFT sold on veX. The rate is set per collection (0.5% to 2.5%) and fixed when the listing is created.",
-  Revenue: "All of the marketplace fee is revenue.",
-  ProtocolRevenue: "All of the marketplace fee goes to the protocol's fee recipient.",
+  Fees: "Seller fee of 0.5% to 2.5% (rate set per ve protocol) on each veNFT sold through veX's own market contracts; listings veX shows from other marketplaces (Vexy, 40acres, HyperWarp, Flock, Fireflies) settle on those venues and are excluded.",
+  Revenue: "All seller fees on veNFTs sold through veX's own market contracts, kept by veX.",
+  ProtocolRevenue: "All seller fees on veNFTs sold through veX's own market contracts, sent to veX's fee recipient wallets.",
 };
 
 const breakdownMethodology = {
   Fees: {
-    [FEES_LABEL]: "Fee taken from the sale price of each veNFT sold, at the rate fixed on the listing.",
+    [FEES_LABEL]: "Seller fee of 0.5% to 2.5% (rate set per ve protocol) on each veNFT sold through veX's own market contracts.",
   },
   Revenue: {
-    [REVENUE_LABEL]: "The whole marketplace fee, paid to the protocol's fee recipient.",
+    [REVENUE_LABEL]: "All seller fees on veNFTs sold through veX's own market contracts, kept by veX.",
   },
   ProtocolRevenue: {
-    [REVENUE_LABEL]: "The whole marketplace fee, paid to the protocol's fee recipient.",
+    [REVENUE_LABEL]: "All seller fees on veNFTs sold through veX's own market contracts, sent to veX's fee recipient wallets.",
   },
 };
 
