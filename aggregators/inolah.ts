@@ -25,6 +25,10 @@ const adapter: SimpleAdapter = {
   adapter: {
     [CHAIN.CRONOS]: { start: "2026-12-11" },
     [CHAIN.ETHEREUM]: { start: "2026-12-18" }, // first swap routed on Ethereum, 18:16 UTC
+    [CHAIN.SOLANA]: { start: "2026-12-19" }, // first swap routed on Solana, by Radar
+    [CHAIN.BASE]: { start: "2026-12-20" },
+    [CHAIN.BSC]: { start: "2026-12-20" },
+    [CHAIN.ROBINHOOD]: { start: "2026-12-20" },
   },
   doublecounted: true, // swaps are executed by LI.FI, which is listed itself
   methodology: {
