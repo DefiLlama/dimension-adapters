@@ -22,6 +22,7 @@ const CONTRACTS = {
     "0x0989942f8E5b778E804858A0cC791b4469A5fD63",
     "0xf291a67165d751a2e7b4da4f0a012449eef0a279",
     "0xdcffeb0c30263888a48485a664ec9563a54891a1",
+    "0xC6346768b256b1C3f4a6c521B5f466F9a849A7B6", // FeeModuleV2Adapter: pays rebates and referral fees on NegRiskCtfExchange fills
   ]
 };
 
