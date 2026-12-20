@@ -4,6 +4,13 @@ import { CHAIN } from "../../helpers/chains";
 const R13_BOOK = "0x039bD7Bb12Ff5854DA226F738FAD372C508A0b2F";
 const R13_FACTORY = "0x06B19C26d5F42bd98a2Df2A25BB784B9E8CeaD89";
 
+// Exploit drain of Base RFQ factories (2026-12-19): self-filled 1-wei RFQs paying the requester's deposit as premium
+const EXPLOIT_TXS = new Set([
+  "0x80de82e1d2ca67fb84361f67f9b161f2b2042a9ce6d824f7c8573d0efa035fc7",
+  "0xf54444a0d8f94c1da516473a876b67536eb0c920f728b2b195d179c1dafcd788",
+  "0xed9345fa042dbb9aae3c2a127cfd54ff8105bf5bb16780aba307d0df7ea9b2b3",
+]);
+
 type ChainConfig = { books9: string[]; books8: string[]; books7: string[]; factories: string[]; start: string };
 
 const config: Record<string, ChainConfig> = {
@@ -76,7 +83,7 @@ const fetch = async (options: FetchOptions) => {
     const premiumByRfq = new Map<string, bigint>();
     for (const log of [...paid, ...fees]) premiumByRfq.set(key(log), (premiumByRfq.get(key(log)) ?? 0n) + BigInt(log.args.amount));
     const filledOnBook = new Set(fromBook.map((log: any) => log.optionAddress.toLowerCase()));
-    const rfqs = settled.filter((log: any) => !filledOnBook.has(log.args.optionAddress.toLowerCase()));
+    const rfqs = settled.filter((log: any) => !filledOnBook.has(log.args.optionAddress.toLowerCase()) && !EXPLOIT_TXS.has(log.transactionHash.toLowerCase()));
     const quotes = await options.api.multiCall({ abi: QUOTATIONS, calls: rfqs.map((log: any) => ({ target: log.address, params: [log.args.quotationId] })) });
     rfqs.forEach((log: any, i: number) => {
       const premium = premiumByRfq.get(key(log));
