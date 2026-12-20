@@ -1,11 +1,11 @@
 import ADDRESSES from '../../helpers/coreAssets.json'
-import * as sdk from "@defillama/sdk";
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { getEnv } from "../../helpers/env";
-import { httpGet } from "../../utils/fetchURL";
+import { httpGet, postURL } from "../../utils/fetchURL";
 
 const API_URL = "https://api.mainnet.aptoslabs.com/decibel/api/v1/daily_stats";
+const APTOS_GRAPHQL = "https://api.mainnet.aptoslabs.com/v1/graphql";
 
 // matches fee_treasury::get_fee_vault_address() on the Decibel package
 const FEE_TREASURY_ADDRESS =
@@ -37,10 +37,36 @@ interface DailyStatsResponse {
   open_interest: number;
 }
 
+const queryAptosIndexer = async (query: string, variables: Record<string, string | number>) => {
+  const response = await postURL(APTOS_GRAPHQL, { query, variables }, 3, {
+    headers: { Authorization: `Bearer ${getEnv("DECIBEL_API_KEY")}` },
+  });
+  if (response.errors)
+    throw new Error(`decibel: aptos indexer query failed: ${response.errors.map((error: any) => error.message).join("; ")}`);
+  return response.data;
+};
+
+const getTreasuryLastActivityTimestamp = async (): Promise<number> => {
+  const query = `
+      query GetTreasuryBalances($owner: String!) {
+        current_fungible_asset_balances(where: { owner_address: { _eq: $owner } }) {
+          last_transaction_timestamp
+        }
+      }
+    `;
+  const data = await queryAptosIndexer(query, { owner: FEE_TREASURY_ADDRESS });
+  const balances: { last_transaction_timestamp: string }[] = data.current_fungible_asset_balances;
+  // indexer timestamps are UTC without a zone suffix
+  return Math.max(0, ...balances.map((balance) => Date.parse(`${balance.last_transaction_timestamp}Z`) / 1000));
+};
+
 const getTreasuryDepositsUsd = async (
   startTimestamp: number,
   endTimestamp: number
 ): Promise<number> => {
+  // the deposit scan often hits the indexer's 10s timeout, so skip it when the vault hasn't moved since the window start
+  if (await getTreasuryLastActivityTimestamp() < startTimestamp) return 0;
+
   const fromDate = new Date(startTimestamp * 1000).toISOString();
   const toDate = new Date(endTimestamp * 1000).toISOString();
 
@@ -70,31 +96,18 @@ const getTreasuryDepositsUsd = async (
   let offset = 0;
 
   while (true) {
-    // The SDK transport retries 408/429 responses and rotates between the Aptos gateway
-    // and the public indexer, avoiding the gateway's intermittent 10s timeout.
-    const response = await sdk.chains.aptos.indexerQuery<{
-      fungible_asset_activities: {
-        amount: string;
-        asset_type: string;
-        entry_function_id_str: string | null;
-      }[];
-    }>({
-      chain: CHAIN.APTOS,
-      query,
-      variables: {
-        owner: FEE_TREASURY_ADDRESS,
-        fromDate,
-        toDate,
-        limit: PAGE_SIZE,
-        offset,
-      },
-      timeout: 60_000,
-      retries: 3,
+    const data = await queryAptosIndexer(query, {
+      owner: FEE_TREASURY_ADDRESS,
+      fromDate,
+      toDate,
+      limit: PAGE_SIZE,
+      offset,
     });
-    if (!Array.isArray(response?.fungible_asset_activities))
-      throw new Error(`decibel: treasury deposit query returned no activities: ${JSON.stringify(response)}`);
-
-    const activities = response.fungible_asset_activities;
+    const activities: {
+      amount: string;
+      asset_type: string;
+      entry_function_id_str: string | null;
+    }[] = data.fungible_asset_activities;
 
     for (const activity of activities) {
       // deposits made inside Decibel's own transactions are per-trade fee routing, which the
