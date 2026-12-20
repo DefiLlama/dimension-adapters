@@ -34,7 +34,7 @@ interface PackQuote {
 interface TradingQuote {
   quoteMint: string;
   curve: { fees: string; meteoraFees: string; referralFees: string; creatorFees: string; gaboxFees: string };
-  graduated: { lpFees: string; gaboxFees: string };
+  graduated: { lpFees: string; protocolFees: string; gaboxFees: string };
 }
 
 interface DailyStats {
@@ -58,6 +58,7 @@ const LABELS = {
   CURVE_TO_REFERRALS: "Bonding Curve Fees To Referrals",
   LP_TO_GABOX: "DAMM v2 LP Fees To Gabox",
   LP_TO_OTHER_LPS: "DAMM v2 LP Fees To Other LPs",
+  LP_PROTOCOL_TO_METEORA: "DAMM v2 Fees To Meteora",
 };
 
 const fetch = async (options: FetchOptions) => {
@@ -92,6 +93,7 @@ const fetch = async (options: FetchOptions) => {
       throw new Error(`gabox: Gabox LP fees exceed total LP fees for ${t.quoteMint} on ${options.dateString}`);
     dailyFees.add(t.quoteMint, curve.fees, LABELS.CURVE_FEES);
     dailyFees.add(t.quoteMint, graduated.lpFees, LABELS.LP_FEES);
+    dailyFees.add(t.quoteMint, graduated.protocolFees, LABELS.LP_FEES);
 
     dailyRevenue.add(t.quoteMint, curve.gaboxFees, LABELS.CURVE_TO_GABOX);
     dailyRevenue.add(t.quoteMint, graduated.gaboxFees, LABELS.LP_TO_GABOX);
@@ -101,6 +103,7 @@ const fetch = async (options: FetchOptions) => {
     dailySupplySideRevenue.add(t.quoteMint, curve.creatorFees, LABELS.CURVE_TO_CREATORS);
     dailySupplySideRevenue.add(t.quoteMint, curve.meteoraFees, LABELS.CURVE_TO_METEORA);
     dailySupplySideRevenue.add(t.quoteMint, curve.referralFees, LABELS.CURVE_TO_REFERRALS);
+    dailySupplySideRevenue.add(t.quoteMint, graduated.protocolFees, LABELS.LP_PROTOCOL_TO_METEORA);
     const otherLps = BigInt(graduated.lpFees) - BigInt(graduated.gaboxFees);
     if (otherLps > 0n) dailySupplySideRevenue.add(t.quoteMint, otherLps.toString(), LABELS.LP_TO_OTHER_LPS);
   }
@@ -120,14 +123,14 @@ const methodology = {
   Fees: "Pack fees, trading fees on Gabox coins' Meteora DBC bonding curves, and LP fees of their graduated Meteora DAMM v2 pools.",
   Revenue: "Gabox's part of pack fees, bonding curve fees (after the creator's share) and DAMM v2 LP fees from its locked liquidity.",
   ProtocolRevenue: "Gabox's part of pack fees, bonding curve fees (after the creator's share) and DAMM v2 LP fees from its locked liquidity.",
-  SupplySideRevenue: "Pack fees to referrers and creators, bonding curve fees to creators, Meteora and referrals, and DAMM v2 LP fees to other LPs.",
+  SupplySideRevenue: "Pack fees to referrers and creators, bonding curve fees to creators, Meteora and referrals, DAMM v2 fees to Meteora and DAMM v2 LP fees to other LPs.",
 };
 
 const breakdownMethodology = {
   Fees: {
     [LABELS.PACK_FEES]: "Pack fee charged by the Gabox program on each pack purchase, read from the purchase event.",
     [LABELS.CURVE_FEES]: "Trading fees on the Meteora DBC bonding curves of Gabox coins.",
-    [LABELS.LP_FEES]: "LP fees of the Meteora DAMM v2 pools that Gabox coins graduated to.",
+    [LABELS.LP_FEES]: "Trading fees of the Meteora DAMM v2 pools that Gabox coins graduated to (LP share plus Meteora's protocol share).",
   },
   Revenue: {
     [LABELS.PACK_TO_GABOX]: "Part of the pack fee sent to the Gabox platform admin.",
@@ -145,6 +148,7 @@ const breakdownMethodology = {
     [LABELS.CURVE_TO_CREATORS]: "Creator's share of bonding curve trading fees, by each machine's fee plan.",
     [LABELS.CURVE_TO_METEORA]: "Meteora DBC protocol fee.",
     [LABELS.CURVE_TO_REFERRALS]: "Referral part of the Meteora DBC protocol fee.",
+    [LABELS.LP_PROTOCOL_TO_METEORA]: "Meteora DAMM v2 protocol fee.",
     [LABELS.LP_TO_OTHER_LPS]: "DAMM v2 LP fees earned by liquidity other than Gabox's locked position.",
   },
 };
