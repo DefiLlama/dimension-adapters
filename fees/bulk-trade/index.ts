@@ -1,11 +1,13 @@
 import { FetchOptions, SimpleAdapter } from '../../adapters/types'
 import { getCache, setCache } from '../../helpers/cache'
 import { CHAIN } from '../../helpers/chains'
+import { getDateString } from '../../helpers/utils'
 import { httpGet } from '../../utils/fetchURL'
 
 const FEE_STATE_URL = 'https://mainnet-api1.bulk.trade/api/v1/feeState'
-const CACHE_SCHEMA = 1
+const CACHE_SCHEMA = 2
 const ACCOUNTING_TOLERANCE = 1e-6
+const MAX_WINDOW_SECONDS = 26 * 60 * 60 // hourly runs keep a day's baseline ~24h old; a wider window spans missed runs
 
 type FeeCounters = {
   slot: number
@@ -25,15 +27,27 @@ type FeeScope = {
 }
 
 type FeeState = FeeCounters & {
+  stamp: number
   globalPolicyActive: boolean
   scopes: FeeScope[]
+}
+
+type FeeSnapshot = {
+  capturedAt: number
+  counters: FeeCounters
 }
 
 type FeeCache = {
   schema: number
   day: string
-  baseline: FeeCounters
-  latest: FeeCounters
+  baseline: FeeSnapshot
+  latest: FeeSnapshot
+}
+
+type FeeWindow = {
+  metrics: { fees: number; supplySideRevenue: number; revenue: number }
+  cache: FeeCache
+  staleSeconds?: number
 }
 
 function counters(state: FeeCounters): FeeCounters {
@@ -82,26 +96,36 @@ function validateProgress(previous: FeeCounters, current: FeeCounters) {
     throw new Error('BULK feeState counters regressed')
 }
 
-function deriveFeeWindow(current: FeeState, cached: FeeCache | undefined, day: string) {
+function snapshotTime(state: FeeState) {
+  if (!Number.isFinite(state.stamp) || state.stamp <= 0)
+    throw new Error('BULK feeState stamp is missing')
+  return Math.floor(state.stamp / 1e9) // stamp is in nanoseconds
+}
+
+function deriveFeeWindow(current: FeeState, cached: FeeCache | undefined): FeeWindow {
   validateCounters(current)
   validatePolicy(current)
-  const latest = counters(current)
-  if (!cached)
-    return {
-      metrics: { fees: 0, supplySideRevenue: 0, revenue: 0 },
-      cache: { schema: CACHE_SCHEMA, day, baseline: latest, latest },
-    }
-  if (cached.schema !== CACHE_SCHEMA || typeof cached.day !== 'string' || day < cached.day)
+  const latest: FeeSnapshot = { capturedAt: snapshotTime(current), counters: counters(current) }
+  // day from the snapshot time: options.dateString is still the previous day in the 00:00 UTC run
+  const day = getDateString(latest.capturedAt)
+  const seed = {
+    metrics: { fees: 0, supplySideRevenue: 0, revenue: 0 },
+    cache: { schema: CACHE_SCHEMA, day, baseline: latest, latest },
+  }
+  if (!cached) return seed
+  if (typeof cached.day !== 'string' || day < cached.day)
     throw new Error('BULK fee cache day regressed')
-  validateCounters(cached.baseline)
-  validateCounters(cached.latest)
-  validateProgress(cached.baseline, cached.latest)
-  validateProgress(cached.latest, latest)
+  validateCounters(cached.baseline.counters)
+  validateCounters(cached.latest.counters)
+  validateProgress(cached.baseline.counters, cached.latest.counters)
+  validateProgress(cached.latest.counters, latest.counters)
   const baseline = day === cached.day ? cached.baseline : cached.latest
+  const windowSeconds = latest.capturedAt - baseline.capturedAt
+  if (windowSeconds > MAX_WINDOW_SECONDS) return { ...seed, staleSeconds: windowSeconds }
   const metrics = {
-    fees: -(latest.totalTakerFees - baseline.totalTakerFees),
-    supplySideRevenue: latest.totalMakerFees - baseline.totalMakerFees,
-    revenue: latest.totalProtocolSettlement - baseline.totalProtocolSettlement,
+    fees: -(latest.counters.totalTakerFees - baseline.counters.totalTakerFees),
+    supplySideRevenue: latest.counters.totalMakerFees - baseline.counters.totalMakerFees,
+    revenue: latest.counters.totalProtocolSettlement - baseline.counters.totalProtocolSettlement,
   }
   if (Math.abs(metrics.fees - metrics.supplySideRevenue - metrics.revenue) > ACCOUNTING_TOLERANCE)
     throw new Error('BULK daily fee accounting identity failed')
@@ -114,8 +138,10 @@ function deriveFeeWindow(current: FeeState, cached: FeeCache | undefined, day: s
 async function fetch(options: FetchOptions) {
   const state: FeeState = await httpGet(FEE_STATE_URL)
   const cached = await getCache('bulk-trade', 'fee-state-v1')
-  const { metrics, cache } = deriveFeeWindow(state, Object.keys(cached).length ? cached as FeeCache : undefined, options.dateString)
+  const { metrics, cache, staleSeconds } = deriveFeeWindow(state, cached.schema === CACHE_SCHEMA ? cached as FeeCache : undefined)
   await setCache('bulk-trade', 'fee-state-v1', cache)
+  if (staleSeconds)
+    throw new Error(`BULK feeState window is ${Math.round(staleSeconds / 3600)}h, over 26h; baseline re-seeded`)
 
   const dailyFees = options.createBalances()
   const dailySupplySideRevenue = options.createBalances()
