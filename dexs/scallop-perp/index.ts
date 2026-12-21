@@ -9,10 +9,14 @@ import fetchURL from "../../utils/fetchURL";
 // (notional = filled_size * filled_price / 10^size_decimal, price with 9 decimals).
 const BASE_URL = "https://perp.apis.scallop.io";
 
+// First UTC day Scallop Perp volume is tracked from.
+const START_DATE = "2026-12-18";
+
 type PerpSymbol = { symbol: string; baseToken: string; marketIndexes?: number[] };
+type UdfBars = { s: string; t?: number[]; v?: number[]; errmsg?: string };
 
 const fetch = async (options: FetchOptions) => {
-  const day = options.startOfDay;
+  const { startTimestamp, endTimestamp } = options;
 
   // fetchURL throws on any non-2xx response (e.g. 502 Pyth unavailable, 503 symbols loading),
   // so a temporary API failure fails the run instead of storing a false zero.
@@ -28,14 +32,21 @@ const fetch = async (options: FetchOptions) => {
 
   const volumes = await Promise.all(
     [...markets.values()].map(async (symbol) => {
-      // `to` is inclusive of bar start times and must be > `from`; day + 86399 returns only this day's bar.
-      const bars = await fetchURL(
-        `${BASE_URL}/ohlcv?symbol=${encodeURIComponent(symbol)}&resolution=D&from=${day}&to=${day + 86399}`
+      // Hourly bars; `to` is inclusive of bar start times and must be > `from`.
+      const bars: UdfBars = await fetchURL(
+        `${BASE_URL}/ohlcv?symbol=${encodeURIComponent(symbol)}&resolution=60&from=${startTimestamp}&to=${endTimestamp - 1}`
       );
-      // "no_data": no Pyth bar for this day (e.g. a market listed later), so no fills to count.
-      if (bars.s !== "ok") return 0;
-      const i = bars.t.indexOf(day);
-      return i === -1 ? 0 : Number(bars.v[i]);
+      // "no_data": no Pyth bar in the window (e.g. a stock market outside trading hours), so no fills to count.
+      if (bars.s === "no_data") return 0;
+      if (bars.s !== "ok" || !bars.t || !bars.v) {
+        throw new Error(`scallop-perp: unexpected /ohlcv response for ${symbol}: ${bars.s} ${bars.errmsg ?? ""}`);
+      }
+      // Sum only bars that start inside the half-open window [startTimestamp, endTimestamp).
+      let total = 0;
+      bars.t.forEach((t, i) => {
+        if (t >= startTimestamp && t < endTimestamp) total += Number(bars.v![i]);
+      });
+      return total;
     })
   );
 
@@ -45,14 +56,14 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const adapter: SimpleAdapter = {
-  // The API serves fixed UTC daily bars, so this runs once per day.
-  version: 1,
+  version: 2,
+  pullHourly: true,
   fetch,
   chains: [CHAIN.SUI],
-  start: "2026-12-12", // first UTC day with non-zero fill volume (Crypto.SUI/USD)
+  start: START_DATE,
   methodology: {
     Volume:
-      "Sum of the USD notional (filled size × fill price) of every Scallop Perp order fill in the day, read from Scallop's indexer.",
+      "Sum of the USD notional (filled size × fill price) of every Scallop Perp order fill in the period, read from Scallop's indexer.",
   },
 };
 
