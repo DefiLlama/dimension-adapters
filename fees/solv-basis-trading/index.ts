@@ -1,12 +1,11 @@
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
-import { getConfig } from "../../helpers/cache";
-import { basisTradingPoolIds, fees, feesConfig } from "../solv-finance";
+import { basisTradingPoolIds, fees, getPools } from "../solv-finance";
 
 const fetch = async (options: FetchOptions) => {
-  const contracts = await getConfig('solv-fi/fees', feesConfig);
-  const pools = [...basisTradingPoolIds].map((poolId) => contracts[CHAIN.BSC].find((pool: any) => pool.poolId.toLowerCase() === poolId));
+  const chainPools = await getPools(options.chain);
+  const pools = [...basisTradingPoolIds].map((poolId) => chainPools.find((pool) => pool.poolId.toLowerCase() === poolId));
   if (pools.some((pool) => !pool))
     throw new Error("solv-basis-trading: a fund is missing from Solv's fee config");
 
@@ -21,10 +20,10 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "Yield earned by the SolvBTC Trading Strategy Vault and SolvBTC.JUP funds on BSC, before Solv's share. Solv posts NAV with gaps, so the yield of several days can land on one day. A drop in a fund's NAV counts as a loss of its depositors, with no revenue.",
-  Revenue: "Solv's share of the yield earned by the SolvBTC Trading Strategy Vault and SolvBTC.JUP funds.",
+  Fees: "Yield earned by the SolvBTC Trading Strategy Vault, SolvBTC.JUP and SolvBTC.HYBRID funds on BSC, before Solv's share. Solv posts NAV with gaps, so the yield of several days can land on one day.",
+  Revenue: "Solv's share of the yield earned by the SolvBTC Trading Strategy Vault and SolvBTC.JUP funds. Solv publishes no share for SolvBTC.HYBRID, so none of its yield is counted as revenue.",
   ProtocolRevenue: "Solv's share of the yield earned by the SolvBTC Trading Strategy Vault and SolvBTC.JUP funds, kept by Solv.",
-  SupplySideRevenue: "Yield earned by the SolvBTC Trading Strategy Vault and SolvBTC.JUP funds that stays with their depositors.",
+  SupplySideRevenue: "Yield earned by the SolvBTC Trading Strategy Vault, SolvBTC.JUP and SolvBTC.HYBRID funds that stays with their depositors.",
 };
 
 const breakdownMethodology = {
