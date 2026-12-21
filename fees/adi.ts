@@ -1,28 +1,35 @@
 import { FetchOptions, ProtocolType, SimpleAdapter } from "../adapters/types";
-import { ADI_START, getAdiMetrics } from "../helpers/adi";
 import { CHAIN } from "../helpers/chains";
+import { createUrlRpcSenders, fetchEvmChainMetricsFromOptions } from "../helpers/evmChainFees";
 import { METRIC } from "../helpers/metrics";
+
+const metricConfig = {
+  chain: CHAIN.ADI,
+  rpcSenders: createUrlRpcSenders(["https://rpc.adifoundation.ai"]), // adi.drpc.org free plan rejects JSON-RPC batches over 3 calls
+};
+
+const fetch = async (options: FetchOptions) => {
+  const { totalFeesWei } = await fetchEvmChainMetricsFromOptions(options, metricConfig);
+  const dailyFees = options.createBalances();
+  dailyFees.addGasToken(totalFeesWei, METRIC.TRANSACTION_GAS_FEES);
+  return { dailyFees };
+};
 
 const adapter: SimpleAdapter = {
   version: 2,
+  pullHourly: true,
   protocolType: ProtocolType.CHAIN,
-  chains: [CHAIN.ADI],
-  start: ADI_START,
-  pullHourly: false, // hourly backfills hit the public rpc rate limit during block lookups
   isExpensiveAdapter: true,
-  skipBreakdownValidation: true, // gross fees only until settlement costs can be attributed
-  fetch: async ({ startTimestamp, endTimestamp, createBalances }: FetchOptions) => {
-    const { totalFeesWei, transactionCount, totalGasUsed } = await getAdiMetrics(startTimestamp, endTimestamp);
-    const dailyFees = createBalances();
-    dailyFees.addGasToken(totalFeesWei, METRIC.TRANSACTION_GAS_FEES);
-    return { dailyFees, dailyTransactionsCount: transactionCount, dailyGasUsed: totalGasUsed.toString() };
-  },
+  chains: [CHAIN.ADI],
+  start: "2025-11-25",
+  skipBreakdownValidation: true, // gross fees only: the operator's Ethereum settlement costs are not netted out yet
+  fetch,
   methodology: {
-    Fees: "Gas paid in ADI on ADI Chain, including gas charged for reverted transactions.",
+    Fees: "Gas paid in ADI by users on ADI Chain, including gas charged for reverted transactions.",
   },
   breakdownMethodology: {
     Fees: {
-      [METRIC.TRANSACTION_GAS_FEES]: "Sum of gas used times effective gas price from each transaction receipt.",
+      [METRIC.TRANSACTION_GAS_FEES]: "Gas used times effective gas price, summed over every transaction receipt.",
     },
   },
 };
