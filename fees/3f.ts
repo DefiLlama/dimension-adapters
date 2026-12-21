@@ -5,7 +5,6 @@ import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { METRIC } from "../helpers/metrics";
 
-// The Position Manager factory has the same address on every chain.
 const POSITION_MANAGER_FACTORY = "0x8e0667429d1717b3e5fe783a6c472d6d901fe5fa";
 const FACTORY_DEPLOY_BLOCK: Record<string, number> = {
   [CHAIN.ETHEREUM]: 24844184,
