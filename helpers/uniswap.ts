@@ -131,8 +131,7 @@ const UNI_BURN_CONFIG: Record<string, { feeSwitchDate: string; firepit: string; 
   [CHAIN.BSC]: { feeSwitchDate: "2026-06-02", firepit: '0xa59FfbB55D91Fc32b44A06F0b9cc6036a4afbcE2', tokenJar: '0xc6Ae6373CEcc9e595A6C8b9fe581925a8c84f70A', poolManager: '0x28e2ea090877bf75740558f6bfb36a5ffee9e9df' },
   [CHAIN.POLYGON]: { feeSwitchDate: "2026-06-02", firepit: '0xa59FfbB55D91Fc32b44A06F0b9cc6036a4afbcE2', tokenJar: '0xc6Ae6373CEcc9e595A6C8b9fe581925a8c84f70A', poolManager: '0x67366782805870060151383f4bbff9dab53e5cd6' },
   [CHAIN.ROBINHOOD]: { feeSwitchDate: "2026-07-27", firepit: '0x7A8F74C2585F84C781F951B7F2FF21337D5B630B', tokenJar: '0x2aC03e14Cfe755426DaAEe0a4994184Ce81482F8', poolManager: '0x8366a39cc670b4001a1121b8f6a443a643e40951' },
-  // The jar here is fed by Unichain sequencer fees (FeeSplitter predeploy 0x4300c0d3...0004), not by pool protocol fees.
-  [CHAIN.UNICHAIN]: { feeSwitchDate: "2026-01-09", firepit: '0xe0A780E9105aC10Ee304448224Eb4A2b11A77eeB', tokenJar: '0xD576BDF6b560079a4c204f7644e556DbB19140b5', poolManager: '0x1f98400000000000000000000000000000000004' },
+  // No Unichain entry: its jar (0xD576BDF6...40b5) is fed by sequencer fees (NetFeeSplitter 0x4300c0d3...0004), not pool protocol fees, and fees/unichain.ts books them
   // Releaser from github.com/Uniswap/protocol-fees .records/Arc.json; fee switch relayed 2026-10-05 (tx 0x2d42e5e9...5c49), first Released 2026-10-18
   [CHAIN.ARC]: { feeSwitchDate: "2026-10-05", firepit: '0xe1Adf3f130Abf616a7aB04AEeBf8D0470F6B6a16', tokenJar: '0xfd39ac616e630e9db03EFB2c9a4Fe63eDB949233', poolManager: '0x8366a39cc670b4001a1121b8f6a443a643e40951' },
 }
@@ -223,7 +222,7 @@ async function splitBurnTx(options: FetchOptions, config: typeof UNI_BURN_CONFIG
   const uni = Number(uniBurned) / 1e18;
   const value: Record<UniVersion, number> = config.noV2Listing ? { v2: 0, v3: usd(v3) + usd(v2), v4: usd(v4) } : { v2: usd(v2), v3: usd(v3), v4: usd(v4) };
   const total = value.v2 + value.v3 + value.v4;
-  // nothing priced was taken (Unichain burns native sequencer fees): the whole burn stays on v3, as before the split
+  // nothing priced was taken: the whole burn stays on v3, as before the split
   if (!total) return { v2: 0, v3: uni, v4: 0 };
   return { v2: uni * value.v2 / total, v3: uni * value.v3 / total, v4: uni * value.v4 / total };
 }
@@ -309,7 +308,7 @@ export async function getUniBurnRevenue(options: FetchOptions, version: UniVersi
 
 // Methodology text for those fields, shared by the three adapters.
 export function uniBurnMethodology(version: UniVersion) {
-  const burn = `Uniswap ${version}'s share of the UNI burned with protocol fees, on chains where the fee switch is on.`;
+  const burn = `Uniswap ${version}'s share of the UNI burned with protocol fees, on chains where the fee switch is on. Unichain's burns are paid for with its sequencer fees, which are counted under Unichain.`;
   return {
     Revenue: burn,
     HoldersRevenue: burn,
