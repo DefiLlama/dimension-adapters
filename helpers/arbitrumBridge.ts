@@ -30,25 +30,38 @@ const RETRYABLE = 9;
 const fetchArbitrumBridge = async (options: FetchOptions, config: ArbitrumBridgeConfig) => {
   const dailyOutgoingVolume = options.createBalances();
   const dailyIncomingVolume = options.createBalances();
-  let dailyOutgoingTxCount = 0;
-  let dailyIncomingTxCount = 0;
+  const outgoingTxs = new Set<string>();
+  const incomingTxs = new Set<string>();
+
+  const txHashOf = (log: any): string => {
+    const hash = log.transactionHash ?? log.transaction_hash;
+    if (!hash) throw new Error("arbitrumBridge: log is missing transactionHash");
+    return String(hash).toLowerCase();
+  };
 
   // ETH deposits: the Inbox event carries the message data, the Bridge event its kind and sender
-  const inboxMessages = await options.getLogs({ target: config.inbox, eventAbi: "event InboxMessageDelivered(uint256 indexed messageNum, bytes data)" });
+  const inboxMessages = await options.getLogs({
+    target: config.inbox,
+    eventAbi: "event InboxMessageDelivered(uint256 indexed messageNum, bytes data)",
+    onlyArgs: false,
+  });
   const bridgeMessages = await options.getLogs({
     target: config.bridge,
     eventAbi: "event MessageDelivered(uint256 indexed messageIndex, bytes32 indexed beforeInboxAcc, address inbox, uint8 kind, address sender, bytes32 messageDataHash, uint256 baseFeeL1, uint64 timestamp)",
+    onlyArgs: false,
   });
   const addNative = (balances: any, amount: bigint | string) => config.nativeToken ? balances.add(config.nativeToken, amount) : balances.addGasToken(amount);
   const wethGatewayAlias = config.wethGatewayAlias?.toLowerCase();
   const kindOf: Record<string, number> = {};
   const senderOf: Record<string, string> = {};
-  bridgeMessages.forEach((m: any) => {
-    kindOf[m.messageIndex] = Number(m.kind);
-    senderOf[m.messageIndex] = m.sender.toLowerCase();
+  bridgeMessages.forEach((log: any) => {
+    const { messageIndex, kind, sender } = log.args;
+    kindOf[messageIndex] = Number(kind);
+    senderOf[messageIndex] = sender.toLowerCase();
   });
 
-  for (const { messageNum, data } of inboxMessages) {
+  for (const log of inboxMessages) {
+    const { messageNum, data } = log.args;
     let amount: bigint | undefined;
     // ETH deposit: data is (destination address, amount)
     if (kindOf[messageNum] === ETH_DEPOSIT) amount = BigInt(ethers.dataSlice(data, 20, 52));
@@ -56,15 +69,20 @@ const fetchArbitrumBridge = async (options: FetchOptions, config: ArbitrumBridge
     if (kindOf[messageNum] === RETRYABLE && senderOf[messageNum] !== wethGatewayAlias) amount = BigInt(ethers.dataSlice(data, 32, 64));
     if (!amount) continue;
     addNative(dailyOutgoingVolume, amount);
-    dailyOutgoingTxCount++;
+    outgoingTxs.add(txHashOf(log));
   }
 
   // ETH withdrawals: Bridge calls without calldata are plain ETH payouts (calls with data are gateway or contract executions)
-  const bridgeCalls = await options.getLogs({ target: config.bridge, eventAbi: "event BridgeCallTriggered(address indexed outbox, address indexed to, uint256 value, bytes data)" });
-  for (const { value, data } of bridgeCalls) {
+  const bridgeCalls = await options.getLogs({
+    target: config.bridge,
+    eventAbi: "event BridgeCallTriggered(address indexed outbox, address indexed to, uint256 value, bytes data)",
+    onlyArgs: false,
+  });
+  for (const log of bridgeCalls) {
+    const { value, data } = log.args;
     if (data !== "0x" || !BigInt(value)) continue;
     addNative(dailyIncomingVolume, value);
-    dailyIncomingTxCount++;
+    incomingTxs.add(txHashOf(log));
   }
 
   // Token deposits and withdrawals: transfers into and out of the gateway escrows, skipping moves between them
@@ -77,15 +95,20 @@ const fetchArbitrumBridge = async (options: FetchOptions, config: ArbitrumBridge
   for (const t of deposits) {
     if (escrows.has(t.from_address.toLowerCase()) || excluded.has(t.token.toLowerCase())) continue;
     dailyOutgoingVolume.add(t.token, t.value);
-    dailyOutgoingTxCount++;
+    outgoingTxs.add(txHashOf(t));
   }
   for (const t of withdrawals) {
     if (escrows.has(t.to_address.toLowerCase()) || excluded.has(t.token.toLowerCase())) continue;
     dailyIncomingVolume.add(t.token, t.value);
-    dailyIncomingTxCount++;
+    incomingTxs.add(txHashOf(t));
   }
 
-  return { dailyOutgoingVolume, dailyIncomingVolume, dailyOutgoingTxCount, dailyIncomingTxCount };
+  return {
+    dailyOutgoingVolume,
+    dailyIncomingVolume,
+    dailyOutgoingTxCount: outgoingTxs.size,
+    dailyIncomingTxCount: incomingTxs.size,
+  };
 };
 
 /**
