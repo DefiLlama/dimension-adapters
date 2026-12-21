@@ -19,7 +19,7 @@ import { getDefaultDexTokensBlacklisted } from "../../helpers/lists";
 // 2025), hence deadFrom.
 const chainConfig: Record<
   string,
-  { dune: string; start: string; deadFrom?: string }
+  { dune: string; start: string; deadFrom?: string; excludeTxTo?: { from: string; addresses: string[] } }
 > = {
   [CHAIN.ETHEREUM]: { dune: "ethereum", start: "2019-06-03" },
   [CHAIN.BSC]: { dune: "bnb", start: "2021-02-18" },
@@ -34,7 +34,12 @@ const chainConfig: Record<
     deadFrom: "2026-01-01",
   },
   [CHAIN.ERA]: { dune: "zksync", start: "2023-04-25" },
-  [CHAIN.BASE]: { dune: "base", start: "2023-08-08" },
+  [CHAIN.BASE]: {
+    dune: "base",
+    start: "2023-08-08",
+    // relayer proxy whose wallets buy and sell the same tokens back all day to farm Binance Alpha volume points, counted from when those points started
+    excludeTxTo: { from: "2025-04-25", addresses: ["0x6aba0315493b7e6989041c91181337b662fb1b90"] },
+  },
   [CHAIN.LINEA]: { dune: "linea", start: "2025-02-12" },
   [CHAIN.SOLANA]: { dune: "solana", start: "2025-04-25" },
   [CHAIN.SONIC]: { dune: "sonic", start: "2025-05-26" },
@@ -45,6 +50,11 @@ const chainConfig: Record<
   [CHAIN.HYPERLIQUID]: { dune: "hyperevm", start: "2026-08-17" },
   [CHAIN.ARC]: { dune: "arc", start: "2026-09-10" },
 };
+
+const farmingTxToFilter = Object.values(chainConfig)
+  .filter((c) => c.excludeTxTo?.addresses.length)
+  .map((c) => `AND NOT coalesce(s.blockchain = '${c.dune}' AND s.block_time >= TIMESTAMP '${c.excludeTxTo!.from}' AND s.tx_to IN (${c.excludeTxTo!.addresses.join(", ")}), false)`)
+  .join("\n      ");
 
 const prefetch = async (options: FetchOptions) => {
   const blacklisted = getDefaultDexTokensBlacklisted(CHAIN.BSC);
@@ -76,6 +86,7 @@ const prefetch = async (options: FetchOptions) => {
       AND coalesce(s.tx_success, true)
       AND coalesce(s.call_success, true)
       AND (s.protocol = 'AR' OR ar_tx_hash IS NULL)
+      ${farmingTxToFilter}
       -- AND s.src_token_address NOT IN (${blacklisted})
       -- AND s.dst_token_address NOT IN (${blacklisted})
     GROUP BY 1
@@ -113,7 +124,7 @@ const adapter: SimpleAdapter = {
   isExpensiveAdapter: true,
   methodology: {
     Volume:
-      "All swaps executed through 1inch, as indexed by the 1inch-maintained Dune spellbook (oneinch.swaps; oneinch_solana.swaps for the Solana Fusion program): Aggregation Router v1-v6 classic swaps, standalone Limit Order Protocol fills including Fusion intent settlements, and Fusion+ cross-chain swaps. Each user swap is counted once: Limit Order Protocol fills executed inside an Aggregation Router transaction are routing liquidity already included in the router swap amount and are excluded, duplicate second-side rows of direct limit-order fills are excluded, and failed executions are excluded.",
+      "All swaps executed through 1inch, as indexed by the 1inch-maintained Dune spellbook (oneinch.swaps; oneinch_solana.swaps for the Solana Fusion program): Aggregation Router v1-v6 classic swaps, standalone Limit Order Protocol fills including Fusion intent settlements, and Fusion+ cross-chain swaps. Each user swap is counted once: Limit Order Protocol fills executed inside an Aggregation Router transaction are routing liquidity already included in the router swap amount and are excluded, duplicate second-side rows of direct limit-order fills are excluded, and failed executions are excluded. On Base, from 2025-04-25, swaps sent through a relayer proxy whose wallets buy and sell the same tokens back all day to farm Binance Alpha volume points are excluded.",
   },
 };
 
