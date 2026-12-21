@@ -146,7 +146,7 @@ export const fetchSolana = async (options: FetchOptions): Promise<FetchResultV2>
   return { dailyVolume: data[0]?.volume ?? 0 };
 }
 
-async function retry(params: Record<string, any>): Promise<Array<any>> {
+export async function retry(params: Record<string, any>): Promise<Array<any>> {
   for (let i = 0; i < 5; i++) {
     try {
       return (await sdk.indexer.getTransactions(params)) as Array<any>;
@@ -161,13 +161,13 @@ async function retry(params: Record<string, any>): Promise<Array<any>> {
   return [];
 }
 
-const SWAP_EVENT = 'event Swap(string indexed aggregatorId, address indexed sender)'
+export const SWAP_EVENT = 'event Swap(string indexed aggregatorId, address indexed sender)'
 // MetaMask smart accounts (EIP-7702 EOAs delegated to 0x63c0c19a282a1B52b07dD5a65b58948A07DAE32B) swap by calling execute(bytes32,bytes)
 // on their own address, so the router call is internal, e.g. Arbitrum 0x3d718d4c7b384e59b8b47cdeda3d0ceb62eaa9e201174e46a744d6178b0670c2
 const EXECUTE_SELECTOR = '0xe9ae5c53'
 // Gasless swaps: a relayer calls redeemDelegations(bytes[],bytes32[],bytes[]) on MetaMask's DelegationManager (same address on
 // every chain), which has the user's account call the router, e.g. Base 0xd5b7ff47031a7bc0cffdd14c7f9298d28a5ae072d364339ed8649da7afb271cc
-const DELEGATION_MANAGER = '0xdb9b1e94b5b69df7e401ddbede43491141047db3'
+export const DELEGATION_MANAGER = '0xdb9b1e94b5b69df7e401ddbede43491141047db3'
 const REDEEM_DELEGATIONS_SELECTOR = '0xcef6d209'
 // swap(string,address,uint256,bytes) selector followed by the offset word of its string argument
 const EMBEDDED_SWAP = '5f575529' + '80'.padStart(64, '0')
