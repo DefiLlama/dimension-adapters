@@ -79,26 +79,28 @@ const contract_address: Record<string, string[]> = {
   ],
 };
 
-// Stargate V1 pool ids are the same on every chain; each pool holds one asset. The LP tokens and several of the pool
-// tokens (Mantle USDC and USDT, BSC USDT before 2024) have no price for long stretches, so the fee is priced as the asset.
+// Stargate V1 pool id (same on every chain) → CoinGecko id of the pool's asset; LP and bridged pool tokens lack prices for long stretches
 const poolIdAsset: Record<number, string> = {
-  1: "usd-coin", // USDC (Multichain USDC on Fantom; that pool stopped sending in 2023-07)
-  2: "tether", // USDT
+  1: "usd-coin",
+  2: "tether",
   3: "dai",
   5: "binance-usd",
   7: "frax",
   11: "usdd",
   13: "ethereum", // SGETH
   14: "nusd", // sUSD
-  15: "liquity-usd", // LUSD
+  15: "liquity-usd",
   16: "mimatic", // MAI
   17: "metis-token",
-  19: "tether", // USDT (m.USDT on Metis)
-  21: "usd-coin", // USDC (LayerZero) on Fantom
-  22: "mantle-staked-ether", // mETH
+  19: "tether", // m.USDT
+  21: "usd-coin",
+  22: "mantle-staked-ether",
 };
 
-// poolId() and sharedDecimals() are set once in the pool's constructor, so they are read at the latest block
+const BRIDGE_FEES = 'Bridge Fees';
+const BRIDGE_FEES_TO_PROTOCOL = 'Bridge Fees To Protocol';
+
+// poolId and sharedDecimals are fixed at deploy, so they are read once at the latest block
 const poolAssets: Record<string, Promise<{ asset: string; sharedDecimals: number }[]>> = {};
 const readPoolAssets = async (chain: string) => {
   const calls = contract_address[chain];
@@ -106,34 +108,45 @@ const readPoolAssets = async (chain: string) => {
   const sharedDecimals = await sdk.api2.abi.multiCall({ chain, calls, abi: "uint256:sharedDecimals" });
   return calls.map((pool, i) => {
     const asset = poolIdAsset[Number(poolIds[i])];
-    if (!asset || sharedDecimals[i] == null) throw new Error(`stargate: no asset or decimals for pool ${pool} on ${chain}`);
+    if (!asset) throw new Error(`stargate: no asset for pool ${pool} on ${chain}`);
     return { asset, sharedDecimals: Number(sharedDecimals[i]) };
   });
 };
 
 const fetch = async ({ chain, createBalances, getLogs }: FetchOptions) => {
   const dailyFees = createBalances();
+  const dailyRevenue = createBalances();
   if (!poolAssets[chain]) poolAssets[chain] = readPoolAssets(chain);
   const pools = await poolAssets[chain];
-  // Pool.sol takes the protocol fee once, in swap() on the source pool, and emits it in Swap. swapRemote() on the
-  // destination pool emits the same fee again in SwapRemote, so only Swap is counted.
+  // SwapRemote on the destination pool repeats the source Swap's protocolFee, so only Swap is counted
   const logs = await getLogs({
     targets: contract_address[chain],
     eventAbi: event0_swap,
     flatten: false,
   });
-  logs.forEach((_: any, index: number) =>
-    _.forEach((log: any) =>
-      // protocolFee is in the pool's shared decimals
-      dailyFees.addCGToken(pools[index].asset, Number(log.protocolFee) / 10 ** pools[index].sharedDecimals)
-    )
-  );
-  return { dailyFees, dailyRevenue: dailyFees, };
+  logs.forEach((poolLogs: any[], index: number) => {
+    const { asset, sharedDecimals } = pools[index];
+    poolLogs.forEach((log: any) => {
+      const fee = Number(log.protocolFee) / 10 ** sharedDecimals;
+      dailyFees.addCGToken(asset, fee, BRIDGE_FEES);
+      dailyRevenue.addCGToken(asset, fee, BRIDGE_FEES_TO_PROTOCOL);
+    });
+  });
+  return { dailyFees, dailyRevenue };
 };
 
 const methodology = {
-  Fees: 'Protocol fee Stargate V1 pools book on each bridge transfer (protocolFee in the Swap event of the source pool), counted once and priced as the asset the pool holds. It includes the part the fee library sets against the transfer\'s eqReward, which is funded from the pool\'s eqFee reserve rather than charged to the user.',
-  Revenue: 'All of the protocol fee goes to the protocol (protocolFeeBalance), so Revenue equals Fees.',
+  Fees: 'Protocol fees charged on Stargate V1 bridge transfers, counted once on the source chain. On large transfers this includes the part of the equilibrium-fee reserve, funded by earlier transfers, that the protocol takes back instead of paying it out as a reward. Excludes the LP fee and the equilibrium fee itself.',
+  Revenue: 'Protocol fees charged on Stargate V1 bridge transfers, all kept by the Stargate protocol.',
+}
+
+const breakdownMethodology = {
+  Fees: {
+    [BRIDGE_FEES]: 'Protocol fee charged on each bridge transfer, including the equilibrium-fee reserve the protocol takes back on large transfers.',
+  },
+  Revenue: {
+    [BRIDGE_FEES_TO_PROTOCOL]: 'All protocol fees on bridge transfers, kept by the Stargate protocol.',
+  },
 }
 
 const adapter: Adapter = {
@@ -141,6 +154,7 @@ const adapter: Adapter = {
   pullHourly: true,
   fetch,
   methodology,
+  breakdownMethodology,
   start: '2022-09-01',
   chains: [
     CHAIN.ETHEREUM,
@@ -151,7 +165,7 @@ const adapter: Adapter = {
     CHAIN.OPTIMISM,
     CHAIN.POLYGON,
     CHAIN.METIS,
-    // first pool events on each chain; earlier days have no blocks or no pools to read
+    // first pool event on each chain
     [CHAIN.BASE, { start: '2023-08-03' }],
     [CHAIN.LINEA, { start: '2023-08-16' }],
     [CHAIN.MANTLE, { start: '2023-11-24' }],
