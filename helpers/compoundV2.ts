@@ -8,10 +8,8 @@ import { CHAIN } from './chains';
 
 const LiquidateBorrowEvent = 'event LiquidateBorrow(address liquidator, address borrower, uint256 repayAmount, address cTokenCollateral, uint256 seizeTokens)'
 
-// BSquared's public RPCs cap eth_getLogs at 1000 blocks and return the JSON-RPC error over HTTP
-// 400, which the SDK does not narrow on; its 2s blocks put an hourly window (~1800 blocks) over
-// that cap, so split the range here.
-const LIQUIDATION_LOG_BLOCK_RANGE: Record<string, number> = {
+// BSquared RPCs cap eth_getLogs at 1000 blocks
+const maxLogBlockRange: Record<string, number> = {
   [CHAIN.BSQUARED]: 1000,
 }
 
@@ -66,7 +64,7 @@ async function resolveMarketsBySymbol(market: string, namedSymbols: Array<string
   return listedMarkets
 }
 
-export async function getFees(market: string, { createBalances, api, getLogs, }: FetchOptions, {
+export async function getFees(market: string, { createBalances, api, getLogs, chain }: FetchOptions, {
   dailyFees,
   dailyRevenue,
   abis = {},
@@ -90,6 +88,7 @@ export async function getFees(market: string, { createBalances, api, getLogs, }:
     targets: markets,
     flatten: false,
     eventAbi: comptrollerABI.accrueInterest,
+    maxBlockRange: maxLogBlockRange[chain],
   })).map((log: any, index: number) => {
     return log.map((i: any) => ({
       ...i,
@@ -188,7 +187,7 @@ export function getFeesExport(market: string) {
 
 interface CompoundV2ExportOptions {
   start?: string | IJSON<string>;
-  deadFrom?: string | IJSON<string>;
+  deadFrom?: IJSON<string>;
   blacklists?: Array<string>;
   useExchangeRate?: boolean;
   protocolRevenueRatio?: number;
@@ -200,14 +199,12 @@ interface CompoundV2ExportOptions {
 export function compoundV2Export(config: IJSON<string>, exportOptions?: CompoundV2ExportOptions) {
   const exportObject: BaseAdapter = {}
   let starts: IJSON<string> = {}
-  let deadFroms: IJSON<string> = {}
   if (typeof exportOptions?.start === 'object')  starts = exportOptions.start
-  if (typeof exportOptions?.deadFrom === 'object')  deadFroms = exportOptions.deadFrom
 
   Object.entries(config).map(([chain, market]) => {
     exportObject[chain] = {
       start: starts[chain],
-      deadFrom: deadFroms[chain],
+      deadFrom: exportOptions?.deadFrom?.[chain],
       fetch: (async (options: FetchOptions) => {
         const compoundInsolventMarketsCacheKey = `tvl-adapter-cache/cache/insolvent-markets/compound.json`;
         const insolventMarketsDetails = await cache.readCache(compoundInsolventMarketsCacheKey, { readFromR2Cache: true });
@@ -324,7 +321,7 @@ export function compoundV2LiquidationsExport(
           const events: any[] = await options.getLogs({
             target: cToken,
             eventAbi: LiquidateBorrowEvent,
-            maxBlockRange: LIQUIDATION_LOG_BLOCK_RANGE[chain],
+            maxBlockRange: maxLogBlockRange[chain],
           })
           if (events.length === 0) continue
 
