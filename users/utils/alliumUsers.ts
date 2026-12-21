@@ -21,29 +21,23 @@ type UserRow = {
   project: string;
   users: string | number;
   txs: string | number;
-  gas?: string | number | null;
-};
-
-type DexGasRow = {
-  chain: string;
-  project: string;
-  gas: string | number | null;
+  gas?: string | number;
 };
 
 // One entry per query text (one per day window), so adapters sharing a window
 // share one run. Bounded so backfills don't retain every window.
 const MAX_CACHED_WINDOWS = 8;
-const inflight = new Map<string, Promise<unknown[]>>();
+const inflight = new Map<string, Promise<any[]>>();
 
-function runOnce<T>(query: string): Promise<T[]> {
+function runOnce(query: string): Promise<any[]> {
   const cached = inflight.get(query);
   if (cached) {
     inflight.delete(query);
     inflight.set(query, cached);
-    return cached as Promise<T[]>;
+    return cached;
   }
 
-  const run = (queryAllium(query) as Promise<unknown[]>).catch((e: any) => {
+  const run = queryAllium(query).catch((e: any) => {
     inflight.delete(query);
     throw e;
   });
@@ -52,7 +46,7 @@ function runOnce<T>(query: string): Promise<T[]> {
   while (inflight.size > MAX_CACHED_WINDOWS) {
     inflight.delete(inflight.keys().next().value as string);
   }
-  return run as Promise<T[]>;
+  return run;
 }
 
 async function getDexUserRows(options: FetchOptions): Promise<UserRow[]> {
@@ -69,31 +63,21 @@ FROM crosschain.dex.trades
 WHERE ${window}
 GROUP BY GROUPING SETS ((chain, project), (project))`;
 
-  // transaction_fees is the native-token fee for the whole transaction and
-  // swap_count counts the swaps in that transaction, so dividing by swap_count
-  // avoids attributing the full fee once per hop.
+  // Tron is left out: its energy-staked txs have no fee in this table.
   const gasQuery = `
 SELECT
   chain,
   project,
-  SUM(TRY_CAST(transaction_fees AS DOUBLE) / COALESCE(NULLIF(swap_count, 0), 1)) AS gas
+  SUM(TRY_CAST(transaction_fees AS DOUBLE) / swap_count) AS gas
 FROM crosschain.dex.trades_evm
 WHERE ${window}
-  AND chain IS NOT NULL
+  AND chain <> 'tron'
 GROUP BY chain, project`;
 
-  const [rows, gasRows] = await Promise.all([
-    runOnce<UserRow>(usersQuery),
-    runOnce<DexGasRow>(gasQuery),
-  ]);
+  const [rows, gasRows] = await Promise.all([runOnce(usersQuery), runOnce(gasQuery)]);
 
   const gasByChainAndProject = new Map(gasRows.map((row) => [`${row.chain}|${row.project}`, row.gas]));
-  for (const row of rows) {
-    if (row.chain === CHAIN.CHAIN_GLOBAL) continue;
-    const gas = gasByChainAndProject.get(`${row.chain}|${row.project}`);
-    if (gas === undefined) continue;
-    row.gas = gas;
-  }
+  for (const row of rows) row.gas = gasByChainAndProject.get(`${row.chain}|${row.project}`);
 
   return rows;
 }
@@ -118,7 +102,7 @@ ${LENDING_EVENTS.map((event) => `  SELECT chain, COALESCE(project, protocol) AS 
 )
 GROUP BY GROUPING SETS ((chain, project), (project))`;
 
-  return runOnce<UserRow>(query);
+  return runOnce(query);
 }
 
 const ZERO_ADDRESS = ADDRESSES.null;
@@ -164,7 +148,7 @@ WHERE block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp})
   )
 GROUP BY 1, 2`;
 
-  return runOnce<UserRow>(query);
+  return runOnce(query);
 }
 
 export function alliumTokenUsersExport(config: TokenUsersConfig): SimpleAdapter {
@@ -197,15 +181,10 @@ function buildUsersAdapter({ project, chains, start, getRows, methodology, empty
     const row = rows.find((r) => r.project === project && alliumToLlamaChain(r.chain) === options.chain);
     if (!row) return { dailyActiveUsers: 0, dailyTransactionsCount: 0 };
 
-    const gas = options.chain === CHAIN.CHAIN_GLOBAL ? undefined : row.gas;
-    if (gas === null) {
-      throw new Error(`Allium returned no transaction fees for ${project} on ${options.chain}`);
-    }
-
     return {
       dailyActiveUsers: Number(row.users),
       dailyTransactionsCount: Number(row.txs),
-      ...(gas != null ? { dailyGasUsed: Number(gas) } : {}),
+      ...(row.gas != null && { dailyGasUsed: Number(row.gas) }),
     };
   };
 
@@ -243,7 +222,7 @@ export function alliumDexUsersExport(config: {
     methodology: {
       ActiveUsers: "Unique wallets that swapped on the protocol that day. Counted per chain, plus an all-chains total that counts a wallet trading on several chains only once.",
       TransactionsCount: "Number of transactions containing at least one swap on the protocol.",
-      GasUsed: "Network fees paid in the chain's native token by transactions containing a swap on the protocol on EVM chains, with each transaction's fee split across its swaps.",
+      GasUsed: "Network fees, in the chain's native token, paid by transactions that swap on the protocol on EVM chains. A transaction that also swaps elsewhere counts only the share of its fee that matches its swaps on the protocol. Tron is excluded.",
     },
   });
 }
