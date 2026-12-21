@@ -16,6 +16,12 @@ const FEE_LABELS = {
   standardRelayer: 'Standard Relayer Fees',
 }
 
+// RPCs on these chains cap eth_getLogs at 10,000 blocks; the SDK splits the day into chunks when maxBlockRange is set
+const MAX_BLOCK_RANGE: Record<string, number> = {
+  [CHAIN.MEZO]: 10000,
+  [CHAIN.XRPL_EVM]: 10000,
+}
+
 // Source: https://wormhole.com/docs/products/reference/contract-addresses
 const evmContracts: Record<string, any> = {
   [CHAIN.ETHEREUM]: {
@@ -166,6 +172,7 @@ const fetchExecutorFees = async (options: FetchOptions, dailyFees: Balances): Pr
   const feeEvents: Array<any> = await options.getLogs({
     target: evmContracts[options.chain].executor,
     eventAbi: evmFeeEvents.executor,
+    maxBlockRange: MAX_BLOCK_RANGE[options.chain],
   })
   for (const event of feeEvents) {
     dailyFees.addGasToken(event.amtPaid, FEE_LABELS.executor)
@@ -177,6 +184,7 @@ const fetchStandardRelayersFees = async (options: FetchOptions, dailyFees: Balan
   const feeEvents: Array<any> = await options.getLogs({
     target: evmContracts[options.chain].standardRelayer,
     eventAbi: evmFeeEvents.standardRelayer,
+    maxBlockRange: MAX_BLOCK_RANGE[options.chain],
   })
   for (const event of feeEvents) {
     dailyFees.addGasToken(event.deliveryQuote, FEE_LABELS.standardRelayer);
