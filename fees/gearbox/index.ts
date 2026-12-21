@@ -59,8 +59,18 @@ async function processV2Services(options: FetchOptions, balances: PrcessBalances
     // count interest from growth CumulativeIndex for fees and supplySideRevenue
     for (let i = 0; i < services.length; i++) {
       const token = underlyingTokens[i]
-      const { feeInterest } = fees[i]
       if (token) {
+        if (
+          dieselTokens[i] == null ||
+          fees[i] == null ||
+          dieselSupplies[i] == null ||
+          dieselPrices[i] == null ||
+          dieselCumulativeIndexBefore[i] == null ||
+          dieselCumulativeIndexAfter[i] == null
+        ) {
+          throw new Error(`Failed to read Gearbox v2 pool ${services[i].pool} on ${options.chain}`)
+        }
+        const { feeInterest } = fees[i]
         const totalTokenBalance = Number(dieselSupplies[i]) * Number(dieselPrices[i]) / ONE_ETHER_IN_WEI
         const growthCumulativeIndex = Number(dieselCumulativeIndexAfter[i]) - Number(dieselCumulativeIndexBefore[i])
         const growthInterest = growthCumulativeIndex * totalTokenBalance / ONE_RAY_IN_WEI  
@@ -86,6 +96,7 @@ async function processV2Services(options: FetchOptions, balances: PrcessBalances
     for (let i = 0; i < services.length; i++) {
       const token = underlyingTokens[i];
       const events = repayEvents[i];
+      if (!token) continue;
       for (const event of events) {
         balances.dailyFees.add(token, Number(event.profit), 'Performance Profit')
         balances.dailyFees.add(token, Number(event.loss), 'Performance Loss')
@@ -115,6 +126,12 @@ async function processV3Services(options: FetchOptions, balances: PrcessBalances
     permitFailure: true,
   })
 
+  for (let i = 0; i < services.length; i++) {
+    if (assets[i] && (totalAssets[i] == null || decimals[i] == null)) {
+      throw new Error(`Failed to read Gearbox v3 pool ${services[i].pool} on ${options.chain}`)
+    }
+  }
+
   const cumulativeIndexBefore = await options.fromApi.multiCall({
     abi: 'function convertToAssets(uint256) view returns (uint256)',
     calls: services.map((service, index) => {
@@ -135,6 +152,12 @@ async function processV3Services(options: FetchOptions, balances: PrcessBalances
     }),
     permitFailure: true,
   })
+
+  for (let i = 0; i < services.length; i++) {
+    if (assets[i] && (cumulativeIndexBefore[i] == null || cumulativeIndexAfter[i] == null)) {
+      throw new Error(`Failed to read Gearbox v3 convertToAssets for pool ${services[i].pool} on ${options.chain}`)
+    }
+  }
 
   // count interest from growth CumulativeIndex for fees and supplySideRevenue
   for (let i = 0; i < services.length; i++) {
@@ -170,6 +193,7 @@ async function processV3Services(options: FetchOptions, balances: PrcessBalances
   for (let i = 0; i < services.length; i++) {
     const token = assets[i];
     const events = repayEvents[i];
+    if (!token) continue;
     for (const event of events) {
       // we add profit & loss to revenue
       balances.dailyFees.add(token, Number(event.profit), 'Performance Profit')
