@@ -1148,6 +1148,16 @@ const configs: Record<string, CuratorConfig> = {
         ],
         start: '2026-10-30', // first vault deployment (0xBeeFf2E2)
       },
+      [CHAIN.AVAX]: {
+        // also in fees/upshift; doublecounted is listing-wide, so it is not set for this one vault
+        upshiftVaults: [{
+          vault: '0x6AaB14C53980B9aA1Ce632a7e46a6E5E62e60f55', // Ethena USD+ Avalanche, strategist Steakhouse Financial on api.upshift.finance
+          start: '2026-08-25',
+          // its only fee collector, 0xbe39ab76, is not a Steakhouse wallet
+          curatorRecipients: [],
+        }],
+        start: '2026-08-25', // vault deployed at block 93588064 (2026-08-24 16:45 UTC)
+      },
       [CHAIN.SOLANA]: {
         // Kamino kvaults whose vaultAdminAuthority is 9ceRgz579BcfWogs3RE11FKNQaWW7Lmtnev3MXspxUjF, the admin the
         // TVL adapter attributes to Steakhouse (kaminoLendVaultAdmins). These are every kvault under that admin
