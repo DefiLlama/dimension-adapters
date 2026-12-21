@@ -19,12 +19,14 @@ const GASLESS_EXECUTORS = [
 ];
 
 // Non-custodial Limit Orders on Arc Mainnet (deployed 2026-12-15, block 36523413):
-// Verbatim 1inch OrderMixin v4.3.5 + AchFeeTaker (0.05% protocol fee paid to the AchSwap treasury Safe).
-// Every AchSwap limit order sets order.receiver = LIMIT_FEE_TAKER so AchFeeTaker receives gross takingAmount
-// from the taker (AchLimitFiller or any permissionless keeper), forwards 0.05% to TREASURY, and pays net output to the maker.
+// Verbatim 1inch OrderMixin v4.3.5 + AchFeeTaker / AchFeeTakerV2 (protocol fee paid to the AchSwap treasury Safe).
+// Every AchSwap limit order sets order.receiver to the active fee taker so it receives gross takingAmount
+// from the taker (AchLimitFiller or any permissionless keeper), forwards the protocol fee to TREASURY, and pays net output to the maker.
 const LIMIT_ORDER_PROTOCOL = "0x00000000889E547Cee4774354dF428D4eD9C2aeB";
-const LIMIT_FEE_TAKER = "0xA197E93A67A33ADcB071B83f574c736Cd3752259";
-const LIMIT_FEE_TAKER_LC = LIMIT_FEE_TAKER.toLowerCase();
+const LIMIT_FEE_TAKERS = [
+  "0xA197E93A67A33ADcB071B83f574c736Cd3752259", // AchFeeTaker v1 (active 2026-12-15 to 2026-12-21, 0.05%)
+  "0x00000000c937a3d8ae5260F563C043f336612407", // AchFeeTakerV2 (active since 2026-12-21, cross-chain CreateX CREATE3, 0.01% governed up to 0.50%)
+];
 const LIMIT_ORDERS_START_TS = 1_797_354_000; // 2026-12-15T17:00:00Z (deployed at 17:14:03Z)
 
 // Arc's native USDC precompile mirrors every 6-decimal ERC-20 USDC (0x3600...) Transfer as a second 18-decimal
@@ -99,17 +101,17 @@ const isAchSwapExecutor = (address: string) =>
 
 // For limit order fills whose takerAsset is not a core Arc asset, recover the makerAsset leg from the tx receipt
 // so fills funded with a core asset (e.g. USDC -> non-core token via KyberSwap or an external bot) price cleanly.
-const findLimitMakerLeg = (receipt: any, taker: string, takerAsset: string, fillLogIndex: number) => {
+const findLimitMakerLeg = (receipt: any, taker: string, takerAsset: string, feeTakerLc: string, fillLogIndex: number) => {
   const logs = Array.isArray(receipt?.logs) ? receipt.logs : [];
   const logIdx = (l: any) => Number(l.logIndex ?? l.index ?? 0);
 
-  // AchFeeTaker pays net output to the maker right after receiving takerAsset from the taker.
+  // AchFeeTaker / AchFeeTakerV2 pays net output to the maker right after receiving takerAsset from the taker.
   let maker: string | null = null;
   for (const l of logs) {
     if (logIdx(l) <= fillLogIndex) continue;
     if (l.topics?.[0] !== TRANSFER_TOPIC || l.topics.length < 3) continue;
     if (String(l.address).toLowerCase() !== takerAsset) continue;
-    if (topicToAddress(l.topics[1]) !== LIMIT_FEE_TAKER_LC) continue;
+    if (topicToAddress(l.topics[1]) !== feeTakerLc) continue;
     const to = topicToAddress(l.topics[2]);
     if (to !== TREASURY) {
       maker = to;
@@ -208,66 +210,77 @@ const fetch = async (options: FetchOptions) => {
         .filter(Boolean)
     );
 
-    const [limitInTransfers, limitFeeTransfers] = await Promise.all([
-      options.getLogs({
-        noTarget: true,
-        eventAbi: TRANSFER_EVENT,
-        topics: [TRANSFER_TOPIC, null, padAddress(LIMIT_FEE_TAKER)] as unknown as string[],
-        entireLog: true,
-        allowParseFailure: true, // ERC-721 Transfers share topic0 and do not decode
-      }),
-      options.getLogs({
-        noTarget: true,
-        eventAbi: TRANSFER_EVENT,
-        topics: [TRANSFER_TOPIC, padAddress(LIMIT_FEE_TAKER), padAddress(TREASURY)] as unknown as string[],
-        entireLog: true,
-        allowParseFailure: true,
-      }),
-    ]);
+    const feeTakerLogGroups = await Promise.all(
+      LIMIT_FEE_TAKERS.map(async (feeTaker) => {
+        const [inTransfers, feeTransfers] = await Promise.all([
+          options.getLogs({
+            noTarget: true,
+            eventAbi: TRANSFER_EVENT,
+            topics: [TRANSFER_TOPIC, null, padAddress(feeTaker)] as unknown as string[],
+            entireLog: true,
+            allowParseFailure: true, // ERC-721 Transfers share topic0 and do not decode
+          }),
+          options.getLogs({
+            noTarget: true,
+            eventAbi: TRANSFER_EVENT,
+            topics: [TRANSFER_TOPIC, padAddress(feeTaker), padAddress(TREASURY)] as unknown as string[],
+            entireLog: true,
+            allowParseFailure: true,
+          }),
+        ]);
+        return { feeTakerLc: feeTaker.toLowerCase(), inTransfers, feeTransfers };
+      })
+    );
 
-    // 0.05% limit order fee paid by AchFeeTaker to the AchSwap treasury Safe (always net-new:
-    // AchRouteExecutorV3 takes 0% regular fee, so even fills routed through it emit 0 fee on Executed).
-    for (const log of limitFeeTransfers) {
-      if (!log.args) continue;
-      const token = String(log.address).toLowerCase();
-      const txHash = String(log.transactionHash ?? "").toLowerCase();
-      if (token === ARC_NATIVE_USDC_MIRROR || !filledTxHashes.has(txHash)) continue;
-      const feeAmount = BigInt(log.args.value);
-      addTokenAmount(dailyFees, token, feeAmount, LIMIT_ORDER_FEES);
-      addTokenAmount(dailyRevenue, token, feeAmount, LIMIT_ORDER_FEES);
-      addTokenAmount(dailyProtocolRevenue, token, feeAmount, LIMIT_ORDER_FEES);
+    // Limit order protocol fee paid by AchFeeTaker (0.05% v1) / AchFeeTakerV2 (0.01% governed) to the AchSwap treasury Safe
+    // (always net-new: AchRouteExecutorV3 takes 0% regular fee, so even fills routed through it emit 0 fee on Executed).
+    for (const { feeTransfers } of feeTakerLogGroups) {
+      for (const log of feeTransfers) {
+        if (!log.args) continue;
+        const token = String(log.address).toLowerCase();
+        const txHash = String(log.transactionHash ?? "").toLowerCase();
+        if (token === ARC_NATIVE_USDC_MIRROR || !filledTxHashes.has(txHash)) continue;
+        const feeAmount = BigInt(log.args.value);
+        addTokenAmount(dailyFees, token, feeAmount, LIMIT_ORDER_FEES);
+        addTokenAmount(dailyRevenue, token, feeAmount, LIMIT_ORDER_FEES);
+        addTokenAmount(dailyProtocolRevenue, token, feeAmount, LIMIT_ORDER_FEES);
+      }
     }
 
-    // Gross limit order fill volume entering AchFeeTaker; skip txs that already emitted Executed
+    // Gross limit order fill volume entering AchFeeTaker / AchFeeTakerV2; skip txs that already emitted Executed
     // on AchRouteExecutor to prevent double-counting fills routed through AchSwap's own executor.
     const unpricedFills: Array<{
       txHash: string;
       taker: string;
       takerAsset: string;
+      feeTakerLc: string;
       takingAmount: bigint;
       logIndex: number;
     }> = [];
 
-    for (const log of limitInTransfers) {
-      if (!log.args) continue;
-      const takerAsset = String(log.address).toLowerCase();
-      const txHash = String(log.transactionHash ?? "").toLowerCase();
-      if (takerAsset === ARC_NATIVE_USDC_MIRROR || !filledTxHashes.has(txHash)) continue;
-      if (executedTxHashes.has(txHash)) continue; // already counted from inner Executed event
+    for (const { feeTakerLc, inTransfers } of feeTakerLogGroups) {
+      for (const log of inTransfers) {
+        if (!log.args) continue;
+        const takerAsset = String(log.address).toLowerCase();
+        const txHash = String(log.transactionHash ?? "").toLowerCase();
+        if (takerAsset === ARC_NATIVE_USDC_MIRROR || !filledTxHashes.has(txHash)) continue;
+        if (executedTxHashes.has(txHash)) continue; // already counted from inner Executed event
 
-      const takingAmount = BigInt(log.args.value);
-      if (takingAmount <= 0n) continue;
+        const takingAmount = BigInt(log.args.value);
+        if (takingAmount <= 0n) continue;
 
-      if (isPricedAsset(options.chain, takerAsset)) {
-        addTokenAmount(dailyVolume, takerAsset, takingAmount);
-      } else {
-        unpricedFills.push({
-          txHash,
-          taker: String(log.args.from).toLowerCase(),
-          takerAsset,
-          takingAmount,
-          logIndex: Number(log.logIndex ?? log.index ?? 0),
-        });
+        if (isPricedAsset(options.chain, takerAsset)) {
+          addTokenAmount(dailyVolume, takerAsset, takingAmount);
+        } else {
+          unpricedFills.push({
+            txHash,
+            taker: String(log.args.from).toLowerCase(),
+            takerAsset,
+            feeTakerLc,
+            takingAmount,
+            logIndex: Number(log.logIndex ?? log.index ?? 0),
+          });
+        }
       }
     }
 
@@ -282,7 +295,7 @@ const fetch = async (options: FetchOptions) => {
       for (const fill of unpricedFills) {
         const receipt = receiptByHash.get(fill.txHash);
         const makerLeg = receipt
-          ? findLimitMakerLeg(receipt, fill.taker, fill.takerAsset, fill.logIndex)
+          ? findLimitMakerLeg(receipt, fill.taker, fill.takerAsset, fill.feeTakerLc, fill.logIndex)
           : null;
         if (makerLeg) {
           addSwapVolume(dailyVolume, options.chain, makerLeg.token, makerLeg.amount, fill.takerAsset, fill.takingAmount);
@@ -304,11 +317,11 @@ const fetch = async (options: FetchOptions) => {
 
 const methodology = {
   Volume:
-    "Total swap volume routed through AchSwap's on-chain route executors (AchRouteExecutor v1, V2 and V3) on Arc, gasless swaps via AchSponsoredExecutor, and non-custodial limit order fills settled through AchLimitOrderProtocol and AchFeeTaker (since 2026-12-15), counted once per trade using the input side (or output side when only the output is native USDC or a core Arc asset). Gasless swaps and limit order fills routed through AchRouteExecutor are deduplicated against the inner Executed event; fills routed through KyberSwap also appear in KyberSwap's volume.",
+    "Total swap volume routed through AchSwap's on-chain route executors (AchRouteExecutor v1, V2 and V3) on Arc, gasless swaps via AchSponsoredExecutor, and non-custodial limit order fills settled through AchLimitOrderProtocol and AchFeeTaker / AchFeeTakerV2 (since 2026-12-15), counted once per trade using the input side (or output side when only the output is native USDC or a core Arc asset). Gasless swaps and limit order fills routed through AchRouteExecutor are deduplicated against the inner Executed event; fills routed through KyberSwap also appear in KyberSwap's volume.",
   Fees:
-    "Aggregator and limit order fees collected on-chain: AchSwap's protocol swap fee (25 bps from 2026-10-01, 12 bps from 2026-11-23, 0 since 2026-12-03), the gasless sponsorship fee on gasless swaps, the 0.05% limit order fill fee collected by AchFeeTaker (since 2026-12-15), and optional partner integrator fees (0-100 bps). Underlying DEX pool fees are excluded.",
+    "Aggregator and limit order fees collected on-chain: AchSwap's protocol swap fee (25 bps from 2026-10-01, 12 bps from 2026-11-23, 0 since 2026-12-03), the gasless sponsorship fee on gasless swaps, the limit order fill fee collected by AchFeeTaker (0.05% from 2026-12-15) and AchFeeTakerV2 (0.01% from 2026-12-21, capped at 0.50%), and optional partner integrator fees (0-100 bps). Underlying DEX pool fees are excluded.",
   Revenue:
-    "AchSwap's protocol swap fee, gasless sponsorship fee, and 0.05% limit order fee, all kept by the AchSwap treasury Safe.",
+    "AchSwap's protocol swap fee, gasless sponsorship fee, and limit order fill fee, all kept by the AchSwap treasury Safe.",
   ProtocolRevenue:
     "All of AchSwap's protocol swap fee, gasless sponsorship fee, and limit order fee, sent directly to the AchSwap treasury Safe.",
   SupplySideRevenue:
@@ -322,7 +335,7 @@ const breakdownMethodology = {
     [GASLESS_SWAP_FEES]:
       "Sponsorship fee AchSwap charges on gasless swaps, deducted from swap output and paid to the AchSwap treasury Safe.",
     [LIMIT_ORDER_FEES]:
-      "0.05% protocol fee collected on non-custodial limit order fills by AchFeeTaker and sent directly to the AchSwap treasury Safe.",
+      "Protocol fee collected on non-custodial limit order fills by AchFeeTaker (0.05% from 2026-12-15) and AchFeeTakerV2 (0.01% from 2026-12-21, capped at 0.50%) and sent directly to the AchSwap treasury Safe.",
     [PARTNER_FEES]:
       "Optional integrator fee (0-100 bps) set by Developer API partners and paid out of swap output.",
   },
@@ -332,7 +345,7 @@ const breakdownMethodology = {
     [GASLESS_SWAP_FEES]:
       "Gasless sponsorship fee retained by the AchSwap treasury Safe.",
     [LIMIT_ORDER_FEES]:
-      "0.05% limit order fill fee retained by the AchSwap treasury Safe.",
+      "Limit order fill fee retained by the AchSwap treasury Safe.",
   },
   ProtocolRevenue: {
     [PROTOCOL_SWAP_FEES]:
@@ -340,7 +353,7 @@ const breakdownMethodology = {
     [GASLESS_SWAP_FEES]:
       "Gasless sponsorship fee retained by the AchSwap treasury Safe.",
     [LIMIT_ORDER_FEES]:
-      "0.05% limit order fill fee retained by the AchSwap treasury Safe.",
+      "Limit order fill fee retained by the AchSwap treasury Safe.",
   },
   SupplySideRevenue: {
     [PARTNER_FEES]:
