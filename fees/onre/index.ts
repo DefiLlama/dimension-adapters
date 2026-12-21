@@ -62,7 +62,7 @@ const fetch = async (options: FetchOptions) => {
     dailyFees.addUSDValue(circulatingSupply * (todaysNAV - yesterdaysNAV), METRIC.ASSETS_YIELDS);
     dailySupplySideRevenue.addUSDValue(circulatingSupply * (todaysNAV - yesterdaysNAV), METRIC.ASSETS_YIELDS);
 
-    // ONyc has 9 decimals and USDG 6; the curve discount per sell is capped at zero
+    // ONyc has 9 decimals and USDG 6; the curve discount per transaction is capped at zero
     const query = `
         WITH vault_moves AS (
             SELECT
@@ -90,7 +90,7 @@ const fetch = async (options: FetchOptions) => {
 
     dailyFees.add(ONYC_TOKEN_MINT, queryResult[0].onyc_redeem_fees, METRIC.MINT_REDEEM_FEES);
     dailyRevenue.add(ONYC_TOKEN_MINT, queryResult[0].onyc_redeem_fees, METRIC.MINT_REDEEM_FEES);
-    dailyFees.addUSDValue(Number(queryResult[0].curve_fees_usd), REDEMPTION_CURVE_FEES);
+    dailyFees.addUSDValue(Number(queryResult[0].curve_fees_usd), METRIC.MINT_REDEEM_FEES);
     dailyRevenue.addUSDValue(Number(queryResult[0].curve_fees_usd), REDEMPTION_CURVE_FEES);
 
     return {
@@ -110,8 +110,7 @@ const methodology = {
 
 const breakdownMethodology = {
     Fees: {
-        [METRIC.MINT_REDEEM_FEES]: "Redemption fees in ONyc that the OnRe program moves to its fee accounts on each redemption and PropAMM sell.",
-        [REDEMPTION_CURVE_FEES]: "On each PropAMM sell, the discount OnRe's pricing curve takes off the USDG payout: the ONyc burned times that day's NAV, less the USDG the redemption vault pays out, which stays in the vault.",
+        [METRIC.MINT_REDEEM_FEES]: "Redemption fees paid by ONyc sellers: the ONyc fee the OnRe program moves to its fee accounts on each redemption and PropAMM sell, plus the discount OnRe's pricing curve takes off the USDG paid out on each PropAMM sell.",
         [METRIC.ASSETS_YIELDS]: "Yield accrued to ONyc token holders as the NAV increases daily.",
     },
     Revenue: {
