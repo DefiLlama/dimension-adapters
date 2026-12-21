@@ -302,8 +302,12 @@ const fetch = async (options: FetchOptions) => {
     dailyProtocolRevenue.add(token, protocol, PROTOCOL);
   };
 
-  // Interest is charged on the principal actually drawn. The current strategy
-  // generation exposes it as `netPrincipal()`; the first one does not, and the
+  // Interest is the debt shares (`loan().outstandingPrincipal`) times the change
+  // in the accrual index `scaleFactor()`, which also carries the late penalty.
+  // Only a strategy created inside the window, whose index cannot be read at
+  // the opening block, falls back to an estimate on the principal actually
+  // drawn. The current strategy generation exposes it as `netPrincipal()`; the
+  // first one does not, and the
   // debt it does expose is stored scaled by the accrual index, which brackets
   // the answer: `outstandingPrincipal` is the value if every draw happened at
   // today's index, `outstandingPrincipal * index` the value if every draw
@@ -360,10 +364,25 @@ const fetch = async (options: FetchOptions) => {
         (drawn(npStart[i], loansStart[i], sfStart[i]) +
           drawn(npEnd[i], loansEnd[i], sfEnd[i])) /
         2n;
-      const previews =
-        sfStart[i] !== null && npStart[i] !== null && npEnd[i] !== null;
-      const interest = previews
-        ? (base * (big(sfEnd[i]) - big(sfStart[i]))) / PRECISION
+      // `scaleFactor()` is read at the closing block for every strategy here, so
+      // a readable opening index means the strategy existed at both ends.
+      const indexed = sfStart[i] !== null;
+      if (indexed && (!loansStart[i] || !loansEnd[i]))
+        throw new Error(
+          `Accountable: could not read the loan of ${strategies[i]} on ${options.chain}`,
+        );
+      // the index applies to debt shares (debt = shares * index); netPrincipal() is in assets.
+      // The first generation (no `netPrincipal()`) returns its stored index, which
+      // only moves when the strategy is touched, and that catch-up accrues on the
+      // shares held before the touch, so it takes the opening shares.
+      const shares =
+        npStart[i] !== null && npEnd[i] !== null
+          ? (big(loansStart[i]?.outstandingPrincipal) +
+              big(loansEnd[i]?.outstandingPrincipal)) /
+            2n
+          : big(loansStart[i]?.outstandingPrincipal);
+      const interest = indexed
+        ? (shares * (big(sfEnd[i]) - big(sfStart[i]))) / PRECISION
         : analyticInterest(i, base);
       const debt =
         loansEnd[i] && sfEnd[i]
