@@ -199,12 +199,13 @@ export async function fees(options: FetchOptions, configPools: any[], yieldLabel
       dailyRevenue.addBalances(nativeTokenFees, METRIC.MINT_REDEEM_FEES);
     }
 
-    // NAV growth is net of Solv's cut, grossed up by the pool's revenueRatio
-    let fee = (todayNav.minus(yesterdayNav)).times(todayShares.div(1e18)).div(BigNumber(1).minus(revenueRatio));
+    // depositors' yield = NAV change * today's shares; a gain is grossed up by the fund's revenue ratio, a loss stays with the depositors
+    const supplySideYield = todayNav.minus(yesterdayNav).times(todayShares.div(1e18));
+    const fee = supplySideYield.gt(0) ? supplySideYield.div(BigNumber(1).minus(revenueRatio)) : supplySideYield;
 
     dailyFees.add(poolBaseInfo.currency, fee.toNumber(), yieldLabel);
-    dailyRevenue.add(poolBaseInfo.currency, Math.max(0, fee.times(revenueRatio).toNumber()), yieldLabel);
-    dailySupplySideRevenue.add(poolBaseInfo.currency, fee.times(BigNumber(1).minus(revenueRatio)).toNumber(), yieldLabel);
+    dailyRevenue.add(poolBaseInfo.currency, fee.minus(supplySideYield).toNumber(), yieldLabel);
+    dailySupplySideRevenue.add(poolBaseInfo.currency, supplySideYield.toNumber(), yieldLabel);
   }
 
   if (Object.keys(redemptionFees).length > 0) {
@@ -303,7 +304,7 @@ async function gasTokensReceived(
 }
 
 const methodology = {
-  Fees: 'All yields are generated from staking assets and mint/redemption fees.',
+  Fees: "All yields are generated from staking assets and mint/redemption fees. A drop in a fund's NAV counts as a loss of its depositors, with no revenue.",
   Revenue: 'Protocol share of staking rewards plus all mint/redemption fees collected by Solv Protocol.',
   ProtocolRevenue: 'Protocol share of staking rewards plus all mint/redemption fees collected by Solv Protocol.',
   SupplySideRevenue: 'Staking rewards distributed to depositors.',

@@ -21,7 +21,7 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "Yield earned by the SolvBTC Trading Strategy Vault and SolvBTC.JUP funds on BSC, before Solv's share. Solv posts NAV with gaps, so the yield of several days can land on one day.",
+  Fees: "Yield earned by the SolvBTC Trading Strategy Vault and SolvBTC.JUP funds on BSC, before Solv's share. Solv posts NAV with gaps, so the yield of several days can land on one day. A drop in a fund's NAV counts as a loss of its depositors, with no revenue.",
   Revenue: "Solv's share of the yield earned by the SolvBTC Trading Strategy Vault and SolvBTC.JUP funds.",
   ProtocolRevenue: "Solv's share of the yield earned by the SolvBTC Trading Strategy Vault and SolvBTC.JUP funds, kept by Solv.",
   SupplySideRevenue: "Yield earned by the SolvBTC Trading Strategy Vault and SolvBTC.JUP funds that stays with their depositors.",
