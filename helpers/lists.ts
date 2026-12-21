@@ -73,6 +73,7 @@ export const DefaultDexTokensBlacklisted: Record<string, Array<string>> = {
     "0x44F161aE29361E332dEA039DFA2F404E0bC5B5Cc",
     "0xac531eb26ca1d21b85126de8fb87e80e09002dcf", // SAND(hacked)
     "0x544028231562a43b106fbceca722b65cb5c861b0", // OLY, dumped 2026-12-17; later swaps priced at the pre-crash price
+    "0x4206931337dc273a630d328da6441786bfad668f", // impersonator DOGE: coins prices it ~$0.048 while BSC pools are dust, inflating BSC UniswapX fills on 2026-12-20
   ],
   [CHAIN.ARBITRUM]: [
     "0x2fcAA28BE8549F3953FCf7cae4CC9FBe6Ab2E501",
