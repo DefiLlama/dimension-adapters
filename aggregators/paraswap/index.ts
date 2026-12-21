@@ -23,6 +23,7 @@ const chainConfig: Record<string, { id: string; start: string; deadFrom?: string
   [CHAIN.FANTOM]: { id: '250', start: '2022-03-22', deadFrom: '2025-04-12' }, // delisted, last volume 2025-04-11
   [CHAIN.POLYGON_ZKEVM]: { id: '1101', start: '2022-03-22', deadFrom: '2025-07-10' }, // delisted, last volume 2025-07-09
   [CHAIN.ROBINHOOD]: { id: '4663', start: '2026-09-04' }, // first day in the API
+  [CHAIN.HYPERLIQUID]: { id: '999', start: '2026-12-09' }, // first day in the API
   [CHAIN.BASE]: { id: '8453', start: '2022-03-22' },
   [CHAIN.ARBITRUM]: { id: '42161', start: '2022-03-22' },
   [CHAIN.AVAX]: { id: '43114', start: '2022-03-22' },
@@ -60,8 +61,8 @@ const fetch = async (options: FetchOptions): Promise<FetchResult> => {
   const day = response?.daily?.find(([time]: any) => time === options.startOfDay);
   // a day older than the API's 366-day window must not be stored as 0
   if (!day) throw new Error(`Velora API has no data for ${options.dateString}`);
-  if (!day[1][id]) throw new Error(`Velora API has no ${options.chain} data for ${options.dateString}`);
-  const [dailyVolume, partnerRev, protocolRev]: number[] = day[1][id];
+  // a published day omits chains with no trades
+  const [dailyVolume, partnerRev, protocolRev]: number[] = day[1][id] ?? [0, 0, 0];
 
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
