@@ -118,11 +118,12 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
       })
 
     for (const event of events) {
-      // newRate - oldRate
-      const growthRate = event.newRate > event.oldRate ? Number(event.newRate - event.oldRate) : 0
-      if (growthRate > 10_000) continue
-      // don't need to make calls if there isn't rate growth
-      if (growthRate > 0) {
+      // newRate - oldRate; a decline is a vault loss that offsets earlier rate gains
+      const growthRate = Number(event.newRate) - Number(event.oldRate)
+      // bad accountant updates move the rate more than 1% of a 6-decimal share and are reverted
+      if (Math.abs(growthRate) > 10_000) continue
+      // don't need to make calls if the rate did not change
+      if (growthRate !== 0) {
 
         // get total staked in vault at the given block
         // it's safe for performance because ExchangeRateUpdated events
@@ -155,7 +156,8 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
         const totalDeposited = Number(totalSupplyAtUpdated) * Number(exchangeRate) / vaultRateBase
 
         const supplySideYield = Number(totalSupplyAtUpdated) * growthRate / vaultRateBase
-        const totalYield = supplySideYield / (1 - performanceFeeRate)
+        // performance fee is charged on profit only, so a rate decline is not grossed up
+        const totalYield = growthRate > 0 ? supplySideYield / (1 - performanceFeeRate) : supplySideYield
         const protocolFee = totalYield - supplySideYield
 
         dailyFees.add(token, totalYield)
@@ -206,6 +208,7 @@ const methodology = {
 const adapter: Adapter = {
   version: 2,
   pullHourly: true,
+  allowNegativeValue: true, // exchange rates can fall; the loss is supply-side yield and performance fees stay profit-only
   methodology,
   fetch,
   adapter: {
