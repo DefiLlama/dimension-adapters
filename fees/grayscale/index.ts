@@ -26,7 +26,8 @@ const MARKET_CAP_ETPS_EXPENSE_RATIO: Record<string, number> = {
 const ROBINHOOD_API_URL = "https://bonfire.robinhood.com/instruments";
 const ROBINHOOD_FUNDAMENTALS_URL = "https://api.robinhood.com/fundamentals";
 const AUM_SNAPSHOT_MAX_AGE = 2 * 24 * 60 * 60;
-const BEACON_DAY_SUMMARY_DELAY = 10 * 60 * 60; // beacon.validator_day_summaries lands ~05:14 UTC the next day
+// beacon.validator_day_summaries lands ~05:14 UTC the next day: throwing in prefetch fails the whole run, so no Off Chain-only record is stored and the server retries
+const BEACON_DAY_SUMMARY_DELAY = 10 * 60 * 60;
 const BEACON_GENESIS = 1606824023; // slot 0; slots are 12 seconds
 
 // ETHE (CIK 1725210) and ETH (CIK 2020455) Statements of Operations, three months ended, $ thousands: Staking Reward Income (net of
@@ -229,7 +230,7 @@ async function fetch(options: FetchOptions): Promise<FetchResult> {
     };
 }
 
-async function fetchEthStaking(options: FetchOptions): Promise<FetchResult> {
+async function prefetchEthStaking(options: FetchOptions) {
     const day = options.dateString;
     if (Date.now() / 1e3 < options.endTimestamp + BEACON_DAY_SUMMARY_DELAY)
         throw new Error(`beacon.validator_day_summaries for ${day} lands ~05:14 UTC the next day, waiting before querying Dune`);
@@ -251,14 +252,20 @@ async function fetchEthStaking(options: FetchOptions): Promise<FetchResult> {
     const dayLastSlot = Math.floor((options.endTimestamp - 1 - BEACON_GENESIS) / 12);
     if (!(Number(row.last_slot) >= dayLastSlot - 32)) throw new Error(`Beacon blocks not fully loaded for ${day}`);
 
-    const rewards = Number(row.eth) * 1e18;
+    return rows;
+}
+
+async function fetchEthStaking(options: FetchOptions): Promise<FetchResult> {
     const dailyFees = options.createBalances();
     const dailyRevenue = options.createBalances();
     const dailySupplySideRevenue = options.createBalances();
-    dailyFees.addGasToken(rewards, METRIC.STAKING_REWARDS);
-    const sponsorShare = sponsorStakingFeeShare(day);
-    dailyRevenue.addGasToken(rewards * sponsorShare, STAKING_FEES_TO_GRAYSCALE);
-    dailySupplySideRevenue.addGasToken(rewards * (1 - sponsorShare), STAKING_REWARDS_TO_HOLDERS);
+    const sponsorShare = sponsorStakingFeeShare(options.dateString);
+    for (const row of options.preFetchedResults) {
+        const rewards = Number(row.eth) * 1e18;
+        dailyFees.addGasToken(rewards, METRIC.STAKING_REWARDS);
+        dailyRevenue.addGasToken(rewards * sponsorShare, STAKING_FEES_TO_GRAYSCALE);
+        dailySupplySideRevenue.addGasToken(rewards * (1 - sponsorShare), STAKING_REWARDS_TO_HOLDERS);
+    }
 
     return {
         dailyFees,
@@ -299,6 +306,7 @@ const adapter: SimpleAdapter = {
         [CHAIN.OFF_CHAIN]: { fetch, start: "2025-12-13" }, // Robinhood AUM is a live snapshot, so history starts at the first stored day
         [CHAIN.ETHEREUM]: { fetch: fetchEthStaking, start: "2025-10-09" },
     },
+    prefetch: prefetchEthStaking,
     dependencies: [Dependencies.DUNE],
     methodology,
     breakdownMethodology,
