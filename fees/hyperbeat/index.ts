@@ -1,32 +1,26 @@
 import { Adapter, FetchOptions } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
-import { getCuratorExport } from "../../helpers/curators";
 
 const totalSupplyAbi = "function totalSupply() external view returns (uint256)";
 const exchangeRateMidasAbi = "function lastAnswer() external view returns (int256)";
 const exchangeRateUpshiftAbi = "function latestAnswer() external view returns (int256)";
 const getRateAbi = "function getRate() external view returns (uint256)";
 
-// Revenue-stream breakdown labels (Earn vaults grouped by how they're priced).
-const MORPHO_LABEL = "Morpho Curated Vault Yields";
 const LIQUID_LABEL = "Liquid Vault Yields";
 const RATE_LABEL = "Rate-Priced Vault Yields";
-const MORPHO_CURATOR_FEE_LABEL = "Morpho Curator Performance Fees";
 
 interface IStandaloneVault {
   address: string;
   assetCoingeckoId: string;
   priceFeed: string;
   priceFeedAbi: string;
-  performanceFeeRate: number, // 0.1 -> 10%
+  performanceFeeRate: number,
 }
 
-// Vaults priced from a separate exchange-rate price feed (no getRate() pricer).
-// Vault docs: https://docs.hyperbeat.org/hyperbeat-earn ; performance fees per Hyperbeat team.
+// vault addresses and performance fees: Hyperbeat team, https://docs.hyperbeat.org/hyperbeat-earn
 const StandaloneVaults: Array<IStandaloneVault> = [
-  // https://docs.hyperbeat.org/hyperbeat-earn/hype-vault (liquidHYPE)
   {
-    address: '0x441794D6a8F9A3739F5D4E98a728937b33489D29',
+    address: '0x441794D6a8F9A3739F5D4E98a728937b33489D29', // liquidHYPE
     priceFeed: '0x1CeaB703956e24b18a0AF6b272E0bF3F499aCa0F',
     assetCoingeckoId: 'hyperliquid',
     priceFeedAbi: exchangeRateMidasAbi,
@@ -39,17 +33,15 @@ const StandaloneVaults: Array<IStandaloneVault> = [
     priceFeedAbi: exchangeRateUpshiftAbi,
     performanceFeeRate: 0.15,
   },
-  // https://docs.hyperbeat.org/hyperbeat-earn/ubtc-vault
   {
-    address: '0xc061d38903b99aC12713B550C2CB44B221674F94',
+    address: '0xc061d38903b99aC12713B550C2CB44B221674F94', // UBTC vault
     priceFeed: '0x9ED559c2Ad1562aE8e919691A84A3320f547B248',
     assetCoingeckoId: 'unit-bitcoin',
     priceFeedAbi: exchangeRateUpshiftAbi,
     performanceFeeRate: 0.15,
   },
-  // wVLP (Hyperbeat VLP vault). Source: Hyperbeat; https://docs.hyperbeat.org/hyperbeat-earn
   {
-    address: '0xD66d69c288d9a6FD735d7bE8b2e389970fC4fD42',
+    address: '0xD66d69c288d9a6FD735d7bE8b2e389970fC4fD42', // wVLP
     assetCoingeckoId: 'usd-coin',
     priceFeed: '0xa9ffe62e785324cb39cb5e2b3ef713674391d31f',
     priceFeedAbi: exchangeRateMidasAbi,
@@ -58,18 +50,14 @@ const StandaloneVaults: Array<IStandaloneVault> = [
 ]
 
 interface IGetRateVault {
-  address: string;            // vault share token
-  pricer: string;             // contract exposing getRate() (8 decimals, base-asset per share)
-  assetCoingeckoId: string;   // base asset, yield is denominated in it
+  address: string;
+  pricer: string;
+  assetCoingeckoId: string;
   shareDecimals: number;
-  performanceFeeRate: number; // 0.1 -> 10%
+  performanceFeeRate: number;
 }
 
-// Vaults whose share->asset rate is read from their getRate() pricer. getRate()
-// is the rate depositors actually realize (no rebase), so daily yield =
-// totalSupply * (getRate growth). Protocol fee is grossed up from that net yield.
-// Each entry is { vault share token, its getRate pricer, base-asset coingecko id }.
-// Addresses & performance fees per Hyperbeat team; docs https://docs.hyperbeat.org/hyperbeat-earn
+// vault addresses and performance fees: Hyperbeat team, https://docs.hyperbeat.org/hyperbeat-earn
 const getRateVaults: Array<IGetRateVault> = [
   { address: '0x81e064d0eB539de7c3170EDF38C1A42CBd752A76', pricer: '0x5eD0eC0b0643dAB621Dc814C8D058e161b9b884b', assetCoingeckoId: 'hyperliquid', shareDecimals: 18, performanceFeeRate: 0.20 }, // lstHYPE
   { address: '0x5e105266db42f78FA814322Bce7f388B4C2e61eb', pricer: '0x3636a26ec1d512c5eCff42F7Adaa5cE7964C6579', assetCoingeckoId: 'usdt0', shareDecimals: 18, performanceFeeRate: 0.20 }, // hbUSDT
@@ -80,18 +68,6 @@ const getRateVaults: Array<IGetRateVault> = [
   { address: '0x6EB6724D8D3D4FF9E24d872E8c38403169dC05f8', pricer: '0x988E3E2C26840F2cAe2c5fB55fAeb5e59CE1A597', assetCoingeckoId: 'tether-gold-tokens', shareDecimals: 18, performanceFeeRate: 0.10 }, // hbXAUt
 ]
 
-// Morpho vaults on HyperEVM listed in Hyperbeat Earn and counted under no curator listing. Their curators own them and
-// receive the performance fee (Relend rUSDC, Re7 USDT0, Re7 HYPE), so the fee is supply side, not Hyperbeat revenue.
-// Not listed, because another listing counts them: Gauntlet's vaults (gtUSDT0, gtUSDe, gtUSDCc, gtwHYPE, gtuETH) in
-// fees/gauntlet, and the MEV Capital (USR, USDT0, HYPE, USDC) and Hyperithm (USDT0, HYPE) vaults in factory/curators.
-const MORPHO_VAULTS = [
-  '0x4346C98E690c17eFbB999aE8e1dA96B089bE320b',
-  '0x182b318A8F1c7C92a7884e469442a610B0e69ed2',
-  '0x51F64488d03D8B210294dA2BF70D5db0Bc621B0c',
-];
-
-// Batch reads of an exchange-rate getter across calls that may use different ABIs,
-// grouping by ABI so each group is a single multiCall.
 const multiCallRatesByAbi = async (apiInstance: any, calls: Array<{ target: string; abi: string }>) => {
   const out: any[] = new Array(calls.length);
   const byAbi = new Map<string, number[]>();
@@ -106,29 +82,13 @@ const multiCallRatesByAbi = async (apiInstance: any, calls: Array<{ target: stri
   return out;
 };
 
-const curatorAdapter = getCuratorExport({
-  vaults: {
-    [CHAIN.HYPERLIQUID]: {
-      morpho: MORPHO_VAULTS,
-    },
-  }
-})
-
 const fetch = async (options: FetchOptions) => {
   const { api, fromApi, toApi } = options;
-  const { dailyFees: morphoDailyFees, dailyRevenue: morphoDailyRevenue, dailySupplySideRevenue: morphoDailySupplySideRevenue } = await (curatorAdapter.adapter as any)[options.chain].fetch(options);
 
   const dailyFees = options.createBalances()
   const dailyRevenue = options.createBalances()
   const dailySupplySideRevenue = options.createBalances()
 
-  // Morpho curated vaults (fees computed by the curator helper)
-  // the performance fee is paid to each vault's curator, so it is supply side
-  dailyFees.addCGToken('usd-coin', await morphoDailyFees.getUSDValue(), MORPHO_LABEL)
-  dailySupplySideRevenue.addCGToken('usd-coin', await morphoDailyRevenue.getUSDValue(), MORPHO_CURATOR_FEE_LABEL)
-  dailySupplySideRevenue.addCGToken('usd-coin', await morphoDailySupplySideRevenue.getUSDValue(), MORPHO_LABEL)
-
-  // Price-feed based vaults (no getRate pricer) — batched reads
   const [stdSupplies, stdBefore, stdAfter] = await Promise.all([
     api.multiCall({ abi: totalSupplyAbi, calls: StandaloneVaults.map((v) => v.address), permitFailure: true }),
     multiCallRatesByAbi(fromApi, StandaloneVaults.map((v) => ({ target: v.priceFeed, abi: v.priceFeedAbi }))),
@@ -146,7 +106,6 @@ const fetch = async (options: FetchOptions) => {
     }
   })
 
-  // getRate() based vaults — batched reads. yield = totalSupply * (getRate growth), in base asset.
   const [rateSupplies, rateBefore, rateAfter] = await Promise.all([
     api.multiCall({ abi: totalSupplyAbi, calls: getRateVaults.map((v) => v.address), permitFailure: true }),
     fromApi.multiCall({ abi: getRateAbi, calls: getRateVaults.map((v) => v.pricer), permitFailure: true }),
@@ -155,9 +114,9 @@ const fetch = async (options: FetchOptions) => {
   getRateVaults.forEach((vault, i) => {
     const totalSupply = rateSupplies[i], rb = rateBefore[i], ra = rateAfter[i]
     if (totalSupply && rb && ra) {
-      const growthRate = (ra - rb) / 1e8 // change in base-asset (human) per share
+      const growthRate = (ra - rb) / 1e8
       const shares = totalSupply / 10 ** vault.shareDecimals
-      const supplySideRevenue = shares * growthRate // base-asset, human units
+      const supplySideRevenue = shares * growthRate
       const protocolRevenue = Math.max(0, (supplySideRevenue / (1 - vault.performanceFeeRate)) - supplySideRevenue)
       dailyFees.addCGToken(vault.assetCoingeckoId, supplySideRevenue + protocolRevenue, RATE_LABEL)
       dailySupplySideRevenue.addCGToken(vault.assetCoingeckoId, supplySideRevenue, RATE_LABEL)
@@ -177,14 +136,13 @@ const adapter: Adapter = {
   version: 2,
   pullHourly: true,
   methodology: {
-    Fees: "Yield generated by Hyperbeat Earn vaults (Liquid/Morpho/getRate vaults, excluding beHYPE).",
-    Revenue: "Performance-fee share of Liquid and getRate vault yield kept by Hyperbeat.",
-    ProtocolRevenue: "Performance-fee share of Liquid and getRate vault yield kept by Hyperbeat.",
-    SupplySideRevenue: "Vault yield distributed to depositors, plus the performance fee of the Morpho vaults paid to their curators.",
+    Fees: "Yield generated by Hyperbeat Earn's Liquid and getRate vaults (excluding beHYPE). The Morpho vaults shown in the Hyperbeat app are run by their curators (Gauntlet, MEV Capital, Hyperithm, Re7, Relend) and are not counted here.",
+    Revenue: "Performance-fee share of vault yield kept by Hyperbeat.",
+    ProtocolRevenue: "Performance-fee share of vault yield kept by Hyperbeat.",
+    SupplySideRevenue: "Vault yield distributed to depositors.",
   },
   breakdownMethodology: {
     Fees: {
-      [MORPHO_LABEL]: "Yield generated by the Relend and Re7 Morpho vaults listed in Hyperbeat Earn. The Gauntlet, MEV Capital and Hyperithm vaults it lists are counted under those curators.",
       [LIQUID_LABEL]: "Yield generated by Hyperbeat Liquid vaults (priced via their exchange-rate feed).",
       [RATE_LABEL]: "Yield generated by Hyperbeat vaults priced via their getRate() oracle.",
     },
@@ -193,8 +151,6 @@ const adapter: Adapter = {
       'Performance Fees on Rate-Priced Yields': "Performance-fee share of getRate vault yield kept by Hyperbeat.",
     },
     SupplySideRevenue: {
-      [MORPHO_LABEL]: "Relend and Re7 Morpho vault yield distributed to depositors.",
-      [MORPHO_CURATOR_FEE_LABEL]: "Performance fee of the Morpho curated vaults, paid to each vault's curator (Relend, Re7), not to Hyperbeat.",
       [LIQUID_LABEL]: "Liquid vault yield distributed to depositors.",
       [RATE_LABEL]: "getRate vault yield distributed to depositors.",
     },
@@ -202,7 +158,7 @@ const adapter: Adapter = {
   fetch,
   chains: [CHAIN.HYPERLIQUID],
   start: '2025-06-01',
-  allowNegativeValue: true,
+  allowNegativeValue: true, // a vault's exchange rate can fall over a window
 };
 
 export default adapter;
