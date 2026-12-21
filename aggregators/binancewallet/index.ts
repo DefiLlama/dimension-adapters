@@ -145,7 +145,7 @@ const prefetch = async (options: FetchOptions) => {
       SELECT
         'bnb' AS blockchain,
         -- the smaller priced side, or the one side that is priced
-        SUM(COALESCE(LEAST(sent_usd, received_usd), sent_usd, received_usd)) AS trading_volume
+        COALESCE(SUM(COALESCE(LEAST(sent_usd, received_usd), sent_usd, received_usd)), 0) AS trading_volume
       FROM bsc_router_txs
       WHERE sent_tokens IS NOT NULL
         AND received_tokens IS NOT NULL
