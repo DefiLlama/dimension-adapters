@@ -67,13 +67,8 @@ const cctpV2 = (targets: string[]): BridgeEvent[] => [
   { eventAbi: "event MintAndWithdraw(address indexed mintRecipient, uint256 amount, address indexed mintToken, uint256 feeCollected)", targets, direction: "incoming", tokenArg: "mintToken", amountArg: "amount" },
 ];
 
-export const cctpBridge = (
-  contracts: { v1?: string; v2?: string },
-  start?: string,
-  opts: { skipIndexer?: boolean } = {},
-): BridgeChainConfig => ({
+export const cctpBridge = (contracts: { v1?: string; v2?: string }, start?: string): BridgeChainConfig => ({
   start,
-  skipIndexer: opts.skipIndexer,
   events: [...(contracts.v1 ? cctpV1([contracts.v1]) : []), ...(contracts.v2 ? cctpV2([contracts.v2]) : [])],
 });
 
