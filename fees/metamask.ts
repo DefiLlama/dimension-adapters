@@ -1,4 +1,3 @@
-import * as sdk from "@defillama/sdk";
 import { Balances } from "@defillama/sdk";
 import { Adapter, Dependencies, FetchOptions } from "../adapters/types";
 import { fetch as fetchEvmBase, configs, SOLANA_FEE_WALLETS, GAS_INCLUDED_FEE_WALLET, SWAP_EVENT, DELEGATION_MANAGER, retry } from "../aggregators/metamask";
@@ -52,18 +51,14 @@ async function addMetaBridgeFees(options: FetchOptions, dailyFees: Balances) {
   }
 }
 
-// MetaMask gas station: prefunds the user's gas for gas-included sends and dapp transactions and relays their redeemDelegations calls,
-// e.g. Ethereum block 26632019: 0x97d9918b6de6d02ab2d2442516294441ef44467dfd0e90301964938233fa9c5a prefunds, 0x3c43e76d5d64aa0257e4656d55f64f97213aed556dec9b15d3f9ee57f72fbf31 pays
+// MetaMask gas stations, funded by GAS_INCLUDED_FEE_WALLET: they prefund the user's gas or relay the user's redeemDelegations call,
+// e.g. Ethereum 0x97d9918b6de6d02ab2d2442516294441ef44467dfd0e90301964938233fa9c5a prefunds, 0x3c43e76d5d64aa0257e4656d55f64f97213aed556dec9b15d3f9ee57f72fbf31 pays
 const GAS_STATIONS = ['0xc066ac5d385419b1a8c43a0e146fa439837a8b8c', '0xb42f812a44c22cc6b861478900401ee759ebead6', '0xb01caea8c6c47bbf4f4b4c5080ca642043359c2e']
+// https://support.metamask.io/manage-crypto/transactions/metamask-gas-station/
 const GAS_INCLUDED_CHAINS: string[] = [CHAIN.ETHEREUM, CHAIN.BSC, CHAIN.ARBITRUM, CHAIN.POLYGON, CHAIN.BASE, CHAIN.LINEA]
-const MAX_FEE_TO_GAS = 3
 const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
 
-// Gas-included sends and dapp transactions pay MetaMask in a token outside any router swap or MetaBridge bridge
-// (https://support.metamask.io/manage-crypto/transactions/metamask-gas-station/). The fee is what reaches GAS_INCLUDED_FEE_WALLET
-// minus the native gas MetaMask fronted: the station's prefund to the payer in the same block plus that transaction's gas,
-// or the gas of the station's redeemDelegations call that carries the payment.
-// indexer reads in ranges of the chain's getTrasnactionLimit blocks (10,000 at most), as aggregators/metamask.ts reads the router
+// the indexer rejects address lookups over more than 10,000 blocks
 async function getTransactions(chain: string, addresses: string[], transactionType: 'from' | 'to', fromBlock: number, toBlock: number) {
   const limit = configs[chain].getTrasnactionLimit
   const txs: any[] = []
@@ -74,9 +69,10 @@ async function getTransactions(chain: string, addresses: string[], transactionTy
   return txs
 }
 
+// Gas-included sends and dapp transactions: what the payer sends to GAS_INCLUDED_FEE_WALLET minus the gas a station fronted for it
 async function addGasIncludedFees(options: FetchOptions, dailyFees: Balances) {
-  if (!GAS_INCLUDED_CHAINS.includes(options.chain)) return
   const { chain } = options
+  if (!GAS_INCLUDED_CHAINS.includes(chain)) return
   const blacklistTokens = getDefaultDexTokensBlacklisted(chain)
   const [from_block, to_block] = (await Promise.all([options.getFromBlock(), options.getToBlock()])).map(Number)
   const [transfers, stationTxs, nativeTxs, swaps, ...bridgeLogs] = await Promise.all([
@@ -86,61 +82,42 @@ async function addGasIncludedFees(options: FetchOptions, dailyFees: Balances) {
     options.getLogs({ target: configs[chain].routerAddress, eventAbi: SWAP_EVENT, entireLog: true }),
     ...[FEE_EVENT, BRIDGE_EVENT].map((eventAbi) => options.getLogs({ targets: METABRIDGE[chain].spenders, eventAbi, entireLog: true })),
   ])
-  // swap and bridge fees are booked above, with the gas they repay left out
+  // swap and bridge fees paid to this wallet are booked by the legs above
   const bookedTxs = new Set([swaps, ...bridgeLogs].flat().map((log: any) => log.transactionHash.toLowerCase()))
 
-  const relayGas: Record<string, bigint> = {}
-  const prefunds: Record<string, bigint> = {}
+  // gas fronted per payment: the relay transaction's gas, or the prefund to the payer in the same block plus its gas
+  const frontedGas: Record<string, bigint> = {}
   for (const tx of stationTxs) {
     const gas = BigInt(tx.gasUsed) * BigInt(tx.effectiveGasPrice ?? tx.gasPrice)
     const to = tx.to?.toLowerCase()
-    if (to === DELEGATION_MANAGER) relayGas[tx.hash.toLowerCase()] = gas
+    if (to === DELEGATION_MANAGER) frontedGas[tx.hash.toLowerCase()] = gas
     else if (tx.status === 1 && BigInt(tx.value) > 0n) {
       const key = `${tx.blockNumber}-${to}`
-      prefunds[key] = (prefunds[key] ?? 0n) + BigInt(tx.value) + gas
+      frontedGas[key] = (frontedGas[key] ?? 0n) + BigInt(tx.value) + gas
     }
   }
 
-  // a payment counts when a station relayed it, or when the station prefunded the payer in the same block; anything else sent here is not a fee
-  const payments: Record<string, { token: string, amount: string }[]> = {}
-  const addPayment = (hash: string, block: number, payer: string, token: string, amount: string) => {
+  const gasIncludedFees = options.createBalances()
+  const paidKeys = new Set<string>()
+  const addPayment = (hash: string, block: number, payer: string, token: string, amount: bigint) => {
     if (bookedTxs.has(hash)) return
-    const key = relayGas[hash] !== undefined ? hash : `${block}-${payer}`
-    if (relayGas[key] === undefined && prefunds[key] === undefined) return
-    payments[key] = payments[key] ?? []
-    payments[key].push({ token, amount })
+    const key = frontedGas[hash] !== undefined ? hash : `${block}-${payer}`
+    if (frontedGas[key] === undefined) return
+    gasIncludedFees.add(token, amount, GAS_INCLUDED_LABEL)
+    paidKeys.add(key)
   }
   for (const log of transfers) {
     const token = log.address.toLowerCase()
     if (log.data === '0x' || blacklistTokens.includes(formatAddress(token))) continue
-    addPayment(log.transactionHash.toLowerCase(), Number(log.blockNumber), '0x' + log.topics[1].slice(26).toLowerCase(), token, log.data)
+    addPayment(log.transactionHash.toLowerCase(), Number(log.blockNumber), '0x' + log.topics[1].slice(26).toLowerCase(), token, BigInt(log.data))
   }
   for (const tx of nativeTxs) {
-    if (tx.status !== 1 || BigInt(tx.value) === 0n) continue
-    addPayment(tx.hash.toLowerCase(), tx.blockNumber, tx.from.toLowerCase(), ADDRESSES.null, tx.value)
+    if (tx.status === 1 && BigInt(tx.value) > 0n) addPayment(tx.hash.toLowerCase(), tx.blockNumber, tx.from.toLowerCase(), ADDRESSES.null, BigInt(tx.value))
   }
+  for (const key of paidKeys) gasIncludedFees.subtractToken(ADDRESSES.null, frontedGas[key], GAS_INCLUDED_LABEL)
 
-  const coin = (token: string) => `${chain}:${token}`
-  const prices = await sdk.coins.getPrices([...new Set([ADDRESSES.null, ...Object.values(payments).flat().map(p => p.token)])].map(coin), options.toTimestamp)
-  if (Object.keys(payments).length && !prices[coin(ADDRESSES.null)]) throw new Error(`metamask: no ${chain} gas token price for the gas-included fees`)
-  const usd = (token: string, amount: string | bigint) => {
-    const price = prices[coin(token)]
-    return price ? Number(amount) / 10 ** price.decimals * price.price : 0
-  }
-  let marginUsd = 0
-  const gasIncludedFees = options.createBalances()
-  for (const [key, paid] of Object.entries(payments)) {
-    const frontedUsd = usd(ADDRESSES.null, relayGas[key] ?? prefunds[key])
-    const paidUsd = paid.reduce((sum, p) => sum + usd(p.token, p.amount), 0)
-    // the quoted fee is the gas plus a small MetaMask fee, so a payment far above the gas is a plain transfer to the wallet,
-    // e.g. 998.2 USDT in Ethereum 0x515127f655fc332edf79f2fb7397c9837e4f37ffc3cac646f726177bd0efb31d
-    if (paidUsd > MAX_FEE_TO_GAS * frontedUsd + 1) continue
-    for (const p of paid) gasIncludedFees.add(p.token, p.amount, GAS_INCLUDED_LABEL)
-    gasIncludedFees.subtractToken(ADDRESSES.null, relayGas[key] ?? prefunds[key], GAS_INCLUDED_LABEL)
-    marginUsd += paidUsd - frontedUsd
-  }
-  // derived as receipts minus fronted gas, so a window where the gas exceeds the payments books nothing
-  if (marginUsd > 0) dailyFees.addBalances(gasIncludedFees)
+  // a window where the fronted gas exceeds the payments books nothing
+  if (await gasIncludedFees.getUSDValue() > 0) dailyFees.addBalances(gasIncludedFees)
 }
 
 // EVM path reuses the shared aggregator fetch, then relabels the fee as a
