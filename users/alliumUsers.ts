@@ -328,7 +328,7 @@ const lendingUsers: { id: string; project: string; chains: Record<string, string
     start: "2023-08-09",
   },
   {
-    id: "5554", // Extra Finance
+    id: "parent#extra-finance", // Extra Finance
     project: "extra_finance",
     chains: {
       [CHAIN.BASE]: "2023-07-30",
