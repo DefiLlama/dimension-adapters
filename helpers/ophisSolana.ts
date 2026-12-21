@@ -1,4 +1,5 @@
-import fetchURL from "../utils/fetchURL";
+import { PromisePool } from "@supercharge/promise-pool";
+import fetchURL, { httpGet } from "../utils/fetchURL";
 import { base58Decode, findProgramAddress, getSignaturesForAddress, getTransaction, solanaRpc } from "./solana";
 
 // Mainnet Ophis settlement and its initialized state. See the receipt verification in
@@ -8,6 +9,7 @@ const STATE = "4Wk6R1t1KWEAKRZsFnJgdrWgoDjavFSBZwkm7RJHiyKg";
 const FIRST_SIGNATURE = "2D77TXmCUc6RgPLeUVaWvzDHpL9fj1bT1UosZfUycJLErUVfyCU5QSWPhg7NPQajDAxZcJdDkhYSyGY2RmPH8qwn";
 const SOL = "11111111111111111111111111111111";
 const WSOL = "So11111111111111111111111111111111111111112";
+// USDC and USDT in helpers/coreAssets.json under solana. Both have six decimals.
 const STABLES = new Set(["EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"]);
 const TRADES = "https://solana-mainnet.ophis.fi/solana-api/api/v2/trades";
 type Fill = {
@@ -25,6 +27,7 @@ async function readRpc<T>(request: () => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try { return await request() } catch (error) {
       if (attempt === 3 || !/429|too many requests/i.test(String(error))) throw error;
+      // Back off in ten-second steps to let a public RPC quota window clear.
       await new Promise(resolve => setTimeout(resolve, 10_000 * (attempt + 1)));
     }
   }
@@ -149,18 +152,25 @@ export function addOphisUsd(total: number | null, amount: number | null): number
 
 async function fetchSolanaDay(date: string) {
   const start = Date.parse(date + "T00:00:00Z") / 1000;
-  const signatures = await signaturesInDay(start, start + 86400);
+  const signatures = await signaturesInDay(start, start + 24 * 60 * 60);
   const owners = new Map<string, Order[]>();
-  for (const { signature, slot, blockTime } of signatures) {
-    for (const order of await ordersInReceipt(signature, slot, blockTime!)) {
-      if (!owners.has(order.owner)) owners.set(order.owner, []);
-      owners.get(order.owner)!.push(order);
-    }
+  // Bound requests to the public RPC and orderbook. A failed page invalidates the day.
+  const receipts = await PromisePool.withConcurrency(2).for(signatures)
+    .process(({ signature, slot, blockTime }) => ordersInReceipt(signature, slot, blockTime!));
+  if (receipts.errors.length) throw receipts.errors[0];
+  for (const order of receipts.results.flat()) {
+    if (!owners.has(order.owner)) owners.set(order.owner, []);
+    owners.get(order.owner)!.push(order);
   }
+  const matches = await PromisePool.withConcurrency(2).for([...owners])
+    .process(([owner, orders]) => fillsForOwner(owner, orders));
+  if (matches.errors.length) throw matches.errors[0];
   let volumeUsd: number | null = 0, feesUsd: number | null = 0, trades = 0;
   const transactions = new Set<string>();
-  for (const [owner, orders] of owners) {
-    for (const { order, fill } of await fillsForOwner(owner, orders)) {
+  // One deadline across all pricing calls so a stalled service cannot hold verified counts indefinitely.
+  const priceDeadline = AbortSignal.timeout(15_000);
+  const values = await PromisePool.withConcurrency(3).for(matches.results.flat())
+    .process(async ({ order, fill }) => {
       const stableSide = STABLES.has(fill.sellToken) || STABLES.has(fill.buyToken);
       const mints = (stableSide ? [fill.feeMint] : [fill.sellToken, fill.buyToken, fill.feeMint])
         .filter((m): m is string => !!m);
@@ -168,12 +178,14 @@ async function fetchSolanaDay(date: string) {
       const requested = [...new Set(mints.filter(m => !STABLES.has(m)).map(token))];
       let prices: Record<string, { decimals: number; price: number; timestamp: number }> = {};
       if (requested.length) {
-        try {
-          prices = (await fetchURL(`https://coins.llama.fi/prices/historical/${order.time}/${requested.join(",")}?searchWidth=4h`)).coins;
-          if (!prices || typeof prices !== "object") throw new Error("ophis: invalid historical price response");
-        } catch {
+        // A missing quote invalidates only amounts that need it. Never synthesize a zero.
+        // Match the four-hour request window with a timestamp check on each returned quote.
+        const url = `https://coins.llama.fi/prices/historical/${order.time}/${requested.join(",")}?searchWidth=4h`;
+        const response = await httpGet(url, { signal: priceDeadline }).catch(() => undefined);
+        if (response?.coins && typeof response.coins === "object" && !Array.isArray(response.coins)) {
+          prices = response.coins;
+        } else {
           console.warn(`ophis: unavailable Solana historical prices on ${date} at ${order.time}`);
-          prices = {}; // Keep independently priced stablecoin amounts and finalized counts.
         }
       }
       const usd = (mint: string, atoms: string): number | null => {
@@ -181,18 +193,21 @@ async function fetchSolanaDay(date: string) {
         if (STABLES.has(mint)) return Number(atoms) / 1e6;
         const price = prices[token(mint)];
         if (!price || !Number.isInteger(price.decimals) || price.decimals < 0 || price.decimals > 255 ||
-            !(price.price > 0) || !Number.isFinite(price.price) || !Number.isFinite(price.timestamp) || Math.abs(price.timestamp - order.time) > 14400) return null;
+            !(price.price > 0) || !Number.isFinite(price.price) || !Number.isFinite(price.timestamp) || Math.abs(price.timestamp - order.time) > 4 * 60 * 60) return null;
         return Number(atoms) * price.price / 10 ** price.decimals;
       };
       const volume = STABLES.has(fill.buyToken) && !STABLES.has(fill.sellToken)
         ? usd(fill.buyToken, fill.buyAmount) : usd(fill.sellToken, fill.sellAmount) ?? usd(fill.buyToken, fill.buyAmount);
       const fee = typeof fill.protocolFee === "string" && /^\d{1,20}$/.test(fill.protocolFee) && fill.feeMint
         ? usd(fill.feeMint, fill.protocolFee) : null;
-      feesUsd = addOphisUsd(feesUsd, fee);
-      volumeUsd = addOphisUsd(volumeUsd, volume);
-      trades++;
-      transactions.add(order.signature);
-    }
+      return { volume, fee, signature: order.signature };
+    });
+  if (values.errors.length) throw values.errors[0];
+  for (const { volume, fee, signature } of values.results) {
+    feesUsd = addOphisUsd(feesUsd, fee);
+    volumeUsd = addOphisUsd(volumeUsd, volume);
+    trades++;
+    transactions.add(signature);
   }
   return { chainId: -1, volumeUsd, feesUsd, revenueUsd: feesUsd, supplySideRevenueUsd: 0,
     trades, transactions: transactions.size, users: owners.size };
@@ -205,7 +220,8 @@ export function fetchOphisSolanaDay(date: string) {
   const prev = cache.get(date);
   if (prev) return prev.data;
   const data = fetchSolanaDay(date);
-  cache.set(date, { until: now + 300_000, data });
+  // Match the five-minute EVM cache to allow price repairs on the next refresh.
+  cache.set(date, { until: now + 5 * 60_000, data });
   data.catch(() => { if (cache.get(date)?.data === data) cache.delete(date) });
   return data;
 }
