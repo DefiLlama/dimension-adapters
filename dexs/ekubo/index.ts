@@ -65,9 +65,8 @@ const fetch = async (options: FetchOptions) => {
     dailyFees.add(token, t.fees)
   })
 
+  // the protocol fee is a share of the swap fees a position collects, which `fees` already holds, so it is not added again
   responseRevenue.filter((t) => t.date.split('T')[0] === dateStr).map((t) => {
-    // add withdrawal fees to fees too
-    dailyFees.add(toAddress(t.token, options.chain), t.revenue)
     dailyRevenue.add(toAddress(t.token, options.chain), t.revenue)
     if (options.chain === CHAIN.ETHEREUM) {
       const token = toAddress(t.token, options.chain)
@@ -91,8 +90,8 @@ const fetch = async (options: FetchOptions) => {
 
 const methodology = {
   Fees: 'Swap fees paid by users per swap.',
-  Revenue: 'A partition of swap fees and withdrawal fees charged by Ekubo.',
-  SupplySideRevenue: 'Amount of fees distributed to liquidity providers.',
+  Revenue: 'Protocol fee Ekubo takes from the swap fees liquidity providers collect: 10% on the EVM chains and 20% on Starknet. On Ethereum it also includes the fee the older V2 core charges on withdrawn liquidity.',
+  SupplySideRevenue: 'Swap fees left to liquidity providers: swap fees paid by users less the protocol fee collected the same day.',
   HoldersRevenue: 'Revenue used to buy back EKUBO for the DAO: all revenue on Starknet, where the bought EKUBO goes to the Governor, and on Ethereum from 2026-05-23 the revenue in ETH, WBTC, USDC, USDT, USDe and BOLD, the tokens the buyback contract sells, with the bought EKUBO sent to the DAO proxy on Ethereum.',
   ProtocolRevenue: 'Revenue on Ethereum that is not bought back: all of it before 2026-05-23, and from then the revenue in other tokens, which the buyback contract does not sell.',
 }
@@ -101,6 +100,8 @@ const adapter: Adapter = {
   version: 1,
   fetch,
   adapter: chainConfig,
+  // revenue is booked on the day LPs collect, which can be more than that day's swap fees, so supply side can be negative on a day
+  allowNegativeValue: true,
   methodology,
 }
 
