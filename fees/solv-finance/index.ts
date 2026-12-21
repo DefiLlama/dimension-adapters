@@ -34,6 +34,48 @@ const chains: { [chain: Chain]: { start: string; configKey?: string } } = {
   [CHAIN.HYPERLIQUID]: { start: "2025-03-17", configKey: "hyper" },
 };
 
+// BSC strategy pools on the same market that solv-fees-v2.json lacks (SolvBTC.STRK, .HYBRID, .XLM); `createTime` is the pool's creation, or for XLM its value date, on the market (poolInfos)
+const extraPools: { [chain: Chain]: Array<any> } = {
+  [CHAIN.BSC]: [
+    {
+      name: "SolvBTC.STRK-BSC-SolvBTC",
+      marketAddress: "0xaE050694c137aD777611286C316E5FDda58242F3",
+      poolId: "0xc00e76915c5091b4ec0d8aeb9626cffa73f20cfe666d5c7108c41e9a34e91532",
+      openFundShareAddress: "0xb816018e5d421e8b809a4dc01af179d86056ebdf",
+      navOracle: "0x9c491539aec346aafeb0bee9a1e9d9c02ab50889",
+      openFundShareSlot: "96769443930056329511588541192307341956720182465136209356917630248954824803563",
+      revenueRatio: "0", // Solv publishes no revenue ratio for this strategy, so only the depositors' NAV yield is booked
+      subscriptionFee: false,
+      redemptionFee: false,
+      createTime: 1759974130,
+    },
+    {
+      name: "SolvBTC.HYBRID-BSC-SolvBTC",
+      marketAddress: "0xaE050694c137aD777611286C316E5FDda58242F3",
+      poolId: "0x84c98d5afd1404a78bd067985d1c93aea8d5b182ad5be0a7a367fbe747a3de33",
+      openFundShareAddress: "0xb816018e5d421e8b809a4dc01af179d86056ebdf",
+      navOracle: "0x9c491539aec346aafeb0bee9a1e9d9c02ab50889",
+      openFundShareSlot: "30375782390740978689712613186241583978489152945338097906550289280081931612631",
+      revenueRatio: "0", // Solv publishes no revenue ratio for this strategy, so only the depositors' NAV yield is booked
+      subscriptionFee: false,
+      redemptionFee: false,
+      createTime: 1764124158,
+    },
+    {
+      name: "SolvBTC.XLM-BSC-SolvBTC",
+      marketAddress: "0xaE050694c137aD777611286C316E5FDda58242F3",
+      poolId: "0x72726a564007cf5ea203606c493e9ff8b904941b0e83d4a32d34f3f06a59f4fd",
+      openFundShareAddress: "0xb816018e5d421e8b809a4dc01af179d86056ebdf",
+      navOracle: "0x9c491539aec346aafeb0bee9a1e9d9c02ab50889",
+      openFundShareSlot: "89314730281011064186120193863851455611911928225607995435563033365215537088758",
+      revenueRatio: "0", // Solv publishes no revenue ratio for this strategy, so only the depositors' NAV yield is booked
+      subscriptionFee: false,
+      redemptionFee: false,
+      createTime: 1766016000,
+    },
+  ],
+};
+
 const fetch: FetchV2 = async (options) => {
   const contracts: {
     [chain: Chain]: Array<{
@@ -59,7 +101,9 @@ const fetch: FetchV2 = async (options) => {
   } = await getConfig('solv-fi/fees', feesConfig);
 
   const configKey = chains[options.chain]?.configKey ?? options.chain;
-  const pools = contracts[configKey];
+  const listedPools = contracts[configKey] ?? [];
+  const listedPoolIds = new Set(listedPools.map((pool) => pool.poolId.toLowerCase()));
+  const pools = listedPools.concat((extraPools[options.chain] ?? []).filter((pool) => pool.createTime <= options.fromTimestamp && !listedPoolIds.has(pool.poolId.toLowerCase())));
 
   const { dailyFees, dailyRevenue, dailySupplySideRevenue } = await fees(options, pools);
 
