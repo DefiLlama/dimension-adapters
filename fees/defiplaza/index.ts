@@ -73,11 +73,23 @@ const adapter: SimpleAdapter = {
 			start: '2021-10-03'
 		},
 		[CHAIN.RADIXDLT]: {
-			fetch: async ({ endTimestamp, createBalances }: FetchOptions) => {
-				const daily: RadixPlazaResponse = (await fetchURL(radix_endpoint + `?timestamp=${endTimestamp}`));
+			fetch: async ({ startTimestamp, endTimestamp, createBalances }: FetchOptions) => {
 				const dailyFees = createBalances();
 				const dailyRevenue = createBalances();
 				const dailySupplySideRevenue = createBalances();
+				const daily: RadixPlazaResponse = (await fetchURL(radix_endpoint + `?timestamp=${startTimestamp}`));
+				// The API returns the latest record at or before the requested timestamp, so a day without a row
+				// would repeat the previous day's figures; only count the record for the requested day.
+				if (daily.date < startTimestamp || daily.date >= endTimestamp) {
+					return {
+						dailyVolume: 0,
+						dailyUserFees: dailyFees,
+						dailyFees,
+						dailyRevenue,
+						dailyProtocolRevenue: dailyRevenue,
+						dailySupplySideRevenue,
+					}
+				}
 
 				dailyFees.addUSDValue(daily.feesUSD + daily.royaltiesUSD, METRIC.SWAP_FEES);
 				dailyRevenue.addUSDValue(daily.royaltiesUSD, METRIC.PROTOCOL_FEES);
