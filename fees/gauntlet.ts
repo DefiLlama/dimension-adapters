@@ -3,7 +3,6 @@ import { CuratorConfig, getCuratorExport } from "../helpers/curators";
 import { CHAIN } from "../helpers/chains";
 import { queryDuneSql } from "../helpers/dune";
 
-// Curator config for EVM chains
 const curatorConfig: CuratorConfig = {
   breakdownFees: true,
   vaults: {
@@ -36,7 +35,11 @@ const curatorConfig: CuratorConfig = {
       morphoVaultOwners: [
         '0x09346F40e324458A8E211C5317981C78FAcDEc57',
       ],
-      start: '2025-09-25',
+      // initialOwner 0xB47f1148, so owner discovery misses it
+      morpho: [
+        '0x0571362ba5EA9784a97605f57483f865A37dBEAA', // gtuETH
+      ],
+      start: '2025-05-07',
     },
     [CHAIN.OPTIMISM]: {
       morphoVaultOwners: [
@@ -90,17 +93,14 @@ const curatorConfig: CuratorConfig = {
       ],
       start: '2026-04-16',
     },
-    // Morpho V2; listed explicitly (no Morpho vault factory is configured for morph).
-    // Same vault as the TVL adapter. Created in tx 0xa198dc2e51db9e08cbbf166374ab0b30cf4bf2536a6daf9be60e70230af03563
-    // (morph block 24184602); performanceFee and managementFee both read 0.
+    // Morpho V2; listed explicitly (no Morpho vault factory is configured for morph)
     [CHAIN.MORPH]: {
       morphoV2: [
         '0x9131eb40bd0bdce73c72755f1bb2cf39a9453341', // Gauntlet USDC
       ],
       start: '2026-06-30',
     },
-    // Morpho V2; listed explicitly (no Morpho vault factory is configured for xlayer).
-    // Same vaults as the TVL adapter; both created on 2026-11-04, performanceFee and managementFee read 0.
+    // Morpho V2; listed explicitly (no Morpho vault factory is configured for xlayer)
     [CHAIN.XLAYER]: {
       morphoV2: [
         '0x4802f950Ec247bcc9126ADF8e10ea025dEC3BB92', // Gauntlet USDC Earn
@@ -124,10 +124,9 @@ const curatorConfig: CuratorConfig = {
   }
 };
 
-// Solana constants
 const MANAGER_ADDRESS = 'G6L1NE8tLYYzvMHYHbkHZqPFvfEsiRAsHSvyNQ2hut3o';
 
-// Correct vault addresses from the Python code (not PDAs)
+// Drift vault addresses (not PDAs)
 const VAULT_ADDRESSES = [
   "CoHd9JpwfcA76XQGA4AYfnjvAtWKoBQ6eWBkFzR1A2ui", // hJLP 1x (USDC)
   "JCigGWJJRCPas7B9eUe2JgkyqQjGxMKkvZcJ7VQaNBqx", // hJLP 2x (USDC)
@@ -144,11 +143,9 @@ const VAULT_ADDRESSES = [
   "12HURxP9axx1FRKKHEWMiPcS6ixuekZ6pzfTbp3YQ1EH"  // dfdvSOL Plus
 ];
 
-// Solana fetch function
 const fetchSolana = async (options: FetchOptions) => {
   const dailyRevenue = options.createBalances();
 
-  // Get manager fees from Dune SQL
   const vaultAddressesList = VAULT_ADDRESSES.map(addr => `'${addr}'`).join(', ');
   const managerFeesQuery = `
     SELECT 
@@ -176,11 +173,8 @@ const fetchSolana = async (options: FetchOptions) => {
     });
   }
 
-  // For Drift vaults, fees should equal revenue (only manager fees)
-  // Remove gross returns calculation as it was causing double-counting
   const dailyFees = dailyRevenue.clone(1, 'Solana Vaults Management Fees');
 
-  // TODO: track yields to suppliers
   const dailySupplySideRevenue = options.createBalances();
 
   return {
@@ -191,7 +185,6 @@ const fetchSolana = async (options: FetchOptions) => {
   };
 };
 
-// Get curator export for EVM chains and combine with Solana
 const curatorExport = getCuratorExport(curatorConfig);
 
 const adapter: SimpleAdapter = {
