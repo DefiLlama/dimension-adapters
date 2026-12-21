@@ -75,6 +75,7 @@ interface IUniswapConfig {
   source: 'LOGS';
   start: string;
   blacklistPoolIds?: Array<string>;
+  blacklistSenders?: Array<string>;
 }
 
 interface IPool {
@@ -172,6 +173,14 @@ const Configs: Record<string, IUniswapConfig> = {
     source: 'LOGS',
     positionManager: '0x7a4a5c919ae2541aed11041a1aeee68f1287f95b',
     start: '2025-01-24',
+    // Router contracts that only carry paired-EOA round trips through the BSC USDT/USDC pools
+    // 0x628e…/0xf8c7…/0x8321…: $192.1M of the $212.7M 2026-12-20 volume and $48.6M-$108.2M/day
+    // on 2026-12-13..2026-12-19. Other users of those pools are organic, so skip these callers only.
+    blacklistSenders: [
+      '0x80a4db534975a6e9c1f03541ded2d04341dbb818',
+      '0x87cfd82fe78b79d2294f6af6f11d9f5484fde6c5',
+      '0x3a026235ed092619f22aba8d22b4a28cee0aa024',
+    ],
   },
   [CHAIN.MONAD]: {
     poolManager: '0x188d586ddcf52439676ca21a244753fa19f9ea8e',
@@ -380,7 +389,11 @@ async function fetch(options: FetchOptions) {
     const liquidityLogs = await sdk.getEventLogs({ ...logParams, eventAbi: ModifyLiquidityEvent });
     // swaps the singleton settled with no tokens changing hands - see getPhantomSwapKeys
     const phantom = getPhantomSwapKeys(swapLogs, liquidityLogs);
-    const events = swapLogs.filter(log => !phantom.has(phantomSwapKey(log))).map(log => log.args);
+    const skipSenders = new Set((config.blacklistSenders ?? []).map(i => i.toLowerCase()));
+    const events = swapLogs
+      .filter(log => !phantom.has(phantomSwapKey(log)))
+      .filter(log => !skipSenders.has(String(log.args.sender).toLowerCase()))
+      .map(log => log.args);
 
     if (events.length > 0) {
       const skipPools = new Set((config.blacklistPoolIds ?? []).map(i => i.toLowerCase()))
