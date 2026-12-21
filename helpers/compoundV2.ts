@@ -4,8 +4,14 @@ import * as sdk from "@defillama/sdk";
 import { METRIC } from './metrics';
 import { cache } from "@defillama/sdk";
 import { collectNamedSymbols } from './insolventMarkets';
+import { CHAIN } from './chains';
 
 const LiquidateBorrowEvent = 'event LiquidateBorrow(address liquidator, address borrower, uint256 repayAmount, address cTokenCollateral, uint256 seizeTokens)'
+
+// BSquared RPCs cap eth_getLogs at 1000 blocks
+const maxLogBlockRange: Record<string, number> = {
+  [CHAIN.BSQUARED]: 1000,
+}
 
 const comptrollerABI = {
   underlying: "address:underlying",
@@ -58,7 +64,7 @@ async function resolveMarketsBySymbol(market: string, namedSymbols: Array<string
   return listedMarkets
 }
 
-export async function getFees(market: string, { createBalances, api, getLogs, }: FetchOptions, {
+export async function getFees(market: string, { createBalances, api, getLogs, chain }: FetchOptions, {
   dailyFees,
   dailyRevenue,
   abis = {},
@@ -82,6 +88,7 @@ export async function getFees(market: string, { createBalances, api, getLogs, }:
     targets: markets,
     flatten: false,
     eventAbi: comptrollerABI.accrueInterest,
+    maxBlockRange: maxLogBlockRange[chain],
   })).map((log: any, index: number) => {
     return log.map((i: any) => ({
       ...i,
@@ -180,6 +187,7 @@ export function getFeesExport(market: string) {
 
 interface CompoundV2ExportOptions {
   start?: string | IJSON<string>;
+  deadFrom?: IJSON<string>;
   blacklists?: Array<string>;
   useExchangeRate?: boolean;
   protocolRevenueRatio?: number;
@@ -196,6 +204,7 @@ export function compoundV2Export(config: IJSON<string>, exportOptions?: Compound
   Object.entries(config).map(([chain, market]) => {
     exportObject[chain] = {
       start: starts[chain],
+      deadFrom: exportOptions?.deadFrom?.[chain],
       fetch: (async (options: FetchOptions) => {
         const compoundInsolventMarketsCacheKey = `tvl-adapter-cache/cache/insolvent-markets/compound.json`;
         const insolventMarketsDetails = await cache.readCache(compoundInsolventMarketsCacheKey, { readFromR2Cache: true });
@@ -266,7 +275,7 @@ export function compoundV2Export(config: IJSON<string>, exportOptions?: Compound
 }
 
 export function compoundV2LiquidationsExport(
-  config: { [chain: string]: { comptroller: string; start?: string } },
+  config: { [chain: string]: { comptroller: string; start?: string; deadFrom?: string } },
   { pullHourly = true, ...otherRootOptions }: {
     pullHourly?: boolean
     [key: string]: any
@@ -274,7 +283,7 @@ export function compoundV2LiquidationsExport(
 ): SimpleAdapter {
   const exportObject: BaseAdapter = {}
 
-  Object.entries(config).forEach(([chain, { comptroller, start }]) => {
+  Object.entries(config).forEach(([chain, { comptroller, start, deadFrom }]) => {
     exportObject[chain] = {
       fetch: async (options: FetchOptions) => {
         const dailyCollateralLiquidated = options.createBalances()
@@ -312,6 +321,7 @@ export function compoundV2LiquidationsExport(
           const events: any[] = await options.getLogs({
             target: cToken,
             eventAbi: LiquidateBorrowEvent,
+            maxBlockRange: maxLogBlockRange[chain],
           })
           if (events.length === 0) continue
 
@@ -329,6 +339,7 @@ export function compoundV2LiquidationsExport(
         return { dailyCollateralLiquidated }
       },
       start,
+      deadFrom,
     }
   })
 
