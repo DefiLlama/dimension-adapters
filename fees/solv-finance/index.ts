@@ -10,9 +10,7 @@ import BigNumber from "bignumber.js";
 const feesConfig =
   "https://raw.githubusercontent.com/solv-finance/solv-protocol-defillama/main/solv-fees-v2.json";
 
-// `configKey` is Solv's key in solv-fees-v2.json when it differs from the
-// DefiLlama chain name (options.chain). Without it the config lookup silently
-// misses and the chain reports $0.
+// `configKey` = Solv's chain key in solv-fees-v2.json when it differs from options.chain
 const chains: { [chain: Chain]: { start: string; configKey?: string } } = {
   [CHAIN.ETHEREUM]: { start: "2024-09-17" },
   [CHAIN.BSC]: { start: "2024-09-17" },
@@ -26,7 +24,7 @@ const chains: { [chain: Chain]: { start: string; configKey?: string } } = {
   [CHAIN.BOB]: { start: "2024-09-17" },
   [CHAIN.BASE]: { start: "2024-09-17" },
   [CHAIN.LINEA]: { start: "2024-09-17" },
-  //[CHAIN.ROOTSTOCK]: { start: "2024-09-17", configKey: "rootstock" },
+  //[CHAIN.ROOTSTOCK]: { start: "2024-09-17", configKey: "rootstock" }, // disabled: bad RPC
   [CHAIN.AILAYER]: { start: "2024-09-17" },
   [CHAIN.SONEIUM]: { start: "2025-03-17" },
   [CHAIN.INK]: { start: "2025-03-17" },
@@ -34,46 +32,20 @@ const chains: { [chain: Chain]: { start: string; configKey?: string } } = {
   [CHAIN.HYPERLIQUID]: { start: "2025-03-17", configKey: "hyper" },
 };
 
-// BSC strategy pools on the same market that solv-fees-v2.json lacks (SolvBTC.STRK, .HYBRID, .XLM); `createTime` is the pool's creation, or for XLM its value date, on the market (poolInfos)
-const extraPools: { [chain: Chain]: Array<any> } = {
+// Strategy pools on Solv's BSC market missing from solv-fees-v2.json (STRK is in https://github.com/solv-finance/solv-protocol-defillama/blob/main/solv-strategies.json); slots and createTime (XLM: value date) from the market's poolInfos
+// Solv publishes no revenue ratio for them, so their NAV growth is booked as supply side only
+const extraPools: { [chain: Chain]: any[] } = {
   [CHAIN.BSC]: [
-    {
-      name: "SolvBTC.STRK-BSC-SolvBTC",
-      marketAddress: "0xaE050694c137aD777611286C316E5FDda58242F3",
-      poolId: "0xc00e76915c5091b4ec0d8aeb9626cffa73f20cfe666d5c7108c41e9a34e91532",
-      openFundShareAddress: "0xb816018e5d421e8b809a4dc01af179d86056ebdf",
-      navOracle: "0x9c491539aec346aafeb0bee9a1e9d9c02ab50889",
-      openFundShareSlot: "96769443930056329511588541192307341956720182465136209356917630248954824803563",
-      revenueRatio: "0", // Solv publishes no revenue ratio for this strategy, so only the depositors' NAV yield is booked
-      subscriptionFee: false,
-      redemptionFee: false,
-      createTime: 1759974130,
-    },
-    {
-      name: "SolvBTC.HYBRID-BSC-SolvBTC",
-      marketAddress: "0xaE050694c137aD777611286C316E5FDda58242F3",
-      poolId: "0x84c98d5afd1404a78bd067985d1c93aea8d5b182ad5be0a7a367fbe747a3de33",
-      openFundShareAddress: "0xb816018e5d421e8b809a4dc01af179d86056ebdf",
-      navOracle: "0x9c491539aec346aafeb0bee9a1e9d9c02ab50889",
-      openFundShareSlot: "30375782390740978689712613186241583978489152945338097906550289280081931612631",
-      revenueRatio: "0", // Solv publishes no revenue ratio for this strategy, so only the depositors' NAV yield is booked
-      subscriptionFee: false,
-      redemptionFee: false,
-      createTime: 1764124158,
-    },
-    {
-      name: "SolvBTC.XLM-BSC-SolvBTC",
-      marketAddress: "0xaE050694c137aD777611286C316E5FDda58242F3",
-      poolId: "0x72726a564007cf5ea203606c493e9ff8b904941b0e83d4a32d34f3f06a59f4fd",
-      openFundShareAddress: "0xb816018e5d421e8b809a4dc01af179d86056ebdf",
-      navOracle: "0x9c491539aec346aafeb0bee9a1e9d9c02ab50889",
-      openFundShareSlot: "89314730281011064186120193863851455611911928225607995435563033365215537088758",
-      revenueRatio: "0", // Solv publishes no revenue ratio for this strategy, so only the depositors' NAV yield is booked
-      subscriptionFee: false,
-      redemptionFee: false,
-      createTime: 1766016000,
-    },
-  ],
+    { name: "SolvBTC.STRK-BSC-SolvBTC", poolId: "0xc00e76915c5091b4ec0d8aeb9626cffa73f20cfe666d5c7108c41e9a34e91532", openFundShareSlot: "96769443930056329511588541192307341956720182465136209356917630248954824803563", createTime: 1759974130 },
+    { name: "SolvBTC.HYBRID-BSC-SolvBTC", poolId: "0x84c98d5afd1404a78bd067985d1c93aea8d5b182ad5be0a7a367fbe747a3de33", openFundShareSlot: "30375782390740978689712613186241583978489152945338097906550289280081931612631", createTime: 1764124158 },
+    { name: "SolvBTC.XLM-BSC-SolvBTC", poolId: "0x72726a564007cf5ea203606c493e9ff8b904941b0e83d4a32d34f3f06a59f4fd", openFundShareSlot: "89314730281011064186120193863851455611911928225607995435563033365215537088758", createTime: 1766016000 },
+  ].map((pool) => ({
+    ...pool,
+    marketAddress: "0xaE050694c137aD777611286C316E5FDda58242F3",
+    openFundShareAddress: "0xb816018e5d421e8b809a4dc01af179d86056ebdf",
+    navOracle: "0x9c491539aec346aafeb0bee9a1e9d9c02ab50889",
+    revenueRatio: "0",
+  })),
 };
 
 const fetch: FetchV2 = async (options) => {
@@ -103,7 +75,8 @@ const fetch: FetchV2 = async (options) => {
   const configKey = chains[options.chain]?.configKey ?? options.chain;
   const listedPools = contracts[configKey] ?? [];
   const listedPoolIds = new Set(listedPools.map((pool) => pool.poolId.toLowerCase()));
-  const pools = listedPools.concat((extraPools[options.chain] ?? []).filter((pool) => pool.createTime <= options.fromTimestamp && !listedPoolIds.has(pool.poolId.toLowerCase())));
+  const newPools = (extraPools[options.chain] ?? []).filter((pool) => pool.createTime <= options.fromTimestamp && !listedPoolIds.has(pool.poolId));
+  const pools = [...listedPools, ...newPools];
 
   const { dailyFees, dailyRevenue, dailySupplySideRevenue } = await fees(options, pools);
 
@@ -186,7 +159,6 @@ async function fees(options: FetchOptions, pools: any[]) {
     const sharesDecimal = BigNumber(10).pow(18);
 
     if (subscriptionFee) {
-      // Calculate subscription fee: daily subscription amount * (nav - 1)
       const subscriptionAmount = await subscriptionFees(options, pool.marketAddress, pool.poolId);
       const subscriptionFeeAmount = BigNumber(subscriptionAmount).times(todayNav.minus(BigNumber(10).pow(currencyDecimal)));
       dailyRevenue.add(poolBaseInfo.currency, subscriptionFeeAmount.div(sharesDecimal).toNumber(), METRIC.MINT_REDEEM_FEES);
@@ -216,7 +188,7 @@ async function fees(options: FetchOptions, pools: any[]) {
       dailyRevenue.addBalances(nativeTokenFees, METRIC.MINT_REDEEM_FEES);
     }
 
-    // fee = net value increase after on-chain deduction * today's shares / (1 - corresponding fund's revenue_ratio)
+    // NAV growth is net of Solv's cut, grossed up by the pool's revenueRatio
     let fee = (todayNav.minus(yesterdayNav)).times(todayShares.div(1e18)).div(BigNumber(1).minus(revenueRatio));
 
     dailyFees.add(poolBaseInfo.currency, fee.toNumber(), METRIC.STAKING_REWARDS);
@@ -344,7 +316,14 @@ const breakdownMethodology = {
   },
 }
 
-const adapter: SimpleAdapter = { adapter: {}, version: 2, pullHourly: true, methodology, breakdownMethodology, allowNegativeValue: true };
+const adapter: SimpleAdapter = {
+  adapter: {},
+  version: 2,
+  pullHourly: true,
+  methodology,
+  breakdownMethodology,
+  allowNegativeValue: true, // a pool's NAV can fall between oracle posts
+};
 
 Object.keys(chains).forEach((chain: Chain) => {
   adapter.adapter![chain] = {
