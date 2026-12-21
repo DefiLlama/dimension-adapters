@@ -13,8 +13,9 @@ const fetch = async ({ dateString }: FetchOptions) => {
   // no partial day is stored.
   const data = await fetchURL(`${API_BASE}/v1/analytics/perps/daily?date=${dateString}`);
   const value = data?.venues?.atlas?.open_interest_at_end_usd;
-  // The API sends a decimal string. null, booleans and blank strings convert to 0, so anything else is refused first.
-  const isDecimalString = typeof value === "string" && value.trim() !== "";
+  // The API sends a decimal string. Number() also reads null, booleans, blank strings and "0x10" as numbers, so
+  // anything that is not written as a plain decimal is refused first.
+  const isDecimalString = typeof value === "string" && /^\s*(\d+\.?\d*|\.\d+)\s*$/.test(value);
   const openInterestAtEnd = Number(value);
   if (!isDecimalString || !Number.isFinite(openInterestAtEnd) || openInterestAtEnd < 0) {
     throw new Error(`Invalid ATLAS open interest from the PERPTools API for ${dateString}: ${value}`);
