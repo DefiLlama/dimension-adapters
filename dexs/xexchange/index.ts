@@ -15,9 +15,14 @@ const query = gql`{
 const fetch = async (options: FetchOptions) => {
   const { factory } = await graphQLClient.request(query);
   if (!factory) throw new Error("xExchange: failed to fetch factory data");
-  
-  const dailyVolume = `${factory.totalVolumeUSD24h}`;
+
+  const totalVolume = Number(factory.totalVolumeUSD24h);
   const totalFees = Number(factory.totalFeesUSD24h);
+  // GraphQL reports 0 volume and fees while its indexer is catching up (2026-09-20..23), never a real day
+  if (!(totalVolume > 0) || !(totalFees > 0))
+    throw new Error(`xExchange: empty factory totals (volume=${factory.totalVolumeUSD24h}, fees=${factory.totalFeesUSD24h})`);
+
+  const dailyVolume = `${factory.totalVolumeUSD24h}`;
 
   const dailyFees = options.createBalances();
   const dailyUserFees = options.createBalances();
