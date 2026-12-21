@@ -32,13 +32,13 @@ const chains: { [chain: Chain]: { start: string; configKey?: string } } = {
   [CHAIN.HYPERLIQUID]: { start: "2025-03-17", configKey: "hyper" },
 };
 
-// Strategy pools on Solv's BSC market missing from solv-fees-v2.json (STRK is in https://github.com/solv-finance/solv-protocol-defillama/blob/main/solv-strategies.json); slots and createTime (XLM: value date) from the market's poolInfos
+// Strategy pools on Solv's BSC market missing from solv-fees-v2.json (STRK is in https://github.com/solv-finance/solv-protocol-defillama/blob/main/solv-strategies.json); slots from the market's poolInfos
 // Solv publishes no revenue ratio for them, so their NAV growth is booked as supply side only
 const extraPools: { [chain: Chain]: any[] } = {
   [CHAIN.BSC]: [
-    { name: "SolvBTC.STRK-BSC-SolvBTC", poolId: "0xc00e76915c5091b4ec0d8aeb9626cffa73f20cfe666d5c7108c41e9a34e91532", openFundShareSlot: "96769443930056329511588541192307341956720182465136209356917630248954824803563", createTime: 1759974130 },
-    { name: "SolvBTC.HYBRID-BSC-SolvBTC", poolId: "0x84c98d5afd1404a78bd067985d1c93aea8d5b182ad5be0a7a367fbe747a3de33", openFundShareSlot: "30375782390740978689712613186241583978489152945338097906550289280081931612631", createTime: 1764124158 },
-    { name: "SolvBTC.XLM-BSC-SolvBTC", poolId: "0x72726a564007cf5ea203606c493e9ff8b904941b0e83d4a32d34f3f06a59f4fd", openFundShareSlot: "89314730281011064186120193863851455611911928225607995435563033365215537088758", createTime: 1766016000 },
+    { name: "SolvBTC.STRK-BSC-SolvBTC", poolId: "0xc00e76915c5091b4ec0d8aeb9626cffa73f20cfe666d5c7108c41e9a34e91532", openFundShareSlot: "96769443930056329511588541192307341956720182465136209356917630248954824803563" },
+    { name: "SolvBTC.HYBRID-BSC-SolvBTC", poolId: "0x84c98d5afd1404a78bd067985d1c93aea8d5b182ad5be0a7a367fbe747a3de33", openFundShareSlot: "30375782390740978689712613186241583978489152945338097906550289280081931612631" },
+    { name: "SolvBTC.XLM-BSC-SolvBTC", poolId: "0x72726a564007cf5ea203606c493e9ff8b904941b0e83d4a32d34f3f06a59f4fd", openFundShareSlot: "89314730281011064186120193863851455611911928225607995435563033365215537088758" },
   ].map((pool) => ({
     ...pool,
     marketAddress: "0xaE050694c137aD777611286C316E5FDda58242F3",
@@ -48,7 +48,14 @@ const extraPools: { [chain: Chain]: any[] } = {
   })),
 };
 
-const fetch: FetchV2 = async (options) => {
+// funds whose TVL is on the Solv Basis Trading listing: fees/solv-basis-trading counts them, this adapter skips them
+export const basisTradingPoolIds = new Set([
+  "0x4d4a6c1ec2386c5149c520a3c278dec0044bdac5798cfbb63ce224227b9899c5", // SolvBTC Trading Strategy Vault, BSC
+  "0x08fc00105d8daadd85946ab00e1d3e2f20b04008a00fbe6e0fac7c956cd5846f", // SolvBTC.JUP, BSC
+  "0x84c98d5afd1404a78bd067985d1c93aea8d5b182ad5be0a7a367fbe747a3de33", // SolvBTC.HYBRID, BSC
+]);
+
+export async function getPools(chain: Chain): Promise<any[]> {
   const contracts: {
     [chain: Chain]: Array<{
       name: string;
@@ -72,11 +79,14 @@ const fetch: FetchV2 = async (options) => {
     }>;
   } = await getConfig('solv-fi/fees', feesConfig);
 
-  const configKey = chains[options.chain]?.configKey ?? options.chain;
-  const listedPools = contracts[configKey] ?? [];
+  const listedPools = contracts[chains[chain]?.configKey ?? chain] ?? [];
   const listedPoolIds = new Set(listedPools.map((pool) => pool.poolId.toLowerCase()));
-  const newPools = (extraPools[options.chain] ?? []).filter((pool) => pool.createTime <= options.fromTimestamp && !listedPoolIds.has(pool.poolId));
-  const pools = [...listedPools, ...newPools];
+  const newPools = (extraPools[chain] ?? []).filter((pool) => !listedPoolIds.has(pool.poolId));
+  return [...listedPools, ...newPools];
+}
+
+const fetch: FetchV2 = async (options) => {
+  const pools = (await getPools(options.chain)).filter((pool) => !basisTradingPoolIds.has(pool.poolId.toLowerCase()));
 
   const { dailyFees, dailyRevenue, dailySupplySideRevenue } = await fees(options, pools);
 
@@ -88,19 +98,31 @@ const fetch: FetchV2 = async (options) => {
   };
 };
 
-async function fees(options: FetchOptions, pools: any[]) {
+export async function fees(options: FetchOptions, configPools: any[], yieldLabel: string = METRIC.STAKING_REWARDS) {
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  if (!pools || pools.length === 0)
+  if (!configPools || configPools.length === 0)
     return { dailyFees, dailyRevenue, dailySupplySideRevenue };
-  
-  const shareConcretes = await concrete(pools, options);
+
+  const shareConcretes = await concrete(configPools, options);
+  const slotBaseInfos = await options.api.multiCall({
+    abi: `function slotBaseInfo(uint256 slot_) view returns (tuple(address issuer, address currency, uint64 valueDate, uint64 maturity, uint64 createTime, bool transferable, bool isValid))`,
+    calls: configPools.map((pool: { openFundShareAddress: string; openFundShareSlot: string }) => ({
+      target: shareConcretes[pool.openFundShareAddress],
+      params: [pool.openFundShareSlot],
+    })),
+  });
+  // a fund's slot reads createTime 0 until the fund is created; count a fund from the first window that starts after its creation
+  const isLive = (info: any) => Number(info.createTime) > 0 && Number(info.createTime) <= options.fromTimestamp;
+  const pools = configPools.filter((_, i) => isLive(slotBaseInfos[i]));
+  const poolBaseInfos = slotBaseInfos.filter(isLive);
+
   const fromTimestamp = options.fromTimestamp * 1000;
   const toTimestamp = options.toTimestamp * 1000;
 
-  const [yesterdayNavs, todayNavs, poolBaseInfos, todayShareTotalValues] = await Promise.all([
+  const [yesterdayNavs, todayNavs, todayShareTotalValues] = await Promise.all([
     options.fromApi.multiCall({
       abi: "function getSubscribeNav(bytes32 poolId_, uint256 time_) view returns (uint256 nav_, uint256 navTime_)",
       calls: pools.map((pool: { navOracle: string; poolId: string }) => ({
@@ -113,13 +135,6 @@ async function fees(options: FetchOptions, pools: any[]) {
       calls: pools.map((pool: { navOracle: string; poolId: string }) => ({
         target: pool.navOracle,
         params: [pool.poolId, toTimestamp],
-      })),
-    }),
-    options.api.multiCall({
-      abi: `function slotBaseInfo(uint256 slot_) view returns (tuple(address issuer, address currency, uint64 valueDate, uint64 maturity, uint64 createTime, bool transferable, bool isValid))`,
-      calls: pools.map((pool: { openFundShareAddress: string; openFundShareSlot: string }) => ({
-        target: shareConcretes[pool.openFundShareAddress],
-        params: [pool.openFundShareSlot],
       })),
     }),
     options.toApi.multiCall({
@@ -191,9 +206,9 @@ async function fees(options: FetchOptions, pools: any[]) {
     // NAV growth is net of Solv's cut, grossed up by the pool's revenueRatio
     let fee = (todayNav.minus(yesterdayNav)).times(todayShares.div(1e18)).div(BigNumber(1).minus(revenueRatio));
 
-    dailyFees.add(poolBaseInfo.currency, fee.toNumber(), METRIC.STAKING_REWARDS);
-    dailyRevenue.add(poolBaseInfo.currency, Math.max(0, fee.times(revenueRatio).toNumber()), METRIC.STAKING_REWARDS);
-    dailySupplySideRevenue.add(poolBaseInfo.currency, fee.times(BigNumber(1).minus(revenueRatio)).toNumber(), METRIC.STAKING_REWARDS);
+    dailyFees.add(poolBaseInfo.currency, fee.toNumber(), yieldLabel);
+    dailyRevenue.add(poolBaseInfo.currency, Math.max(0, fee.times(revenueRatio).toNumber()), yieldLabel);
+    dailySupplySideRevenue.add(poolBaseInfo.currency, fee.times(BigNumber(1).minus(revenueRatio)).toNumber(), yieldLabel);
   }
 
   if (Object.keys(redemptionFees).length > 0) {
