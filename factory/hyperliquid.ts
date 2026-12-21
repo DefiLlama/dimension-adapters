@@ -137,6 +137,26 @@ const builderConfigs: Record<string, BuilderConfig> = {
       ProtocolRevenue: "Builder code fees on Hyperliquid perpetual trades placed through ATLASX, all kept by ATLASX.",
     },
   },
+  "hyperpodium-perps": {
+    // HyperPodium (https://hyperpodium.xyz), a non-custodial web interface and trading terminal for Hyperliquid.
+    // Rates (https://hyperpodium.xyz/docs/fees): 0.05% builder fee on perps (HIP-3 included) and spot sells, 0.056% on
+    // HIP-4 outcomes, 10% less for referred traders during their first 6 months; TWAP orders carry no builder fee.
+    // Verifiable: the address is published as HyperPodium's builder address at https://hyperpodium.xyz/your-money, and its
+    // Hyperliquid `referral` state holds the app's referral code POD.
+    addresses: ["0x3cc215ae88e6f1ddf89fab3337af5a091fce4596"],
+    // first day with a file at https://stats-data.hyperliquid.xyz/Mainnet/builder_fills/<address>/<YYYYMMDD>.csv.lz4
+    // (the app went live on 2026-12-10; 2026-12-10 to 2026-12-14 return 403)
+    start: "2026-12-15",
+    methodology: {
+      Volume: "Notional volume of Hyperliquid perpetual trades (including HIP-3 markets) placed through HyperPodium with its builder code; TWAP orders carry no builder code and are excluded.",
+      Fees: "Builder code fees paid by users on Hyperliquid perpetual trades placed through HyperPodium (0.05%, 0.045% for referred traders in their first 6 months); excludes Hyperliquid's own trading fees.",
+    },
+    // HyperPodium passes part of its builder fee to the trader's referrer (25%, up to 50% for approved affiliates) and to
+    // the creator whose card opened the trade (30%) as Hyperliquid sub-builders on the order; the public builder_fills
+    // archive does not show that split, so the helper's "all kept by the builder" revenue is not inherited.
+    extraReturnFields: { dailyRevenue: undefined, dailyProtocolRevenue: undefined },
+    note: "Revenue is not reported until the sub-builder (referrer and creator) allocation of HyperPodium's builder fee is verified.",
+  },
   "lockin-perps": {
     // lockin (https://lockin.cash, https://x.com/tradeonlockin) charges a 0.1% builder fee on perps; the builder is also its EVM fee wallet
     addresses: ["0xe1ba8be268f91c011040ac2b44efc9201a52d988"],
