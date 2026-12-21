@@ -33,6 +33,14 @@ const swapEvents = [
   'event Swap(address indexed tokenX, address indexed tokenY, uint24 indexed fee, bool sellXEarnY, uint256 amountX, uint256 amountY)',
 ]
 
+// Flash-loan wash round trips through the BSC WBNB/BUSD pool (0xc1b5f1dfd75ebc23d70b774648f3cf1f6f9c1f6a)
+// in block 140415375, from the same bot contract. Exclude them from volume and fees.
+const WASH_TXS = new Set([
+  '0x4d5afe3894d8733933df89a0bf02bfd54855b83304ed0120563b613cad4411f1',
+  '0x6225e15589cb180088568062ca69ddb68b310df9ab5484ccba18c26870dea184',
+  '0xe7f8e54b100bbc46786f8d82ad5345543e0a1d72fc38839aae2ec0a75fbf3a45',
+])
+
 const fetch = async (options: FetchOptions) => {
   const { factories, latestStateOnly } = chainConfig[options.chain]
   const dailyVolume = options.createBalances()
@@ -77,6 +85,7 @@ const fetch = async (options: FetchOptions) => {
   const blacklistedTokens = new Set(getDefaultDexTokensBlacklisted(options.chain))
   swaps.forEach(({ tx, pool, args }) => {
     if (!iziPools.has(pool)) return
+    if (WASH_TXS.has(tx.toLowerCase())) return
     if (directionsByTxPool[tx + pool].size > 1) return
     if (blacklistedTokens.has(args.tokenX.toLowerCase()) || blacklistedTokens.has(args.tokenY.toLowerCase())) return
     const feeRate = Number(args.fee) / 1e6
