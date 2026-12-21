@@ -51,6 +51,8 @@ export type BridgeChainConfig = {
   deadFrom?: string;
   events?: BridgeEvent[];
   transfers?: BridgeTransfers;
+  /** Read events directly from RPC instead of the DefiLlama indexer when its logs for this chain are incomplete. */
+  skipIndexer?: boolean;
 };
 
 const methodology = {
@@ -84,14 +86,14 @@ export function bridgeExport(
   } as SimpleAdapter;
 }
 
-async function fetchBridgeChain(options: FetchOptions, { events = [], transfers }: BridgeChainConfig) {
+async function fetchBridgeChain(options: FetchOptions, { events = [], transfers, skipIndexer }: BridgeChainConfig) {
   const dailyOutgoingVolume = options.createBalances();
   const dailyIncomingVolume = options.createBalances();
   let dailyOutgoingTxCount = 0;
   let dailyIncomingTxCount = 0;
 
   for (const event of events) {
-    const logs = await options.getLogs({ eventAbi: event.eventAbi, targets: event.targets });
+    const logs = await options.getLogs({ eventAbi: event.eventAbi, targets: event.targets, skipIndexer });
     const balances = event.direction === "outgoing" ? dailyOutgoingVolume : dailyIncomingVolume;
     let count = 0;
 
