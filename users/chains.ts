@@ -1,9 +1,8 @@
-import { ADI_START, getAdiMetrics } from "../helpers/adi";
 import { queryAllium } from "../helpers/allium";
 import fetchURL, { httpGet } from "../utils/fetchURL";
 import { ProtocolType } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
-import { createEvmChainNewUsersFetcher, createEvmChainUsersFetcher, EVM_CHAIN_METRIC_CONFIGS } from "../helpers/evmChainFees";
+import { createEvmChainNewUsersFetcher, createEvmChainUsersFetcher, createUrlRpcSenders, EVM_CHAIN_METRIC_CONFIGS } from "../helpers/evmChainFees";
 import { blockscoutStatsExports } from "./utils/blockscoutStats";
 import { feeHistoryUsersExports } from "./utils/feeHistoryUsers";
 import { routescanStatsExports } from "./utils/routescanStats";
@@ -134,11 +133,11 @@ export default [
     name: "adi",
     id: "adi",
     chain: CHAIN.ADI,
-    start: ADI_START,
-    getUsers: async (start: number, end: number) => {
-      const metrics = await getAdiMetrics(start, end);
-      return [{ usercount: metrics.activeUsers, txcount: metrics.transactionCount, gas: metrics.totalGasUsed.toString() }];
-    },
+    start: "2025-11-25",
+    getUsers: createEvmChainUsersFetcher({
+      chain: CHAIN.ADI,
+      rpcSenders: createUrlRpcSenders(["https://rpc.adifoundation.ai"]), // adi.drpc.org free plan rejects JSON-RPC batches over 3 calls
+    }),
   },
   {
     name: "solana",
