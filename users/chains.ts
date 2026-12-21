@@ -1,3 +1,4 @@
+import { ADI_START, getAdiMetrics } from "../helpers/adi";
 import { queryAllium } from "../helpers/allium";
 import fetchURL, { httpGet } from "../utils/fetchURL";
 import { ProtocolType } from "../adapters/types";
@@ -129,6 +130,16 @@ const evmChainMetricExports = evmChainMetricConfigKeys.map((name) => {
 });
 
 export default [
+  {
+    name: "adi",
+    id: "adi",
+    chain: CHAIN.ADI,
+    start: ADI_START,
+    getUsers: async (start: number, end: number) => {
+      const metrics = await getAdiMetrics(start, end);
+      return [{ usercount: metrics.activeUsers, txcount: metrics.transactionCount, gas: metrics.totalGasUsed.toString() }];
+    },
+  },
   {
     name: "solana",
     chain: CHAIN.SOLANA,
