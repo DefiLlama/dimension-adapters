@@ -55,6 +55,39 @@ const getPoolDayDatas = async (startOfDay: number) => {
   return poolDayDatas
 }
 
+// Self-trades: in each tx one contract minted liquidity into the WHYPE/kHYPE 0.01% pool, swapped ~227k WHYPE
+// against it and burned it again, so ~$31M of volume moved no value between parties.
+const EXCLUDED_TXS: Record<string, string[]> = {
+  '2026-11-15': [
+    '0x0faf87788a56af18b87dcd04e3fc85e8d3138c81f35931a357cf2edfb26acb94',
+    '0x42767dc0b42c7edb73496680d9c59e5d17b350a2733380dbff3184a9f27a1321',
+  ],
+}
+
+// volume and fees of the excluded txs' swaps, keyed by pool
+const getExcludedByPool = async (txs: string[] = []) => {
+  const excluded: Record<string, { volume: number, fees: number }> = {}
+  if (!txs.length) return excluded
+  const query = gql`
+    query q{
+      swaps(where: {transaction_in: ${JSON.stringify(txs)}}, first: 1000) {
+        amountUSD
+        pool {
+          id
+          feeTier
+        }
+      }
+    }
+  `
+  const data = await request(GRAPH_URL, query)
+  data.swaps.forEach((swap: any) => {
+    const pool = excluded[swap.pool.id] ??= { volume: 0, fees: 0 }
+    pool.volume += Number(swap.amountUSD)
+    pool.fees += Number(swap.amountUSD) * Number(swap.pool.feeTier) / 1e6
+  })
+  return excluded
+}
+
 const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   const dailyVolume = options.createBalances()
   const dailyFees = options.createBalances()
@@ -64,6 +97,7 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   const dailySupplySideRevenue = options.createBalances()
 
   const poolDayDatas = await getPoolDayDatas(options.startOfDay)
+  const excludedByPool = await getExcludedByPool(EXCLUDED_TXS[options.dateString])
 
   const slot0s = await options.toApi.multiCall({
     abi: SLOT0_ABI,
@@ -71,10 +105,11 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   })
 
   poolDayDatas.forEach((e: any, i: number) => {
-    const fees = Number(e.feesUSD)
+    const excluded = excludedByPool[e.pool.id] ?? { volume: 0, fees: 0 }
+    const fees = Number(e.feesUSD) - excluded.fees
     const protocolFees = fees * protocolFeeShare(Number(slot0s[i].feeProtocol))
 
-    dailyVolume.addUSDValue(Number(e.volumeUSD))
+    dailyVolume.addUSDValue(Number(e.volumeUSD) - excluded.volume)
     dailyFees.addUSDValue(fees, METRIC.SWAP_FEES)
     dailyRevenue.addUSDValue(protocolFees * TREASURY_SHARE, 'Token Swap Fees To Protocol')
     dailyRevenue.addUSDValue(protocolFees * BUYBACK_SHARE, 'Token Swap Fees To Buy Back And Burn SWAP')
