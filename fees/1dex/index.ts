@@ -4,7 +4,7 @@ import { METRIC } from "../../helpers/metrics";
 import { httpGet } from "../../utils/fetchURL";
 
 async function fetch({ createBalances }: FetchOptions) {
-  const endpoint = `https://api.1dex.com/24h-fees-info`;
+  const endpoint = `https://1dex.com/backend/24h-fees-info`;
   const {
     data: { trade_fees: tradeFeesUsd },
   } = await httpGet(endpoint);
