@@ -114,7 +114,7 @@ const configs: Record<string, Config> = {
   },
   "sumer": {
     chains: {
-      // Meter halted 2026-09-24 after the Passport exploit; its public RPCs are down (rpc.meter.io returns Cloudflare 1033)
+      // Meter chain halted after a hack in Sep 2026; RPCs down
       [CHAIN.METER]: { comptroller: "0xcB4cdDA50C1B6B0E33F544c98420722093B7Aa88", start: '2023-11-13', deadFrom: '2026-09-24' },
       [CHAIN.BASE]: { comptroller: "0x611375907733D9576907E125Fb29704712F0BAfA", start: '2024-01-09' },
       [CHAIN.ARBITRUM]: { comptroller: "0xBfb69860C91A22A2287df1Ff3Cdf0476c5aab24A", start: '2023-12-04' },
@@ -213,7 +213,7 @@ for (const [name, { chains, options, deadFrom }] of Object.entries(configs)) {
     if (chainDeadFrom) deadFroms[chain] = chainDeadFrom;
   }
   // per-chain start dates from `chains` unless the options already carry a start
-  feesProtocols[name] = compoundV2Export(comptrollers, { ...options, start: options?.start ?? starts, deadFrom: options?.deadFrom ?? deadFroms });
+  feesProtocols[name] = compoundV2Export(comptrollers, { ...options, start: options?.start ?? starts, deadFrom: deadFroms });
   if (deadFrom) feesProtocols[name].deadFrom = deadFrom;
 }
 
