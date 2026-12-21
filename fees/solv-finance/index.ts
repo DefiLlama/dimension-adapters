@@ -54,6 +54,12 @@ export const basisTradingPoolIds = new Set([
   "0x08fc00105d8daadd85946ab00e1d3e2f20b04008a00fbe6e0fac7c956cd5846f", // SolvBTC.JUP, BSC
 ]);
 
+// Solv's oracle holds 1.1398 for SolvBTC.JUP's 2024-11-24 NAV, between 1.0129 (2024-11-22) and 1.0308 (2024-11-26); use the 2024-11-22 NAV for it
+const navCorrections: { [poolIdAndNavTime: string]: string } = {
+  "0x08fc00105d8daadd85946ab00e1d3e2f20b04008a00fbe6e0fac7c956cd5846f-1732406400": "1012900000000000000",
+};
+const navOf = (poolId: string, record: any) => BigNumber(navCorrections[`${poolId.toLowerCase()}-${record.navTime_}`] ?? record.nav_);
+
 const fetch: FetchV2 = async (options) => {
   const contracts: {
     [chain: Chain]: Array<{
@@ -160,9 +166,9 @@ export async function fees(options: FetchOptions, configPools: any[], yieldLabel
     const receivedFee = pool.receivedFee;
     const receivedFeeGasTokens = pool.receivedFeeGasTokens;
 
-    const yesterdayNav = BigNumber(yesterdayNavs[i].nav_);
+    const yesterdayNav = navOf(pool.poolId, yesterdayNavs[i]);
     const todayShares = BigNumber(todayShareTotalValues[i]);
-    const todayNav = BigNumber(todayNavs[i].nav_);
+    const todayNav = navOf(pool.poolId, todayNavs[i]);
 
     const poolBaseInfo = poolBaseInfos[i];
 
