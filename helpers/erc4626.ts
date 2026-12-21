@@ -85,44 +85,49 @@ export async function getERC4626VaultsInfo(usingApi: ChainApi, vaults: Array<str
   return vaultInfos
 }
 
-export async function getERC4626VaultsYield({
-  options,
-  vaults,
-  assetAbi = 'address:asset',
-  valueAbi = 'uint256:totalSupply',
-  convertAbi = 'function convertToAssets(uint256) view returns (uint256)',
-}: {
+type VaultYieldOptions = {
   options: FetchOptions,
   vaults: string[],
   assetAbi?: string,
   valueAbi?: string,
   convertAbi?: string,
-}) {
-  const assets = await options.api.multiCall({ abi: assetAbi, calls: vaults, permitFailure: true, })
-  const values = await options.api.multiCall({ abi: valueAbi, calls: vaults, permitFailure: true, })
-  const decimals = await options.api.multiCall({ abi: 'uint8:decimals', calls: vaults, permitFailure: true, })
-  const convertCalls = vaults.map((vault, index) => {
-    return {
-      target: vault,
-      params: [String(10 ** Number(decimals[index]))],
-    }
-  })
-  const cumulativeIndexBefore = await options.fromApi.multiCall({ abi: convertAbi, calls: convertCalls, permitFailure: true, })
-  const cumulativeIndexAfter = await options.toApi.multiCall({ abi: convertAbi, calls: convertCalls, permitFailure: true, })
-  const balances = options.createBalances()
+}
 
-  for (let i = 0; i < assets.length; i++) {
-    const token = assets[i]
-    const value = values[i]
-    const decimal = decimals[i]
-    const cumulativeIndexBeforeValue = cumulativeIndexBefore[i]
-    const cumulativeIndexAfterValue = cumulativeIndexAfter[i]
-    if (token && value && decimal && cumulativeIndexBeforeValue && cumulativeIndexAfterValue) {
-      const totalTokenBalance = Number(value)
-      const growthCumulativeIndex = Number(cumulativeIndexAfterValue) - Number(cumulativeIndexBeforeValue)
-      const growthInterest = growthCumulativeIndex * totalTokenBalance / (10 ** Number(decimal))
-      balances.add(token, growthInterest)
-    }
+export async function getERC4626VaultsYieldByVault({
+  options,
+  vaults,
+  assetAbi = 'address:asset',
+  valueAbi = 'uint256:totalSupply',
+  convertAbi = 'function convertToAssets(uint256) view returns (uint256)',
+}: VaultYieldOptions): Promise<{ asset: string | null, yieldAmount?: number }[]> {
+  if (!vaults.length) return []
+  const assets = await options.api.multiCall({ abi: assetAbi, calls: vaults, permitFailure: true })
+  const values = await options.api.multiCall({ abi: valueAbi, calls: vaults, permitFailure: true })
+  const decimals = await options.api.multiCall({ abi: 'uint8:decimals', calls: vaults, permitFailure: true })
+
+  const active = vaults.flatMap((target, i) => {
+    if (!assets[i] || !values[i] || !decimals[i]) return []
+    const shareUnit = 10 ** Number(decimals[i])
+    return [{ index: i, shareUnit, call: { target, params: [String(shareUnit)] } }]
+  })
+  const result: { asset: string | null, yieldAmount?: number }[] = assets.map(asset => ({ asset }))
+  if (!active.length) return result
+
+  const calls = active.map(({ call }) => call)
+  const before = await options.fromApi.multiCall({ abi: convertAbi, calls, permitFailure: true })
+  const after = await options.toApi.multiCall({ abi: convertAbi, calls, permitFailure: true })
+  active.forEach(({ index, shareUnit }, i) => {
+    if (!before[i] || !after[i]) return
+    const growth = Number(after[i]) - Number(before[i])
+    result[index].yieldAmount = growth * Number(values[index]) / shareUnit
+  })
+  return result
+}
+
+export async function getERC4626VaultsYield(config: VaultYieldOptions) {
+  const balances = config.options.createBalances()
+  for (const { asset, yieldAmount } of await getERC4626VaultsYieldByVault(config)) {
+    if (asset && yieldAmount !== undefined) balances.add(asset, yieldAmount)
   }
   return balances
 }
