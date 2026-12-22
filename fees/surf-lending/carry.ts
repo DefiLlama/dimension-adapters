@@ -30,7 +30,7 @@ function token(o: Tx["inputs"][number] | Tx["outputs"][number], p: Pool) {
 
 // Follow the exact vault token backwards. Swap/change outputs can lose the
 // inline datum. Never infer provenance from a processor address alone.
-async function origin(p: Pool, address: string, ref: Ref, path?: Tx[]) {
+export async function origin(p: Pool, address: string, ref: Ref, path?: Tx[]) {
   // Bound upstream work on unexpected token churn. Never guess on exhaustion.
   for (let hop = 0; hop < 32; hop++) {
     const tx = await historyTx(ref.tx_hash);
@@ -46,7 +46,7 @@ async function origin(p: Pool, address: string, ref: Ref, path?: Tx[]) {
     if (!out.inline_datum) return;
     const copied = loan(p,out.inline_datum);
     const originals = inputs.filter(i => i.address === p.vault && i.inline_datum)
-      .map(i => loan(p,i.inline_datum!)).filter(v => v.id === copied.id);
+      .map(i => ({ ...loan(p,i.inline_datum!), vault: i })).filter(v => v.id === copied.id);
     if (originals.length !== 1 || originals[0].principal !== copied.principal ||
         originals[0].owner !== copied.owner) return;
     return {...originals[0], ref};
