@@ -7,10 +7,16 @@ import { sleep } from "../../utils/utils";
 const MARKETS_ENDPOINT = "https://exchange-api.evedex.com/api/market/instrument";
 const OHLCV_ENDPOINT = "https://market-data-api.evedex.com/api/history";
 
+// SOXLUSD OHLCV candles are corrupt on Evedex's API: 2026-12-21 reports $38.6B one-sided
+// (1d candle v5 $77.16B) and 2026-12-14..18 report $65-94B/day, while the instrument's own
+// live 24h volume is ~$3.1M and all 84 other instruments combined are ~$1.8B. Exclude it
+// until Evedex fixes the series (incident dimension-adapters:evedex:dv:spike).
+const EXCLUDED_MARKETS = new Set(["SOXLUSD"]);
+
 async function fetch(options: FetchOptions) {
     const dailyVolume = options.createBalances();
     const marketsData = await fetchURL(MARKETS_ENDPOINT);
-    const markets = marketsData.map(market => market.name);
+    const markets = marketsData.map(market => market.name).filter(market => !EXCLUDED_MARKETS.has(market));
 
     const after = new Date(options.startOfDay * 1000).toISOString();
     const before = new Date(options.endTimestamp * 1000).toISOString();
