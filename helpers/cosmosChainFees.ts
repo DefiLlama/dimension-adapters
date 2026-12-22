@@ -40,7 +40,7 @@ type BlockRange = {
 type CometBftEventAttribute = { key?: string; value?: string };
 type CometBftEvent = { type?: string; attributes?: CometBftEventAttribute[] };
 type CometBftTxResult = { code?: number | string; gas_wanted?: string; gas_used?: string; events?: CometBftEvent[] };
-type CometBftTx = { hash?: string; height?: string; tx_result?: CometBftTxResult };
+export type CometBftTx = { hash?: string; height?: string; tx_result?: CometBftTxResult };
 type TxSearchResponse = { txs?: CometBftTx[]; total_count?: string };
 type BlockResponse = { block: { header: { time: string } } };
 type StatusResponse = { sync_info: { earliest_block_height: string; latest_block_height: string; earliest_block_time: string } };
@@ -146,7 +146,7 @@ function accumulateTxResults(metrics: CosmosChainMetricsAccumulator, txs: CometB
 /**
  * Fetches all transactions of one height window through paginated tx_search queries.
  */
-async function getWindowTxs(config: CosmosChainMetricConfig, window: BlockRange): Promise<CometBftTx[]> {
+export async function getWindowTxs(config: CosmosChainMetricConfig, window: BlockRange): Promise<CometBftTx[]> {
   const txs: CometBftTx[] = [];
   let page = 1;
   let totalCount = 0;
