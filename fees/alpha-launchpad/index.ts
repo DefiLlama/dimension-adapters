@@ -25,7 +25,7 @@ const FEES_TO_OPERATIONS = "Protocol Fees To Operations";
 const FEES_TO_BUYBACK = "Protocol Fees Released To ALPHA Buyback And Burn";
 
 // Ethereum, Base, BSC, Robinhood and Arc have two ALPHA deployments: the first one (retired between 2026-10-28 and 2026-11-01,
-// its markets still trade) and the current one. Monad, Avalanche, Arbitrum, Polygon, OP Mainnet and Unichain have only the current one.
+// its markets still trade) and the current one. Monad, Avalanche, Arbitrum, Polygon, Ink, HyperEVM, Elysium and X Layer have only the current one; OP Mainnet and Unichain have two.
 // factory: LaunchFactory, block: a block at or before the factory's first launch, hook: LaunchTradingHookV1,
 // splitter: ProtocolRevenueSplitter. Addresses: ALPHA mainnet release records (indexer manifests).
 type Deployment = { factory: string; block: number; hook: string; splitter: string };
@@ -96,18 +96,46 @@ const chainConfig: Record<string, { deployments: Deployment[]; start: string }> 
     ],
     start: "2026-11-13",
   },
-  // OP Mainnet and Unichain have one deployment each (2026-11-14), with the same factory and splitter address as Polygon.
+  // OP Mainnet and Unichain: first deployment 2026-11-14 (same factory and splitter address as Polygon), replaced on 2026-12-17.
+  // The first deployment is kept because its markets still exist.
   [CHAIN.OPTIMISM]: {
     deployments: [
       { factory: "0xB2Aa70bF167AEc63DBC49f14F12d4301E5a3c2A8", block: 159550833, hook: "0xD95C94b9F9c3A70aB4215E148463A9ae9ee960CC", splitter: "0x48E9f6E30E83037643Ff0614D2b5d79b1FFbcE45" },
+      { factory: "0x5Ba82D52309b3815dddAd6f385c84642D557c94e", block: 160970848, hook: "0xd8C6F2406A215a524E7Ea7cF73AC5de3bF2320cC", splitter: "0x6841Fca10B982FAC4b2A7d3727d7A3b6cdba4cb2" },
     ],
     start: "2026-11-14",
   },
   [CHAIN.UNICHAIN]: {
     deployments: [
       { factory: "0xB2Aa70bF167AEc63DBC49f14F12d4301E5a3c2A8", block: 63952253, hook: "0xd133f06ca00360FE864D190fFaa90297895960CC", splitter: "0x48E9f6E30E83037643Ff0614D2b5d79b1FFbcE45" },
+      { factory: "0x5Ba82D52309b3815dddAd6f385c84642D557c94e", block: 66791380, hook: "0x39033fcC74E2516115897C2cAd335b515Bc160cC", splitter: "0x6841Fca10B982FAC4b2A7d3727d7A3b6cdba4cb2" },
     ],
     start: "2026-11-14",
+  },
+  // Ink, HyperEVM (DefiLlama chain "hyperliquid"), Elysium and X Layer have one deployment each (2026-12-18 for Ink, HyperEVM and Elysium, 2026-12-20 for X Layer).
+  [CHAIN.INK]: {
+    deployments: [
+      { factory: "0x486dF81e026826455fD783C56AaAceD86CD4CC50", block: 64101293, hook: "0xA00298AcfBEe86eCE5AA0cA97eaEe0A24b00a0Cc", splitter: "0xA0A27D172Be28F792f54D1be87B6B710cD071d8d" },
+    ],
+    start: "2026-12-18",
+  },
+  [CHAIN.HYPERLIQUID]: {
+    deployments: [
+      { factory: "0x2b55caaee5975d448EF2BfcCCD742c4a4cD160F2", block: 54244620, hook: "0xBE9BE8B38Bcb943B1fC0AacDb75A75a5eC79e0cC", splitter: "0x32ea316551E83819F20a41197288F9ADd9b011C3" },
+    ],
+    start: "2026-12-18",
+  },
+  [CHAIN.ELYSIUM]: {
+    deployments: [
+      { factory: "0xB2Aa70bF167AEc63DBC49f14F12d4301E5a3c2A8", block: 27042702, hook: "0x6A2AeaB8a381ef2CeF3B956C41b797639140E0CC", splitter: "0x48E9f6E30E83037643Ff0614D2b5d79b1FFbcE45" },
+    ],
+    start: "2026-12-18",
+  },
+  [CHAIN.XLAYER]: {
+    deployments: [
+      { factory: "0xB2Aa70bF167AEc63DBC49f14F12d4301E5a3c2A8", block: 78987991, hook: "0x07C5151D69806477A50D71F1cd81494A9e1D20CC", splitter: "0x48E9f6E30E83037643Ff0614D2b5d79b1FFbcE45" },
+    ],
+    start: "2026-12-20",
   },
 };
 
