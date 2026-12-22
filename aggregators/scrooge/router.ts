@@ -14,7 +14,6 @@ export const ROUTER = "0x7668b4F9E949E392DC3A1B562bf03086Fd35bb82";
 // https://elysium.kinetiq.xyz/tx/0x328946367617165aa77f5da31dd8da10303151e412e79c0dec1556088067a661
 // Verified source: https://elysium.kinetiq.xyz/address/0x42645831687C3F442ca692E09135650188A2D499?tab=contract
 export const ELYSIUM_ROUTER = "0x42645831687C3F442ca692E09135650188A2D499";
-export const ROUTERS: Record<string, string> = { [CHAIN.ROBINHOOD]: ROUTER, [CHAIN.ELYSIUM]: ELYSIUM_ROUTER };
 export const SwappedEvent = "event Swapped(address indexed sender, address indexed recipient, address indexed target, address tokenIn, address tokenOut, uint256 amountIn, uint256 received, uint256 fee)";
 export const SwappedManyEvent = "event SwappedMany(address indexed sender, address indexed recipient, address tokenIn, address tokenOut, uint256 amountIn, uint256 received, uint256 fee, uint256 legs)";
 

@@ -1,6 +1,6 @@
 import { FetchOptions } from "../../adapters/types";
 import { FEE_WALLET } from "./relay";
-import { addToken, rank, ROUTERS } from "./router";
+import { addToken, rank } from "./router";
 
 // Swaps Scrooge sends straight to KyberSwap's router rather than through ScroogeRouter: the KyberSwap route on Robinhood
 // Chain, and KyberSwap's route on Elysium. Scrooge asks KyberSwap's API with its client id, which the router writes into
@@ -28,7 +28,8 @@ const isScrooge = (clientData: string) => {
   }
 };
 
-export const addKyberSwaps = async (options: FetchOptions, dailyVolume: any) => {
+// router: ScroogeRouter on this chain (chainConfig in ./index.ts), whose own KyberSwap swaps are left out here.
+export const addKyberSwaps = async (options: FetchOptions, dailyVolume: any, router: string) => {
   const clientData = await options.getLogs({ target: KYBER_ROUTER, eventAbi: ClientDataEvent, onlyArgs: false, maxBlockRange: MAX_BLOCK_RANGE });
   const tags = clientData.filter((log: any) => isScrooge(log.args.clientData));
   if (!tags.length) return;
@@ -48,7 +49,7 @@ export const addKyberSwaps = async (options: FetchOptions, dailyVolume: any) => 
     logsByTx.get(tx)!.push(log);
   }
 
-  const notTrades = new Set([ROUTERS[options.chain], FEE_WALLET].map((address) => address.toLowerCase()));
+  const notTrades = new Set([router, FEE_WALLET].map((address) => address.toLowerCase()));
   for (const [tx, logs] of logsByTx) {
     logs.sort((a, b) => Number(a.logIndex) - Number(b.logIndex));
     let swap: any = null;

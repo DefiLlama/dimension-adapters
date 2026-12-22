@@ -6,7 +6,7 @@ import { assertDuneSolanaIndexed } from "../../helpers/duneSolanaDex";
 import { isCoreAsset } from "../../helpers/prices";
 import { addKyberSwaps } from "./kyber";
 import { fetchRelayTotals, RelayTotals } from "./relay";
-import { addToken, rank, ROUTERS, SwappedEvent, SwappedManyEvent } from "./router";
+import { addToken, ELYSIUM_ROUTER, rank, ROUTER, SwappedEvent, SwappedManyEvent } from "./router";
 import { fetchSolanaVolume, SOLANA_START } from "./solana";
 
 // Scrooge (https://scrooge.exchange): swap aggregator on Robinhood Chain and Elysium. It compares KyberSwap, Nordstern,
@@ -42,6 +42,20 @@ const addLifiSwaps = async (options: FetchOptions, dailyVolume: any) => {
   }
 };
 
+// Each chain's start and, where ScroogeRouter is deployed, its address (./router.ts).
+const chainConfig: Record<string, { start: string; router?: string }> = {
+  [CHAIN.ROBINHOOD]: { start: "2026-09-22", router: ROUTER },
+  // The first swap under Scrooge's LI.FI integrator string, 2026-10-12.
+  [CHAIN.ETHEREUM]: { start: "2026-10-12" },
+  [CHAIN.BASE]: { start: "2026-10-12" },
+  [CHAIN.ARBITRUM]: { start: "2026-10-12" },
+  [CHAIN.BSC]: { start: "2026-10-12" },
+  [CHAIN.SOLANA]: { start: SOLANA_START },
+  // The first swap through KyberSwap's route on Elysium under Scrooge's client id, 2026-11-09; ScroogeRouter there
+  // from 2026-12-01.
+  [CHAIN.ELYSIUM]: { start: "2026-11-09", router: ELYSIUM_ROUTER },
+};
+
 const fetch = async (options: FetchOptions) => {
   const dailyVolume = options.createBalances();
 
@@ -54,7 +68,7 @@ const fetch = async (options: FetchOptions) => {
   if (options.chain !== CHAIN.ELYSIUM) await addLifiSwaps(options, dailyVolume);
   const relay: RelayTotals = options.preFetchedResults;
   dailyVolume.addUSDValue(relay.sameChain[options.chain] ?? 0);
-  const router = ROUTERS[options.chain];
+  const { router } = chainConfig[options.chain];
   if (!router) return { dailyVolume };
 
   const [single, split] = await Promise.all([
@@ -66,7 +80,7 @@ const fetch = async (options: FetchOptions) => {
     if (rank(log.tokenIn, options.chain) >= rank(log.tokenOut, options.chain)) addToken(dailyVolume, log.tokenIn, BigInt(log.amountIn));
     else addToken(dailyVolume, log.tokenOut, BigInt(log.received));
   }
-  await addKyberSwaps(options, dailyVolume);
+  await addKyberSwaps(options, dailyVolume, router);
 
   return { dailyVolume };
 };
@@ -82,18 +96,7 @@ const adapter: SimpleAdapter = {
   version: 1,
   fetch,
   prefetch: prefetch as any,
-  adapter: {
-    [CHAIN.ROBINHOOD]: { start: "2026-09-22" },
-    // The first swap under Scrooge's LI.FI integrator string, 2026-10-12.
-    [CHAIN.ETHEREUM]: { start: "2026-10-12" },
-    [CHAIN.BASE]: { start: "2026-10-12" },
-    [CHAIN.ARBITRUM]: { start: "2026-10-12" },
-    [CHAIN.BSC]: { start: "2026-10-12" },
-    [CHAIN.SOLANA]: { start: SOLANA_START },
-    // The first swap through KyberSwap's route on Elysium under Scrooge's client id, 2026-11-09; ScroogeRouter there
-    // from 2026-12-01.
-    [CHAIN.ELYSIUM]: { start: "2026-11-09" },
-  },
+  adapter: chainConfig,
   dependencies: [Dependencies.DUNE],
   isExpensiveAdapter: true,
   methodology: {
