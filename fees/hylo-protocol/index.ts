@@ -37,14 +37,22 @@ const EXPLOIT_ROWS = [
 const isExploitRow = (date: string, row: any) =>
   EXPLOIT_ROWS.some((e) => e.date === date && e.operation === row.operation && e.token === row.token);
 
+// The API omits idle days, so a missing day only counts as idle once a later day is published
+const findDay = (daily: any[], date: string) => {
+  const day = daily.find((d) => d.date === date);
+  if (!day && !daily.some((d) => d.date > date)) throw new Error(`Hylo API has no data for ${date} yet`);
+  return day;
+};
+
 const fetchFromApi = async (options: FetchOptions) => {
   const date = options.dateString;
+  const today = new Date().toISOString().slice(0, 10);
   const [feesRes, digestRes, validatorRes] = await Promise.all([
-    httpGet(`${FEES_URL}?from=${date}&to=${date}`),
-    httpGet(`${DIGEST_URL}?from=${date}&to=${date}`),
+    httpGet(`${FEES_URL}?from=${date}&to=${today}`),
+    httpGet(`${DIGEST_URL}?from=${date}&to=${today}`),
     httpGet(`${VALIDATOR_URL}?from=${date}&to=${date}`),
   ]);
-  const feeDay = (feesRes.daily ?? []).find((d: any) => d.date === date);
+  const feeDay = findDay(feesRes.daily, date);
 
   const dailyRevenue = options.createBalances();
   for (const row of feeDay?.byOperation ?? []) {
@@ -55,7 +63,7 @@ const fetchFromApi = async (options: FetchOptions) => {
   }
 
   const dailySupplySideRevenue = options.createBalances();
-  const digestDay = (digestRes.daily ?? []).find((d: any) => d.date === date);
+  const digestDay = findDay(digestRes.daily, date);
   for (const market of digestDay?.markets ?? []) {
     if (market.yieldToPool) dailySupplySideRevenue.addUSDValue(Number(market.yieldToPool.usd), "Earn Pool Yield");
   }
