@@ -18,6 +18,9 @@ const EXPLOIT_SWAPS = [
   { chain: CHAIN.ETHEREUM, poolId: '0x9c6d47ff73e0f5e51be5fd53236e3f595c5793f200020000000000000000042c', fromBlock: 26649887, toBlock: 26649909, reason: '2026-12-17 batchSwap loops by 0x343de4fe reporting more cbETH than its supply, no tokens moved' },
   { chain: CHAIN.POLYGON, poolId: '0xaf5e0b5425de1f5a630a8cb5aa9d97b8141c908d000200000000000000000366', fromBlock: 99177034, toBlock: 99185920, reason: '2026-12-17 batchSwap loops by 0x343de4fe reporting more WMATIC than its supply, no tokens moved' },
   { chain: CHAIN.POLYGON, poolId: '0xc17636e36398602dd37bb5d1b3a9008c7629005f0002000000000000000004c4', fromBlock: 99177034, toBlock: 99185920, reason: '2026-12-17 batchSwap loops by 0x343de4fe reporting more WMATIC than its supply, no tokens moved' },
+  { chain: CHAIN.OPTIMISM, poolId: '0x73a7fe27fe9545d53924e529acf11f3073841b9e000000000000000000000133', fromBlock: 161147831, toBlock: 161147831, reason: '2026-12-21 batchSwap loops by 0xa954a54c reporting hundreds of WETH on a dust pool, no net tokens moved' },
+  { chain: CHAIN.OPTIMISM, poolId: '0x5f8893506ddc4c271837187d14a9c87964a074dc000000000000000000000106', fromBlock: 161147899, toBlock: 161147899, reason: '2026-12-21 batchSwap loops by 0xa954a54c reporting hundreds of sfrxETH and rETH on a dust pool, no net tokens moved' },
+  { chain: CHAIN.ETHEREUM, poolId: '0x5aee1e99fe86960377de9f88689616916d5dcabe000000000000000000000467', fromBlock: 26681777, toBlock: 26681777, reason: '2026-12-21 batchSwap loops by 0xa954a54c reporting hundreds of sfrxETH and rETH on dust balances, no net tokens moved' },
 ]
 
 const isExploitSwap = (chain: string, log: any) => EXPLOIT_SWAPS.some(({ chain: exploitChain, poolId, fromBlock, toBlock }) =>
