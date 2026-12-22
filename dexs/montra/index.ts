@@ -33,6 +33,7 @@ const SEED_FEES_HARVESTED = "event SeedFeesHarvested(bytes32 indexed poolId, add
 const LAUNCH_FEES_COLLECTED = "event LaunchFeesCollected(address indexed recipient, uint256 amount)";
 const V4_SWAP = "event Swap(bytes32 indexed id, address indexed sender, int128 amount0, int128 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick, uint24 fee)";
 const V4_SWAP_TOPIC0 = id("Swap(bytes32,address,int128,int128,uint160,uint128,int24,uint24)");
+const TOKEN_LAUNCHED_TOPIC0 = id("TokenLaunched(address,address,bytes32,uint256,address,bool,uint256,int24,address,bool,uint256,uint256)");
 
 const LABEL = {
   swapFees: "Swap Fees",
@@ -107,11 +108,6 @@ async function fetch(options: FetchOptions) {
     addQuote(dailyHoldersRevenue, quote, toStakers, stakersLabel);
   };
 
-  // ---- every launch: poolId -> pair asset and its side (full history, cached) ----
-  const launches = await options.getLogs({ target: factory, eventAbi: TOKEN_LAUNCHED, fromBlock: FACTORY_DEPLOY_BLOCK, cacheInCloud: true });
-  const poolInfo: Record<string, { quote: string, quoteIs0: boolean }> = {};
-  for (const l of launches) poolInfo[lower(l.poolId)] = { quote: lower(l.quote), quoteIs0: Boolean(l.quoteIsCurrency0) };
-
   // ---- launch fees: native, collected into the protocol fee vault ----
   const launchFees = await options.getLogs({ target: factory, eventAbi: LAUNCH_FEES_COLLECTED });
   for (const l of launchFees) {
@@ -120,8 +116,23 @@ async function fetch(options: FetchOptions) {
     addToVault(NATIVE, BigInt(l.amount), LABEL.launchToTreasury, LABEL.launchToBuyback, LABEL.launchToStakers);
   }
 
-  // ---- seed LP fees of graduated pools: quote side to the creator (the launched tokens harvested are burned, not counted) ----
   const harvests = await options.getLogs({ targets: hooks, eventAbi: SEED_FEES_HARVESTED });
+  const feeLogs = dedupe(await options.getLogs({ targets: hooks, eventAbi: FEE_ACCRUED, onlyArgs: false }));
+  const activePools = [...new Set(feeLogs.map((log: any) => lower(log.args.poolId)))];
+
+  // ---- launcher record for the pools active in this window: poolId -> pair asset and its side ----
+  // Montra launches ~6k coins a day, so pulling the full TokenLaunched history into the cloud cache
+  // re-reads a ~290MB cache on every hourly slice and times the day run out. Only pools with events
+  // in this window need their launch record, so query TokenLaunched by those poolIds instead.
+  const poolIds = [...new Set([...activePools, ...harvests.map((h: any) => lower(h.poolId))])];
+  const poolInfo: Record<string, { quote: string, quoteIs0: boolean }> = {};
+  for (let i = 0; i < poolIds.length; i += 200) {
+    const chunk = poolIds.slice(i, i + 200);
+    const launches = await options.getLogs({ target: factory, eventAbi: TOKEN_LAUNCHED, topics: [TOKEN_LAUNCHED_TOPIC0, null, null, chunk] as any, fromBlock: FACTORY_DEPLOY_BLOCK });
+    for (const l of launches) poolInfo[lower(l.poolId)] = { quote: lower(l.quote), quoteIs0: Boolean(l.quoteIsCurrency0) };
+  }
+
+  // ---- seed LP fees of graduated pools: quote side to the creator (the launched tokens harvested are burned, not counted) ----
   for (const h of harvests) {
     const info = poolInfo[lower(h.poolId)];
     if (!info) throw new Error(`Montra: pool ${h.poolId} has no TokenLaunched log`);
@@ -129,8 +140,6 @@ async function fetch(options: FetchOptions) {
     addQuote(dailySupplySideRevenue, info.quote, BigInt(h.quoteToCreator), LABEL.seedLpToCreators);
   }
 
-  const feeLogs = dedupe(await options.getLogs({ targets: hooks, eventAbi: FEE_ACCRUED, onlyArgs: false }));
-  const activePools = [...new Set(feeLogs.map((log: any) => lower(log.args.poolId)))];
   for (const p of activePools) if (!poolInfo[p]) throw new Error(`Montra: pool ${p} has no TokenLaunched log`);
 
   const swapLogs: any[] = [];
