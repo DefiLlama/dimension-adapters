@@ -35,3 +35,21 @@ test("a failed global lookup cannot turn per-chain counts into a user total", as
   assert.ok("adaptorRecordV2JSON" in refill);
   assert.equal(refill.adaptorRecordV2JSON.aggregated.dailyActiveUsers.value, 1);
 });
+
+test("withhold only the affected chain and date without emitting a zero", async () => {
+  for (const [chain, day] of [
+    [CHAIN.INK, "2026-08-01"], [CHAIN.INK, "2026-12-18"],
+    [CHAIN.ROBINHOOD, "2026-12-15"], [CHAIN.OPTIMISM, "2026-12-16"],
+  ]) {
+    for (const module of [activity, volume, fees]) {
+      assert.ok(module.adapter![chain]);
+      const run = await runAdapter({
+        module, endTimestamp: Date.parse(day) / 1000 + 86400,
+        onlyChains: new Set([chain]), withMetadata: true,
+      });
+      assert.ok("adaptorRecordV2JSON" in run);
+      assert.deepEqual(run.adaptorRecordV2JSON.aggregated, {});
+      assert.ok(module.adapter![CHAIN.BSC]);
+    }
+  }
+});

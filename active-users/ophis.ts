@@ -12,6 +12,7 @@ const fetch = async (options: FetchOptions) => {
   }
 
   const row = await fetchOphisChainDay(options);
+  if (row === null) return {};
   return {
     dailyActiveUsers: row?.users ?? 0,
     dailyTransactionsCount: row?.transactions ?? 0,

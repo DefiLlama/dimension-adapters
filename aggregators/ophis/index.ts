@@ -5,6 +5,7 @@ const OPHIS_SETTLED_VOLUME = "Ophis settled swap volume";
 
 const fetch = async (options: FetchOptions): Promise<FetchResult> => {
   const row = await fetchOphisChainDay(options);
+  if (row === null) return {};
   if (row?.volumeUsd === null)
     throw new Error(`ophis: incomplete volume attribution for ${options.chain} on ${options.dateString}`);
   const dailyVolume = options.createBalances();

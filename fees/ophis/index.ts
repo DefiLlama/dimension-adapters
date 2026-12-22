@@ -7,6 +7,7 @@ const COW_HOSTED_SHARE = "CoW Protocol hosted-chain share";
 
 const fetch = async (options: FetchOptions) => {
   const row = await fetchOphisChainDay(options);
+  if (row === null) return {};
   if (row && (row.feesUsd === null || row.revenueUsd === null))
     throw new Error(`ophis: incomplete fee attribution for ${options.chain} on ${options.dateString}`);
   const dailyFees = options.createBalances();
