@@ -76,24 +76,26 @@ const getQuery = (start: number, end: number) => {
         WHERE s.evt_executing_account = '${DBC_PROGRAM}'
           AND ${inWindow}
       ),
+      -- all migrated liquidity is locked in the migration transaction: creator_pct of it for the creator, the rest for treid.
+      -- Joining on the lock event also makes sure only the migration that went through is used
       graduated AS (
-        SELECT m.account_pool AS pool, c.quote_mint, c.creator_pct, MIN(m.call_tx_id) AS migration_tx
-        FROM meteora_solana.dynamic_bonding_curve_call_migration_damm_v2 m
+        SELECT m.account_pool AS pool, c.quote_mint, c.creator_pct, l.evt_tx_id AS migration_tx,
+          SUM(CAST(l.lock_liquidity_amount AS DOUBLE)) AS locked_liquidity
+        FROM (
+          SELECT DISTINCT account_pool, account_config, call_tx_id
+          FROM meteora_solana.dynamic_bonding_curve_call_migration_damm_v2
+          WHERE call_block_date >= DATE '${LAUNCH_DATE}'
+        ) m
         JOIN configs c ON c.config = m.account_config
-        WHERE m.call_block_date >= DATE '${LAUNCH_DATE}'
-        GROUP BY 1, 2, 3
-      ),
-      -- all migrated liquidity is locked in the migration transaction: creator_pct of it for the creator, the rest for treid
-      locked AS (
-        SELECT l.pool, SUM(CAST(l.lock_liquidity_amount AS DOUBLE)) AS liquidity
-        FROM meteora_solana.cp_amm_evt_evtpermanentlockposition l
-        JOIN graduated g ON g.pool = l.pool AND g.migration_tx = l.evt_tx_id
+        JOIN meteora_solana.cp_amm_evt_evtpermanentlockposition l ON l.pool = m.account_pool AND l.evt_tx_id = m.call_tx_id
         WHERE l.evt_executing_account = '${DAMM_V2_PROGRAM}' AND l.evt_block_date >= DATE '${LAUNCH_DATE}'
-        GROUP BY l.pool
+        GROUP BY 1, 2, 3, 4
       ),
-      -- anyone can add liquidity to a graduated pool, so each swap's fee is split by the liquidity present at that swap
+      -- anyone can add liquidity to a graduated pool, so each swap's fee is split by the liquidity present at
+      -- that swap: events are replayed in on-chain order, down to the instruction inside a transaction
       pool_events AS (
-        SELECT s.pool, s.evt_block_slot AS slot, s.evt_tx_index AS tx_index, 0 AS is_swap,
+        SELECT s.pool, s.evt_block_slot AS slot, s.evt_tx_index AS tx_index,
+          s.evt_outer_instruction_index AS outer_index, COALESCE(s.evt_inner_instruction_index, 0) AS inner_index, 0 AS is_swap,
           CASE WHEN CAST(s.change_type AS INT) = 0 THEN CAST(s.liquidity_delta AS DOUBLE) ELSE -CAST(s.liquidity_delta AS DOUBLE) END AS liquidity_change,
           CAST(0 AS DECIMAL(38,0)) AS lp_fee, CAST(0 AS DECIMAL(38,0)) AS protocol_fee, CAST(0 AS DECIMAL(38,0)) AS referral_fee
         FROM meteora_solana.cp_amm_evt_evtliquiditychange s
@@ -101,7 +103,7 @@ const getQuery = (start: number, end: number) => {
         WHERE s.evt_executing_account = '${DAMM_V2_PROGRAM}' AND s.evt_tx_id <> g.migration_tx
           AND s.evt_block_date >= DATE '${LAUNCH_DATE}' AND s.evt_block_time < from_unixtime(${end})
         UNION ALL
-        SELECT s.pool, s.evt_block_slot, s.evt_tx_index, 1, 0,
+        SELECT s.pool, s.evt_block_slot, s.evt_tx_index, s.evt_outer_instruction_index, COALESCE(s.evt_inner_instruction_index, 0), 1, 0,
           -- the program renamed this field from trading_fee to claiming_fee
           COALESCE(${amount("claiming_fee")}, ${amount("trading_fee")}),
           ${amount("protocol_fee")},
@@ -113,13 +115,12 @@ const getQuery = (start: number, end: number) => {
       ),
       pool_swaps AS (
         SELECT g.quote_mint, g.creator_pct, e.lp_fee, e.protocol_fee, e.referral_fee,
-          l.liquidity / (l.liquidity + GREATEST(e.other_liquidity, 0)) AS locked_share
+          g.locked_liquidity / (g.locked_liquidity + GREATEST(e.other_liquidity, 0)) AS locked_share
         FROM (
-          SELECT *, SUM(liquidity_change) OVER (PARTITION BY pool ORDER BY slot, tx_index, is_swap ROWS UNBOUNDED PRECEDING) AS other_liquidity
+          SELECT *, SUM(liquidity_change) OVER (PARTITION BY pool ORDER BY slot, tx_index, outer_index, inner_index ROWS UNBOUNDED PRECEDING) AS other_liquidity
           FROM pool_events
         ) e
         JOIN graduated g ON g.pool = e.pool
-        JOIN locked l ON l.pool = e.pool
         WHERE e.is_swap = 1
       ),
       -- SOL the fee claimer spends on $TREID; half of the bought tokens is then burned, half goes to the staking pool,
