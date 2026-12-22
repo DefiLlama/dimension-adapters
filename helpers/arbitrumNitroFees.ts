@@ -3,7 +3,7 @@ import { Interface } from "ethers";
 import { FetchOptions } from "../adapters/types";
 import ADDRESSES from "./coreAssets.json";
 
-// Gas fees of an Arbitrum Nitro (Orbit) chain, from balances instead of receipts (used by fees/elysium.ts and fees/edu-chain.ts).
+// Gas fees of an Arbitrum Nitro (Orbit) chain, from balances instead of receipts (used by fees/elysium.ts, fees/edu-chain.ts and fees/world-mobile.ts).
 // ArbOS credits every fee straight to a few fixed accounts, so the fees of a window are the balance growth of those accounts
 // from the state before the window's first block to the state after its last block. That is ~30 RPC reads per hourly window,
 // where receipts need one eth_getBlockReceipts per block, more than the keyless Conduit nodes these chains run on (~7 req/s) can serve.

@@ -94,6 +94,7 @@ const DEFAULTS: any = {
   // as the SDK default of 50 on drpc, rpc.mainnet.arc.io and blockdaemon, with 6x fewer requests (uniswap-v3 alone sent ~900 per run on arc)
   ARC_MULTICALL_CHUNK_SIZE: '300',
   ARC_ARCHIVAL_RPC: 'https://rpc.arc-scan.org,https://rpc.blockdaemon.mainnet.arc.io,https://rpc.nodeflare.app/arc/public', // public archive fallbacks; use <=100k-block log ranges
+  WORLD_MOBILE_RPC: 'https://worldmobilechain-mainnet.g.alchemy.com/public', // the sdk has no world_mobile provider; serves archive state
   ELYSIUM_RPC: 'https://rpc.elysium.kinetiq.xyz',
   ELYSIUM_RPC_CHAIN_ID: '99901',
   ELYSIUM_RPC_MAX_PARALLEL: '5',
