@@ -1,5 +1,5 @@
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
-import { OPHIS_COVERAGE, fetchOphisChainDay, ophisChainConfig } from "../../helpers/ophis";
+import { OPHIS_COVERAGE, fetchOphisChainDay, getOphisChainConfig } from "../../helpers/ophis";
 
 const OPHIS_FEES = "Ophis swap fees";
 const OPHIS_REVENUE = "Ophis protocol revenue";
@@ -55,7 +55,7 @@ const adapter: SimpleAdapter = {
   fetch,
   methodology,
   breakdownMethodology,
-  adapter: ophisChainConfig,
+  adapter: getOphisChainConfig(),
 };
 
 export default adapter;

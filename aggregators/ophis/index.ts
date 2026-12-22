@@ -1,5 +1,5 @@
 import { FetchOptions, FetchResult, SimpleAdapter } from "../../adapters/types";
-import { OPHIS_COVERAGE, fetchOphisChainDay, ophisChainConfig } from "../../helpers/ophis";
+import { OPHIS_COVERAGE, fetchOphisChainDay, getOphisChainConfig } from "../../helpers/ophis";
 
 const OPHIS_SETTLED_VOLUME = "Ophis settled swap volume";
 
@@ -15,7 +15,7 @@ const fetch = async (options: FetchOptions): Promise<FetchResult> => {
 const adapter: SimpleAdapter = {
   version: 1,
   fetch,
-  adapter: ophisChainConfig,
+  adapter: getOphisChainConfig(),
   methodology: {
     Volume: "USD notional of successfully settled swaps routed through Ophis. Counts each attributed EVM settlement fill or finalized native Solana program fill once on its UTC settlement date. Excludes underlying routing hops and cross-chain transfers. " + OPHIS_COVERAGE,
   },

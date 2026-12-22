@@ -11,10 +11,17 @@ export const OPHIS_START = "2026-05-14";
 // https://github.com/DefiLlama/dimension-adapters/pull/11674
 export const OPHIS_COVERAGE = "Coverage includes Ethereum, Gnosis, Polygon, Arc, Base, Plasma, Arbitrum, Avalanche and Solana. Reporting is paused for Optimism, BSC, Robinhood Chain, Ink, Linea and Unichain.";
 
-export const ophisChainConfig: Record<string, { id: number; start: string }> = {
+// Chain IDs: https://github.com/ophis-fi/ophis/blob/main/apps/rebate-indexer/src/scan/chains.ts
+const ophisChainConfig: Record<string, { id: number; start: string }> = {
   [CHAIN.ETHEREUM]: { id: 1, start: OPHIS_START },
+  // Settlement history backfill pending on Optimism, BSC, Robinhood Chain and Ink.
+  // [CHAIN.OPTIMISM]: { id: 10, start: OPHIS_START },
+  // [CHAIN.BSC]: { id: 56, start: OPHIS_START },
   [CHAIN.XDAI]: { id: 100, start: OPHIS_START },
+  // Unichain retired. Preserve its published history.
+  // [CHAIN.UNICHAIN]: { id: 130, start: OPHIS_START },
   [CHAIN.POLYGON]: { id: 137, start: OPHIS_START },
+  // [CHAIN.ROBINHOOD]: { id: 4663, start: OPHIS_START },
   [CHAIN.ARC]: { id: 5042, start: "2026-09-24" },
   // First mainnet program transaction: https://explorer.solana.com/tx/2D77TXmCUc6RgPLeUVaWvzDHpL9fj1bT1UosZfUycJLErUVfyCU5QSWPhg7NPQajDAxZcJdDkhYSyGY2RmPH8qwn
   [CHAIN.SOLANA]: { id: -1, start: "2026-11-23" },
@@ -22,7 +29,14 @@ export const ophisChainConfig: Record<string, { id: number; start: string }> = {
   [CHAIN.PLASMA]: { id: 9745, start: OPHIS_START },
   [CHAIN.ARBITRUM]: { id: 42161, start: OPHIS_START },
   [CHAIN.AVAX]: { id: 43114, start: OPHIS_START },
+  // [CHAIN.INK]: { id: 57073, start: OPHIS_START },
+  // Linea ingestion remains incomplete.
+  // [CHAIN.LINEA]: { id: 59144, start: OPHIS_START },
 };
+
+/** The runner adds fetch functions to each chain entry. Give every adapter its own entries. */
+export const getOphisChainConfig = () =>
+  Object.fromEntries(Object.entries(ophisChainConfig).map(([chain, { start }]) => [chain, { start }]));
 
 export interface OphisChainDay {
   chainId: number;
@@ -178,13 +192,14 @@ export const fetchOphisChainDay = async (options: FetchOptions): Promise<OphisCh
   return response.chains.find(({ chainId }) => chainId === config.id);
 };
 
-/** Fetches totals over configured reporting chains, with cross-chain user deduplication. */
-export const fetchOphisProtocolDay = async (options: FetchOptions) => {
+/** Returns distinct users and transactions across the configured reporting chains. */
+export const fetchOphisProtocolDay = async (options: FetchOptions): Promise<Pick<OphisProtocolDay, "users" | "transactions">> => {
   const activeEvmIds = Object.entries(ophisChainConfig)
     .filter(([chain, config]) => chain !== CHAIN.SOLANA && config.start <= options.dateString)
     .map(([, config]) => config.id);
   const { totals } = await fetchOphisDay(options.dateString, activeEvmIds);
-  if (options.dateString < ophisChainConfig[CHAIN.SOLANA].start) return totals;
+  if (options.dateString < ophisChainConfig[CHAIN.SOLANA].start)
+    return { users: totals.users, transactions: totals.transactions };
   const solana = await fetchOphisSolanaDay(options.dateString);
   // Solana account keys are 32 bytes and cannot duplicate EVM's 20-byte addresses.
   return { users: totals.users + solana.users, transactions: totals.transactions + solana.transactions };
