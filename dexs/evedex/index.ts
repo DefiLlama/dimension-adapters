@@ -10,7 +10,9 @@ const OHLCV_ENDPOINT = "https://market-data-api.evedex.com/api/history";
 async function fetch(options: FetchOptions) {
     const dailyVolume = options.createBalances();
     const marketsData = await fetchURL(MARKETS_ENDPOINT);
-    const markets = marketsData.map(market => market.name);
+    const markets = marketsData
+        .filter((market: any) => market.type === "perpetual-futures")
+        .map((market: any) => market.name);
 
     const after = new Date(options.startOfDay * 1000).toISOString();
     const before = new Date(options.endTimestamp * 1000).toISOString();
@@ -30,7 +32,7 @@ async function fetch(options: FetchOptions) {
 }
 
 const methodology = {
-    Volume: "Daily trading volume is taken from Evedex's OHLCV API (volume is already reported in USD notional).",
+    Volume: "Daily perpetual futures trading volume across Evedex's perpetual-futures markets from its OHLCV API (USD notional, halved to count taker volume only).",
 }
 
 const adapter: SimpleAdapter = {
