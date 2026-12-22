@@ -24,8 +24,8 @@ const POOL_FEES_TO_CREATORS = "Graduated Pool Trading Fees To Creators";
 const FEES_TO_OPERATIONS = "Protocol Fees To Operations";
 const FEES_TO_BUYBACK = "Protocol Fees Released To ALPHA Buyback And Burn";
 
-// Ethereum, Base, BSC, Robinhood and Arc have two ALPHA deployments: the first one (retired between 2026-10-28 and 2026-11-01,
-// its markets still trade) and the current one. Monad, Avalanche, Arbitrum, Polygon, Ink, HyperEVM, Elysium and X Layer have only the current one; OP Mainnet and Unichain have two.
+// Every chain except Ink, HyperEVM, Elysium and X Layer was redeployed on 2026-12-17 or 2026-12-18. The older deployments are kept because their markets still exist.
+// Entries are listed oldest first, the last entry is the current deployment.
 // factory: LaunchFactory, block: a block at or before the factory's first launch, hook: LaunchTradingHookV1,
 // splitter: ProtocolRevenueSplitter. Addresses: ALPHA mainnet release records (indexer manifests).
 type Deployment = { factory: string; block: number; hook: string; splitter: string };
@@ -35,6 +35,7 @@ const chainConfig: Record<string, { deployments: Deployment[]; start: string }> 
       // retired: first launch (SEEN, 0x4879a202A95D7b61ab661f5c319A4E1765F33C45) at block 100409410
       { factory: "0xDD09b37A5293E8cc3e90F40aF694209DEFC188B1", block: 100409410, hook: "0x5A171D4b748b75172fbC562C547Ee2201eF220Cc", splitter: "0xC09aD9537c0bd0E0A9831659332a3dA59Cce8055" },
       { factory: "0xD45D538AA6Ab9261A638b9Df83312f823BB368fC", block: 103445727, hook: "0x869642f4237fC027D141055eC683F37bacA0A0cC", splitter: "0x99BEC52EEbeB864E02E5BFc886423d041b820B87" },
+      { factory: "0xAc2685606d02d7A38FBE175aBF4aD4A55Bd04092", block: 141053209, hook: "0x821E2BeD90CE5737826d558b809f09D6c18b60cc", splitter: "0xd0A8076B3a43E0F995f3e58f1719f308421a4Ed2" },
     ],
     start: "2026-10-28",
   },
@@ -43,6 +44,7 @@ const chainConfig: Record<string, { deployments: Deployment[]; start: string }> 
       // retired: factory deployed at block 53231785 (2026-10-29)
       { factory: "0x6Debac403C59b8b148677d971abE97815c5cB92b", block: 53231785, hook: "0x2340222345A0bb172BED0836Dd60C725Cf6FA0cc", splitter: "0x8F3d11EF646B4eBDD42fBFE7289ab9a78844aF09" },
       { factory: "0x7cdd6aCD10144C89B630Bce8b2031d80df57628c", block: 53375932, hook: "0x5a4D4781266439D20425c668fcadd8EECF3620cc", splitter: "0xde8eb4358d2b560608928DaDa47ca10faAf87850" },
+      { factory: "0xD081B644D37C819d1f8583704F9f5E3e0cC2c51b", block: 71748363, hook: "0x0A56513fF1c35c486e0F754f14259AAd4585A0cc", splitter: "0xafC590Afb7cB78f2d2364B9FBed8B872BF427A9E" },
     ],
     start: "2026-10-29",
   },
@@ -51,6 +53,7 @@ const chainConfig: Record<string, { deployments: Deployment[]; start: string }> 
       // retired: factory deployed at block 128055780 (2026-10-16)
       { factory: "0x48E9f6E30E83037643Ff0614D2b5d79b1FFbcE45", block: 128055780, hook: "0xA4e65d9Dd587aBB129CCac7b2208cbeC340920cC", splitter: "0x1c05b7462EAa013b498935e245EBB1ab4FD015e7" },
       { factory: "0x71abe80C8f08ebE5dac018601170e687ED737AC3", block: 131062839, hook: "0x90736d933c9EACD863fE557C2B8AFB769263A0CC", splitter: "0xCbCD64e5bc8c796A4778631cB9a81375A6754B38" },
+      { factory: "0x0eadcAD047772eBE29036B3442C222Ec8D044145", block: 140053507, hook: "0x9739AA5d5c588C8162852013dEBb98ccA0a5E0Cc", splitter: "0xf9b55197D512df9ff71962Cb59411b3A1C9D9C6c" },
     ],
     start: "2026-10-28",
   },
@@ -59,6 +62,7 @@ const chainConfig: Record<string, { deployments: Deployment[]; start: string }> 
       // retired: factory deployed at block 28430511 (2026-10-29)
       { factory: "0x52755b8ffc29D3d002fb63b76B851839bA04D6C9", block: 28430511, hook: "0x0e1bB1fB2bA05065E8a18cB58bB3a767804260CC", splitter: "0x4E292C3fcD918BB49fFEA0998725d224A74C68c7" },
       { factory: "0x11A5ac5fC2A1e7D4bF61B781b0b784462C2BD9e7", block: 28998006, hook: "0x05456d08625f554332769699ff0608f1E59A60cC", splitter: "0x1b304c1Ce20eE9531172342416538027BFd636b8" },
+      { factory: "0x36e136a1792f38324fE18668122938D6C54254FE", block: 36892376, hook: "0xBe28356C7982c73C2865588937c1D7E94FB960cC", splitter: "0x2772B449D6D3731EcA14256a80D72Ec46f3b7A90" },
     ],
     start: "2026-10-29",
   },
@@ -67,6 +71,7 @@ const chainConfig: Record<string, { deployments: Deployment[]; start: string }> 
       // retired: factory deployed at block 26293059, first launch (HOARD, 0xE390f4A1303d538262A682E02A0caccB325656a4) at block 26294198
       { factory: "0x789e4DE6b582695eC71f4Ba9377d6920Af50A031", block: 26293059, hook: "0x494cbCc04706a8669B96c8E1aD83b39dF8aCA0CC", splitter: "0xe820EE4ae5b14A27CF225dA78cb2D70c7995F951" },
       { factory: "0x2DC4f507BD30c6b5df90B288FaeCDeCE627386Ec", block: 26320476, hook: "0xD93a6B850748645DDB89A8dfd34c20057881e0cc", splitter: "0xBDF4D8b944eB42e6BBebc4de6b8C533506d79bB7" },
+      { factory: "0x7E951Df7F934c1C2916185239fB6776A2602613d", block: 26656644, hook: "0x3eA630636d2Ab876baFDE3A3e0dc86931C49E0CC", splitter: "0x34FD771ed62DE180CcFcF9CE0DD904606762e003" },
     ],
     start: "2026-10-28",
   },
@@ -74,18 +79,21 @@ const chainConfig: Record<string, { deployments: Deployment[]; start: string }> 
   [CHAIN.MONAD]: {
     deployments: [
       { factory: "0xB2Aa70bF167AEc63DBC49f14F12d4301E5a3c2A8", block: 121283239, hook: "0x41f8B93F7193D08F66a1c4CB2056c858F02860cc", splitter: "0x48E9f6E30E83037643Ff0614D2b5d79b1FFbcE45" },
+      { factory: "0x368aab14c17841e8F22CebD92219d40CAECb4Db2", block: 131680257, hook: "0x9378b301E2a99ABE393A22561C1335a4a8C960Cc", splitter: "0x5Ba82D52309b3815dddAd6f385c84642D557c94e" },
     ],
     start: "2026-11-11",
   },
   [CHAIN.AVAX]: {
     deployments: [
       { factory: "0xB2Aa70bF167AEc63DBC49f14F12d4301E5a3c2A8", block: 100053182, hook: "0x550B2DA2872cAa1138024C7fd240F6A4Ec60e0cc", splitter: "0x48E9f6E30E83037643Ff0614D2b5d79b1FFbcE45" },
+      { factory: "0x918A19d788e927Be837E1f5733BAeA2d406FDFE6", block: 103447149, hook: "0xee76CF6Ff3181A3d8D269716c54d4AC2335420Cc", splitter: "0x52755b8ffc29D3d002fb63b76B851839bA04D6C9" },
     ],
     start: "2026-11-11",
   },
   [CHAIN.ARBITRUM]: {
     deployments: [
       { factory: "0xB2Aa70bF167AEc63DBC49f14F12d4301E5a3c2A8", block: 523406566, hook: "0x07C5151D69806477A50D71F1cd81494A9e1D20CC", splitter: "0x48E9f6E30E83037643Ff0614D2b5d79b1FFbcE45" },
+      { factory: "0x1bcc2f52BC7752B431b85BfBf0434f067c748D36", block: 534438855, hook: "0x12c96B698F63F9e1f315c08Ef08143BCD0d820Cc", splitter: "0xc0aC087C99069834b5Af9A205E32d702764fB59F" },
     ],
     start: "2026-11-11",
   },
@@ -93,6 +101,7 @@ const chainConfig: Record<string, { deployments: Deployment[]; start: string }> 
   [CHAIN.POLYGON]: {
     deployments: [
       { factory: "0xB2Aa70bF167AEc63DBC49f14F12d4301E5a3c2A8", block: 97230966, hook: "0xE161860d4387CD72d183E8d544aCF09d92B820CC", splitter: "0x48E9f6E30E83037643Ff0614D2b5d79b1FFbcE45" },
+      { factory: "0xc0aC087C99069834b5Af9A205E32d702764fB59F", block: 99223050, hook: "0xe0e3C72Ce508E74767E40fe0B9554339B1b3A0Cc", splitter: "0x5A1577b2E76C62472d3c6A008f136B606cbae9ee" },
     ],
     start: "2026-11-13",
   },
