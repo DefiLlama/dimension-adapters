@@ -28,7 +28,7 @@ const fetchHyperliquid = async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
   const logs = await options.getLogs({ targets: BOOKS, eventAbi: "event FeePaid(address indexed account, uint256 fee)" });
   logs.forEach((log: any) => dailyFees.addUSDValue(Number(log.fee) / 1e6, OPEN_FEES)); // USDC, 6 decimals
-  return { dailyFees, dailyUserFees: dailyFees.clone(), dailyRevenue: dailyFees.clone(), dailyHoldersRevenue: 0 };
+  return { dailyFees, dailyUserFees: dailyFees.clone(), dailyRevenue: dailyFees.clone(), dailyProtocolRevenue: 0, dailyHoldersRevenue: 0 };
 };
 
 // Elysium's public RPC answers 429 to bursts: pace and retry each read. A log can come back twice when a range is split.
@@ -42,6 +42,8 @@ const elysiumLogs = async (options: FetchOptions, target: string, eventAbi: stri
 
 const fetchElysium = async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
+  const dailyRevenue = options.createBalances();
+  const dailySupplySideRevenue = options.createBalances();
   const dailyHoldersRevenue = options.createBalances();
 
   const burned = await elysiumLogs(options, FUEL, "event Burned(address indexed user, uint256 amount, bytes32 indexed ref)");
@@ -50,29 +52,34 @@ const fetchElysium = async (options: FetchOptions) => {
 
   burned.forEach((log: any) => {
     dailyFees.add(YTR, log.amount, FUEL_FEES);
+    dailyRevenue.add(YTR, log.amount, FUEL_FEES);
     dailyHoldersRevenue.add(YTR, log.amount, FUEL_BURNED);
   });
   premiums.forEach((log: any) => {
     dailyFees.add(YTR, log.amount, HARD_FLOOR);
-    dailyHoldersRevenue.add(YTR, log.amount, HARD_FLOOR_TO_STAKERS);
+    dailySupplySideRevenue.add(YTR, log.amount, HARD_FLOOR_TO_STAKERS); // the stakers' pool pays the covers
   });
-  const dailyRevenue = dailyFees.clone();
   // paid for with the open fees of earlier days, which are counted as fees and revenue on Hyperliquid
   buybacks.forEach((log: any) => dailyHoldersRevenue.addGasToken(log.hypeIn, METRIC.TOKEN_BUY_BACK));
 
-  return { dailyFees, dailyUserFees: dailyFees.clone(), dailyRevenue, dailyHoldersRevenue };
+  return { dailyFees, dailyUserFees: dailyFees.clone(), dailyRevenue, dailySupplySideRevenue, dailyProtocolRevenue: 0, dailyHoldersRevenue };
 };
 
 const methodology = {
   Fees: "What traders pay yutori: 0.05% of an option's size in USDC when it opens, fuel (0.02% of the position's size per day, in YTR) and the optional Hard Floor premium (2% of the budget, in YTR). Hyperliquid's own trading fees and funding are not included.",
   UserFees: "Same as Fees: all of them are paid by traders.",
-  Revenue: "All fees.",
-  HoldersRevenue: "Fuel burned, Hard Floor premiums paid into the YTR staking pool, and YTR bought back with the open fees and burned. A buyback is counted on the day it happens, on Elysium, not on the day its fees were paid.",
+  Revenue: "Open fees and fuel.",
+  SupplySideRevenue: "Hard Floor premiums, paid to the YTR stakers whose pool covers losses past an option's budget.",
+  ProtocolRevenue: "None: fuel is burned, and the open fees are used to buy back and burn YTR.",
+  HoldersRevenue: "Fuel burned, and YTR bought back with the open fees and burned. A buyback is counted on the day it happens, on Elysium, not on the day its fees were paid.",
 };
 
-const FEES = {
+const REVENUE = {
   [OPEN_FEES]: "0.05% of the option's size in USDC, taken by the book when the option opens.",
   [FUEL_FEES]: "YTR taken from the traders' prepaid fuel while their options run.",
+};
+const FEES = {
+  ...REVENUE,
   [HARD_FLOOR]: "YTR paid for the optional cover against a loss past the budget.",
 };
 
@@ -87,10 +94,12 @@ const adapter: SimpleAdapter = {
   breakdownMethodology: {
     Fees: FEES,
     UserFees: FEES,
-    Revenue: FEES,
+    Revenue: REVENUE,
+    SupplySideRevenue: {
+      [HARD_FLOOR_TO_STAKERS]: "YTR paid for the cover and added to the staking pool.",
+    },
     HoldersRevenue: {
       [FUEL_BURNED]: "YTR taken as fuel and burned.",
-      [HARD_FLOOR_TO_STAKERS]: "YTR paid for the cover and added to the staking pool.",
       [METRIC.TOKEN_BUY_BACK]: "HYPE spent buying YTR that is burned in the same transaction.",
     },
   },
