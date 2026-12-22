@@ -111,7 +111,16 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
         const decimal = decimals[i];
         const token = tokens[i];
 
-        if (resolved[i].isHub && !token) throw new Error(`nest-credit: base() failed on hub accountant ${accountants[i]}`);
+        if (resolved[i].isHub) {
+            if (!token) throw new Error(`nest-credit: base() failed on hub accountant ${accountants[i]}`);
+            // ExchangeRateUpdated is the post-fee net rate, so booked fees sit on top of Assets Yields.
+            for (const { feeType, amount } of feeAccruedLogs[i]) {
+                const label = Number(feeType) === 0 ? METRIC.MANAGEMENT_FEES : METRIC.PERFORMANCE_FEES;
+                dailyFees.add(token, amount, label);
+                dailyProtocolRevenue.add(token, amount, label);
+            }
+        }
+
         if (!totalSupply || !decimal || !token) continue;
         const vaultRateBase = Number(10 ** Number(decimal));
 
@@ -121,16 +130,6 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
 
             dailyFees.add(token, supplySideYield, METRIC.ASSETS_YIELDS);
             dailySupplySideRevenue.add(token, supplySideYield, METRIC.ASSETS_YIELDS);
-        }
-
-        if (resolved[i].isHub) {
-            // ExchangeRateUpdated is the post-fee net rate, so booked fees sit on top of Assets Yields.
-            for (const { feeType, amount } of feeAccruedLogs[i]) {
-                const label = Number(feeType) === 0 ? METRIC.MANAGEMENT_FEES : METRIC.PERFORMANCE_FEES;
-                dailyFees.add(token, amount, label);
-                dailyProtocolRevenue.add(token, amount, label);
-            }
-            continue;
         }
 
         if (!resolved[i].isLegacy) continue;
