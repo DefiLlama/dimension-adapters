@@ -10,6 +10,9 @@ const PADS = [
   "0x5ceE8FBd2613dCd57721f38D1352271340325723", // v1
   "0x2acF749f19F153008fB91Fc282AE1f1D74DEeB9E", // v2
 ];
+// Blocks the factories were deployed at. A factory is only skipped for windows that end before it existed; once it is
+// deployed, a failed stocks() read throws instead of silently dropping its pairs from the window.
+const PAD_BLOCKS = [64069685, 64149897];
 // How each pad's Traded event reports the quote of a sell. v1 launches trade on a bonding curve, which records the
 // gross quote before its 1% fee (Pairs.sell). v2 launches trade in a Uniswap v4 pool from the first block, and the
 // hook's afterSwap records what the seller received, after the 1% pool fee; on buys both record the gross quote paid.
@@ -55,9 +58,10 @@ const fetch = async (options: FetchOptions) => {
   const dailyHoldersRevenue = options.createBalances();
 
   // launchpad: 1% of the quote side of every trade on each pair contract
-  // permitFailure: v2 was deployed on 2026-12-19 (block 64149897), so on earlier days only v1 answers
-  const lists = await options.api.multiCall({ abi: abis.stocks, calls: PADS, permitFailure: true });
-  const stocks = lists.flatMap((list: any, i: number) => (list || []).map((s: any) => ({ ...s, sellIsNet: SELL_IS_NET[i] })));
+  const toBlock = await options.getToBlock();
+  const live = PADS.map((_, i) => i).filter((i) => toBlock >= PAD_BLOCKS[i]);
+  const lists = live.length ? await options.api.multiCall({ abi: abis.stocks, calls: live.map((i) => PADS[i]) }) : [];
+  const stocks = lists.flatMap((list: any, j: number) => list.map((s: any) => ({ ...s, sellIsNet: SELL_IS_NET[live[j]] })));
   const hooks = stocks.map((s: any) => s.hook);
   const launchLogs = hooks.length ? await options.getLogs({ targets: hooks, eventAbi: abis.launchTraded, flatten: false }) : [];
   launchLogs.forEach((logs: any[], i: number) => {
@@ -92,15 +96,16 @@ const fetch = async (options: FetchOptions) => {
     dailyRevenue.add(OCTO, log.toVault, LABELS.OCTO_POOL_PROTOCOL);
     dailyProtocolRevenue.add(WETH, log.toTreasury, LABELS.OCTO_POOL_PROTOCOL);
     dailyProtocolRevenue.add(OCTO, log.toVault, LABELS.OCTO_POOL_PROTOCOL);
+    dailyRevenue.add(WETH, log.setAside, LABELS.OCTO_BUYBACK);
     dailyRevenue.add(OCTO, log.burned, LABELS.OCTO_BURN);
     dailyHoldersRevenue.add(OCTO, log.burned, LABELS.OCTO_BURN);
   });
 
-  // The ETH set aside is only reserved by collect(). It is spent later, a capped piece at a time, buying OCTO into the
-  // dead address; each piece emits BoughtBack, and holders revenue counts that ETH on the day it is actually spent.
+  // The ETH set aside is revenue when collected (above), so fees = revenue + supply side in every window. collect() only
+  // reserves it: it is spent later, a capped piece at a time, buying OCTO into the dead address. Each piece emits
+  // BoughtBack, and holders revenue counts that ETH on the day it is actually spent.
   const buybackLogs = await options.getLogs({ target: OCTO_LOCK, eventAbi: abis.boughtBack });
   buybackLogs.forEach((log: any) => {
-    dailyRevenue.add(WETH, log.eth, LABELS.OCTO_BUYBACK);
     dailyHoldersRevenue.add(WETH, log.eth, LABELS.OCTO_BUYBACK);
   });
 
@@ -109,7 +114,7 @@ const fetch = async (options: FetchOptions) => {
 
 const methodology = {
   Fees: "1% of every launchpad trade, the 0.5% terminal fee on trades of any Ink coin made through Octopad, and the 1% swap fees of OCTO's Uniswap v3 pool, whose only liquidity position Octopad owns and has locked.",
-  Revenue: "70% of launchpad fees, all terminal fees, 70% of the OCTO pool's ETH fees and all of its OCTO fees, plus the ETH the OCTO pool spends buying OCTO back (its other 30% of ETH fees), counted when spent.",
+  Revenue: "70% of launchpad fees, all terminal fees, 70% of the OCTO pool's ETH fees and all of its OCTO fees, plus the 30% of its ETH fees set aside to buy OCTO back, all counted when the fees are collected.",
   ProtocolRevenue: "70% of launchpad fees, all terminal fees, 70% of the OCTO pool's ETH fees (to the treasury) and 70% of its OCTO fees (to the airdrop vault).",
   SupplySideRevenue: "30% of launchpad fees, to each coin's creator side (the creator, or that coin's own buyback and holder rewards).",
   HoldersRevenue: "ETH the OCTO pool spends buying OCTO back into the dead address (from 30% of its ETH fees, counted when the buyback executes), and 30% of its OCTO fees, burned when collected.",
@@ -125,7 +130,7 @@ const breakdownMethodology = {
     [LABELS.LAUNCH_PROTOCOL]: "70% of launchpad trading fees, to Octopad's treasury.",
     [LABELS.TERMINAL_PROTOCOL]: "All terminal fees, to Octopad's treasury.",
     [LABELS.OCTO_POOL_PROTOCOL]: "70% of the OCTO pool's ETH fees to the treasury and 70% of its OCTO fees to the airdrop vault.",
-    [LABELS.OCTO_BUYBACK]: "ETH spent buying OCTO back into the dead address, from the 30% of the OCTO pool's ETH fees set aside for it, counted per executed buyback (BoughtBack event).",
+    [LABELS.OCTO_BUYBACK]: "30% of the OCTO pool's ETH fees, set aside in OctoV3Pool's buyback pool when collected, to buy OCTO back into the dead address.",
     [LABELS.OCTO_BURN]: "30% of the OCTO pool's OCTO fees, sent to the dead address when collected.",
   },
   ProtocolRevenue: {
