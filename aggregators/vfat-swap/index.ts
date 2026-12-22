@@ -222,7 +222,8 @@ const chainConfig: Record<string, { start: string; routers: string[]; legacyRout
       '0x3e2040b9b5eebf7c43e8801ca366502c35af62ae', // deployed 2026-06-17
       '0xcf70cc22f8de1bd36e56b8184ff771f1bb93d82a', // deployed 2026-08-05
       '0xb7647612839c242ea035886dcf014e9bf58086a7', // deployed 2026-08-23
-      '0x42046ff86b306958edb349b3edcaedc638b73123', // current
+      '0x42046ff86b306958edb349b3edcaedc638b73123', // deployed 2026-10-20
+      '0x0ad6a0e363b03477ba8e6e2954002494f26ecbc4', // current, deployed 2026-12-21
     ],
   },
   [CHAIN.AVAX]: {
