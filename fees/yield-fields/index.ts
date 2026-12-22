@@ -11,13 +11,41 @@ const SPLITTER = "0x47961a592690d7f11ef44c2118c6b62c9ff39ab5";
 const COOP = "0xf17f4e02bfe9f1712b198162f7e5fca65af01b4f";
 const TEAM_KEY = encodeBytes32String("TEAM");
 const DEED_KEY = encodeBytes32String("DEED_BACKING");
+const BPS = 10_000n;
 
-// Project wallets observed building structures, checked against Yield Fields deployment records.
+// Farmers Co-op (BuybackVault) burn schedule by block, from SplitSet and CallerRewardSet logs.
+// Robinhood Chain's public RPC is non-archival so historical eth_call on burnBps()/callerRewardBps()
+// fails; switching by block keeps hourly pulls and historical refills reliable.
+// Future SplitSet or CallerRewardSet changes on COOP require appending an entry here.
+const COOP_BURN_SCHEDULE: { fromBlock: number; burnBps: bigint; callerRewardBps: bigint }[] = [
+  { fromBlock: 0, burnBps: 0n, callerRewardBps: 5n },
+  // SplitSet on COOP at block 141258779 (2026-12-18 16:24:11 UTC): burnBps 0 -> 1000 (10%), callerRewardBps 5 (0.05%).
+  { fromBlock: 141258779, burnBps: 1000n, callerRewardBps: 5n },
+];
+
+// Project wallets observed building structures or purchasing packs, checked against Yield Fields deployment records.
 const projectBuilders = new Set([
   "0x1e66eec5e127259e3da6260e9f4a900ddc0b9d2f", // Deployer
   "0x11ec1bd59efc667c5d9bbb5b5cd365dec8dee2cb", // Former treasury signer
   "0xb44e16db19937b0b0a1c1a238063515b18b97a84", // Game operator
 ]);
+
+function coopBurnShare(amount: bigint, log: any): bigint {
+  const blockNumber = Number(log.blockNumber ?? log.block_number ?? log.block);
+  if (!Number.isFinite(blockNumber)) {
+    throw new Error("yield-fields: decoded log is missing blockNumber");
+  }
+  let burnBps = 0n;
+  let callerRewardBps = 0n;
+  for (const entry of COOP_BURN_SCHEDULE) {
+    if (blockNumber >= entry.fromBlock) {
+      burnBps = entry.burnBps;
+      callerRewardBps = entry.callerRewardBps;
+    }
+  }
+  if (burnBps === 0n) return 0n;
+  return (amount * (BPS - callerRewardBps) * burnBps) / (BPS * BPS);
+}
 
 // _build emits one BackingReceived right after the last DeedStructureBuilt of a batch; plain ETH transfers emit it without a build.
 async function structureFees({ getLogs }: FetchOptions) {
@@ -41,57 +69,110 @@ async function structureFees({ getLogs }: FetchOptions) {
 }
 
 const fetch = async (options: FetchOptions) => {
+  const dailyVolume = options.createBalances();
   const dailyFees = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
   const dailyRevenue = options.createBalances();
+  const dailyProtocolRevenue = options.createBalances();
+  const dailyHoldersRevenue = options.createBalances();
+
+  const packs = await options.getLogs({
+    target: CORN_HUB,
+    eventAbi: "event PacksPurchased(address indexed purchaser, uint8 indexed packId, uint32 qty, uint256 paid)",
+  });
+  let packVolume = 0n;
+  for (const pack of packs) {
+    if (!projectBuilders.has(pack.purchaser.toLowerCase())) packVolume += BigInt(pack.paid);
+  }
+  dailyVolume.addGasToken(packVolume);
 
   const sales = await options.getLogs({
-    target: CORN_HUB,
+    target: CORN_HUB, onlyArgs: false,
     eventAbi: "event VegetablesSold(address indexed player, bytes32 indexed saleId, uint8 sellType, uint256 value, uint256 paid, uint256 fee)",
   });
   const pigs = await options.getLogs({
-    target: CORN_HUB,
+    target: CORN_HUB, onlyArgs: false,
     eventAbi: "event TrufflePigBought(address indexed user, uint256 feePaid)",
   });
-  const coopDues = sales.reduce((sum, sale) => sum + BigInt(sale.fee), 0n);
-  const pigFees = pigs.reduce((sum, pig) => sum + BigInt(pig.feePaid), 0n);
+
+  let coopDues = 0n;
+  let coopDuesBurn = 0n;
+  for (const sale of sales) {
+    const fee = BigInt(sale.args.fee);
+    coopDues += fee;
+    coopDuesBurn += coopBurnShare(fee, sale);
+  }
+  let pigFees = 0n;
+  let pigBurn = 0n;
+  for (const pig of pigs) {
+    const feePaid = BigInt(pig.args.feePaid);
+    pigFees += feePaid;
+    pigBurn += coopBurnShare(feePaid, pig);
+  }
   const structures = await structureFees(options);
 
   dailyFees.addGasToken(coopDues, "Vegetable Sale Fees");
-  dailySupplySideRevenue.addGasToken(coopDues, "Vegetable Sale Fees To Farmers Co-op");
+  dailySupplySideRevenue.addGasToken(coopDues - coopDuesBurn, "Vegetable Sale Fees To Farmers Co-op");
   dailyFees.addGasToken(pigFees, "Truffle Pig Fees");
-  dailySupplySideRevenue.addGasToken(pigFees, "Truffle Pig Fees To Farmers Co-op");
+  dailySupplySideRevenue.addGasToken(pigFees - pigBurn, "Truffle Pig Fees To Farmers Co-op");
   dailyFees.addGasToken(structures, "Structure Build Fees");
   dailySupplySideRevenue.addGasToken(structures, "Structure Build Fees To Deed Owners");
 
+  let coopBurn = coopDuesBurn + pigBurn;
+
   const payouts = await options.getLogs({
-    target: SPLITTER,
+    target: SPLITTER, onlyArgs: false,
     eventAbi: "event Paid(bytes32 indexed key, address indexed to, uint256 amount)",
   });
-  for (const { key, amount } of payouts) {
-    dailyFees.addGasToken(amount, "Base Swap Tax");
-    if (key === TEAM_KEY) dailyRevenue.addGasToken(amount, "Base Swap Tax To Team");
-    else if (key === DEED_KEY) dailySupplySideRevenue.addGasToken(amount, "Base Swap Tax To Deed Owners");
-    else dailySupplySideRevenue.addGasToken(amount, "Base Swap Tax To Farmers Co-op");
-  }
-
-  const forwarded = await options.getLogs({
-    target: HOOK,
-    eventAbi: "event TaxesForwarded(address indexed to, uint256 amount)",
-  });
-  for (const { to, amount } of forwarded) {
-    const recipient = to.toLowerCase();
-    if (recipient === SPLITTER) continue;
-    if (recipient === COOP) {
-      dailyFees.addGasToken(amount, "Sell Surge");
-      dailySupplySideRevenue.addGasToken(amount, "Sell Surge To Farmers Co-op");
+  for (const payout of payouts) {
+    const { key, amount } = payout.args;
+    const amt = BigInt(amount);
+    dailyFees.addGasToken(amt, "Base Swap Tax");
+    if (key === TEAM_KEY) {
+      dailyRevenue.addGasToken(amt, "Base Swap Tax To Team");
+      dailyProtocolRevenue.addGasToken(amt, "Base Swap Tax To Team");
+    } else if (key === DEED_KEY) {
+      dailySupplySideRevenue.addGasToken(amt, "Base Swap Tax To Deed Owners");
     } else {
-      dailyFees.addGasToken(amount, "Launch Tax");
-      dailySupplySideRevenue.addGasToken(amount, "Launch Tax To Farmers Co-op And Deed Owners");
+      const burn = coopBurnShare(amt, payout);
+      dailySupplySideRevenue.addGasToken(amt - burn, "Base Swap Tax To Farmers Co-op");
+      coopBurn += burn;
     }
   }
 
-  return { dailyFees, dailySupplySideRevenue, dailyRevenue, dailyProtocolRevenue: dailyRevenue };
+  const forwarded = await options.getLogs({
+    target: HOOK, onlyArgs: false,
+    eventAbi: "event TaxesForwarded(address indexed to, uint256 amount)",
+  });
+  for (const fwd of forwarded) {
+    const { to, amount } = fwd.args;
+    const amt = BigInt(amount);
+    const recipient = to.toLowerCase();
+    if (recipient === SPLITTER) continue;
+    if (recipient === COOP) {
+      const burn = coopBurnShare(amt, fwd);
+      dailyFees.addGasToken(amt, "Sell Surge");
+      dailySupplySideRevenue.addGasToken(amt - burn, "Sell Surge To Farmers Co-op");
+      coopBurn += burn;
+    } else {
+      dailyFees.addGasToken(amt, "Launch Tax");
+      dailySupplySideRevenue.addGasToken(amt, "Launch Tax To Farmers Co-op And Deed Owners");
+    }
+  }
+
+  if (coopBurn > 0n) {
+    dailyRevenue.addGasToken(coopBurn, "Co-op Fees To Token Buybacks");
+    dailyHoldersRevenue.addGasToken(coopBurn, "Token Buy Back");
+  }
+
+  return {
+    dailyVolume,
+    dailyFees,
+    dailySupplySideRevenue,
+    dailyRevenue,
+    dailyProtocolRevenue,
+    dailyHoldersRevenue,
+  };
 };
 
 const adapter: SimpleAdapter = {
@@ -101,10 +182,12 @@ const adapter: SimpleAdapter = {
   start: "2026-11-03", // First eligible player build, block 105083533.
   fetch,
   methodology: {
+    Volume: "Gross ETH players spend on Seed Packs. Pack ETH funds the CornHub's crop purchases from players, so it is shown as volume, not fees.",
     Fees: "ETH fees on vegetable sales, Truffle Pig purchases and structure builds, plus ETH taxes on $YIELD swaps through the Yield Fields hook. NFT royalties are left out, as OpenSea already counts them.",
-    SupplySideRevenue: "The Farmers Co-op receives Co-op Dues, Truffle Pig fees, 55% of the base swap tax and the sell surge, and spends its fund buying $YIELD for players. Deed owners receive structure build fees and 35% of the base swap tax. The launch tax went to Deed owners and the Co-op.",
-    Revenue: "The team's 10% of the base swap tax.",
+    SupplySideRevenue: "The Farmers Co-op receives Co-op Dues, Truffle Pig fees, 55% of the base swap tax and the sell surge; the share that funds player rewards (excluding the part used to buy and burn $YIELD) is supply-side revenue. Deed owners receive structure build fees and 35% of the base swap tax. The launch tax went to Deed owners and the Co-op.",
+    Revenue: "The team's 10% of the base swap tax, plus the part of Farmers Co-op fees used to buy and burn $YIELD.",
     ProtocolRevenue: "The team's 10% of the base swap tax.",
+    HoldersRevenue: "The part of Farmers Co-op fees used to buy $YIELD on the market and burn it.",
   },
   breakdownMethodology: {
     Fees: {
@@ -116,19 +199,23 @@ const adapter: SimpleAdapter = {
       "Launch Tax": "An extra ETH tax on $YIELD buys during the first six hours of trading on December 2, 2026.",
     },
     SupplySideRevenue: {
-      "Vegetable Sale Fees To Farmers Co-op": "Co-op Dues fund the Farmers Co-op, which buys $YIELD for truffle payouts and Co-op Rewards.",
-      "Truffle Pig Fees To Farmers Co-op": "Truffle Pig fees fund the Farmers Co-op.",
+      "Vegetable Sale Fees To Farmers Co-op": "Co-op Dues routed to the Farmers Co-op to buy $YIELD for player rewards, excluding the part used for burns.",
+      "Truffle Pig Fees To Farmers Co-op": "Truffle Pig fees routed to the Farmers Co-op to buy $YIELD for player rewards, excluding the part used for burns.",
       "Structure Build Fees To Deed Owners": "All structure build fees go to Deed owners.",
-      "Base Swap Tax To Farmers Co-op": "55% of the base swap tax funds the Farmers Co-op.",
+      "Base Swap Tax To Farmers Co-op": "55% of the base swap tax routed to the Farmers Co-op to buy $YIELD for player rewards, excluding the part used for burns.",
       "Base Swap Tax To Deed Owners": "35% of the base swap tax goes to Deed owners.",
-      "Sell Surge To Farmers Co-op": "The whole sell surge funds the Farmers Co-op.",
+      "Sell Surge To Farmers Co-op": "The sell surge routed to the Farmers Co-op to buy $YIELD for player rewards, excluding the part used for burns.",
       "Launch Tax To Farmers Co-op And Deed Owners": "The Treasury Safe paid 40% of the launch tax to Deed owners and holds the rest for the Farmers Co-op.",
     },
     Revenue: {
       "Base Swap Tax To Team": "The team keeps 10% of the base swap tax.",
+      "Co-op Fees To Token Buybacks": "The part of Farmers Co-op fees used to buy $YIELD on the market and burn it.",
     },
     ProtocolRevenue: {
       "Base Swap Tax To Team": "The team keeps 10% of the base swap tax.",
+    },
+    HoldersRevenue: {
+      "Token Buy Back": "The part of Farmers Co-op fees used to buy $YIELD on the market and burn it.",
     },
   },
 };
