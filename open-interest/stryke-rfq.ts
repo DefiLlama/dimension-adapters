@@ -8,8 +8,14 @@ const requestEvent = 'event FillRequested((address maker,address taker,bytes32 m
 // Decode the stable prefix of Request; later versions append fields after position.
 // This preserves the ORIGINAL position token even if a maker's routing is reassigned.
 const requestState = 'function requests(address maker,uint256 quoteNonce) view returns (((address maker,address taker,bytes32 market,uint64 optionExpiry,uint8 kind,uint256[] strikes,address cashToken,uint256 pricePerContract,uint256 markPrice,uint256 maxSize,uint256 nonce,uint64 deadline,uint8 side,address writer) quote,address taker,(uint8 standard,address token,uint256 id,uint256 amount) position))';
+// The December 14 settlement stores the position directly in a flat record; this is its stable prefix.
+const requestStateV4 = 'function requests(address maker,uint256 quoteNonce) view returns ((address taker,uint64 confirmBy,uint8 status,uint8 side,uint8 srcDecimals,uint8 standard,bytes32 requestHash,address token,uint256 id,uint256 amount) request)';
+// Position contract of the December 14 deployment. Series still open on the previous contract were re-issued
+// here under the same ids, without burning the old supply.
+const optionMaker = '0x1c1Fb93F285e356Ca51e194AD07aBAcb108b6020';
+const optionMakerFromBlock: Record<string, number> = { robinhood: 137652367, arbitrum: 533159937 };
 // CoinGecko id per underlying (market = bytes32 ticker). Gold and stocks use 1:1 tokenized
-// versions (PAXG = 1 troy oz; METAx / SPCXx xStocks = 1 share). Markets without a price source
+// versions (PAXG = 1 troy oz; METAx / SPCXx / ANTx xStocks = 1 share). Markets without a price source
 // (CL as of November 2026) are skipped and logged.
 const coins: Record<string, string> = {
   '0x4254430000000000000000000000000000000000000000000000000000000000': 'bitcoin', // BTC
@@ -20,6 +26,7 @@ const coins: Record<string, string> = {
   '0x5841550000000000000000000000000000000000000000000000000000000000': 'pax-gold', // XAU
   '0x4d45544100000000000000000000000000000000000000000000000000000000': 'meta-xstock', // META
   '0x5350435800000000000000000000000000000000000000000000000000000000': 'spacex-xstocks', // SPCX
+  '0x414e540000000000000000000000000000000000000000000000000000000000': 'anthropic-xstock', // ANT (Anthropic)
 };
 const ticker = (market: string) => Buffer.from(market.slice(2), 'hex').toString().replace(/\0+$/, '');
 
@@ -34,28 +41,44 @@ const fetch = async (options: FetchOptions) => {
     flatten: false,
     cacheInCloud: true,
   }) : [];
-  const candidates: { settlement: string; maker: string; nonce: string; coin: string; writer: string }[] = [];
+  const candidates: { settlement: string; version: number; maker: string; nonce: string; coin: string; writer: string }[] = [];
   const unpriced = new Set<string>();
   logs.forEach((group: any[], index: number) => {
     for (const log of group) {
       if (Number(log.quote.optionExpiry) <= options.endTimestamp || Number(log.quote.side) !== 0) continue;
       const coin = coins[log.quote.market.toLowerCase()];
       if (!coin) { unpriced.add(ticker(log.quote.market)); continue; }
-      candidates.push({ settlement: active[index].address, maker: log.quote.maker, nonce: log.quote.nonce.toString(), coin, writer: log.quote.writer && !/^0x0{40}$/i.test(log.quote.writer) ? log.quote.writer : log.quote.maker });
+      candidates.push({ settlement: active[index].address, version: active[index].version, maker: log.quote.maker, nonce: log.quote.nonce.toString(), coin, writer: log.quote.writer && !/^0x0{40}$/i.test(log.quote.writer) ? log.quote.writer : log.quote.maker });
     }
   });
-  const requests = await options.toApi.multiCall({
-    abi: requestState,
-    calls: candidates.map(c => ({ target: c.settlement, params: [c.maker, c.nonce] })),
+  const readRequests = (abi: string, rows: typeof candidates) => options.toApi.multiCall({
+    abi,
+    calls: rows.map(c => ({ target: c.settlement, params: [c.maker, c.nonce] })),
   });
+  const nested = candidates.filter(c => c.version < 4);
+  const flat = candidates.filter(c => c.version >= 4);
+  const nestedRequests = await readRequests(requestState, nested);
+  const flatRequests = await readRequests(requestStateV4, flat);
+  const positions = [
+    ...nested.map((c, i) => ({ ...c, position: nestedRequests[i].position ?? nestedRequests[i][2] })),
+    ...flat.map((c, i) => ({ ...c, position: flatRequests[i] })),
+  ];
+  // Once migrated, a series trades and settles only on the new contract. Its old supply is stale, so
+  // read the new one and never both.
+  const migrated = new Set<string>();
+  if (active.some(d => d.version >= 4)) {
+    const migrations = await options.getLogs({ target: optionMaker, fromBlock: optionMakerFromBlock[options.chain], cacheInCloud: true,
+      eventAbi: 'event SeriesMigrated(address indexed oldType,uint256 indexed optionId,uint256 holders,uint256 shares)' });
+    migrations.forEach((log: any) => migrated.add(log.oldType.toLowerCase() + ':' + log.optionId.toString()));
+  }
   const bySeries = new Map<string, { target: string; id: string; coin: string; writer: string }>();
-  candidates.forEach((c, i) => {
-    const position = requests[i].position ?? requests[i][2];
-    const target = position.token ?? position[1];
+  positions.forEach(({ position, ...c }) => {
+    let target = position.token ?? position[1];
     if (!target) throw new Error('Invalid Stryke request position');
     // An unanswered/refunded request has no issued position and contributes no OI.
     if (/^0x0{40}$/i.test(target)) return;
     const id = String(position.id ?? position[2]);
+    if (migrated.has(target.toLowerCase() + ':' + id)) target = optionMaker;
     const key = target.toLowerCase() + ':' + id;
     if (bySeries.has(key) && bySeries.get(key)!.coin !== c.coin) throw new Error('Inconsistent Stryke series underlying');
     bySeries.set(key, { target, id, coin: c.coin, writer: c.writer });
@@ -100,7 +123,7 @@ const adapter: SimpleAdapter = {
   adapter: chainConfig,
   fetch,
   methodology: {
-    OpenInterest: 'Outstanding supply, excluding writer-held buybacks, of unexpired Stryke RFQ option series on BTC, ETH, HYPE, ZEC, SOL, gold, META and SpaceX, counted once on the position chain and valued at the underlying price at the window end (gold, META and SpaceX via their PAXG, METAx and SPCXx tokenized versions); excludes underlyings without a price source (crude oil), external hedge positions, and is not capital at risk.',
+    OpenInterest: 'Outstanding supply, excluding writer-held buybacks, of unexpired Stryke RFQ option series on BTC, ETH, HYPE, ZEC, SOL, gold, META, SpaceX and Anthropic, counted once on the position chain and valued at the underlying price at the window end (gold, META, SpaceX and Anthropic via their PAXG, METAx, SPCXx and ANTx tokenized versions); excludes underlyings without a price source (crude oil), external hedge positions, and is not capital at risk.',
   },
 };
 
