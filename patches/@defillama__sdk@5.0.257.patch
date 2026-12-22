@@ -1,0 +1,46 @@
+diff --git a/build/util/indexer.compatibility.js b/build/util/indexer.compatibility.js
+index 851f625888c5963f3f7e31ab6f9dac31d6314d6b..747077902f94b802a04c8b96627a25f7c2b3246f 100644
+--- a/build/util/indexer.compatibility.js
++++ b/build/util/indexer.compatibility.js
+@@ -8,7 +8,7 @@ exports.parseTransferResponse = parseTransferResponse;
+ const stream_1 = require("stream");
+ const promises_1 = require("stream/promises");
+ const stream_json_1 = require("stream-json");
+-const Assembler_1 = __importDefault(require("stream-json/Assembler"));
++const Assembler_1 = require("stream-json/assembler.js");
+ const numericFields = {
+     logs: ["chain", "block_number", "log_index"],
+     transfers: ["chain", "block_number", "log_index", "value", "id"],
+@@ -54,7 +54,7 @@ function normalizeV4Row(row, kind) {
+ async function parseTransferResponse(text) {
+     const assembler = new Assembler_1.default();
+     // Assembler only needs packed values, not intermediate string/number chunks.
+-    await (0, promises_1.pipeline)(stream_1.Readable.from([text]), (0, stream_json_1.parser)({ streamValues: false }), async (tokens) => {
++    await (0, promises_1.pipeline)(stream_1.Readable.from([text]), (0, stream_json_1.parserStream)({ streamValues: false }), async (tokens) => {
+         for await (const token of tokens) {
+             assembler.consume(token.name === "numberValue" && assembler.key === "id"
+                 ? { name: "stringValue", value: token.value } : token);
+diff --git a/build/util/indexer.js b/build/util/indexer.js
+index 7b4cbd38924dbc247ca72b22251ee0fbc84693ea..e05aa0e4241db6ed84a51b1246205847561227fd 100644
+--- a/build/util/indexer.js
++++ b/build/util/indexer.js
+@@ -17,8 +17,8 @@ const https_1 = __importDefault(require("https"));
+ const p_limit_1 = __importDefault(require("p-limit"));
+ const promises_1 = require("stream/promises");
+ const stream_json_1 = require("stream-json");
+-const Pick_1 = require("stream-json/filters/Pick");
+-const StreamArray_1 = require("stream-json/streamers/StreamArray");
++const Pick_1 = require("stream-json/filters/pick.js");
++const StreamArray_1 = require("stream-json/streamers/stream-array.js");
+ const _1 = require(".");
+ const blocks_1 = require("./blocks");
+ const common_1 = require("./common");
+@@ -316,7 +316,7 @@ async function streamLogs(opts) {
+                 onChunkStats === null || onChunkStats === void 0 ? void 0 : onChunkStats({ chunkSize: chunk.length, bytesReceived, itemsProcessed });
+                 yield chunk;
+             }
+-        }, (0, stream_json_1.parser)(), (0, Pick_1.pick)({ filter: "logs" }), (0, StreamArray_1.streamArray)(), async (source) => {
++        }, (0, stream_json_1.parserStream)(), Pick_1.pick.asStream({ filter: "logs" }), StreamArray_1.streamArray.asStream(), async (source) => {
+             for await (const { value } of source) {
+                 try {
+                     await onItem(value);

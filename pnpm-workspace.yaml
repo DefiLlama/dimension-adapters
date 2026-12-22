@@ -1,3 +1,12 @@
 minimumReleaseAge: 10080
 minimumReleaseAgeExclude:
   - '@defillama/sdk'
+
+overrides:
+  '@aws-sdk/xml-builder>fast-xml-parser': 5.12.1
+  # The pinned SDK uses stream-json v1 imports. Remove this override and its patch together when upgrading the SDK.
+  '@defillama/sdk@5.0.257>stream-json': 3.9.0
+  'ws@8.17.1': 8.23.2
+  'ws@8.18.3': 8.23.2
+patchedDependencies:
+  '@defillama/sdk@5.0.257': patches/@defillama__sdk@5.0.257.patch
