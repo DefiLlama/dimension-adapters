@@ -3,15 +3,39 @@ import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { decodePlutusData } from "../helpers/cardano";
 import { orderedReads } from "../fees/surf-lending/history";
-import { origin } from "../fees/surf-lending/carry";
+import retired from "./surf-lending/retired.json";
 import { fields, poolState } from "../fees/surf-lending/poolState";
 import pools from "../fees/surf-lending/pools.json";
 
 const cardano = sdk.chains.cardano;
 const label = "Seized collateral";
-type Pool = typeof pools[number];
+// Retired scripts are bounded by their historical lifetime. Some markets
+// rotated vault credentials before the migration to the current pools.
+const markets = [...pools, ...retired];
+type Pool = typeof markets[number];
 
 type Input = Awaited<ReturnType<typeof cardano.getTxUtxos>>["inputs"][number];
+
+// SPLASH, ASCEND and HOSKY lack historical Cardano prices on coins.llama.fi.
+// Bind each ADA market to its collateral unit and oracle NFT policy.
+const adaOracles: Record<string, [string, string]> = {
+  "4b8e6ac1ff7c38c855d1bf76309f37f43548ec8de3eaaf294430120056ae1161:1": [
+    "ececc92aeaaac1f5b665f567b01baec8bc2771804b4c21716a87a4e353504c415348",
+    "655c9dbc5435691ef03acc64fa7c6701cd7ad4ae749599a82504b6f4"
+  ],
+  "196a4fff6b8fa9663e23ee221d30b6ee1104320a5d8d979fd5983bc81cba3a78:1": [
+    "eb7a93ebc321647673490810f618b548d7c24aa64d30ae342dba70760014df10415343454e44",
+    "787dd5fdcafcbca379c26a66b06b4d7d01c8458e4601a69e15f05f78"
+  ],
+  "6377285f571261a992571fbdc3a042ffcd9330a567e524f4c2783a83466ff889:1": [
+    "a0028f350aaabe0545fdcb56b039bfb08e4bb4d8c4d7c3c7d481c235484f534b59",
+    "03fd801b85ab157610fa9965a4d8904e58ab36175e3c3c34a581b052"
+  ],
+  "31b1101a422007f8fc4af37787be2185747e1ce8e55ef6568baf887d4d0a5433:2": [
+    "eb7a93ebc321647673490810f618b548d7c24aa64d30ae342dba70760014df10415343454e44",
+    "ea8ded36e77d9f6050fe8fe6f6c20aef12bd7f7deaff60fb64d2b6cc"
+  ]
+};
 
 function pledged(pool: Pool, vault: Input) {
   const [market, loan,,, quantity, asset,,, principal] = fields(decodePlutusData(vault.inline_datum!), 9);
@@ -31,52 +55,99 @@ const fetch = async (options: FetchOptions) => {
   const dailyCollateralLiquidated = options.createBalances();
   const from = await cardano.getBlockAtTimestamp({ timestamp: options.startTimestamp });
   const to = await cardano.getBlockAtTimestamp({ timestamp: options.endTimestamp });
-  const settlements = new Map<string, Set<Pool>>();
-  await orderedReads(pools.filter(p => p.from <= to.number), async pool => {
+  const times = new Map<string, number>();
+  const transactions = new Map<string, Set<Pool>>();
+  await orderedReads(markets.filter(p => p.from <= to.number && (!("to" in p) || p.to >= from.number)), async pool => {
     const rows = await cardano.getAddressTransactions({
-      address: pool.address, from: from.number, to: to.number,
+      address: pool.vault, from: from.number, to: to.number,
+    }).catch(async error => {
+      // Blockfrost returns 404 before a market has its first vault.
+      // Confirm independently and propagate failures on known addresses.
+      if (!("to" in pool) && String(error).includes("/transactions failed [404]") &&
+          await cardano.getAddress({ address: pool.vault }) === null) return [];
+      throw error;
     });
     for (const row of rows) {
       if (!Number.isSafeInteger(row.block_time)) throw Error("Surf Lending: missing block time");
       if (row.block_time < options.startTimestamp || row.block_time >= options.endTimestamp) continue;
-      if (!settlements.has(row.tx_hash)) settlements.set(row.tx_hash, new Set());
-      settlements.get(row.tx_hash)!.add(pool);
+      times.set(row.tx_hash, row.block_time);
+      if (!transactions.has(row.tx_hash)) transactions.set(row.tx_hash, new Set());
+      transactions.get(row.tx_hash)!.add(pool);
     }
   });
 
   const seen = new Set<string>();
-  await orderedReads([...settlements], async ([txHash, markets]) => {
+  await orderedReads([...transactions], async ([txHash, affected]) => {
     const tx = await cardano.getTxUtxos({ txHash });
-    if (tx.hash !== txHash) throw Error("Surf Lending: settlement mismatch");
-    for (const pool of markets) {
-      const before = poolState(tx.inputs.filter(i => !i.reference && !i.collateral), pool);
-      const after = poolState(tx.outputs.filter(o => !o.collateral), pool);
-      if (!before || !after || after.borrowed >= before.borrowed || after.shares !== before.shares) continue;
-      const reserve = after.reserve - before.reserve;
-      const lenders = after.supplied - before.supplied;
-      if (reserve < 0n || lenders < 0n) throw Error("Surf Lending: invalid repayment");
-      const inputs = tx.inputs.filter(i => !i.reference && !i.collateral);
-      const principal = before.borrowed - after.borrowed;
+    if (tx.hash !== txHash) throw Error("Surf Lending: transaction mismatch");
+    const inputs = tx.inputs.filter(i => !i.reference && !i.collateral);
+    const outputs = tx.outputs.filter(o => !o.collateral);
+    for (const pool of affected) {
+      const vaults = inputs.filter(i => i.address === pool.vault &&
+        i.amount.some(a => a.unit === pool.auth && a.quantity === "1"));
+      if (!vaults.length) continue;
       const record = (vault: Input) => {
-        const ref = vault.tx_hash + ":" + vault.output_index;
-        if (seen.has(ref)) throw Error("Surf Lending: repeated vault " + ref);
-        seen.add(ref);
-        const { unit, quantity } = pledged(pool, vault);
-        dailyCollateralLiquidated.add(unit, quantity, label);
+        const { unit, quantity, id } = pledged(pool, vault);
+        const key = pool.poolId + "/" + id;
+        if (seen.has(key)) throw Error("Surf Lending: repeated loan " + key);
+        seen.add(key);
+        const oracle = adaOracles[pool.poolId];
+        if (oracle && oracle[0] === unit) {
+          // The reference input quotes lovelace per raw collateral unit.
+          const nft = oracle[1] + unit.slice(56) + "5f4f5241434c45"; // _ORACLE
+          const refs = tx.inputs.filter(i => i.reference && i.amount.some(a => a.unit === nft && a.quantity === "1"));
+          if (refs.length !== 1 || !refs[0].inline_datum) throw Error("Surf Lending: missing liquidation oracle");
+          const [price, scale, timestamp] = fields(decodePlutusData(refs[0].inline_datum), 3);
+          const at = BigInt(times.get(txHash)!) * 1000n;
+          if (typeof price !== "bigint" || price <= 0n || typeof scale !== "bigint" || scale <= 0n ||
+              typeof timestamp !== "bigint" || timestamp > at || at - timestamp > 3600000n)
+            throw Error("Surf Lending: invalid liquidation oracle");
+          dailyCollateralLiquidated.add("lovelace", quantity * price / scale, label);
+        } else {
+          dailyCollateralLiquidated.add(unit, quantity, label);
+        }
       };
 
+      // Seizure occurs at vault spend. A processor may settle multiple loans
+      // later, or carry the debt through migration. Never count that cash again.
+      const transferred = outputs.some(o => /^addr1[qv]/.test(o.address) &&
+        o.amount.some(a => a.unit === pool.auth && BigInt(a.quantity) > 0n));
+      if (transferred) {
+        const tags = await cardano.getTxMetadata({ txHash });
+        const tag = tags.find(t => t.label === "674" && Array.isArray(t.json_metadata?.msg) &&
+          t.json_metadata.msg.some((m: unknown) => typeof m === "string" && /^(Flow|Surf) - Liquidate - /.test(m)));
+        // Voluntary collateral repayments and script rotations also move tokens.
+        if (tag) {
+          const ids = tag.json_metadata.data?.borrowIds;
+          if (!Array.isArray(ids) || ids.length % 2) throw Error("Surf Lending: missing loan IDs");
+          // Some historical tags list more loans than the transaction spends.
+          for (const vault of vaults) {
+            const { id } = pledged(pool, vault);
+            if (!ids.some((h, i) => i % 2 === 0 && h + ids[i + 1] === id))
+              throw Error("Surf Lending: liquidation reference mismatch");
+            record(vault);
+          }
+          continue;
+        }
+      }
+
+      // The retired pilot missing order configuration had no direct settlements.
+      if (!pool.orderAddress || !pool.nft || !pool.address) continue;
+      const market = { poolId: pool.poolId, nft: pool.nft, address: pool.address };
+      const before = poolState(inputs, market);
+      const after = poolState(outputs, market);
+      if (!before || !after || after.borrowed >= before.borrowed || after.shares !== before.shares) continue;
+      const principal = before.borrowed - after.borrowed;
       // An applied OLiquidate order (constructor 4) spends its vault directly.
       const orders = inputs.filter(i => i.address === pool.orderAddress).map(i => decodePlutusData(i.inline_datum!));
       const direct = orders.filter(o => typeof o === "object" && "fields" in o && o.constructor === 4);
-      const tokens = inputs.filter(i => i.amount.some(a => a.unit === pool.auth && a.quantity === "1"));
       if (direct.length) {
-        const vaults = tokens.filter(i => i.address === pool.vault);
         let sum = 0n;
         for (const order of direct) {
           if (typeof order !== "object" || !("fields" in order) || order.fields.length !== 4 ||
               fields(order.fields[0], 2).join(":") !== pool.poolId) throw Error("Surf Lending: invalid liquidation order");
           const id = fields(order.fields[3], 2).join(":");
-          const matches = vaults.filter(v => pledged(pool,v).id === id);
+          const matches = vaults.filter(v => pledged(pool, v).id === id);
           if (matches.length !== 1) throw Error("Surf Lending: unmatched liquidation order");
           sum += pledged(pool, matches[0]).principal;
           record(matches[0]);
@@ -84,41 +155,17 @@ const fetch = async (options: FetchOptions) => {
         if (sum !== principal || vaults.length !== direct.length) throw Error("Surf Lending: wrong direct principal");
         continue;
       }
-
-      // Both forced liquidation and voluntary collateral repayment move the
-      // vault token to a processor. Trace the exact spent token to the script.
-      const processors = tokens.filter(i => /^addr1[qv]/.test(i.address));
-      if (!processors.length) continue;
-      if (processors.length !== 1) throw Error("Surf Lending: ambiguous processor settlement");
-      const source = processors[0];
-      const loan = await origin(pool, source.address, source);
-      if (!loan || loan.principal !== principal) throw Error("Surf Lending: unmatched settlement");
-      const tags = await cardano.getTxMetadata({ txHash: loan.ref.tx_hash });
-      const liquidation = tags.find(t => t.label === "674" && t.json_metadata?.msg?.some(
-        (m: unknown) => typeof m === "string" && m.startsWith("Surf - Liquidate - ")));
-      if (liquidation) {
-        // Surf splits each borrow reference into its 64-character hash and :index.
-        const ids = liquidation.json_metadata.data?.borrowIds;
-        if (!Array.isArray(ids) || !ids.some((h, i) => i % 2 === 0 && h + ids[i + 1] === loan.id))
-          throw Error("Surf Lending: liquidation reference mismatch");
-        record(loan.vault);
-      } else {
-        const closing = await cardano.getTxMetadata({ txHash });
-        if (!closing.some(t => t.label === "674" && t.json_metadata?.msg?.some(
-          (m: unknown) => typeof m === "string" && m.startsWith("Surf - Repay with Collateral - "))))
-          throw Error("Surf Lending: unknown processor settlement " + txHash);
-      }
     }
   });
   return { dailyCollateralLiquidated };
 };
 
-const description = "Gross collateral of liquidated loans on the Cardano pool settlement date, including direct orders and forced sales with a verified processor path and matching Surf liquidation reference. Excludes extra ADA deposits. No separate addition for debt, fees or swaps.";
+const description = "Gross pledged collateral on the UTC day the vault is seized. Direct liquidations match an applied liquidation order and pool debt reduction. Forced liquidations match the spent vault, authentication token transfer and Flow or Surf liquidation metadata by loan ID. SPLASH, ASCEND and HOSKY in the mapped ADA markets are converted to ADA using the liquidation transaction’s oracle reference. Excludes extra ADA, voluntary repayments, fees and downstream swaps.";
 const adapter: SimpleAdapter = {
   version: 2,
   chains: [CHAIN.CARDANO],
-  start: "2026-10-01",
-  pullHourly: false,
+  start: "2025-07-15",
+  pullHourly: false, // Daily address scans avoid repeating the entire registry each hour.
   fetch,
   methodology: { CollateralLiquidated: description },
   breakdownMethodology: { CollateralLiquidated: { [label]: description } },

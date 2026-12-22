@@ -1,7 +1,7 @@
 import { decodePlutusData, PlutusData } from "../../helpers/cardano";
 import type pools from "./pools.json";
 
-type Market = typeof pools[number];
+type Market = Pick<typeof pools[number], "poolId" | "nft" | "address">;
 type Utxo = { address: string; amount: { unit: string; quantity: string }[]; inline_datum: string | null };
 
 export function fields(value: PlutusData, count: number): PlutusData[] {
