@@ -7,6 +7,11 @@ import { sleep } from "../../utils/utils";
 const MARKETS_ENDPOINT = "https://exchange-api.evedex.com/api/market/instrument";
 const OHLCV_ENDPOINT = "https://market-data-api.evedex.com/api/history";
 
+// Candles before these times are copied from another exchange, not Evedex trades
+const TRADING_START: Record<string, number> = {
+    SOXLUSD: Date.parse("2026-12-21T15:00:00Z"),
+};
+
 async function fetch(options: FetchOptions) {
     const dailyVolume = options.createBalances();
     const marketsData = await fetchURL(MARKETS_ENDPOINT);
@@ -17,9 +22,11 @@ async function fetch(options: FetchOptions) {
 
     await PromisePool.withConcurrency(1)
         .for(markets)
+        .handleError((error) => { throw error; })
         .process(async (market) => {
             const ohlcvData = await fetchURLAutoHandleRateLimit(`${OHLCV_ENDPOINT}/${market}/list?after=${after}&before=${before}&group=1h`);
-            const todaysData = ohlcvData.filter(data => data[0] >= options.startOfDay * 1000 && data[0] < options.endTimestamp * 1000);
+            const from = Math.max(options.startOfDay * 1000, TRADING_START[market] ?? 0);
+            const todaysData = ohlcvData.filter(data => data[0] >= from && data[0] < options.endTimestamp * 1000);
             dailyVolume.addUSDValue(todaysData.reduce((acc: number, data: any) => acc + data[5] / 2, 0)); //They count both maker and taker volume in candles
             await sleep(1000);
         });

@@ -1,5 +1,6 @@
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
+import { EXPLOIT_END, EXPLOIT_OPEN_INTEREST } from "../helpers/synfutures";
 
 const OBSERVER = "0xDb166a6E454d2a273Cd50CCD6420703564B2a830";
 
@@ -35,10 +36,13 @@ const fetch = async (options: FetchOptions) => {
   live.forEach((inst: any, i: number) => {
     const quote = settings[i].quote;
     const quoteDecimals = Number(settings[i].decimals);
+    const exploitOi = options.toTimestamp >= EXPLOIT_END ? EXPLOIT_OPEN_INTEREST[inst.instrumentAddr.toLowerCase()] ?? 0n : 0n;
 
     inst.amms.forEach((amm: any, j: number) => {
       if (Number(amm.status) !== AMM_STATUS_TRADING) return;
-      const oi = BigInt(amm.openInterests);
+      const reportedOi = BigInt(amm.openInterests);
+      if (reportedOi < exploitOi) throw new Error(`${inst.symbol} open interest fell below the exploit positions, update EXPLOIT_OPEN_INTEREST`);
+      const oi = reportedOi - exploitOi;
       if (oi === 0n) return;
       const markPrice = BigInt(inst.markPrices[j]);
 

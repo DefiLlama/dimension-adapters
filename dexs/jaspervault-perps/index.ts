@@ -1,6 +1,6 @@
 import { FetchOptions, SimpleAdapter } from "../../adapters/types"
 import { CHAIN } from "../../helpers/chains"
-import { JVUSD, getJasperLogs, orderInfo } from "../../helpers/jaspervault"
+import { JVUSD, getJasperLogs, isExploitOrder, orderInfo } from "../../helpers/jaspervault"
 
 const execution = "(uint256 premiumAmount, uint256 freePremiumAmount, uint256 acctulyQuantity, uint256 strikePrice, uint256 lockPrice, uint256 slippage, uint256 marginLocked, uint256 strikeAmount, uint256 lockAmount, uint256 platformFee, uint256 entryPrice)"
 const openEvent = `event CreatePerpsOrder(uint64 _orderID, ${orderInfo} _info, ${execution} _result)`
@@ -16,15 +16,15 @@ async function fetch(options: FetchOptions) {
   let volume = 0n
 
   for (const eventAbi of [openEvent, increaseEvent]) {
-    for (const { _info, _orderInfo, _result } of await getJasperLogs(options, orders, eventAbi)) {
+    for (const { _orderID, _info, _orderInfo, _result } of await getJasperLogs(options, orders, eventAbi)) {
       const info = _info ?? _orderInfo._info
-      if (info.premiumSign.premiumAsset.toLowerCase() !== JVUSD) continue
+      if (info.premiumSign.premiumAsset.toLowerCase() !== JVUSD || isExploitOrder(_orderID ?? _orderInfo.orderID, info.recipient)) continue
       volume += BigInt(_result.acctulyQuantity) * BigInt(_result.entryPrice)
     }
   }
 
-  for (const { _result } of await getJasperLogs(options, settlement, closeEvent)) {
-    if (_result.permiumAsset.toLowerCase() !== JVUSD) continue
+  for (const { _params, _result } of await getJasperLogs(options, settlement, closeEvent)) {
+    if (_result.permiumAsset.toLowerCase() !== JVUSD || isExploitOrder(_params._orderID, _result.recipient)) continue
     const underlyingPrice = Number(_result.orderType) === 1 ? _result.strikeAssetPrice : _result.lockAssetPrice
     volume += BigInt(_result.quantity) * BigInt(underlyingPrice)
   }
