@@ -80,6 +80,7 @@ const ContractAbis = {
   pricePerShare: 'uint256:pricePerShare',
   performanceFee: 'uint16:performanceFee',
   managementFee: 'uint16:managementFee',
+  totalDebt: 'uint256:totalDebt',
   accountant: 'address:accountant',
   // Accountant.Fee struct, bps
   getVaultConfig: 'function getVaultConfig(address) view returns (uint16 managementFee, uint16 performanceFee, uint16 refundRatio, uint16 maxFee, uint16 maxGain, uint16 maxLoss, bool custom)',
@@ -104,6 +105,7 @@ interface IVault {
   performanceFeeRate: number;
   managementFeeRate: number;
   maxFeeRate?: number;
+  feeBearingDebt?: number;
   decimals: number;
   isV1: boolean;
 }
@@ -232,6 +234,12 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
     calls: configs.map((config: any) => config.address),
     permitFailure: true,
   })
+  // management fee is charged on debt deployed to strategies, not on idle assets
+  const vaultTotalDebt = await options.api.multiCall({
+    abi: ContractAbis.totalDebt,
+    calls: configs.map((config: any) => config.address),
+    permitFailure: true,
+  })
   const vaultDecimals = await options.api.multiCall({
     abi: ContractAbis.decimals,
     calls: configs.map((config: any) => config.address),
@@ -257,6 +265,7 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
         performanceFeeRate,
         managementFeeRate,
         maxFeeRate: Number(accountantFees[idx]?.maxFee ?? 0) / 1e4,
+        feeBearingDebt: vaultTotalDebt[idx] == null ? undefined : Number(vaultTotalDebt[idx]),
         decimals: vaultDecimals[idx],
         isV1: false,
       })
@@ -279,7 +288,8 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
     let performanceFees = 0
     let managementFees = 0
     if (tf > 0 && vault.performanceFeeRate < 1) {
-      managementFees = vault.totalSupply * vault.priceShareAfter / (10 ** priceDecimals) * vault.managementFeeRate * (options.toTimestamp - options.fromTimestamp) / (365 * 24 * 3600)
+      const managedAssets = vault.feeBearingDebt ?? vault.totalSupply * vault.priceShareAfter / (10 ** priceDecimals)
+      managementFees = managedAssets * vault.managementFeeRate * (options.endTimestamp - options.startTimestamp) / (365 * 24 * 3600)
       fees = (tf + managementFees) / (1 - vault.performanceFeeRate)
       performanceFees = fees * vault.performanceFeeRate
       const maxFeeRate = vault.maxFeeRate ?? 0
