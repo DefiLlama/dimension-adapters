@@ -8,3 +8,20 @@ export const orderInfo = "(address holder, address writer, address recipient, ui
 export function getJasperLogs(options: FetchOptions, target: string, eventAbi: string) {
   return options.getLogs({ target, eventAbi, maxBlockRange: 9000 })
 }
+
+// 2026-12-22 exploit: $1-strike BTC protection calls bought at 56% of fair value and closed seconds later at full value
+const EXPLOITS = [{
+  fromOrder: 37593,
+  toOrder: 37663,
+  recipients: new Set([
+    "0x54a9e3ede48f6f826319b277d2daddf85feed4c0",
+    "0x71fb8cacef2d935e2b06c59c410f0e66400fad9c",
+    "0xb476b3e811ea7342dcae0c861967f6485adadb9f",
+    "0xd00fcd0700b5dcbd561a98915bbe451f991b6415",
+  ]),
+}]
+
+export function isExploitOrder(orderId: bigint, recipient: string) {
+  return EXPLOITS.some(({ fromOrder, toOrder, recipients }) =>
+    Number(orderId) >= fromOrder && Number(orderId) <= toOrder && recipients.has(recipient.toLowerCase()))
+}

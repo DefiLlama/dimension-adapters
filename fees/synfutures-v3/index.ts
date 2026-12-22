@@ -1,5 +1,6 @@
 import { CHAIN } from "../../helpers/chains";
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
+import { EXPLOIT_TXS } from "../../helpers/synfutures";
 import { METRIC } from "../../helpers/metrics";
 
 const GATE = "0x208B443983D8BcC8578e9D86Db23FbA547071270";
@@ -21,15 +22,16 @@ const fetch = async (options: FetchOptions) => {
 
   const instruments: string[] = await options.api.call({ target: GATE, abi: abis.getAllInstruments });
   const settings = await options.api.multiCall({ target: OBSERVER, abi: abis.getSetting, calls: instruments });
-  const trades = await options.getLogs({ targets: instruments, eventAbi: abis.Trade, flatten: false });
-  const sweeps = await options.getLogs({ targets: instruments, eventAbi: abis.Sweep, flatten: false });
+  const trades = await options.getLogs({ targets: instruments, eventAbi: abis.Trade, flatten: false, onlyArgs: false });
+  const sweeps = await options.getLogs({ targets: instruments, eventAbi: abis.Sweep, flatten: false, onlyArgs: false });
 
   instruments.forEach((_, i) => {
     let notional = 0n;
     let filledByOrders = 0n;
-    for (const fill of [...trades[i], ...sweeps[i]]) {
-      notional += BigInt(fill.entryNotional);
-      filledByOrders += BigInt(fill.takenValue);
+    for (const { transactionHash, args } of [...trades[i], ...sweeps[i]]) {
+      if (EXPLOIT_TXS.has(transactionHash)) continue;
+      notional += BigInt(args.entryNotional);
+      filledByOrders += BigInt(args.takenValue);
     }
     if (notional === 0n) return;
 

@@ -1,6 +1,6 @@
 import { FetchOptions, SimpleAdapter } from "../../adapters/types"
 import { CHAIN } from "../../helpers/chains"
-import { JVUSD, getJasperLogs, orderInfo } from "../../helpers/jaspervault"
+import { JVUSD, getJasperLogs, isExploitOrder, orderInfo } from "../../helpers/jaspervault"
 
 // Jasper Vault issuer of expiring protection options (PPO) attached to perpetual orders.
 const issuer = "0xc074129df24aa2cb5422b3d86f84e3e0f491139d"
@@ -12,8 +12,8 @@ async function fetch(options: FetchOptions) {
   let notional = 0n
   let premium = 0n
 
-  for (const { _createData: { _info }, _optionData } of await getJasperLogs(options, issuer, optionIssuedEvent)) {
-    if (_optionData.premiumAsset.toLowerCase() !== JVUSD) continue
+  for (const { _createData: { _info, _orderId }, _optionData } of await getJasperLogs(options, issuer, optionIssuedEvent)) {
+    if (_optionData.premiumAsset.toLowerCase() !== JVUSD || isExploitOrder(_orderId, _info.recipient)) continue
     const strikeInJVUSD = _info.premiumSign.lockAsset.toLowerCase() === JVUSD ? _optionData.lockAmount : _optionData.strikeAmount
     notional += BigInt(_info.quantity) * BigInt(strikeInJVUSD)
     premium += BigInt(_optionData.premiumAmount) - BigInt(_optionData.freePremiumAmount)
