@@ -44,10 +44,10 @@ const fetchFromApi = async (options: FetchOptions) => {
     httpGet(`${DIGEST_URL}?from=${date}&to=${date}`),
     httpGet(`${VALIDATOR_URL}?from=${date}&to=${date}`),
   ]);
-  const feeDay = feesRes.daily.find((d: any) => d.date === date);
+  const feeDay = (feesRes.daily ?? []).find((d: any) => d.date === date);
 
   const dailyRevenue = options.createBalances();
-  for (const row of feeDay.byOperation) {
+  for (const row of feeDay?.byOperation ?? []) {
     if (isExploitRow(date, row)) continue;
     const usd = Number(row.usd);
     if (!Number.isFinite(usd)) throw new Error(`Hylo API returned a bad usd value for ${date}: ${JSON.stringify(row)}`);
@@ -55,8 +55,8 @@ const fetchFromApi = async (options: FetchOptions) => {
   }
 
   const dailySupplySideRevenue = options.createBalances();
-  const digestDay = digestRes.daily.find((d: any) => d.date === date);
-  for (const market of digestDay.markets) {
+  const digestDay = (digestRes.daily ?? []).find((d: any) => d.date === date);
+  for (const market of digestDay?.markets ?? []) {
     if (market.yieldToPool) dailySupplySideRevenue.addUSDValue(Number(market.yieldToPool.usd), "Earn Pool Yield");
   }
 
