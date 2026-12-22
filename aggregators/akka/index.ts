@@ -1,5 +1,7 @@
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
+import ADDRESSES from "../../helpers/coreAssets.json";
 import { CHAIN } from "../../helpers/chains";
+import { isCoreAsset } from "../../helpers/prices";
 import {METRIC} from "../../helpers/metrics";
 
 const swapEvent =
@@ -11,6 +13,9 @@ type ChainConfig = {
   deadFrom?: string;
   fetch: typeof fetch;
 };
+
+const isNativeOrCore = (chain: string, asset: string) =>
+  asset === ADDRESSES.null || asset.toLowerCase() === ADDRESSES.GAS_TOKEN_2 || isCoreAsset(chain, asset);
 
 const fetch = async (options: FetchOptions) => {
   const dailyVolume = options.createBalances();
@@ -24,7 +29,9 @@ const fetch = async (options: FetchOptions) => {
   });
 
   for (const log of logs) {
-    dailyVolume.add(log.tokenIn, log.amountIn);
+    // book the native/core side, so a mispriced thin token can't inflate the day
+    if (isNativeOrCore(options.chain, log.tokenIn)) dailyVolume.add(log.tokenIn, log.amountIn);
+    else if (isNativeOrCore(options.chain, log.tokenOut)) dailyVolume.add(log.tokenOut, log.amountOut);
     dailyFees.add(log.tokenOut, log.fee, METRIC.SWAP_FEES);
     dailyRevenue.add(log.tokenOut, log.fee, "Swap fees to protocol");
   }
