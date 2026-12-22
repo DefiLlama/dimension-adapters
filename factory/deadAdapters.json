@@ -820,110 +820,6 @@
         "runAtCurrTime": false
       }
     },
-    "odos": {
-      "commit": "79df3bd74a7bab0e7f6358ec4b7d9c6991da159b",
-      "codePath": "aggregators/odos",
-      "module": {
-        "version": 2,
-        "pullHourly": true,
-        "methodology": {
-          "Fees": "All fees paid by users for using Odos services.",
-          "UserFees": "All fees paid by users for using Odos services.",
-          "Revenue": "Revenue is equal to the fees collected.",
-          "HoldersRevenue": "No revenue distributed to ODOS holders.",
-          "SupplySideRevenue": "No revenue distributed to supply side.",
-          "ProtocolRevenue": "Revenue is equal to the fees collected."
-        },
-        "fetch": "_f",
-        "start": "2023-07-14",
-        "deadFrom": "2026-07-30",
-        "chains": [
-          "ethereum",
-          "arbitrum",
-          "optimism",
-          "base",
-          "polygon",
-          "avax",
-          "bsc",
-          "fantom",
-          "era",
-          "mode",
-          "linea",
-          "mantle",
-          "scroll",
-          "fraxtal",
-          "sonic",
-          "unichain"
-        ],
-        "adapter": {
-          "ethereum": {
-            "fetch": "_f",
-            "start": "2023-07-14"
-          },
-          "arbitrum": {
-            "fetch": "_f",
-            "start": "2023-07-14"
-          },
-          "optimism": {
-            "fetch": "_f",
-            "start": "2023-07-14"
-          },
-          "base": {
-            "fetch": "_f",
-            "start": "2023-07-14"
-          },
-          "polygon": {
-            "fetch": "_f",
-            "start": "2023-07-14"
-          },
-          "avax": {
-            "fetch": "_f",
-            "start": "2023-07-14"
-          },
-          "bsc": {
-            "fetch": "_f",
-            "start": "2023-07-14"
-          },
-          "fantom": {
-            "fetch": "_f",
-            "start": "2023-07-14"
-          },
-          "era": {
-            "fetch": "_f",
-            "start": "2023-07-14"
-          },
-          "mode": {
-            "fetch": "_f",
-            "start": "2023-07-14"
-          },
-          "linea": {
-            "fetch": "_f",
-            "start": "2023-07-14"
-          },
-          "mantle": {
-            "fetch": "_f",
-            "start": "2023-07-14"
-          },
-          "scroll": {
-            "fetch": "_f",
-            "start": "2023-07-14"
-          },
-          "fraxtal": {
-            "fetch": "_f",
-            "start": "2023-07-14"
-          },
-          "sonic": {
-            "fetch": "_f",
-            "start": "2023-07-14"
-          },
-          "unichain": {
-            "fetch": "_f",
-            "start": "2023-07-14"
-          }
-        },
-        "runAtCurrTime": false
-      }
-    },
     "ooia": {
       "commit": "79df3bd74a7bab0e7f6358ec4b7d9c6991da159b",
       "codePath": "aggregators/ooia",
@@ -5270,27 +5166,6 @@
         },
         "version": 1,
         "runAtCurrTime": true
-      }
-    },
-    "kriya-clmm": {
-      "commit": "f87f9543a7906b671a14395ef1e44db86a181100",
-      "codePath": "dexs/kriya-clmm",
-      "module": {
-        "version": 1,
-        "fetch": "_f",
-        "chains": [
-          "sui"
-        ],
-        "start": "2023-05-09",
-        "runAtCurrTime": true,
-        "deadFrom": "2026-04-29",
-        "adapter": {
-          "sui": {
-            "fetch": "_f",
-            "start": "2023-05-09",
-            "runAtCurrTime": true
-          }
-        }
       }
     },
     "ktx-derivatives": {

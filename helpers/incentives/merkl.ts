@@ -187,7 +187,8 @@ const getComputedUntil = (campaign: MerklCampaign): number => {
   ) {
     return endTs;
   }
-  if (campaign.campaignStatus.status === "SUCCESS" && computedUntil > Number(campaign.startTimestamp)) return endTs;
+  const status = campaign.campaignStatus.status;
+  if ((status === "SUCCESS" || status === "PROCESSING") && computedUntil > Number(campaign.startTimestamp)) return endTs;
   return computedUntil;
 };
 

@@ -59,10 +59,10 @@ const fetch = async (options: FetchOptions) => {
   const after = new Date(startTimestamp * 1000).toISOString();
   const before = new Date(endTimestamp * 1000).toISOString();
 
-  // Avoid error handling for easy backfill 
   const { results: volumes } = await PromisePool
     .withConcurrency(2)
     .for(markets)
+    .handleError((error) => { throw error; })
     .process(async (market) => {
       const candles = await fetchURLAutoHandleRateLimit(`${URLS.ohlcv}/${market}/list?after=${after}&before=${before}&group=1h`);
       return candles

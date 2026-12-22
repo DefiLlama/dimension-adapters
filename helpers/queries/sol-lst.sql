@@ -46,20 +46,36 @@ WITH
             AND block_time<=from_unixtime({{end}})
             {{exclude_mints_filter}}
     ),
-    --   action='transfer' -> deposit/withdrawal fees paid by users on their principal,
-    --                        which are NOT part of the staking rewards
-    user_paid_fees AS (
-        SELECT
-            'dailyUserFees' as metric_type,
-            SUM(amount)/POW(10, 9) as amount
+    deposit_instructions AS (
+        SELECT DISTINCT
+            tx_id,
+            outer_instruction_index
         FROM
             tokens_solana.transfers
         WHERE
-            to_token_account='{{lst_fee_token_account}}'
+            action='mint'
             AND token_mint_address='{{lst_mint}}'
-            AND action='transfer'
+            AND to_token_account!='{{lst_fee_token_account}}'
             AND block_time>=from_unixtime({{start}})
             AND block_time<=from_unixtime({{end}})
+    ),
+    user_paid_fees AS (
+        SELECT
+            'dailyUserFees' as metric_type,
+            SUM(t.amount)/POW(10, 9) as amount
+        FROM
+            tokens_solana.transfers t
+            LEFT JOIN deposit_instructions d ON d.tx_id=t.tx_id
+            AND d.outer_instruction_index=t.outer_instruction_index
+        WHERE
+            t.to_token_account='{{lst_fee_token_account}}'
+            AND t.token_mint_address='{{lst_mint}}'
+            AND (
+                t.action='transfer'
+                OR (t.action='mint' AND d.tx_id IS NOT NULL)
+            )
+            AND t.block_time>=from_unixtime({{start}})
+            AND t.block_time<=from_unixtime({{end}})
     )
 SELECT
     metric_type,

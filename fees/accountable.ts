@@ -25,16 +25,7 @@ const config: Record<string, { factories: string[], start: string }> = {
     ],
     start: "2026-01-16",
   },
-  // Base was commented out on the assumption that Accountable had no active vault
-  // left on this chain. That is no longer true: Yieldpoint yUTY (vault
-  // 0x4C18E2bb..., strategy 0xC2e2944d...) is live and OPEN_TERM, holding ~1,000,043
-  // yUTY with a 30000 (3%) performanceFee and a 100% protocolSplit, so it does accrue
-  // protocol revenue. Re-enabled 2026-09-18.
-  // CAVEAT: this currently books ~$0 regardless, because DefiLlama has no price for
-  // yUTY (0xBa515EEd...) -- coins.llama.fi returns an empty object for it, so every
-  // yUTY-denominated amount values to zero. The other three base vaults hold dust
-  // (2 USDC, 58 USDC, 0). The numbers here start being meaningful only once yUTY is
-  // priced; the enumeration is wired up now so that happens with no further change.
+  // Yieldpoint yUTY (strategy 0xC2e2944d...) has no price yet, so Base books ~$0 until it is priced
   [CHAIN.BASE]: {
     factories: [
       "0x2A7F22f81A3d301b8f0EAf4f09a78558c91Fc69a",
@@ -89,16 +80,8 @@ const config: Record<string, { factories: string[], start: string }> = {
   },
 };
 
-// The two looping vaults on monad are EOA-deployed, so enumeration does not reach
-// them, and they are deliberately NOT added here:
-//   aHYPER Looping Vault    vault 0x23b148d8f389C5821739381f1FF87bB7e1162566, strategy 0xE19b272b2fe4a54103A41F9B1c65dB3D2F6d886D
-//   aHyperBTC Looping Vault vault 0x721928108fA84aE8A13545BFEe3e6958626Cee60, strategy 0x3d60d5786Fbe59B8cD5370c6280bE65B572EcA3b
-// Each one loops the shares of an Accountable vault this adapter already tracks
-// (aHYPER = Hyperithm Delta Neutral Vault, aHyperBTC = Hyperithm Delta Neutral
-// cbBTC Vault) as Morpho collateral. Their yield is that vault's yield on the
-// looped shares, already booked under it, net of the Morpho borrow cost, so
-// counting them here would double count. They charge no fee of their own either:
-// neither strategy has minted fee shares since deployment.
+// Monad looping vaults aHYPER (strategy 0xE19b272b2fe4a54103A41F9B1c65dB3D2F6d886D) and aHyperBTC (strategy 0x3d60d5786Fbe59B8cD5370c6280bE65B572EcA3b)
+// are left out: they loop shares of tracked Hyperithm vaults, whose yield is already counted
 const EXTRA_STRATEGIES: Record<string, { address: string, deployedOn: string }[]> = {};
 
 const abis = {
@@ -115,13 +98,8 @@ const abis = {
   performanceFee: "function performanceFee(address) view returns (uint256)",
   managerSplit: "function managerSplit(address,bool) view returns (uint256)",
   managerSplitLegacy: "function managerSplit(address) view returns (uint256)",
-  // Absent on v1.0 strategies (no version() at all) — a failed read is treated
-  // as "legacy", same convention as managementFee/managerSplit below.
   version: "function version() view returns (uint256)",
   treasury: "function treasury() view returns (address)",
-  delinquencyStartTime:
-    "function delinquencyStartTime() view returns (uint256)",
-  penaltiesEnabled: "function penaltiesEnabled() view returns (bool)",
   loan: "function loan() view returns ((uint256 minDeposit,uint256 minRedeem,uint256 maxCapacity,uint256 minCapacity,uint256 reserveThreshold,uint256 outstandingPrincipal,uint256 outstandingInterest,uint256 drawableFunds,uint256 interestRate,uint256 lateInterestPenalty,uint256 claimableInterest,uint256 interestInterval,uint256 startTime,uint256 termsSetTime,uint256 termsUpdateTime,uint256 duration,uint256 depositPeriod,uint256 acceptGracePeriod,uint256 withdrawalPeriod,uint256 lateInterestGracePeriod))",
   feeSharesMinted:
     "event FeeSharesMinted(address indexed recipient, uint256 shares)",
@@ -131,12 +109,9 @@ const abis = {
     "event UpfrontFeeCollected(uint256 managerAmount, uint256 protocolAmount, uint256 totalFee)",
 };
 
-// `scaleFactor()` on the credit strategies is an accrual index scaled by 1e36,
-// not the 1e18 that is usual elsewhere.
+// scaleFactor() is scaled by 1e36
 const PRECISION = 10n ** 36n;
-// Accountable's FeeManager expresses every fee and every split against 1e6, so
-// these are not basis points: a `performanceFee` of 100_000 is 10% and a
-// `managerSplit` of 500_000 is an even split.
+// FeeManager fees and splits are out of 1e6 (performanceFee 100_000 = 10%)
 const FEE_DENOMINATOR = 1_000_000n;
 const DEPOSITORS = "Earnings To Depositors";
 const MANAGER = "Fees To Vault Manager";
@@ -153,9 +128,7 @@ const listStrategies = async (options: FetchOptions): Promise<string[]> => {
     permitFailure: true,
   });
 
-  // A single null is expected: the factories are CREATE2-deployed, so the same
-  // address is listed on every chain and reverts on the ones it was never
-  // deployed to. All of them failing is an RPC problem, not an empty chain.
+  // factories share CREATE2 addresses across chains, so a null is a factory not deployed on this chain
   if (factories.length && counts.every((c: any) => c === null))
     throw new Error(
       `Accountable: every factory call failed on ${api.chain}, refusing to report zero`,
@@ -174,8 +147,6 @@ const listStrategies = async (options: FetchOptions): Promise<string[]> => {
     })
     : [];
 
-  // A page is only requested for a factory that reported a non-zero count, so a
-  // null here is a failed read and must not be silently treated as no vaults.
   const seen = new Set<string>();
   lists.forEach((list: any, i: number) => {
     if (!list)
@@ -240,21 +211,6 @@ const fetch = async (options: FetchOptions) => {
     calls: strategies,
     permitFailure: true,
   });
-  const npEnd = await toApi.multiCall({
-    abi: abis.netPrincipal,
-    calls: strategies,
-    permitFailure: true,
-  });
-  const delinqStart = await toApi.multiCall({
-    abi: abis.delinquencyStartTime,
-    calls: strategies,
-    permitFailure: true,
-  });
-  const penaltiesOn = await toApi.multiCall({
-    abi: abis.penaltiesEnabled,
-    calls: strategies,
-    permitFailure: true,
-  });
   const escrows = await toApi.multiCall({
     abi: abis.escrow,
     calls: strategies,
@@ -265,20 +221,11 @@ const fetch = async (options: FetchOptions) => {
   const priced: number[] = [];
   const upfront: number[] = [];
   strategies.forEach((_, i) => {
-    // Every strategy has a vault, so a null here is a failed read rather than a
-    // strategy to skip, and skipping it would drop its whole day of yield.
     if (!vaults[i])
       throw new Error(
         `Accountable: could not read the vault of ${strategies[i]} on ${options.chain}`,
       );
-    // `scaleFactor()` only exists on the credit strategies, so a revert is the
-    // classification signal here rather than a failed read. It is taken at the
-    // closing block alone: a strategy created mid-window answers at the end but
-    // not at the start, and requiring both would route it down the wrong path.
-    // `escrow()` only exists on the collateral fixed-term strategies, which
-    // answer neither `scaleFactor()` nor carry a share price worth measuring:
-    // their only charge is a one-off fee taken at loan acceptance, and on the
-    // share-price path that fee would read as a loss to depositors.
+    // credit strategies answer scaleFactor() (read at the close so new ones count); collateral fixed-term ones answer escrow()
     if (escrows[i]) upfront.push(i);
     else if (sfEnd[i] !== null) lending.push(i);
     else priced.push(i);
@@ -302,75 +249,23 @@ const fetch = async (options: FetchOptions) => {
     dailyProtocolRevenue.add(token, protocol, PROTOCOL);
   };
 
-  // Interest is charged on the principal actually drawn. The current strategy
-  // generation exposes it as `netPrincipal()`; the first one does not, and the
-  // debt it does expose is stored scaled by the accrual index, which brackets
-  // the answer: `outstandingPrincipal` is the value if every draw happened at
-  // today's index, `outstandingPrincipal * index` the value if every draw
-  // happened at index 1. Under roughly uniform draws the average index at draw
-  // sits at the midpoint, which is what is taken below; measured against the
-  // reference series on two spread dates it landed within 1.6%.
-  const drawn = (np: any, loan: any, sf: any) => {
-    if (np !== null && np !== undefined) return big(np);
-    if (!loan) return 0n;
-    const scaled = big(loan.outstandingPrincipal);
-    const index = big(sf);
-    if (index <= PRECISION) return scaled;
-    return (scaled * (PRECISION + index)) / (2n * PRECISION);
-  };
-
-  const elapsed = BigInt(
-    Math.round(options.endTimestamp - options.startTimestamp),
-  );
-  const YEAR = 365n * 86400n;
-
-  const DAY = 86400n;
   const windowStart = BigInt(Math.round(options.startTimestamp));
   const windowEnd = BigInt(Math.round(options.endTimestamp));
 
-  const analyticInterest = (i: number, base: bigint) => {
-    const loan = loansEnd[i] || loansStart[i];
-    if (!loan) return 0n;
-    const rate = big(loan.interestRate);
-
-    let penaltySeconds = 0n;
-    const started = big(delinqStart[i]);
-    if (penaltiesOn[i] && started > 0n) {
-      const penaltyFrom = started + big(loan.lateInterestGracePeriod);
-      const from = penaltyFrom > windowStart ? penaltyFrom : windowStart;
-      if (windowEnd > from) penaltySeconds = windowEnd - from;
-      if (penaltySeconds > elapsed) penaltySeconds = elapsed;
-    }
-    const penalty = penaltySeconds > 0n ? big(loan.lateInterestPenalty) : 0n;
-
-    // The two rates run on different periods, and the contract's own accrual
-    // reflects that: its interest term divides `interestRate` by a year, while
-    // its penalty term divides `lateInterestPenalty` by a single day. So
-    // `interestRate` is prorated over YEAR and `lateInterestPenalty` over DAY,
-    // both against FEE_DENOMINATOR.
-    return (
-      (base * (rate * elapsed * DAY + penalty * penaltySeconds * YEAR)) /
-      (YEAR * DAY * FEE_DENOMINATOR)
-    );
-  };
-
-  const active = lending
-    .map((i) => {
-      const base =
-        (drawn(npStart[i], loansStart[i], sfStart[i]) +
-          drawn(npEnd[i], loansEnd[i], sfEnd[i])) /
-        2n;
-      const previews =
-        sfStart[i] !== null && npStart[i] !== null && npEnd[i] !== null;
-      const interest = previews
-        ? (base * (big(sfEnd[i]) - big(sfStart[i]))) / PRECISION
-        : analyticInterest(i, base);
-      const debt =
-        loansEnd[i] && sfEnd[i]
-          ? (big(loansEnd[i].outstandingPrincipal) * big(sfEnd[i])) / PRECISION
-          : 0n;
-      return { i, interest, aum: debt > 0n ? debt : base };
-    })
+  // interest = debt shares (`loan().outstandingPrincipal`) * change in `scaleFactor()` / 1e36
+  // first-generation strategies (no `netPrincipal()`) store the index and catch it up on the opening shares at the next interaction
+  const active = lending.map((i) => {
+    if (sfStart[i] === null) return { i, interest: 0n }; // created inside the window
+    if (!loansStart[i] || !loansEnd[i])
+      throw new Error(
+        `Accountable: could not read the loan of ${strategies[i]} on ${options.chain}`,
+      );
+    const shares =
+      npStart[i] !== null
+        ? (big(loansStart[i].outstandingPrincipal) + big(loansEnd[i].outstandingPrincipal)) / 2n
+        : big(loansStart[i].outstandingPrincipal);
+    return { i, interest: (shares * (big(sfEnd[i]) - big(sfStart[i]))) / PRECISION };
+  });
 
   const orphan = [...active.map((a) => a.i), ...priced].find(
     (i) => !feeManagers[i],
@@ -380,10 +275,7 @@ const fetch = async (options: FetchOptions) => {
       `Accountable: no feeManager for ${strategies[orphan]} on ${options.chain}, refusing to book its yield as fee-free`,
     );
 
-  // Not tracked: the credit strategies' establishment fee, paid in the asset on
-  // repayment through `FeeManager.collect` and kept in full by the protocol.
-  // No live vault sets one (`establishmentFee` is 0 on all of them as of
-  // 2026-10-19), so it books nothing today.
+  // not tracked: establishmentFee via FeeManager.collect, 0 on every strategy as of 2026-10-19
   if (active.length) {
     const fmCall = (abi: string, extra?: boolean) =>
       toApi.multiCall({
@@ -411,22 +303,7 @@ const fetch = async (options: FetchOptions) => {
       permitFailure: true,
     });
 
-    // version() gates the fee-delivery mechanism, mirroring backend_new's
-    // ManagerFeeService._SHARE_FEE_MIN_VERSION: a v2+ strategy never leaves a
-    // fee balance in the FeeManager — performanceFee()/managementFee() are
-    // just rates — every crystallization mints vault shares straight to the
-    // recipient (FeeSharesMinted), so it has to be read from that event
-    // rather than estimated off accrued interest. Confirmed on monad
-    // 2026-09-08: the Hyperithm Delta Neutral Vault's (strategy
-    // 0xD0943c76ee287793559c1dF82E5B2B858Dd01Ef3) FeeManager switched that day from a
-    // performanceFee-only config to management-fee-only, and its strategy
-    // minted FeeSharesMinted for the very first time in the SAME transaction —
-    // a one-off catch-up of months of previously-accrued, not-yet-crystallized
-    // performance fee (~$570k) that a notional formula would never see, and
-    // would keep missing on every ordinary day after (management fee is never
-    // realized as a FeeManager balance on these contracts). A failed read is
-    // treated as "legacy" (v1.0), the same convention as the managementFee/
-    // managerSplit absences below.
+    // v2+ strategies mint fees as vault shares (FeeSharesMinted); older ones, or a failed version() read, apply performanceFee to interest
     const versions = await toApi.multiCall({
       abi: abis.version,
       calls: active.map((a) => strategies[a.i]),
@@ -445,17 +322,7 @@ const fetch = async (options: FetchOptions) => {
           parseLog: true,
         })
       : [];
-    // A contract upgrade (UUPS `Upgraded`) can bundle, in the SAME transaction,
-    // a one-off mint that migrates value already accrued and reported under
-    // the OLD fee model — not fresh income earned today. Confirmed on monad
-    // 2026-09-08: Hyperithm Delta Neutral's Upgraded + Initialized(v3) + Initialized(v4) +
-    // FeeStructureSet + both FeeSharesMinted events (400,699.82 to the manager,
-    // 133,566.61 to treasury) all fired in one execTransaction. That value was
-    // already recognized day by day under the prior performanceFee formula
-    // (see the legacy path below); booking it again here on the settlement day
-    // would double-count it. Excluded by transaction hash, not by date, so an
-    // ordinary same-day mint that happens to land after the upgrade still
-    // counts normally.
+    // mints inside an Upgraded tx migrate fees already booked under the old fee model
     const upgradeTxs = shareFeeTargets.length
       ? await options.getLogs({
           targets: shareFeeTargets,
@@ -469,10 +336,7 @@ const fetch = async (options: FetchOptions) => {
       ),
     );
 
-    // Grouped by (strategy, recipient): the recipient is the ground truth for
-    // manager-vs-protocol attribution. A split ratio read at the end of the
-    // window is not — Hyperithm Delta Neutral's very first mint paid out under the OLD split,
-    // in the same transaction that changed the split to the new one.
+    // the recipient, not the split read at window end, tells protocol from manager
     const mintedByRecipient: Record<string, Record<string, bigint>> = {};
     for (const log of mintLogs || []) {
       const strategyKey = log.address.toLowerCase();
@@ -509,7 +373,6 @@ const fetch = async (options: FetchOptions) => {
       if (shareFee[k]) {
         const totalShares = mintedTotals[k];
         if (totalShares === 0n) {
-          // Nothing crystallized this window — a real zero, not a gap to estimate.
           book(token, a.interest, 0n, 0n, METRIC.BORROW_INTEREST);
           return;
         }
@@ -531,17 +394,12 @@ const fetch = async (options: FetchOptions) => {
         const mintedValue = big(mintedValues[k]);
         const protocol = (mintedValue * protocolShares) / totalShares;
         const manager = mintedValue - protocol;
-        // Gross stays the window's own interest, full stop — a mint can
-        // crystallize months of prior accrual in one shot (the Hyperithm
-        // Delta Neutral catch-up above), and `book()`'s depositors leg is what absorbs that:
-        // it can go negative on such a day rather than being floored at zero.
-        // `allowNegativeValue` is set for exactly this.
+        // a mint can crystallize earlier accrual, so depositors can go negative here
         book(token, a.interest, manager, protocol, METRIC.BORROW_INTEREST);
         return;
       }
 
-      // Legacy (v1.0) path: fee accrues as an estimate against interest and is
-      // claimed later via Collected — unchanged.
+      // pre-v2: performanceFee applied to the window's interest
       if (perfFees[k] === null)
         throw new Error(
           `Accountable: could not read the performance fee of ${strategies[a.i]} on ${options.chain}`,
@@ -566,9 +424,7 @@ const fetch = async (options: FetchOptions) => {
       calls: pricedVaults,
       permitFailure: true,
     });
-    // A vault deployed mid-window cannot be read at the opening block at all,
-    // and that is the one case where a missing opening supply is legitimate
-    // rather than a failed read. This distinguishes the two.
+    // asset() at the open tells a vault deployed mid-window from a failed supply read
     const openedBefore = await fromApi.multiCall({
       abi: abis.asset,
       calls: pricedVaults,
@@ -586,10 +442,6 @@ const fetch = async (options: FetchOptions) => {
       parseLog: true,
     });
 
-    // Grouped by `log.address` rather than by call index: `getLogs` does not
-    // align its result with the target array, and indexing it would attribute
-    // one strategy's mints to another. Within a strategy, grouped by recipient:
-    // the recipient is what tells the treasury's share from the manager's.
     const pricedMintedByRecipient: Record<string, Record<string, bigint>> = {};
     for (const log of mintLogs || []) {
       const strategyKey = log.address.toLowerCase();
@@ -639,9 +491,6 @@ const fetch = async (options: FetchOptions) => {
         throw new Error(
           `Accountable: could not read the asset of ${strategies[priced[k]]} on ${options.chain}`,
         );
-      // Reading the opening supply as zero would price the whole window off a
-      // zero share amount and report no yield at all, so it is only allowed
-      // where the vault did not yet exist at that block.
       if (supply0[k] === null && openedBefore[k] !== null)
         throw new Error(
           `Accountable: could not read the opening supply of ${pricedVaults[k]} on ${options.chain}`,
@@ -649,19 +498,8 @@ const fetch = async (options: FetchOptions) => {
       const depositors = big(closeAssets[k]) - big(openAssets[k]);
       const gross = depositors + big(mintedAssets[k]);
 
-      // The fee is booked from the shares the strategy actually minted, not
-      // from `gross * performanceFee`. The performance fee is only charged on
-      // the share price above the high-water mark (`peakSharePrice`), and the
-      // management fee is charged on total assets regardless of performance,
-      // so a rate applied to the day's NAV change would book a fee on a
-      // recovery below the peak, a negative fee on a down day, and no
-      // management fee at all. Every accrual (NAV publish, deposit, redeem
-      // request) mints both fees straight to the manager and the treasury, so
-      // the mints are the exact amount charged; a window with no mint charged
-      // nothing. Fixed-term strategies also land on this path but pay their
-      // fees in the asset through `FeeManager.collect` on each interest
-      // payment rather than as minted shares, so their fees are not tracked
-      // here; none is live as of 2026-10-19.
+      // fees = shares actually minted (performance fee only above the high-water mark, management fee on assets);
+      // fixed-term strategies pay fees via FeeManager.collect, not tracked (none live as of 2026-10-19)
       const totalShares = minted[k];
       if (totalShares === 0n) {
         book(token, gross, 0n, 0n, METRIC.ASSETS_YIELDS);
@@ -686,15 +524,7 @@ const fetch = async (options: FetchOptions) => {
     });
   }
 
-  // Collateral fixed-term: interest is forced to zero, and the only charge is
-  // the management fee, taken once out of the principal when the borrower
-  // accepts (`principal * rate * duration / (1e6 * 365 days)`) and paid
-  // straight to the manager and the treasury, as `UpfrontFeeCollected` states.
-  // The rate it used is snapshotted into internal storage with no getter, so
-  // the event is the only exact record of the amount. It is spread evenly over
-  // the loan term rather than booked on the acceptance day, which keeps this
-  // path on the same accrual basis as the other two; the term is fixed at
-  // acceptance, so the slices add up to exactly the fee charged.
+  // collateral fixed-term: the only charge is the upfront fee (UpfrontFeeCollected), spread evenly over the loan term
   if (upfront.length) {
     const upfrontAssets = await toApi.multiCall({
       abi: abis.asset,
@@ -709,8 +539,7 @@ const fetch = async (options: FetchOptions) => {
         throw new Error(
           `Accountable: could not read the loan of ${strategies[i]} on ${options.chain}`,
         );
-      // `startTime` stays zero until the loan is accepted, and acceptance is
-      // what charges the fee.
+      // startTime is 0 until the loan is accepted
       const start = big(loan.startTime);
       const duration = big(loan.duration);
       if (start === 0n || duration === 0n) return;
@@ -748,8 +577,6 @@ const fetch = async (options: FetchOptions) => {
 
       accepted.forEach(({ i, k, duration, covered }) => {
         const log = acceptance[strategies[i].toLowerCase()];
-        // Acceptance always emits it, a zero fee included, so a miss is a
-        // failed read rather than a free loan.
         if (!log)
           throw new Error(
             `Accountable: no UpfrontFeeCollected for accepted loan ${strategies[i]} on ${options.chain}, refusing to report zero`,
@@ -818,7 +645,7 @@ const adapter: SimpleAdapter = {
   adapter: config,
   methodology,
   breakdownMethodology,
-  allowNegativeValue: true, // vault prices can fall
+  allowNegativeValue: true, // NAV vault prices can fall; a fee mint can exceed the window's interest
 };
 
 export default adapter;

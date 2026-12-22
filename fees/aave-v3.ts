@@ -260,7 +260,7 @@ export const AaveMarkets: {[key: string]: Array<AaveLendingPoolConfig>} = {
 }
 
 const methodology = {
-  Fees: 'Include borrow interest, flashloan fee, liquidation fee, penalty paid by borrowers, swap fees from the Aave frontend (Paraswap, then CoW Swap), Chainlink SVR (MEV recapture from Ethereum liquidations; on Base and Arbitrum it is part of the liquidation bonus already counted), and GHO Stability Module swap fees on Ethereum, Arbitrum, Plasma and Monad.',
+  Fees: 'Include borrow interest, flashloan fee, liquidation fee, penalty paid by borrowers, swap fees from the Aave frontend (Paraswap, then CoW Swap), and GHO Stability Module swap fees on Ethereum, Arbitrum, Plasma and Monad.',
   Revenue: 'Amount of fees go to Aave treasury.',
   SupplySideRevenue: 'Amount of fees distributed to suppliers.',
   ProtocolRevenue: 'Amount of fees go to Aave treasury.',
@@ -275,7 +275,6 @@ const breakdownMethodology = {
     [METRIC.FLASHLOAN_FEES]: 'Flashloan fees paid by flashloan borrowers and executors.',
     'Paraswap Partner Fees': 'Swap fees share from Paraswap from users by using Aave frontend.',
     'CowSwap Partner Fees': 'Partner fee on swaps made through CoW Swap from the Aave frontend, paid weekly by CoW Protocol to the Aave Collector since 23 April 2026.',
-    'Chainlink SVR': 'MEV recapture from Aave V3 Ethereum liquidations via Chainlink Smart Value Recapture infrastructure (Flashbots MEV-Share). 100% of recaptured value is forwarded to the Aave Collector. Available from April 2025.',
     'GSM Swap Fees': 'GHO fee charged on each swap between GHO and USDC or USDT (or their Aave waToken wrappers) in the GHO Stability Modules on Ethereum, Arbitrum, Plasma and Monad, counted when the swap happens.',
     'Borrow Interest GSM': 'Supplier interest on the USDC and USDT that the GHO Stability Modules hold as Aave waTokens: in the Ethereum Core market since 17 March 2025, on Plasma since 9 March 2026, on Monad since 2 September 2026 and on Arbitrum since 16 September 2026.',
   },
@@ -286,14 +285,14 @@ const breakdownMethodology = {
     [METRIC.FLASHLOAN_FEES]: 'A portion of fees paid by flashloan borrowers and executors.',
     'Paraswap Partner Fees': 'Swap fees share from Paraswap from users by using Aave frontend.',
     'CowSwap Partner Fees': 'All of the CoW Swap partner fee from the Aave frontend is paid to the Aave Collector.',
-    'Chainlink SVR': '100% of MEV recapture from Aave V3 Ethereum liquidations accrues to the Aave Collector. On Base and Arbitrum, 65% of the winning Chainlink SVR auction bids in Aave liquidations, counted at the liquidation.',
+    'Chainlink SVR': 'Part of the liquidation bonus that liquidators bid in Chainlink SVR auctions and that goes to the Aave Collector: on Ethereum the ETH the Chainlink SVR Safe pays the Collector, counted when paid; on Base and Arbitrum, 65% of the winning bids in Aave liquidations, counted at the liquidation.',
     'GSM Swap Fees': 'All GHO Stability Module swap fees accrue to the Aave Collector, the GSM GHO treasury.',
     'Borrow Interest GSM': 'All interest on the USDC and USDT waTokens held by the GHO Stability Modules, which the modules turn into GHO fees for the Aave Collector.',
   },
   SupplySideRevenue: {
     [METRIC.BORROW_INTEREST]: 'Amount of interest distributed to lenders from all markets (excluding GHO).',
     'Borrow Interest GHO': 'No supply side revenue for lenders on GHO market, nor on the GHO supplied by the Aave DAO GHO facilitators in the Prime and Horizon markets.',
-    [METRIC.LIQUIDATION_FEES]: 'Liquidation bonuses kept by liquidators, less the share of their Chainlink SVR bids on Base and Arbitrum that goes to the Aave Collector.',
+    [METRIC.LIQUIDATION_FEES]: 'Liquidation bonuses kept by liquidators, less the part of their Chainlink SVR bids that goes to the Aave Collector: on Ethereum the ETH the Chainlink SVR Safe pays the Collector, on the day paid (negative on days a payout is larger than the day\'s bonuses), and on Base and Arbitrum 65% of the bids, at the liquidation.',
     [METRIC.FLASHLOAN_FEES]: 'Flashloan fees paid by flashloan borrowers and executors are distributed to lenders.',
     'Borrow Interest GSM': 'No supply side revenue on the USDC and USDT waTokens held by the GHO Stability Modules.',
   },
@@ -304,7 +303,7 @@ const breakdownMethodology = {
     [METRIC.FLASHLOAN_FEES]: 'A portion of fees paid by flashloan borrowers and executors are collected by Aave treasury.',
     'Paraswap Partner Fees': 'Swap fees share from Paraswap from users by using Aave frontend.',
     'CowSwap Partner Fees': 'All of the CoW Swap partner fee from the Aave frontend is paid to the Aave Collector.',
-    'Chainlink SVR': '100% of MEV recapture from Aave V3 Ethereum liquidations accrues to the Aave Collector. On Base and Arbitrum, 65% of the winning Chainlink SVR auction bids in Aave liquidations, counted at the liquidation.',
+    'Chainlink SVR': 'Part of the liquidation bonus that liquidators bid in Chainlink SVR auctions and that goes to the Aave Collector: on Ethereum the ETH the Chainlink SVR Safe pays the Collector, counted when paid; on Base and Arbitrum, 65% of the winning bids in Aave liquidations, counted at the liquidation.',
     'GSM Swap Fees': 'All GHO Stability Module swap fees accrue to the Aave Collector, the GSM GHO treasury.',
     'Borrow Interest GSM': 'All interest on the USDC and USDT waTokens held by the GHO Stability Modules, which the modules turn into GHO fees for the Aave Collector.',
   },
@@ -333,10 +332,9 @@ const AaveNonBuybackTransactions = new Set([
 ].map((tx) => tx.toLowerCase()))
 const CowSettlement = '0x9008D19f58AAbD9eD0D60971565AA8510560ab41';
 const VeloraAugustusV6 = '0x6a000f20005980200259b80c5102003040001068';
-// Chainlink SVR (Smart Value Recapture) distribution Safe. Captures MEV from
-// Aave V3 Ethereum liquidations via Flashbots MEV-Share and forwards 100%
-// of recaptured value to the Aave Collector. Weekly distributions started
-// 2025-04-08. Methodology: see Chainlink ARFC linked from #6464.
+// Chainlink SVR (Smart Value Recapture) distribution Safe. Builders refund the winning
+// MEV-Share bids for Aave V3 Ethereum liquidations to it, and it pays Aave's part to the
+// Aave Collector in batches, since 2025-04-08. Methodology: see Chainlink ARFC linked from #6464.
 const ChainlinkSVRDistributor = '0x149b41b1e4c00b5f9aa34b14fd9f84cfd2f014e5';
 // On Base and Arbitrum SVR runs as Atlas auctions (https://docs.chain.link/data-feeds/svr-feeds/searcher-onboarding-atlas);
 // Aave gets 65% of the winning bids: https://governance.aave.com/t/arfc-svr-expansion-next-phase-of-multi-network-expansion/25332
@@ -558,10 +556,12 @@ const fetch = async (options: FetchOptions) => {
     dailyHoldersRevenue.addBalances(collectorBuybacks, METRIC.TOKEN_BUY_BACK)
 
     // Chainlink SVR — MEV recapture from Aave V3 Ethereum liquidations.
-    // The Chainlink SVR distributor Safe forwards 100% of recaptured value
-    // (native ETH) to the Aave Collector via Safe.execTransaction, which the
-    // standard sdk indexer doesn't surface (internal trace, not top-level tx).
-    // Allium's native_token_transfers covers those internal value transfers.
+    // The winning searcher is the liquidator and pays its bid out of the liquidation bonus that
+    // getPoolFees already books in dailyFees, so Aave's part moves from supply side to revenue,
+    // as on Base and Arbitrum. The Safe pays it to the Collector (native ETH) via
+    // Safe.execTransaction, which the standard sdk indexer doesn't surface (internal trace,
+    // not top-level tx). Allium's native_token_transfers covers those internal value transfers.
+    // Payouts are batched, so supply side is negative on days a payout is larger than that day's bonuses.
     if (chainConfig[options.chain].chainlinkSvrDistributor) {
       const [{ amount }] = await queryAllium(`
         SELECT COALESCE(SUM(raw_amount), 0) AS amount
@@ -572,8 +572,8 @@ const fetch = async (options: FetchOptions) => {
           AND block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp})
           AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
       `)
-      dailyFees.addGasToken(amount, 'Chainlink SVR')
       dailyProtocolRevenue.addGasToken(amount, 'Chainlink SVR')
+      dailySupplySideRevenue.subtractToken(ADDRESSES.null, amount, METRIC.LIQUIDATION_FEES)
     }
   }
 
@@ -628,6 +628,7 @@ const fetch = async (options: FetchOptions) => {
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
+  allowNegativeValue: true, // Ethereum supply side is negative on days a batched Chainlink SVR payout is larger than that day's liquidation bonuses
   methodology,
   breakdownMethodology,
   adapter: {}

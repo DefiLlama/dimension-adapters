@@ -127,12 +127,13 @@ const UNI_BURN_CONFIG: Record<string, { feeSwitchDate: string; firepit: string; 
   [CHAIN.CELO]: { feeSwitchDate: "2026-06-02", firepit: '0x2758FbaA228D7d3c41dD139F47dab1a27bF9bc25', tokenJar: '0x190c22c5085640D1cB60CeC88a4F736Acb59bb6B', poolManager: '0x288dc841a52fca2707c6947b3a777c5e56cd87bc', noV2Listing: true },
   [CHAIN.WC]: { feeSwitchDate: "2026-03-08", firepit: '0x455e844D286631566cF98D6cb2996149734618C6', tokenJar: '0xbDb82c2dE7D8748A3e499e771604ef8ef8544918', poolManager: '0xb1860d529182ac3bc1f51fa2abd56662b7d13f33', noV2Listing: true },
   [CHAIN.ZORA]: { feeSwitchDate: "2026-03-08", firepit: '0x2f98eD4D04e633169FbC941BFCc54E785853b143', tokenJar: '0x4753C137002D802f45302b118E265c41140e73C2', poolManager: '0x0575338e4c17006ae181b47900a84404247ca30f' },
-  [CHAIN.XLAYER]: { feeSwitchDate: "2026-03-08", firepit: '0xe122E231cb52aea99690963Fd73E91e33E97468f', tokenJar: '0x8Dd8B6D56e4a4A158EDbBfE7f2f703B8FFC1a754', poolManager: '0x360E68faCcca8cA495c1B759Fd9EEe466db9FB32' },
+  // Releaser since 2026-12-17: Proposal 103, relayed in tx 0x4abe8b422be22dfdb94492bff23694852660e57a79ffd6a394d3f0bab4b986c8. The one it replaced, 0xe122E231...468f, never released.
+  // The v2/v3 fee switch was on from 2026-03-07, but nothing was released and v4 had no fee controller before 2026-12-17, so the lookback starts there
+  [CHAIN.XLAYER]: { feeSwitchDate: "2026-12-17", firepit: '0x6d01c9682925CfffC483872F27135Bfcec839f68', tokenJar: '0x8Dd8B6D56e4a4A158EDbBfE7f2f703B8FFC1a754', poolManager: '0x360E68faCcca8cA495c1B759Fd9EEe466db9FB32' },
   [CHAIN.BSC]: { feeSwitchDate: "2026-06-02", firepit: '0xa59FfbB55D91Fc32b44A06F0b9cc6036a4afbcE2', tokenJar: '0xc6Ae6373CEcc9e595A6C8b9fe581925a8c84f70A', poolManager: '0x28e2ea090877bf75740558f6bfb36a5ffee9e9df' },
   [CHAIN.POLYGON]: { feeSwitchDate: "2026-06-02", firepit: '0xa59FfbB55D91Fc32b44A06F0b9cc6036a4afbcE2', tokenJar: '0xc6Ae6373CEcc9e595A6C8b9fe581925a8c84f70A', poolManager: '0x67366782805870060151383f4bbff9dab53e5cd6' },
   [CHAIN.ROBINHOOD]: { feeSwitchDate: "2026-07-27", firepit: '0x7A8F74C2585F84C781F951B7F2FF21337D5B630B', tokenJar: '0x2aC03e14Cfe755426DaAEe0a4994184Ce81482F8', poolManager: '0x8366a39cc670b4001a1121b8f6a443a643e40951' },
-  // The jar here is fed by Unichain sequencer fees (FeeSplitter predeploy 0x4300c0d3...0004), not by pool protocol fees.
-  [CHAIN.UNICHAIN]: { feeSwitchDate: "2026-01-09", firepit: '0xe0A780E9105aC10Ee304448224Eb4A2b11A77eeB', tokenJar: '0xD576BDF6b560079a4c204f7644e556DbB19140b5', poolManager: '0x1f98400000000000000000000000000000000004' },
+  // No Unichain entry: its jar (0xD576BDF6...40b5) is fed by sequencer fees (NetFeeSplitter 0x4300c0d3...0004), not pool protocol fees, and fees/unichain.ts books them
   // Releaser from github.com/Uniswap/protocol-fees .records/Arc.json; fee switch relayed 2026-10-05 (tx 0x2d42e5e9...5c49), first Released 2026-10-18
   [CHAIN.ARC]: { feeSwitchDate: "2026-10-05", firepit: '0xe1Adf3f130Abf616a7aB04AEeBf8D0470F6B6a16', tokenJar: '0xfd39ac616e630e9db03EFB2c9a4Fe63eDB949233', poolManager: '0x8366a39cc670b4001a1121b8f6a443a643e40951' },
 }
@@ -223,7 +224,7 @@ async function splitBurnTx(options: FetchOptions, config: typeof UNI_BURN_CONFIG
   const uni = Number(uniBurned) / 1e18;
   const value: Record<UniVersion, number> = config.noV2Listing ? { v2: 0, v3: usd(v3) + usd(v2), v4: usd(v4) } : { v2: usd(v2), v3: usd(v3), v4: usd(v4) };
   const total = value.v2 + value.v3 + value.v4;
-  // nothing priced was taken (Unichain burns native sequencer fees): the whole burn stays on v3, as before the split
+  // nothing priced was taken: the whole burn stays on v3, as before the split
   if (!total) return { v2: 0, v3: uni, v4: 0 };
   return { v2: uni * value.v2 / total, v3: uni * value.v3 / total, v4: uni * value.v4 / total };
 }
@@ -309,7 +310,7 @@ export async function getUniBurnRevenue(options: FetchOptions, version: UniVersi
 
 // Methodology text for those fields, shared by the three adapters.
 export function uniBurnMethodology(version: UniVersion) {
-  const burn = `Uniswap ${version}'s share of the UNI burned with protocol fees, on chains where the fee switch is on.`;
+  const burn = `Uniswap ${version}'s share of the UNI burned with protocol fees, on chains where the fee switch is on. Unichain's burns are paid for with its sequencer fees, which are counted under Unichain.`;
   return {
     Revenue: burn,
     HoldersRevenue: burn,
@@ -677,7 +678,7 @@ const defaultFeeChangeEvent = 'event SetFee(uint24 feeOld, uint24 feeNew)'
 // Algebra Constants.COMMUNITY_FEE_DENOMINATOR, same on V1.9 and Integral
 const COMMUNITY_FEE_DENOMINATOR = 1e3
 
-export const getUniV3LogAdapter: any = ({ factory, poolCreatedEvent, swapEvent = defaultV3SwapEvent, customLogic, isAlgebraV3 = false, isAlgebraV2 = false, feeFromSlot0 = false, feeChangeEvent = defaultFeeChangeEvent, userFeesRatio, revenueRatio, protocolRevenueRatio, holdersRevenueRatio, blacklistPools, blacklistTokens, blacklistedAddresses, pools, getRevenueRatio, dynamicProtocolFees = false, algebraCommunityFee = false, noStateReads = false, protocolFeesInSwapEvent = false }: UniV3Config): FetchV2 => {
+export const getUniV3LogAdapter: any = ({ factory, extraKey, poolCreatedEvent, swapEvent = defaultV3SwapEvent, customLogic, isAlgebraV3 = false, isAlgebraV2 = false, feeFromSlot0 = false, feeChangeEvent = defaultFeeChangeEvent, userFeesRatio, revenueRatio, protocolRevenueRatio, holdersRevenueRatio, blacklistPools, blacklistTokens, blacklistedAddresses, pools, getRevenueRatio, dynamicProtocolFees = false, algebraCommunityFee = false, noStateReads = false, protocolFeesInSwapEvent = false }: UniV3Config): FetchV2 => {
   const blacklistedAddressesSet = blacklistedAddresses ? new Set(blacklistedAddresses.map(i => i.toLowerCase())) : null
   if (noStateReads && (!factory || isAlgebraV3 || isAlgebraV2 || algebraCommunityFee || dynamicProtocolFees || feeFromSlot0))
     throw new Error('noStateReads needs factory pools whose fee tier is in the PoolCreated log, every other option reads pool state')
@@ -698,7 +699,7 @@ export const getUniV3LogAdapter: any = ({ factory, poolCreatedEvent, swapEvent =
       const eventToUse = poolCreatedEvent ?? (isAlgebraV3 ? defaultAlgebraV3PoolCreatedEvent : defaultPoolCreatedEvent)
 
       factory = factory.toLowerCase()
-      const cacheKey = `tvl-adapter-cache/cache/logs/${chain}/${factory}.json`
+      const cacheKey = `tvl-adapter-cache/cache/logs/${chain}/${factory}${extraKey ? '-' + extraKey : ''}.json`
       const iface = new ethers.Interface([eventToUse])
       let { logs } = await cache.readCache(cacheKey, { readFromR2Cache: true })
       if (!logs?.length) throw new Error('No pairs found, is there TVL adapter for this already?')
@@ -1001,6 +1002,7 @@ export interface UniGetRevenueRatioProps {
 
 type UniV3Config = {
   factory: string,
+  extraKey?: string,
   poolCreatedEvent?: string,
   swapEvent?: string,
   customLogic?: any,

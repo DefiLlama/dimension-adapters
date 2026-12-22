@@ -83,7 +83,9 @@ const configs: Record<string, { [chain: string]: BridgeChainConfig | boolean | R
     [CHAIN.SONIC]: cctpBridge({ v2: "0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d" }, "2025-12-02"),
     [CHAIN.WC]: cctpBridge({ v2: "0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d" }, "2025-12-02"),
     [CHAIN.XDC]: cctpBridge({ v2: "0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d" }, "2025-12-02"),
-    [CHAIN.HYPERLIQUID]: cctpBridge({ v2: "0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d" }, "2025-12-02"),
+    // The indexer omits Hyperliquid DepositForBurn logs whose depositor is the native USDC contract
+    // (0x6b9e773128f453f5c2c60935ee2de2cbc5390a24), so read this chain directly from the RPC.
+    [CHAIN.HYPERLIQUID]: cctpBridge({ v2: "0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d" }, "2025-12-02", { skipIndexer: true }),
     [CHAIN.INK]: cctpBridge({ v2: "0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d" }, "2025-12-02"),
     [CHAIN.ARC]: cctpBridge({ v2: "0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d" }, "2026-09-20"),
     // [CHAIN.SEI]: no recorded volume

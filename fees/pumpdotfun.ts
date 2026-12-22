@@ -47,7 +47,7 @@ import { queryAllium } from '../helpers/allium';
 //     the API double-attributing, not an under-count here. csv_pumpdotfun + llama_pumpswap
 //     reconciles to pumpFeesSol within ~7% across the bundling window.
 //
-// TODO: migration fees (6 SOL pre-2024-08-09, 1.5 SOL ~2025-03, 0.015 SOL after).
+// TODO: migration fees on the TradeEvent path (from 2025-11-05); the Dune path counts them via the migrator.
 
 // Epoch boundaries (UTC midnight).
 const CREATOR_FEE_INTRO_TS = 1747094400  // 2025-05-13: creator slice introduced (0.05%)
@@ -285,10 +285,10 @@ async function fetchFromTradeEvents(options: FetchOptions) {
 // Fallback path (< 2025-11-05): pump_evt_tradeevent isn't populated, so we read pump's
 // slice from wallet inflows and reconstruct the creator slice with the era ratio.
 // (Cashback didn't exist in this era, so we pass 0.)
-// The Dune query scans only relevant wallet balance changes once, then splits fee-recipient
-// inflows into normal bonding-curve fees and migrator-funded graduation fees. Txns with
-// fee-recipient/internal outflows are excluded from the normal-fee bucket to avoid counting
-// wallet-to-wallet movements as user-paid fees.
+// Txns with fee-recipient/internal outflows are dropped from the trade-fee bucket so wallet-to-wallet
+// moves don't count. Graduation fees are the migrator's net SOL in txs that pay no fee wallet: it
+// keeps what is left of each graduated curve after seeding the pool, and its sweeps to the fee
+// wallets are left out, since they would book weeks of graduations on one day.
 async function fetchFromDune(options: FetchOptions) {
   const feeRecipients = PUMP_FEE_RECIPIENTS.map(a => `'${a}'`).join(',')
   const excludeAddresses = [...PUMP_FEE_EXCLUDE_TX_ADDRESSES, ...PUMP_FEE_RECIPIENTS, PUMP_FUN_MIGRATOR].map(a => `'${a}'`).join(',')
@@ -300,7 +300,7 @@ async function fetchFromDune(options: FetchOptions) {
         SELECT
           tx_id,
           SUM(CASE WHEN address IN (${feeRecipients}) AND balance_change > 0 THEN balance_change ELSE 0 END) AS fee_inflow,
-          MAX(CASE WHEN address = '${PUMP_FUN_MIGRATOR}' AND balance_change < 0 THEN 1 ELSE 0 END) AS has_graduation,
+          SUM(CASE WHEN address = '${PUMP_FUN_MIGRATOR}' THEN balance_change ELSE 0 END) AS migrator_change,
           MAX(CASE WHEN address IN (${excludeAddresses}) AND balance_change < 0 THEN 1 ELSE 0 END) AS has_exclusion
         FROM solana.account_activity
         WHERE tx_success = TRUE
@@ -310,9 +310,8 @@ async function fetchFromDune(options: FetchOptions) {
       )
       SELECT
         SUM(CASE WHEN has_exclusion = 0 THEN fee_inflow ELSE 0 END) / 1e9 AS total_sol_revenue,
-        SUM(CASE WHEN has_graduation = 1 THEN fee_inflow ELSE 0 END) / 1e9 AS graduation_sol_revenue
+        SUM(CASE WHEN fee_inflow = 0 THEN migrator_change ELSE 0 END) / 1e9 AS graduation_sol_revenue
       FROM fee_transactions
-      WHERE fee_inflow > 0
     `, { extraUIDKey: 'pump-fees' }),
     fetchPumpBoughtAllium(options),
   ])
@@ -408,7 +407,7 @@ const breakdownMethodology = {
     [LABEL.PumpFunCreatorFee]: 'Creator slice of the bonding-curve trade fee (0.05% from 2025-05-13, 0.30% from Project Ascend / Sept 2025).',
     [LABEL.PumpFunCashback]: 'Cashback Coins slice — paid by traders; same 0.30% slot as the creator fee, mutually exclusive per coin (Cashback Coins from Feb 2026).',
     [LABEL.PumpFunMayhemFee]: 'Mayhem-mode fees collected at the Mayhem program fee wallet.',
-    [LABEL.PumpFunGraduationFee]: 'Fees received by Pump.fun fee wallets from the token graduation during bonding-curve to Raydium migrations.',
+    [LABEL.PumpFunGraduationFee]: "SOL pump.fun keeps from each graduated coin's bonding curve after seeding its Raydium pool, net of pool-creation costs, counted on the graduation day.",
     [LABEL.PumpFunAppFee]: '0.45% app fee on pump.fun website trades, since 16 October 2026.',
   },
   Revenue: {

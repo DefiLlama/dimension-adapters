@@ -2,7 +2,7 @@ import { METRIC } from "../../helpers/metrics";
 import { Adapter, FetchOptions, FetchResultV2 } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { getConfig } from "../../helpers/cache";
-import { getERC4626VaultsYield } from "../../helpers/erc4626";
+import { getERC4626VaultsYieldByVault } from "../../helpers/erc4626";
 
 const UPSHIFT_API = 'https://api.upshift.finance/v1/tokenized_vaults';
 const CHAIN_ID_MAP: any = {
@@ -32,6 +32,21 @@ type Snapshot = {
   snapshot_datetime: string;
 };
 
+type UpshiftVault = {
+  address: string;
+  chain: number;
+  chain_type?: string;
+  internal_type?: string;
+  historical_snapshots?: Snapshot[];
+  weekly_performance_fee_bps?: number;
+  platform_fee_override?: {
+    management_fee?: number;
+    is_fee_waived?: boolean;
+  };
+  performance_fee_waived_until_date?: string | null;
+  management_fee_waived_until_date?: string | null;
+};
+
 const snapshotSeconds = (s: Snapshot) => Date.parse(s.snapshot_datetime.split('.')[0] + 'Z') / 1000;
 
 // latest snapshot at or before the given timestamp (seconds)
@@ -49,24 +64,38 @@ function snapshotAt(snapshots: Snapshot[], timestamp: number): Snapshot | undefi
 }
 
 // a date-string waiver is active while now < the waived-until date
-const waivedByDate = (until: any, nowSeconds: number) => {
+const waivedByDate = (until: string | null | undefined, nowSeconds: number) => {
   if (!until) return false;
   const ts = Date.parse(until) / 1000;
   return !isNaN(ts) && ts > nowSeconds;
+}
+
+function usesNavSnapshots(vault: UpshiftVault) {
+  return vault.internal_type === 'multiAssetVault' || vault.chain_type === 'stellar';
 }
 
 async function fetch(options: FetchOptions): Promise<FetchResultV2> {
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
-  const vaultsData = options.preFetchedResults;
+  const vaultsData: UpshiftVault[] = options.preFetchedResults;
   if (!vaultsData)
     throw new Error("No upshift vaults data")
 
-  const currentChainVaults = vaultsData.filter((vault: any) => vault.chain === CHAIN_ID_MAP[options.chain]);
+  const currentChainVaults = vaultsData.filter(vault => vault.chain === CHAIN_ID_MAP[options.chain]);
 
-  await Promise.allSettled(currentChainVaults.map(async (vault: any) => {
-    const { address, weekly_performance_fee_bps, platform_fee_override, internal_type } = vault;
+  const erc4626Vaults = currentChainVaults.filter(vault => !usesNavSnapshots(vault));
+  const addresses = erc4626Vaults.map(vault => vault.address);
+  const yields = await getERC4626VaultsYieldByVault({ options, vaults: addresses });
+  const totalAssets = addresses.length
+    ? await options.api.multiCall({ abi: 'uint256:totalAssets', calls: addresses, permitFailure: true })
+    : [];
+  const onchain = new Map(erc4626Vaults.map((vault, i) =>
+    [vault, { ...yields[i], totalAssets: totalAssets[i] }] as const
+  ));
+
+  for (const vault of currentChainVaults) {
+    const { weekly_performance_fee_bps, platform_fee_override } = vault;
     const management_fee = platform_fee_override?.management_fee ?? 0;
 
     // weekly_performance_fee_bps holds the performance fee as a percentage of yield
@@ -78,7 +107,7 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
 
     // Stellar vaults are Soroban contracts, so the ERC4626 reads below cannot run on them; they are valued
     // from the same NAV snapshots (asset_share_ratio, total_shares, underlying_price) as multiAssetVaults.
-    if (internal_type === 'multiAssetVault' || vault.chain_type === 'stellar') {
+    if (usesNavSnapshots(vault)) {
       // multiAssetVault contracts expose no standard ERC4626 reads on-chain (asset() only);
       // NAV is reported off-chain, so value from the API's daily NAV snapshots.
       const snapshots: Snapshot[] = vault.historical_snapshots ?? [];
@@ -101,34 +130,27 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
         dailyFees.addUSDValue(dailyManagementFee, METRIC.MANAGEMENT_FEES);
         dailyRevenue.addUSDValue(dailyManagementFee, METRIC.MANAGEMENT_FEES);
       }
-      return;
+      continue;
     }
 
-    // tokenizedVault / lendingPool: standard ERC4626 reads on-chain.
-    const dailyYield = await getERC4626VaultsYield({ options, vaults: [address] });
-    const totalAssets = await options.api.call({
-      target: address,
-      abi: 'uint256:totalAssets',
-      permitFailure: true,
-    })
-    const asset = await options.api.call({
-      target: address,
-      abi: 'address:asset',
-      permitFailure: true,
-    })
+    const state = onchain.get(vault);
+    if (!state?.asset) continue;
+    const { asset, yieldAmount, totalAssets } = state;
 
-    if (+Object.values(dailyYield._balances)[0] > 0) {
+    if (yieldAmount !== undefined && yieldAmount > 0) {
+      const dailyYield = options.createBalances();
+      dailyYield.add(asset, yieldAmount);
       dailySupplySideRevenue.add(dailyYield, 'Assets Yields To Suppliers');
       dailyFees.add(dailyYield.clone(1 / (1 - perfFee)), METRIC.ASSETS_YIELDS);
       dailyRevenue.add(dailyYield.clone(1 / (1 - perfFee) - 1), METRIC.PERFORMANCE_FEES);
     }
 
-    if (totalAssets && asset && !mgmtWaived && management_fee) {
-      const dailyManagementFee = totalAssets * (management_fee / 100) * ((options.toTimestamp - options.fromTimestamp) / ONE_YEAR)
+    if (totalAssets && !mgmtWaived && management_fee) {
+      const dailyManagementFee = totalAssets * (management_fee / 100) * ((options.toTimestamp - options.fromTimestamp) / ONE_YEAR);
       dailyFees.add(asset, dailyManagementFee, METRIC.MANAGEMENT_FEES);
       dailyRevenue.add(asset, dailyManagementFee, METRIC.MANAGEMENT_FEES);
     }
-  }))
+  }
 
   return {
     dailyFees,

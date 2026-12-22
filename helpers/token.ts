@@ -690,11 +690,12 @@ export async function getSolanaReceivedDune({ options, balances, target, targets
  * @param target - Optional. Single address to track
  * @param targets - Optional. Array of addresses to track
  * @param notFromSenders - Optional. Exclude transfers from these addresses (in addition to self-transfers)
+ * @param notTxFromSenders - Optional. Exclude transfers in transactions initiated by these addresses (tx.from)
  * @param notInTxs - Optional. Exclude transfers made in these transaction hashes
  * @param fromSenders - Optional. Only count transfers sent by these addresses
  * @returns Balances object with native token amounts received
  */
-export async function getETHReceived({ options, balances, target, targets = [], notFromSenders = [], notInTxs = [], fromSenders = [] }: { options: FetchOptions, balances?: sdk.Balances, target?: string, targets?: string[], notFromSenders?: string[], notInTxs?: string[], fromSenders?: string[] }) {
+export async function getETHReceived({ options, balances, target, targets = [], notFromSenders = [], notTxFromSenders = [], notInTxs = [], fromSenders = [] }: { options: FetchOptions, balances?: sdk.Balances, target?: string, targets?: string[], notFromSenders?: string[], notTxFromSenders?: string[], notInTxs?: string[], fromSenders?: string[] }) {
   if (!balances) balances = options.createBalances()
 
   if (!target && !targets?.length) return balances
@@ -706,6 +707,9 @@ export async function getETHReceived({ options, balances, target, targets = [], 
 
   notFromSenders = notFromSenders.map(i => i.toLowerCase())
   notFromSenders = [...new Set(notFromSenders)]
+
+  notTxFromSenders = notTxFromSenders.map(i => i.toLowerCase())
+  notTxFromSenders = [...new Set(notTxFromSenders)]
 
   const excludeSenders = targets.concat(notFromSenders)
 
@@ -754,6 +758,14 @@ export async function getETHReceived({ options, balances, target, targets = [], 
   const targetList = '( ' + targets.map(i => `'${i}'`).join(', ') + ' )'
   const excludeSenderList = '( ' + excludeSenders.map(i => `'${i}'`).join(', ') + ' )'
   const notInTxsFilter = notInTxs.length ? `AND transaction_hash NOT IN ( ${notInTxs.map(i => `'${i.toLowerCase()}'`).join(', ')} )` : ''
+  const notTxFromList = notTxFromSenders.length ? '( ' + notTxFromSenders.map(i => `'${i}'`).join(', ') + ' )' : ''
+  const notTxFromNativeFilter = notTxFromList ? `AND COALESCE(transaction_from_address, '') NOT IN ${notTxFromList}` : ''
+  const notTxFromTracesFilter = notTxFromList ? `AND transaction_hash NOT IN (
+        SELECT hash FROM ${getAlliumChain(options.chain)}.raw.transactions
+        WHERE from_address IN ${notTxFromList}
+          AND hash IS NOT NULL
+          AND block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp}) AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
+      )` : ''
   // only count transfers sent by these addresses (when given)
   const fromSendersFilter = fromSenders.length ? `AND from_address IN ( ${fromSenders.map(i => `'${i.toLowerCase()}'`).join(', ')} )` : ''
   const chainKey = chainMap[options.chain]
@@ -763,6 +775,7 @@ export async function getETHReceived({ options, balances, target, targets = [], 
       FROM ${chainKey}${tableMap[options.chain] ? `.assets.${tableMap[options.chain]}` : '.assets.native_token_transfers'}
       WHERE to_address in ${targetList} 
       ${excludeSenders.length > 0 ? `AND from_address not in ${excludeSenderList} ` : ' '}
+      ${notTxFromNativeFilter}
       AND transfer_type = 'value_transfer'
       ${notInTxsFilter}
       ${fromSendersFilter}
@@ -778,6 +791,7 @@ export async function getETHReceived({ options, balances, target, targets = [], 
       WHERE to_address in ${targetList} 
       AND status = 1
       ${excludeSenders.length > 0 ? `AND from_address not in ${excludeSenderList} ` : ' '}
+      ${notTxFromTracesFilter}
       ${notInTxsFilter}
       ${fromSendersFilter}
       AND block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp}) AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})

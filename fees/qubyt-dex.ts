@@ -6,16 +6,26 @@ import { getStarknetBlockRange, getStarknetEvents } from "../helpers/starknet";
 import ADDRESSES from "../helpers/coreAssets.json";
 
 // Qubyt DEX, Qubyt's own exchange on Starknet. Source: https://github.com/Qubytfun/qubyt-contracts/tree/main/dex
-// 1. Coin launch pools (QubytLaunchPool): one x*y=k pool per coin, created by QubytDexLauncher, quote side STRK.
+// 1. Coin launch pools (QubytLaunchPool): one x*y=k pool per coin, created by a QubytDexLauncher, quote side STRK (or
+//    another quote the launcher allows).
 // 2. Factory pairs (QubytPair, Uniswap V2 style) created through QubytFactory.
-const LAUNCHER = "0x254a3b61e824c8493275cf7d6520a9e6d0e87efb698cb484e33bef0ed3e3264";
+// Paused launchers make no new launches but their pools keep trading, so they stay in the list.
+// gradRule: what goes into a graduated coin's own pool when its fees are collected
+//   "fee"         v1 / v2: GRAD_LP_BPS (20%) of the whole fee
+//   "creatorSide" v3: grad_lp_bps() of the creator side (the fee minus Qubyt's share). An owner setting that applies
+//                 to every v3 coin, so it is read on-chain at the end of the period.
+const LAUNCHERS: { address: string; gradRule: "fee" | "creatorSide" }[] = [
+  { address: "0x254a3b61e824c8493275cf7d6520a9e6d0e87efb698cb484e33bef0ed3e3264", gradRule: "fee" }, // v1
+  { address: "0x5210ce26c6e33ec183d94eff53358f797d1e743ced8d7cedfecf311e229cefd", gradRule: "fee" }, // v2
+  { address: "0x7ed4e7b071683adf6695688983450f0406663ed975065daf6a613eb56332011", gradRule: "creatorSide" }, // v3
+];
 const FACTORY = "0x67f3070544f1370c169f8b6979e1d08be12870129a460c3a13c4efc5e1439f6";
 
 const SWAP = "0xe316f0d9d2a3affa97de1d99bb2aac0538e2666d0d8545545ead241ef0ccab"; // selector of Swap (pools and pairs)
 
 const PIPS = 1_000_000n; // pool and pair fees are in millionths
 const BPS = 10_000n;
-const GRAD_LP_BPS = 2000n; // after graduation 20% of a launch pool's fees go into its own liquidity for good
+const GRAD_LP_BPS = 2000n; // v1 / v2: after graduation 20% of a launch pool's fees go into its own liquidity for good
 
 // QubytFeeRouter.distribute: 50% treasury, 50% buyback and burn of QBYT
 const TREASURY_SHARE = "Swap Fees To Treasury";
@@ -37,6 +47,7 @@ const ABIS = {
     "virtualQuoteLow", "virtualQuoteHigh", "gradMcapLow", "gradMcapHigh", "createdAt", "launchIndex",
   ]),
   graduation: abi("graduation", ["token"], ["seenAt", "graduatedAt", "liquidityAddedLow", "liquidityAddedHigh"]),
+  gradLpBps: abi("grad_lp_bps", [], ["bps"]),
   pairsLength: abi("all_pairs_length", [], ["count"]),
   pairAt: abi("all_pairs", ["index"], ["pair"]),
   token0: abi("token0", [], ["token"]),
@@ -59,27 +70,37 @@ export type QubytDexTrade = {
   fee: bigint;
   protocolBps: bigint; // launch pools: Qubyt's share of the fee
   graduated: boolean; // launch pools: graduated by the end of this period
+  gradRule: "fee" | "creatorSide"; // launch pools: see LAUNCHERS
+  gradLpBps: bigint; // launch pools: share that goes to the pool's liquidity once graduated (of the fee or of the creator side)
   protocolOn: boolean; // pairs: the factory's fee_to is set, so 1/6 of the fee is minted to it
 };
 
-async function getLaunchPools(options: FetchOptions) {
+async function getLaunchPools(options: FetchOptions, toBlock: number) {
   const { call, multiCall } = sdk.chains.starknet;
-  const count = Number(await call({ target: LAUNCHER, abi: ABIS.launchCount }));
-  if (!count) return [];
-  const tokens = (await multiCall({
-    target: LAUNCHER, abi: ABIS.launchAt, calls: Array.from({ length: count }, (_, i) => ({ params: [i] })),
-  })).map((token: any) => hex(token));
-  const calls = tokens.map((token: string) => ({ params: [token] }));
-  const infos: any[] = await multiCall({ target: LAUNCHER, abi: ABIS.getLaunch, calls });
-  const grads: any[] = await multiCall({ target: LAUNCHER, abi: ABIS.graduation, calls });
-  return infos.map((info, i) => ({
-    pool: hex(info.pool),
-    quote: hex(info.quote),
-    protocolBps: BigInt(info.protocolBps),
-    // fees are split when they are collected, which is after they accrue, and graduation is checked at that
-    // moment: so the status at the end of the period is the closest one to what the contract will apply
-    graduated: Number(grads[i].graduatedAt) > 0 && options.toTimestamp >= Number(grads[i].graduatedAt),
-  }));
+  const pools: { pool: string; quote: string; protocolBps: bigint; graduated: boolean; gradRule: "fee" | "creatorSide"; gradLpBps: bigint }[] = [];
+  for (const { address: launcher, gradRule } of LAUNCHERS) {
+    const count = Number(await call({ target: launcher, abi: ABIS.launchCount }));
+    if (!count) continue;
+    const tokens = (await multiCall({
+      target: launcher, abi: ABIS.launchAt, calls: Array.from({ length: count }, (_, i) => ({ params: [i] })),
+    })).map((token: any) => hex(token));
+    const calls = tokens.map((token: string) => ({ params: [token] }));
+    const infos: any[] = await multiCall({ target: launcher, abi: ABIS.getLaunch, calls });
+    const grads: any[] = await multiCall({ target: launcher, abi: ABIS.graduation, calls });
+    // v3: the owner can change grad_lp_bps for every coin, so read it at the window end
+    const gradLpBps = gradRule === "fee" ? GRAD_LP_BPS : BigInt(await call({ target: launcher, abi: ABIS.gradLpBps, block: toBlock }));
+    infos.forEach((info, i) => pools.push({
+      pool: hex(info.pool),
+      quote: hex(info.quote),
+      protocolBps: BigInt(info.protocolBps),
+      // fees are split when they are collected, which is after they accrue, and graduation is checked at that
+      // moment: so the status at the end of the period is the closest one to what the contract will apply
+      graduated: Number(grads[i].graduatedAt) > 0 && options.toTimestamp >= Number(grads[i].graduatedAt),
+      gradRule,
+      gradLpBps,
+    }));
+  }
+  return pools;
 }
 
 async function getPairs() {
@@ -99,7 +120,7 @@ export async function getQubytDexTrades(options: FetchOptions): Promise<QubytDex
   const { fromBlock, toBlock } = await getStarknetBlockRange(options);
   const trades: QubytDexTrade[] = [];
 
-  for (const { pool, quote, protocolBps, graduated } of await getLaunchPools(options)) {
+  for (const { pool, quote, protocolBps, graduated, gradRule, gradLpBps } of await getLaunchPools(options, toBlock)) {
     const events = await getStarknetEvents({ fromBlock, toBlock, keys: [[SWAP]], address: pool });
     for (const { data: d } of events) {
       // Swap { #[key] sender, #[key] to, is_buy, quote_in, token_in, quote_out, token_out, fee } (amounts u256)
@@ -108,7 +129,7 @@ export async function getQubytDexTrades(options: FetchOptions): Promise<QubytDex
       const fee = u256(d, 9);
       // the fee is taken in the quote: part of quote_in on a buy, withheld from quote_out on a sell
       const volume = isBuy ? u256(d, 1) : u256(d, 5) + fee;
-      trades.push({ kind: "launch", quote, volume, fee, protocolBps, graduated, protocolOn: false });
+      trades.push({ kind: "launch", quote, volume, fee, protocolBps, graduated, gradRule, gradLpBps, protocolOn: false });
     }
   }
 
@@ -131,7 +152,7 @@ export async function getQubytDexTrades(options: FetchOptions): Promise<QubytDex
       const volume = quoteIn > 0n ? quoteIn : quoteOut * PIPS / (PIPS - feePips);
       trades.push({
         kind: "pair", quote: quoteIs0 ? token0 : token1, volume, fee: volume * feePips / PIPS, protocolBps: 0n, graduated: false,
-        protocolOn,
+        gradRule: "fee", gradLpBps: 0n, protocolOn,
       });
     }
   }
@@ -145,7 +166,7 @@ const fetch = async (options: FetchOptions) => {
   const dailyHoldersRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  for (const { kind, quote, fee, protocolBps, graduated, protocolOn } of await getQubytDexTrades(options)) {
+  for (const { kind, quote, fee, protocolBps, graduated, gradRule, gradLpBps, protocolOn } of await getQubytDexTrades(options)) {
     if (!fee) continue;
     dailyFees.add(quote, fee.toString(), METRIC.SWAP_FEES);
     if (kind === "pair") {
@@ -156,9 +177,10 @@ const fetch = async (options: FetchOptions) => {
       dailySupplySideRevenue.add(quote, (fee - protocol).toString(), LP_SHARE);
       continue;
     }
-    // QubytDexLauncher.collect_fees: Qubyt's share, then 20% to locked liquidity once graduated, the rest to the creator side
+    // QubytDexLauncher.collect_fees: Qubyt's share first; once graduated, v1 / v2 add 20% of the fee to the pool's
+    // liquidity, v3 adds grad_lp_bps of the creator side; the rest is the creator side
     const platform = fee * protocolBps / BPS;
-    const locked = graduated ? fee * GRAD_LP_BPS / BPS : 0n;
+    const locked = !graduated ? 0n : gradRule === "fee" ? fee * gradLpBps / BPS : (fee - platform) * gradLpBps / BPS;
     const creator = fee - platform - locked;
     const treasury = platform / 2n;
     const buyback = platform - treasury;
@@ -180,12 +202,12 @@ const adapter: SimpleAdapter = {
   start: "2026-12-11",
   fetch,
   methodology: {
-    Fees: "Swap fees paid on Qubyt DEX: coin launch pools (1-5%, chosen by the creator, taken in STRK) and factory pairs (0.01-1% per pair).",
+    Fees: "Swap fees paid on Qubyt DEX: coin launch pools of DEX launchers v1, v2 and v3 (1-5%, chosen by the creator, taken in the quote) and factory pairs (0.01-1% per pair).",
     UserFees: "Swap fees paid by traders.",
     Revenue: "Qubyt's share: 40% of launch pool fees (half to the treasury, half to QBYT buybacks) and 1/6 of factory pair fees (to the treasury, as LP tokens).",
     ProtocolRevenue: "Treasury part of Qubyt's share.",
     HoldersRevenue: "Half of Qubyt's share of launch pool fees, reserved for buying back and burning QBYT.",
-    SupplySideRevenue: "Launch pools: the creator side (creator, coin holders, coin buyback and burn) and, after graduation, 20% added to the pool's locked liquidity. Factory pairs: 5/6 of fees to liquidity providers.",
+    SupplySideRevenue: "Launch pools: the creator side (creator, coin holders, coin buyback and burn) and, after graduation, a share added to the pool's locked liquidity (launchers v1 / v2: 20% of the fee; v3: grad_lp_bps of the creator side, 10% by default, read on-chain). Factory pairs: 5/6 of fees to liquidity providers.",
   },
   breakdownMethodology: {
     Fees: { [METRIC.SWAP_FEES]: "Fee emitted in each launch pool Swap event; pair fee rate applied to each pair swap's input." },
@@ -198,7 +220,7 @@ const adapter: SimpleAdapter = {
     HoldersRevenue: { [BUYBACK_SHARE]: "Half of Qubyt's 40% of launch pool fees, reserved for buying back and burning QBYT." },
     SupplySideRevenue: {
       [CREATOR_SIDE]: "Rest of a launch pool's fees, split at launch between the creator, coin holders and coin buyback and burn.",
-      [LOCKED_LIQUIDITY]: "After a coin graduates, 20% of its pool fees, added to the pool's liquidity for good.",
+      [LOCKED_LIQUIDITY]: "After a coin graduates, part of its pool fees added to the pool's liquidity for good: 20% of the fee on launchers v1 / v2, grad_lp_bps (read on-chain, 10% by default) of the creator side on v3.",
       [LP_SHARE]: "5/6 of factory pair fees, kept in the pair for its liquidity providers.",
     },
   },

@@ -1,13 +1,17 @@
 import * as sdk from "@defillama/sdk";
 import { FetchOptions, ProtocolType, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
-import { proxiedFetch } from "../utils/fetchURL";
+import { httpPost } from "../utils/fetchURL";
 import { getBlock } from "../helpers/getBlock";
+import { getEnv } from "../helpers/env";
 
-const getGasBurned = async (startTimestamp: number, endTimestamp: number) => {
-  const data = await proxiedFetch(`https://metrics.spaceandtime.dev/defillama/gas-burned?start=${startTimestamp}&end=${endTimestamp}`)
-
-  return data.gasBurned;
+const getGasFees = async (dateString: string) => {
+  const apikey = getEnv('SUBSCAN_API_KEY')
+  if (!apikey) throw new Error('SUBSCAN_API_KEY is not set')
+  const res = await httpPost('https://sxt.api.subscan.io/api/v2/scan/daily', { category: 'Fee', start: dateString, end: dateString, format: 'day' }, { headers: { 'X-API-Key': apikey } })
+  const day = res.data?.list?.find((d: any) => d.time_utc === `${dateString}T00:00:00Z`)
+  if (res.code !== 0 || !day) throw new Error(`No Subscan fee data for Space and Time on ${dateString}`)
+  return day.total;
 };
 
 const getPayPortalFees = async (startTimestamp: number, endTimestamp: number) => {
@@ -42,7 +46,7 @@ const fetch = async (options: FetchOptions) => {
   const dailySupplySideRevenue = options.createBalances()
 
   // gas fees paid on space and time blockchain
-  const gasBurned = await getGasBurned(options.startTimestamp, options.endTimestamp);
+  const gasFees = await getGasFees(options.dateString);
 
   // PayPortal transfer fees on Base
   const payPortalFees = await getPayPortalFees(options.startTimestamp, options.endTimestamp);
@@ -51,14 +55,14 @@ const fetch = async (options: FetchOptions) => {
   const queryRouterFeesEthereum = await getQueryRouterFees(options.startTimestamp, options.endTimestamp, CHAIN.ETHEREUM);
   const queryRouterFeesBase = await getQueryRouterFees(options.startTimestamp, options.endTimestamp, CHAIN.BASE);
 
-  dailyFees.addCGToken('space-and-time', Number(gasBurned) / 1e18);
+  dailyFees.addCGToken('space-and-time', Number(gasFees) / 1e18);
   dailyFees.addCGToken('space-and-time', Number(payPortalFees) / 1e18);
   dailyFees.addCGToken('space-and-time', Number(queryRouterFeesEthereum) / 1e18);
   dailyFees.addCGToken('space-and-time', Number(queryRouterFeesBase) / 1e18);
   dailyRevenue.addCGToken('space-and-time', Number(payPortalFees) / 1e18);
   dailyRevenue.addCGToken('space-and-time', Number(queryRouterFeesEthereum) / 1e18);
   dailyRevenue.addCGToken('space-and-time', Number(queryRouterFeesBase) / 1e18);
-  dailySupplySideRevenue.addCGToken('space-and-time', Number(gasBurned) / 1e18);
+  dailySupplySideRevenue.addCGToken('space-and-time', Number(gasFees) / 1e18);
 
   return { dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue, dailySupplySideRevenue };
 };

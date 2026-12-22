@@ -260,6 +260,9 @@ async function fetch(options: FetchOptions) {
 const adapter: SimpleAdapter = {
   version: 1,
   fetch,
+  // Panoptic paused V2 markets after the 2026-12-19 exploit; zero mints/burns/commissions since
+  // 2026-12-19 22:58 UTC and the premium snapshot API redirects to the incident page.
+  deadFrom: "2026-12-20",
   adapter: chainConfig,
   methodology: {
     NotionalVolume:

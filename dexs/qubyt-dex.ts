@@ -15,7 +15,7 @@ const adapter: SimpleAdapter = {
   start: "2026-12-11",
   fetch,
   methodology: {
-    Volume: "Quote side (STRK, USDC, ETH or USDT) of every swap on Qubyt DEX, fees included: coin launch pools created by QubytDexLauncher and pairs created by QubytFactory.",
+    Volume: "Quote side (STRK, USDC, ETH or USDT) of every swap on Qubyt DEX, fees included: coin launch pools created by the QubytDexLauncher contracts (v1, v2, v3) and pairs created by QubytFactory.",
   },
 };
 

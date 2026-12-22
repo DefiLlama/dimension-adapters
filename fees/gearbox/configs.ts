@@ -2,6 +2,8 @@ import { CHAIN } from "../../helpers/chains";
 
 export const GearboxAbis = {
   PoolRepay: 'event Repay(address indexed creditManager, uint256 borrowedAmount, uint256 profit, uint256 loss)',
+  PoolUncoveredLossV2: 'event UncoveredLoss(address indexed creditManager, uint256 loss)',
+  PoolUncoveredLossV3: 'event IncurUncoveredLoss(address indexed creditManager, uint256 loss)',
   CreditManagerFees: 'function fees() view returns (uint16 feeInterest, uint16 feeLiquidation, uint16 liquidationDiscount, uint16 feeLiquidationExpired, uint16 liquidationDiscountExpired)',
 }
 

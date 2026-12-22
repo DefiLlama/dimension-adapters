@@ -21,14 +21,15 @@ type UserRow = {
   project: string;
   users: string | number;
   txs: string | number;
+  gas?: string | number;
 };
 
 // One entry per query text (one per day window), so adapters sharing a window
 // share one run. Bounded so backfills don't retain every window.
 const MAX_CACHED_WINDOWS = 8;
-const inflight = new Map<string, Promise<UserRow[]>>();
+const inflight = new Map<string, Promise<any[]>>();
 
-function runOnce(query: string): Promise<UserRow[]> {
+function runOnce(query: string): Promise<any[]> {
   const cached = inflight.get(query);
   if (cached) {
     inflight.delete(query);
@@ -48,19 +49,37 @@ function runOnce(query: string): Promise<UserRow[]> {
   return run;
 }
 
-function getDexUserRows(options: FetchOptions): Promise<UserRow[]> {
-  const query = `
+async function getDexUserRows(options: FetchOptions): Promise<UserRow[]> {
+  const window = `block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp})
+  AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})`;
+
+  const usersQuery = `
 SELECT
   COALESCE(chain, '${CHAIN.CHAIN_GLOBAL}') AS chain,
   project,
   COUNT(DISTINCT transaction_from_address) AS users,
   COUNT(DISTINCT transaction_hash) AS txs
 FROM crosschain.dex.trades
-WHERE block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp})
-  AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
+WHERE ${window}
 GROUP BY GROUPING SETS ((chain, project), (project))`;
 
-  return runOnce(query);
+  // Tron is left out: its energy-staked txs have no fee in this table.
+  const gasQuery = `
+SELECT
+  chain,
+  project,
+  SUM(TRY_CAST(transaction_fees AS DOUBLE) / swap_count) AS gas
+FROM crosschain.dex.trades_evm
+WHERE ${window}
+  AND chain <> 'tron'
+GROUP BY chain, project`;
+
+  const [rows, gasRows] = await Promise.all([runOnce(usersQuery), runOnce(gasQuery)]);
+
+  const gasByChainAndProject = new Map(gasRows.map((row) => [`${row.chain}|${row.project}`, row.gas]));
+  for (const row of rows) row.gas = gasByChainAndProject.get(`${row.chain}|${row.project}`);
+
+  return rows;
 }
 
 // Liquidations excluded: the actor is a liquidator bot, not a user.
@@ -165,6 +184,7 @@ function buildUsersAdapter({ project, chains, start, getRows, methodology, empty
     return {
       dailyActiveUsers: Number(row.users),
       dailyTransactionsCount: Number(row.txs),
+      ...(row.gas != null && { dailyGasUsed: Number(row.gas) }),
     };
   };
 
@@ -202,6 +222,7 @@ export function alliumDexUsersExport(config: {
     methodology: {
       ActiveUsers: "Unique wallets that swapped on the protocol that day. Counted per chain, plus an all-chains total that counts a wallet trading on several chains only once.",
       TransactionsCount: "Number of transactions containing at least one swap on the protocol.",
+      GasUsed: "Network fees, in the chain's native token, paid by transactions that swap on the protocol on EVM chains. A transaction that also swaps elsewhere counts only the share of its fee that matches its swaps on the protocol. Tron is excluded.",
     },
   });
 }

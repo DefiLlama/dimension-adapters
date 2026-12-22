@@ -141,9 +141,14 @@ const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
   fetch,
-  // Polygon will be added once it is deployed to prod
-  chains: [CHAIN.ETHEREUM, CHAIN.BSC, CHAIN.BASE],
-  start: "2026-10-27", // prod deployment: ETH block 26282709, BSC block 130053895, Base block 53149371
+  // same LotteryHub / manager addresses on every chain; start = prod deployment date
+  adapter: {
+    [CHAIN.ETHEREUM]: { start: "2026-10-27" }, // block 26282709
+    [CHAIN.BSC]: { start: "2026-10-27" }, // block 130053895
+    [CHAIN.BASE]: { start: "2026-10-27" }, // block 53149371
+    [CHAIN.POLYGON]: { start: "2026-12-15" }, // block 99088143
+    [CHAIN.ROBINHOOD]: { start: "2026-12-15" }, // block 138669720
+  },
   methodology,
   breakdownMethodology,
 };

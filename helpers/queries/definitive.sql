@@ -29,7 +29,9 @@ usdc_by_chain AS (
       ('bnb',         0x55d398326f99059fF775485246999027B3197955),
       ('robinhood',   0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168), -- USDG
       ('ink',         0x2D270e6886d130D724215A266106e6832161EAEd),
-      ('arc',         0x3600000000000000000000000000000000000000) -- USDC (native gas token)
+      ('arc',         0x3600000000000000000000000000000000000000), -- USDC (native gas token)
+      ('hyperevm',    0xb88339CB7199b77E23DB6e890353E22632Ba630f), -- USDC
+      ('hyperevm',    0xB8CE59FC3717ada4C02eaDF9682A9e934F625ebb)  -- USDT0
   ) AS t(blockchain, contract_address)
 ),
 
@@ -47,7 +49,7 @@ filtered_transfers AS (
   CROSS JOIN params p
   WHERE t.block_time >= p.t0
     AND t.block_time < p.t1
-    AND t.blockchain IN ('base','ethereum','polygon','arbitrum','avalanche_c','optimism','bnb','robinhood','ink','arc')
+    AND t.blockchain IN ('base','ethereum','polygon','arbitrum','avalanche_c','optimism','bnb','robinhood','ink','arc','hyperevm')
     AND t."to" = p.collector
     AND t."tx_to" <> p.collector
     AND t."tx_from" <> p.zero_address    -- Early address filtering
@@ -62,13 +64,13 @@ xfers AS (
     t.block_time,
     t.blockchain,
     t.amount,
-    t.amount_usd
+    COALESCE(t.amount_usd, t.amount) AS amount_usd -- all tokens above are USD stablecoins, and Dune leaves some unpriced (ink, hyperevm USDC)
   FROM filtered_transfers t
   JOIN usdc_by_chain u
     ON t.blockchain = u.blockchain
    AND t.contract_address = u.contract_address
   CROSS JOIN params p
-  WHERE t.amount_usd <= 3000             -- Stablecoin-specific USD amount filter
+  WHERE COALESCE(t.amount_usd, t.amount) <= 3000 -- Stablecoin-specific USD amount filter
 )
 
 SELECT

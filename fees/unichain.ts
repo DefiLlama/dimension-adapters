@@ -15,6 +15,9 @@ const L1_DATA_FEES = 'L1 Data Fees';
 const NET_FEE_REVENUE = 'Net Fee Revenue';
 const OPTIMISM_SUPERCHAIN_SHARE = 'Optimism Superchain Share';
 
+// NetFeeSplitter 0x4300...0004 moved both allocations to the UNI-burn TokenJar forwarder on 2025-12-27 20:26 UTC (AllocationTransferred, blocks 36118543 and 36118850)
+const UNI_BURN_START = '2025-12-27';
+
 const fetch = async (options: FetchOptions) => {
   const [netFees, l1DataFees] = await Promise.all([
     getVaultCountersAccruedWei(options, [SEQUENCER_FEE_VAULT, BASE_FEE_VAULT]),
@@ -37,12 +40,21 @@ const fetch = async (options: FetchOptions) => {
   dailySupplySideRevenue.addGasToken((netFees - netFeeRevenue).toString(), OPTIMISM_SUPERCHAIN_SHARE)
   dailySupplySideRevenue.addGasToken(l1DataFees.toString(), L1_DATA_FEES)
 
-  return { dailyFees, dailyRevenue, dailySupplySideRevenue, dailyHoldersRevenue: dailyRevenue, dailyProtocolRevenue: 0 }
+  const toUniBurn = options.dateString >= UNI_BURN_START;
+  return {
+    dailyFees,
+    dailyRevenue,
+    dailySupplySideRevenue,
+    dailyHoldersRevenue: toUniBurn ? dailyRevenue : 0,
+    dailyProtocolRevenue: toUniBurn ? 0 : dailyRevenue,
+  }
 }
 
 const netFeeRevenueDescription = "85% of the sequencer and base fees paid by users on Unichain (97.5% when L1 data fees are over 5x those fees), sent to the Net Fee Splitter; Optimism's Superchain share and L1 data fees are excluded.";
 const optimismShareDescription = "Optimism's Superchain share of the sequencer and base fees paid by users on Unichain: 15%, or 2.5% when L1 data fees are over 5x those fees.";
 const l1DataFeesDescription = 'L1 data fees paid by users on Unichain to cover posting transaction data to Ethereum.';
+const uniBurnDescription = "From 2025-12-27, the net fee revenue goes to the TokenJar and is used to burn UNI.";
+const operatorDescription = "Before 2025-12-27, the net fee revenue was paid to the chain operator's wallets.";
 
 const adapter: SimpleAdapter = {
   adapter: {
@@ -55,8 +67,8 @@ const adapter: SimpleAdapter = {
     Fees: 'Transaction fees paid by users on Unichain, including L1 data fees.',
     Revenue: netFeeRevenueDescription,
     SupplySideRevenue: "L1 data fees paid by users on Unichain, plus Optimism's Superchain share of the sequencer and base fees (15%, or 2.5% when L1 data fees are over 5x those fees).",
-    HoldersRevenue: "85% of the sequencer and base fees paid by users on Unichain (97.5% when L1 data fees are over 5x those fees), paid out by the Net Fee Splitter to its recipients; Optimism's Superchain share and L1 data fees are excluded.",
-    ProtocolRevenue: 'Unichain keeps none of the transaction fees paid by users.',
+    HoldersRevenue: uniBurnDescription,
+    ProtocolRevenue: operatorDescription,
   },
   breakdownMethodology: {
     Fees: {
@@ -71,7 +83,10 @@ const adapter: SimpleAdapter = {
       [L1_DATA_FEES]: l1DataFeesDescription,
     },
     HoldersRevenue: {
-      [NET_FEE_REVENUE]: netFeeRevenueDescription,
+      [NET_FEE_REVENUE]: uniBurnDescription,
+    },
+    ProtocolRevenue: {
+      [NET_FEE_REVENUE]: operatorDescription,
     },
   },
 }

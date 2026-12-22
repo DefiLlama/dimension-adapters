@@ -66,8 +66,8 @@ export const getFeeForwarders = (chain: string) => [...new Set([
 
 export type FeeTransaction = { integrators: Set<string>; kind: 'swap' | 'bridge' };
 
-// integrator tags Jumper uses on its main app, gas refuel, Advanced and RWA products
-export const JumperIntegrators = new Set(['jumper.exchange', 'jumper.exchange.gas', 'jumperadvanced', 'jumperrwa']);
+// integrator tags Jumper uses on its main app, gas refuel, Advanced, RWA and Perps products
+export const JumperIntegrators = new Set(['jumper.exchange', 'jumper.exchange.gas', 'jumperadvanced', 'jumperrwa', 'perps-widget', 'jumperperps']);
 
 export const isJumperTransaction = (transaction?: FeeTransaction) => transaction !== undefined &&
   transaction.integrators.size === 1 && JumperIntegrators.has([...transaction.integrators][0]);

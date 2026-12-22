@@ -4,6 +4,7 @@ import { CHAIN } from "../../helpers/chains";
 import { getDefaultDexTokensBlacklisted } from "../../helpers/lists";
 import { METRIC } from "../../helpers/metrics";
 import { addOneToken } from "../../helpers/prices";
+import { filterPools } from "../../helpers/uniswap";
 
 const chainConfig: Record<string, { factories: string[], start: string, latestStateOnly?: boolean }> = {
   [CHAIN.BSC]: { factories: ['0xd7de110Bd452AAB96608ac3750c3730A17993DE0', '0x93BB94a0d5269cb437A1F71FF3a77AB753844422'], start: '2023-04-05' },
@@ -65,8 +66,16 @@ const fetch = async (options: FetchOptions) => {
     registered.forEach((address: string, i: number) => { if (address.toLowerCase() === poolList[i]) iziPools.add(poolList[i]) })
   }
 
-  const chargedPools = [...iziPools]
-  const chargePercents = await (latestStateOnly ? latestApi : options.api).multiCall({ abi: 'function feeChargePercent() view returns (uint24)', calls: chargedPools })
+  // bots log phantom volume in near-empty stale pools by sending flash-loaned tokens in and swapping them back out
+  const stateApi = latestStateOnly ? latestApi : options.api
+  const fundedPools = await filterPools({
+    api: stateApi,
+    pairs: Object.fromEntries([...iziPools].map(pool => [pool, [pools[pool].tokenX, pools[pool].tokenY]])),
+    createBalances: options.createBalances,
+    maxPairSize: Infinity,
+  })
+  const chargedPools = Object.keys(fundedPools)
+  const chargePercents = await stateApi.multiCall({ abi: 'function feeChargePercent() view returns (uint24)', calls: chargedPools })
   const protocolShare: Record<string, number> = {}
   chargedPools.forEach((pool, i) => protocolShare[pool] = Number(chargePercents[i]) / 100)
 
@@ -76,7 +85,7 @@ const fetch = async (options: FetchOptions) => {
 
   const blacklistedTokens = new Set(getDefaultDexTokensBlacklisted(options.chain))
   swaps.forEach(({ tx, pool, args }) => {
-    if (!iziPools.has(pool)) return
+    if (!(pool in fundedPools)) return
     if (directionsByTxPool[tx + pool].size > 1) return
     if (blacklistedTokens.has(args.tokenX.toLowerCase()) || blacklistedTokens.has(args.tokenY.toLowerCase())) return
     const feeRate = Number(args.fee) / 1e6
@@ -95,8 +104,8 @@ const adapter: SimpleAdapter = {
   fetch,
   adapter: chainConfig,
   methodology: {
-    Volume: 'Value of all tokens swapped through iZiSwap pools, read from the pools\' Swap events.',
-    Fees: 'Swap fees paid by traders, the pool fee tier applied to each swap.',
+    Volume: 'Value of all tokens swapped through iZiSwap pools, read from the pools\' Swap events. Swaps in near-empty pools and swaps that trade a pool both ways in one transaction are excluded.',
+    Fees: 'Swap fees paid by traders, the pool fee tier applied to each counted swap.',
     Revenue: 'Share of swap fees each pool charges for the protocol, set per pool.',
     ProtocolRevenue: 'Share of swap fees each pool charges for the protocol, sent to the iZiSwap fee receiver.',
     SupplySideRevenue: 'Swap fees left to liquidity providers after the protocol share.',

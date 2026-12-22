@@ -6,10 +6,6 @@ import { PHARAOH_METRIC } from "./pharaoh-v2";
 const PHAR_TOKEN_CONTRACT = "0x13A466998Ce03Db73aBc2d4DF3bBD845Ed1f28E7";
 
 const subgraphEndpoints: any = {
-  [CHAIN.AVAX]: "https://avalanchev2.kingdomsubgraph.com/subgraphs/name/pharaoh-v3-pruned/",
-};
-
-const dlmmSubgraphEndpoints: any = {
   [CHAIN.AVAX]: "https://gateway.kingdom.dev/avalanche/subgraph/v1/graphql",
 };
 
@@ -36,8 +32,7 @@ interface IDlmmStats {
 }
 
 interface IVoteBribe {
-  token: { id: string };
-  dlmmPool?: { id: string };
+  token: string;
   amount: string;
 }
 
@@ -74,18 +69,13 @@ async function paginate<T>(
 
 async function getDlmmBribes(options: FetchOptions) {
   const query = gql`
-    query bribes($from: Int!, $to: Int!, $first: Int!, $skip: Int!) {
-      voteBribes(
-        first: $first
-        skip: $skip
-        where: { timestamp_gt: $from, timestamp_lt: $to }
+    query bribes($from: String!, $to: String!, $first: Int!, $skip: Int!) {
+      VoteBribe(
+        limit: $first
+        offset: $skip
+        where: { chainId: { _eq: ${avaxChainId} }, dlmmPool: { _is_null: false }, timestamp: { _gt: $from, _lt: $to } }
       ) {
-        token {
-          id
-        }
-        dlmmPool {
-          id
-        }
+        token
         amount
       }
     }
@@ -93,30 +83,24 @@ async function getDlmmBribes(options: FetchOptions) {
 
   const getData = async (first: number, skip: number) =>
     request<any>(subgraphEndpoints[options.chain], query, {
-      from: options.startTimestamp,
-      to: options.endTimestamp,
+      from: String(options.startTimestamp),
+      to: String(options.endTimestamp),
       first,
       skip,
-    }).then((data) => data.voteBribes);
+    }).then((data) => data.VoteBribe);
 
   return paginate<IVoteBribe>(getData, subgraphQueryLimit);
 }
 
 async function getTokens(options: FetchOptions, tokens: string[]) {
-  const tokenIds = tokens.map((e) => `"${e}"`).join(",");
   const query = gql`
-    query tokenDayDatas($first: Int!, $skip: Int!, $startOfDay: Int!) {
-      tokenDayDatas(
-        first: $first
-        skip: $skip
-        where: {
-          startOfDay: $startOfDay
-          token_in: [${tokenIds}]
-        }
+    query tokenDayDatas($first: Int!, $skip: Int!, $startOfDay: Int!, $tokenIds: [String!]!) {
+      TokenDayData(
+        limit: $first
+        offset: $skip
+        where: { chainId: { _eq: ${avaxChainId} }, startOfDay: { _eq: $startOfDay }, token: { _in: $tokenIds } }
       ) {
-        token {
-          id
-        }
+        token
         priceUSD
       }
     }
@@ -127,9 +111,10 @@ async function getTokens(options: FetchOptions, tokens: string[]) {
       first,
       skip,
       startOfDay: options.startOfDay,
+      tokenIds: tokens.map((token) => `${avaxChainId}:${token}`),
     }).then((data) =>
-      data.tokenDayDatas.map((td: any) => ({
-        id: td.token.id,
+      data.TokenDayData.map((td: any) => ({
+        id: td.token.replace(`${avaxChainId}:`, ""),
         priceUSD: td.priceUSD,
       }))
     );
@@ -169,7 +154,7 @@ async function fetchDlmmFactoryFeeTreasury(options: FetchOptions) {
       }
     }
   `;
-  const data = await request<any>(dlmmSubgraphEndpoints[options.chain], query);
+  const data = await request<any>(subgraphEndpoints[options.chain], query);
   const feeTreasury = Number(data.DLMMFactory?.[0]?.feeTreasury ?? 0);
 
   if (!Number.isFinite(feeTreasury) || feeTreasury < 0 || feeTreasury > 1) {
@@ -190,13 +175,13 @@ async function fetchDlmmPoolIsAliveById(options: FetchOptions, poolIds: string[]
       }
     }
   `;
-  const data = await request<any>(dlmmSubgraphEndpoints[options.chain], query, { poolIds });
+  const data = await request<any>(subgraphEndpoints[options.chain], query, { poolIds });
 
   return new Map((data.DLMMPool ?? []).map((pool: IDlmmPool) => [pool.id, pool.isAlive === true]));
 }
 
 async function fetchDlmmWindowStats(options: FetchOptions) {
-  const endpoint = dlmmSubgraphEndpoints[options.chain];
+  const endpoint = subgraphEndpoints[options.chain];
   const swapsQuery = gql`
     query dlmmSwaps($from: String!, $to: String!, $limit: Int!, $offset: Int!) {
       DLMMSwap(
@@ -285,7 +270,7 @@ async function fetchDlmmDayStatsForDay(options: FetchOptions, startOfDay: number
       }
     }
   `;
-  const data = await request<any>(dlmmSubgraphEndpoints[options.chain], query, {
+  const data = await request<any>(subgraphEndpoints[options.chain], query, {
     startOfDay,
   });
   const dayData = data.DLMMProtocolDayData?.[0];
@@ -304,12 +289,11 @@ async function fetchDlmmDayStatsForDay(options: FetchOptions, startOfDay: number
 
 async function fetchDlmmStats(options: FetchOptions): Promise<IDlmmGraphRes> {
   const voteBribes = await getDlmmBribes(options);
-  const dlmmVoteBribes = voteBribes.filter((e) => e.dlmmPool);
-  const tokenIds = new Set(dlmmVoteBribes.map((e) => e.token.id));
+  const tokenIds = new Set(voteBribes.map((e) => e.token));
   tokenIds.add(PHAR_TOKEN_CONTRACT.toLowerCase());
   const tokens = await getTokens(options, Array.from(tokenIds));
-  const dlmmUserBribeRevenueUSD = dlmmVoteBribes.reduce((acc, bribe) => {
-    const token = tokens.find((t) => t.id === bribe.token.id);
+  const dlmmUserBribeRevenueUSD = voteBribes.reduce((acc, bribe) => {
+    const token = tokens.find((t) => t.id === bribe.token);
     return acc + Number(bribe.amount) * Number(token?.priceUSD ?? 0);
   }, 0);
   const dlmmStats = shouldUseDayRollups(options)

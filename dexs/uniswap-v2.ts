@@ -179,10 +179,10 @@ const buildDiscoverPairsSql = (chainId: number, factory: string, paddedTokens: s
     AND has(whitelist, topic2)
 `;
 
-// Sum amount0Out / amount1Out per pair from the V2 Swap event payload. data is
-// "0x" + four uint256 (amount0In, amount1In, amount0Out, amount1Out); amount0Out
-// occupies hex chars 131..194 and amount1Out 195..258. PREWHERE order matches
-// the `logs_fast_lookup` projection layout (chain, short_address, short_topic0).
+// Sum amount0Out / amount1Out per pair from the V2 Swap event payload: data is
+// "0x" + four uint256 (amount0In, amount1In, amount0Out, amount1Out). An event with
+// the same token both in and out is a flash swap, summed separately as flash_out.
+// PREWHERE order matches the `logs_fast_lookup` projection layout (chain, short_address, short_topic0).
 const buildSwapAggSql = (
   chainId: number,
   shortAddresses: string[],
@@ -191,22 +191,33 @@ const buildSwapAggSql = (
   toBlock: number,
 ): string => `
   SELECT
-    address AS pair,
-    toString(SUM(reinterpretAsUInt256(reverse(unhex(substring(data, 131, 64)))))) AS amount0_out,
-    toString(SUM(reinterpretAsUInt256(reverse(unhex(substring(data, 195, 64)))))) AS amount1_out
-  FROM evm_indexer.logs
-  PREWHERE chain = ${chainId}
-    AND short_address IN (${hexListSql(shortAddresses, 8)})
-    AND short_topic0 = '${SWAP_SHORT_TOPIC0}'
-    AND address IN (${hexListSql(addresses, 40)})
-    AND topic0 = '${SWAP_TOPIC0}'
-    AND block_number >= ${fromBlock}
-    AND block_number <= ${toBlock}
-  GROUP BY address
+    pair,
+    toString(SUM(if(is_flash, 0, out0))) AS amount0_out,
+    toString(SUM(if(is_flash, 0, out1))) AS amount1_out,
+    toString(SUM(if(is_flash, out0, 0))) AS flash0_out,
+    toString(SUM(if(is_flash, out1, 0))) AS flash1_out
+  FROM (
+    SELECT
+      address AS pair,
+      reinterpretAsUInt256(reverse(unhex(substring(data, 3, 64)))) AS in0,
+      reinterpretAsUInt256(reverse(unhex(substring(data, 67, 64)))) AS in1,
+      reinterpretAsUInt256(reverse(unhex(substring(data, 131, 64)))) AS out0,
+      reinterpretAsUInt256(reverse(unhex(substring(data, 195, 64)))) AS out1,
+      (in0 > 0 AND out0 > 0) OR (in1 > 0 AND out1 > 0) AS is_flash
+    FROM evm_indexer.logs
+    PREWHERE chain = ${chainId}
+      AND short_address IN (${hexListSql(shortAddresses, 8)})
+      AND short_topic0 = '${SWAP_SHORT_TOPIC0}'
+      AND address IN (${hexListSql(addresses, 40)})
+      AND topic0 = '${SWAP_TOPIC0}'
+      AND block_number >= ${fromBlock}
+      AND block_number <= ${toBlock}
+  )
+  GROUP BY pair
 `;
 
 type PairRow = Row & { pair: string; token0_padded: string; token1_padded: string };
-type SwapAggRow = Row & { pair: string; amount0_out: string; amount1_out: string };
+type SwapAggRow = Row & { pair: string; amount0_out: string; amount1_out: string; flash0_out: string; flash1_out: string };
 
 async function fetchClickhouse(options: FetchOptions, config: typeof chainConfig[string]): Promise<FetchResultV2> {
   const dailyVolume = options.createBalances();
@@ -254,14 +265,18 @@ async function fetchClickhouse(options: FetchOptions, config: typeof chainConfig
     chSettings,
   );
 
+  const flashSwapped = options.createBalances();
   for (const row of swapRows) {
     const tokens = pairToTokens[String(row.pair).toLowerCase()];
     if (!tokens) continue;
     dailyVolume.add(tokens.token0, row.amount0_out);
     dailyVolume.add(tokens.token1, row.amount1_out);
+    flashSwapped.add(tokens.token0, row.flash0_out);
+    flashSwapped.add(tokens.token1, row.flash1_out);
   }
 
   const dailyFees = dailyVolume.clone(0.003, METRIC.SWAP_FEES);
+  dailyFees.addBalances(flashSwapped.clone(0.003), METRIC.FLASHLOAN_FEES);
   return {
     dailyVolume,
     dailyFees,
@@ -293,8 +308,8 @@ const fetch = async (options: FetchOptions) => {
 }
 
 const methodology = {
-  Fees: "User pays 0.3% fees on each swap.",
-  UserFees: "User pays 0.3% fees on each swap.",
+  Fees: "User pays 0.3% fees on each swap, and on the amount borrowed in a flash swap.",
+  UserFees: "User pays 0.3% fees on each swap, and on the amount borrowed in a flash swap.",
   ProtocolRevenue: 'Protocol make no revenue.',
   ...uniBurnMethodology('v2'),
 }
@@ -302,9 +317,11 @@ const methodology = {
 const breakdownMethodology = {
   Fees: {
     [METRIC.SWAP_FEES]: 'User pays 0.3% fees on each swap.',
+    [METRIC.FLASHLOAN_FEES]: 'User pays 0.3% on tokens borrowed and repaid within one flash swap.',
   },
   UserFees: {
     [METRIC.SWAP_FEES]: 'User pays 0.3% fees on each swap.',
+    [METRIC.FLASHLOAN_FEES]: 'User pays 0.3% on tokens borrowed and repaid within one flash swap.',
   },
   ...uniBurnBreakdownMethodology('v2'),
 }

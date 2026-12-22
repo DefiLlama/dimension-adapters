@@ -25,6 +25,10 @@ const inflatedApiVolumes: Record<string, { date: string, realVolume: number }[]>
   ],
   [CHAIN.BSC]: [
     {
+      date: "2026-03-27",
+      realVolume: 3048229
+    },
+    {
       date: "2026-04-23",
       realVolume: 1928246
     },

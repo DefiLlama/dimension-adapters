@@ -44,6 +44,7 @@ const CHAIN_TO_DUNE_MAPPING: Record<string, string> = {
   [CHAIN.ROBINHOOD]: 'robinhood',
   [CHAIN.INK]: 'ink',
   [CHAIN.ARC]: 'arc',
+  [CHAIN.HYPERLIQUID]: 'hyperevm',
 };
 
 const chainConfig = {
@@ -57,6 +58,7 @@ const chainConfig = {
   [CHAIN.ROBINHOOD]: { start: '2026-07-11' },
   [CHAIN.INK]: { start: '2026-09-08' },
   [CHAIN.ARC]: { start: '2026-09-15' },
+  [CHAIN.HYPERLIQUID]: { start: '2025-05-30' },
   [CHAIN.SOLANA]: { start: '2022-01-01' },
 }
 

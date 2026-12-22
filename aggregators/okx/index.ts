@@ -226,6 +226,8 @@ const chainStart: Record<string, string> = {
 
 const invalidSpikes = {
   [CHAIN.TRON]: ["2026-06-24"],
+  [CHAIN.POLYGON]: ["2024-12-25", "2024-12-26", "2024-12-27", "2025-10-24"], // API 42M-471M vs 1-11M on-chain router volume
+  [CHAIN.SOLANA]: ["2025-12-19", "2025-12-21"], // API 385M and 1.42B vs ~70M neighbours, Solana DEX volume flat
 }
 
 const fetch = async (options: FetchOptions) => {
