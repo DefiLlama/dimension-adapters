@@ -106,7 +106,7 @@ const PARTNER = "event PartnerRevenue(address indexed recipient, address indexed
 const RECAPTURE = "event ProfitRecaptured(bytes32 indexed poolId, address indexed currency, uint256 treasuryAmount, uint256 hookAmount)";
 const SPLIT = "event ArbitrageProfitSplit(address indexed profitCurrency, address indexed trader, address indexed creator, uint256 totalProfit, uint256 traderAmount, uint256 creatorAmount, uint256 triggerPoolAmount, uint256 wthProtocolAmount, uint256 hookrProtocolAmount)";
 
-type Source = { emitters: Set<string>; events: string[]; treasuryInRecapture?: boolean; scan?: boolean };
+type Source = { emitters: Set<string>; events: string[]; scan?: boolean };
 
 // The contracts on each chain that state every payout in an event of its own. The
 // first hook is not among them: it reports a total, which bookLegacy divides.
@@ -115,15 +115,14 @@ const chainConfig: Record<string, { start: string; sources: Source[] }> = {
 		start: "2026-08-04",
 		sources: [
 			{ emitters: ROBINHOOD_V2_EXECUTORS, events: [PROFIT, TREASURY, REFERRAL, PARTNER] },
-			// these have no ProtocolRevenue event, so the recapture is the only report of the treasury's share
-			{ emitters: ROBINHOOD_HOOKR_EXECUTORS, events: [RECAPTURE], treasuryInRecapture: true },
+			{ emitters: ROBINHOOD_HOOKR_EXECUTORS, events: [RECAPTURE] },
 			{ emitters: ROBINHOOD_HOOKR_SPLITTERS, events: [SPLIT] },
 		],
 	},
 	[CHAIN.ELYSIUM]: {
 		start: "2026-11-09",
 		sources: [
-			// these pay the treasury through ProtocolRevenue, so only the hook's share is read from a recapture
+			// a HOOKR route emits ProfitRecaptured, every other route emits the first three
 			{ emitters: ELYSIUM_EXECUTORS, events: [PROFIT, TREASURY, REFERRAL, RECAPTURE], scan: true },
 		],
 	},
@@ -273,7 +272,7 @@ async function bookLegacy(options: FetchOptions, book: Book) {
 	}
 }
 
-async function bookModern(options: FetchOptions, book: Book, { emitters, events, treasuryInRecapture, scan }: Source) {
+async function bookModern(options: FetchOptions, book: Book, { emitters, events, scan }: Source) {
 	const seen = new Set<string>();
 	for (const abi of events) {
 		for (const log of await read(options, abi, emitters, scan)) {
@@ -288,8 +287,9 @@ async function bookModern(options: FetchOptions, book: Book, { emitters, events,
 				book(currency, BigInt(log.args.swapperAmount), "toTraders");
 				book(currency, BigInt(log.args.lpAmount), "toLPs");
 			} else if (abi === RECAPTURE) {
+				// no ProtocolRevenue comes with a recapture, so the treasury's share is read here
 				const currency = low(log.args.currency);
-				if (treasuryInRecapture) book(currency, BigInt(log.args.treasuryAmount), "toProtocol");
+				book(currency, BigInt(log.args.treasuryAmount), "toProtocol");
 				book(currency, BigInt(log.args.hookAmount), "toHooks");
 			} else if (abi === SPLIT) {
 				// the integration pays the trader, the creator, the pool's LPs and itself out of its part
