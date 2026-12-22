@@ -130,6 +130,9 @@ export const DefaultDexTokensBlacklisted: Record<string, Array<string>> = {
     "0x1d1dd64c58518c6727a308a5216a5701afae5b07", // fake "OpenAI", $52M wash-traded in one day on aerodrome slipstream (Jul 2026), same factory as the uniswap-v4 fake-ticker pools
     "0xac531eb26ca1d21b85126de8fb87e80e09002dcf", // SAND(hacked)
   ],
+  [CHAIN.POLYGON]: [
+    "0x99d11Bb9BC5F1EE15a817934F33643dEe41026d5", // MEBT - supply inflated from 1.59M to 90.17B on 2026-12-11 and the QuickSwap MEBT/USDT pool fell from ~$228k to under $10k, so coins kept serving the pre-crash $0.552 quote and swaps were valued at ~$15.4M instead of ~$300
+  ],
   // Impersonator tokens on Uniswap v4 (fake cirBTC/WETH/EURC/USDC and copies of the
   // chain's memecoins) churned against real USDC by one operator, mostly wallet
   // 0x3f5d6d4a48540fed25d1aa9b63fe55adb25d7dbe: $1.5B of USDC-leg volume from
