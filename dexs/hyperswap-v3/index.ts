@@ -57,20 +57,23 @@ const getPoolDayDatas = async (startOfDay: number) => {
 
 // Self-trades: in each tx one contract minted liquidity into the WHYPE/kHYPE 0.01% pool, swapped ~227k WHYPE
 // against it and burned it again, so ~$31M of volume moved no value between parties.
-const EXCLUDED_TXS: Record<string, string[]> = {
-  '2026-11-15': [
-    '0x0faf87788a56af18b87dcd04e3fc85e8d3138c81f35931a357cf2edfb26acb94',
-    '0x42767dc0b42c7edb73496680d9c59e5d17b350a2733380dbff3184a9f27a1321',
-  ],
+const EXCLUDED_TXS: Record<string, { pool: string, txs: string[] }> = {
+  '2026-11-15': {
+    pool: '0x5cbe810071de393de35e574fb2830e16da794bab',
+    txs: [
+      '0x0faf87788a56af18b87dcd04e3fc85e8d3138c81f35931a357cf2edfb26acb94',
+      '0x42767dc0b42c7edb73496680d9c59e5d17b350a2733380dbff3184a9f27a1321',
+    ],
+  },
 }
 
 // volume and fees of the excluded txs' swaps, keyed by pool
-const getExcludedByPool = async (txs: string[] = []) => {
+const getExcludedByPool = async (exclusion?: { pool: string, txs: string[] }) => {
   const excluded: Record<string, { volume: number, fees: number }> = {}
-  if (!txs.length) return excluded
+  if (!exclusion) return excluded
   const query = gql`
     query q{
-      swaps(where: {transaction_in: ${JSON.stringify(txs)}}, first: 1000) {
+      swaps(where: {pool: "${exclusion.pool}", transaction_in: ${JSON.stringify(exclusion.txs)}}, first: 1000) {
         amountUSD
         pool {
           id
