@@ -10,6 +10,9 @@ import {
 import { getReceiptMetrics } from "../../helpers/evmChainFees";
 import { postURL } from "../../utils/fetchURL";
 
+export const MANTRA_START = "2026-12-19";
+const COVERAGE_START = Date.parse(MANTRA_START) / 1_000;
+
 const ARCHIVE = "https://rpc.archive.mantrachain.io";
 const INDEXER = "https://mantra-rpc.polkachu.com";
 const EVM_ARCHIVE = "https://evm.archive.mantrachain.io";
@@ -129,9 +132,15 @@ export function matchReceipts(transactions: EthereumTransaction[], response: Rec
 }
 
 export async function fetchMantraFees(start: number, end: number) {
-  const range = await getBlockRangeForTimestamps(cosmosConfig, start, end);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start)
+    throw new Error("mantra: expected a valid start and end timestamp");
+  if (start < COVERAGE_START)
+    throw new Error(`mantra: window begins before coverage starts on ${MANTRA_START}`);
+
+  const range = await getBlockRangeForTimestamps(cosmosConfig, start, end, { allowEmpty: true });
   const after = await archiveRpc("block", { height: String(range.toBlock + 1) });
   verifyWindowTime(end, after.block.header.time);
+  if (range.toBlock < range.fromBlock) return { nativeFees: 0n, evmFees: 0n, transactionCount: 0 };
 
   const { results, errors } = await PromisePool.withConcurrency(3).for(
     makeBlockWindows(range.fromBlock, range.toBlock, BLOCKS_PER_QUERY),

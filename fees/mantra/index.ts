@@ -1,6 +1,6 @@
 import { FetchOptions, ProtocolType, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
-import { fetchMantraFees } from "./metrics";
+import { fetchMantraFees, MANTRA_START } from "./metrics";
 
 const COSMOS_FEES = "Cosmos Transaction Gas Fees";
 const EVM_FEES = "EVM Transaction Gas Fees";
@@ -12,7 +12,7 @@ const adapter: SimpleAdapter = {
   chains: [CHAIN.MANTRA],
   protocolType: ProtocolType.CHAIN,
   // first verified day with transaction index coverage
-  start: "2026-12-19",
+  start: MANTRA_START,
   isExpensiveAdapter: true,
   skipBreakdownValidation: true, // gross fees only until distribution is verified
   async fetch({ startTimestamp, endTimestamp, createBalances }: FetchOptions) {
