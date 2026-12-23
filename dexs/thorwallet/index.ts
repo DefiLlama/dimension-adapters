@@ -78,8 +78,12 @@ const fetch = async (options: FetchOptions) => {
     const { inPriceUSD, streamingSwapMeta } = swap.metadata.swap
     const price = Number(inPriceUSD)
     if (!Number.isFinite(price)) throw new Error(`thorwallet: swap at ${swap.date} on ${options.chain} has no inPriceUSD`)
-    // a finished streaming swap can execute less than the deposit (the rest is refunded), inCoin is what was swapped
-    const coins = swap.status === 'success' && streamingSwapMeta?.inCoin ? [streamingSwapMeta.inCoin] : swap.in.flatMap((i) => i.coins)
+    // a finished streaming swap can execute less than the deposit (the rest is refunded), inCoin is what was swapped.
+    // Midgard can report the output asset in inCoin while inPriceUSD is still the deposited coin's price, so only use
+    // inCoin when it matches the deposited asset.
+    const depositedCoins = swap.in.flatMap((i) => i.coins)
+    const inCoin = swap.status === 'success' ? streamingSwapMeta?.inCoin : undefined
+    const coins = inCoin && depositedCoins.some((deposit) => deposit.asset === inCoin.asset) ? [inCoin] : depositedCoins
     for (const coin of coins) dailyVolume.addUSDValue(Number(coin.amount) / baseUnits(coin.asset) * price)
   }
 
