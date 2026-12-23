@@ -248,6 +248,7 @@ const breakdownMethodology = {
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
+  doublecounted: true, // every pool is on the Uniswap v4 PoolManager counted by uniswap-v4
   fetch,
   chains: [CHAIN.ELYSIUM],
   start: "2026-11-04",
