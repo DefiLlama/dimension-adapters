@@ -189,8 +189,49 @@ function findWashTrading(rows: IRow[]): Set<IRow> {
   return new Set(rows.filter((row) => wash.has(traderPoolKey(row))));
 }
 
-// Each exchange-contract pool's fee rate and the protocol's part of it, both in bps of the amount sold
-async function getFeeRatesByPool(poolIds: number[]) {
+// Fee rate history on the exchange contract
+const FEE_BPS_BEFORE_CHANGE: {
+  [poolId: number]: [changeDay: string, bpsBefore: number][];
+} = {
+  1910: [["2025-08-01", 5]],
+  4179: [["2023-11-18", 5]],
+  4513: [["2025-03-20", 2]],
+  5515: [
+    ["2024-12-28", 30],
+    ["2025-01-16", 20],
+  ],
+  5516: [["2025-03-30", 5]],
+  6416: [["2025-05-27", 2]],
+  6498: [
+    ["2025-09-23", 30],
+    ["2025-09-24", 60],
+    ["2025-09-26", 50],
+    ["2025-10-28", 40],
+  ],
+  6501: [
+    ["2025-09-23", 30],
+    ["2025-09-24", 60],
+    ["2025-09-26", 50],
+    ["2025-10-28", 40],
+  ],
+};
+
+// Fee rate history on the protocol
+const V1_4_0_DAY = "2021-11-24";
+const PROTOCOL_FEE_BPS_BEFORE_V1_4_0 = 4; // bps of the amount sold, like a pool's fee rate
+const V1_7_0_DAY = "2022-12-09";
+const PROTOCOL_SHARE_BPS_BEFORE_V1_7_0 = 1600; // bps of the fee, like admin_fee_bps
+
+// The fee rate (bps) a pool charged on the given day
+function getFeeBpsOnDay(poolId: number, currentBps: number, day: string) {
+  const change = FEE_BPS_BEFORE_CHANGE[poolId]?.find(
+    ([changeDay]) => day < changeDay,
+  );
+  return change ? change[1] : currentBps;
+}
+
+// Each exchange-contract pool's fee rate and the protocol's part of it on the given day, both in bps of the amount sold
+async function getFeeRatesByPool(poolIds: number[], day: string) {
   const { admin_fee_bps } = await nearView(EXCHANGE, "metadata");
   const pools = poolIds.length
     ? await nearView(EXCHANGE, "get_pool_by_ids", { pool_ids: poolIds })
@@ -198,10 +239,15 @@ async function getFeeRatesByPool(poolIds: number[]) {
   if (pools.length !== poolIds.length) {
     throw new Error(`ref-finance: (Rhea Dex) could not fetch required pools`);
   }
+  const protocolShareBps =
+    day < V1_7_0_DAY ? PROTOCOL_SHARE_BPS_BEFORE_V1_7_0 : admin_fee_bps;
   return new Map(
     poolIds.map((id, index) => {
-      const feeBps: number = pools[index].total_fee;
-      const protocolFeeBps = (feeBps * admin_fee_bps) / BPS;
+      const feeBps = getFeeBpsOnDay(id, pools[index].total_fee, day);
+      const protocolFeeBps =
+        day < V1_4_0_DAY
+          ? PROTOCOL_FEE_BPS_BEFORE_V1_4_0
+          : (feeBps * protocolShareBps) / BPS;
       return [id, { feeBps, protocolFeeBps }];
     }),
   );
@@ -248,7 +294,10 @@ const fetch = async (options: FetchOptions) => {
       .filter((row) => row.venue === "exchange" && row.pool_id !== null)
       .map((row) => Number(row.pool_id)),
   );
-  const feeRatesByPool = await getFeeRatesByPool([...exchangePools]);
+  const feeRatesByPool = await getFeeRatesByPool(
+    [...exchangePools],
+    options.dateString,
+  );
 
   const dailyVolume = options.createBalances();
   const dailyFees = options.createBalances();
@@ -319,7 +368,7 @@ const PROTOCOL_SHARE_TEXT = "The share of swap fees earned by Rhea Dex.";
 const SWAP_FEES_BREAKDOWN_TEXT =
   "For simple, stable, rated and degen pools, swap fees are calculated by applying the pool's fee rate to the amount swapped. For concentrated-liquidity pools, swap fees are recorded directly in each swap event.";
 const PROTOCOL_SHARE_BREAKDOWN_TEXT =
-  "For simple, stable, rated and degen pools, the exchange contract determines Rhea Dex's share of swap fees (20% as of December 2026). For concentrated-liquidity pools, the protocol fee is recorded directly in each swap event.";
+  "For simple, stable, rated and degen pools, Rhea Dex charged an additional 0.04% of the amount swapped on top of the pool fee until November 23, 2021. It then received 16% of swap fees until December 8, 2022. Since then, the exchange contract has determined its share of swap fees (20% as of December 2026). For concentrated-liquidity pools, the protocol fee is recorded directly in each swap event.";
 
 const methodology = {
   Volume:
