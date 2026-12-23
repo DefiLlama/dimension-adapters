@@ -219,11 +219,16 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
     calls: configs.map((config: any) => config.address),
     permitFailure: true,
   })
-  const accountantFees = await options.api.multiCall({
+  const accountantCalls = configs
+    .map((config: any, idx: number) => ({ target: vaultAccountants[idx], params: [config.address] }))
+    .filter((call: any) => call.target && call.target !== ADDRESSES.null)
+  const accountantConfigs = await options.api.multiCall({
     abi: ContractAbis.getVaultConfig,
-    calls: configs.map((config: any, idx: number) => ({ target: vaultAccountants[idx] ?? ADDRESSES.null, params: [config.address] })),
+    calls: accountantCalls,
     permitFailure: true,
   })
+  const accountantFees: any = {}
+  accountantCalls.forEach((call: any, idx: number) => accountantFees[call.params[0]] = accountantConfigs[idx])
   const vaultPriceShareBefore = await options.fromApi.multiCall({
     abi: ContractAbis.pricePerShare,
     calls: configs.map((config: any) => config.address),
@@ -253,8 +258,9 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
       const totalSupply = Math.min(Number(vaultTotalSupplyBefore[idx]), Number(vaultTotalSupply[idx]))
       const priceShareBefore = vaultPriceShareBefore[idx]
       const priceShareAfter = vaultPriceShareAfter[idx]
-      const performanceFeeRate = Number(vaultPerformanceFees[idx] ?? accountantFees[idx]?.performanceFee ?? 0) / 1e4
-      const managementFeeRate = Number(vaultManagementFees[idx] ?? accountantFees[idx]?.managementFee ?? 0) / 1e4
+      const accountantFee = accountantFees[configs[idx].address]
+      const performanceFeeRate = Number(vaultPerformanceFees[idx] ?? accountantFee?.performanceFee ?? 0) / 1e4
+      const managementFeeRate = Number(vaultManagementFees[idx] ?? accountantFee?.managementFee ?? 0) / 1e4
 
       vaults.push({
         vault: configs[idx].address,
@@ -264,7 +270,7 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
         priceShareAfter: priceShareAfter,
         performanceFeeRate,
         managementFeeRate,
-        maxFeeRate: Number(accountantFees[idx]?.maxFee ?? 0) / 1e4,
+        maxFeeRate: Number(accountantFee?.maxFee ?? 0) / 1e4,
         feeBearingDebt: vaultTotalDebt[idx] == null ? undefined : Number(vaultTotalDebt[idx]),
         decimals: vaultDecimals[idx],
         isV1: false,
