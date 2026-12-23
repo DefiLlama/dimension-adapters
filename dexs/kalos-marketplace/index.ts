@@ -15,6 +15,11 @@ const KALOS_MARKET_START = '2026-11-06';
 // KalosMarket proxy deployed and initialized in this block (initialize() calls setFee, which emits UpdateFee)
 const KALOS_MARKET_DEPLOY_BLOCK = 1_197_313;
 const BASIS_POINTS = 10_000n;
+// Since the KalosMarket upgrade of 2026-12-21 (block 29,008,290), trades with KalosAMM's NFT pools are reported as
+// ItemSold with the Uniswap v4 PoolManager as seller, or BidAccepted with it as bidder. They pay no marketplace fee and no
+// royalty, so they count as volume only. The PoolManager never lists or bids on KalosMarket itself.
+const POOL_MANAGER = '0xe2e105d3f7209a9da11f83ccf3e7398a753823f1'; // Uniswap v4 PoolManager on Elysium
+const isKalosAmmFill = (sale: PositionedLogArgs) => [sale.seller, sale.bidder].some((account) => String(account).toLowerCase() === POOL_MANAGER);
 
 const ItemSoldEvent = 'event ItemSold(address seller, address buyer, address nftAddress, uint256 tokenId, uint64 quantity, uint128 pricePerItem, address paymentToken)';
 const BidAcceptedEvent = 'event BidAccepted(address seller, address bidder, address nftAddress, uint256 tokenId, uint64 quantity, uint128 pricePerItem, address paymentToken, uint8 bidType)';
@@ -86,12 +91,13 @@ const fetch = async (options: FetchOptions) => {
 
   for (const sale of sales) {
     const total = BigInt(sale.quantity) * BigInt(sale.pricePerItem);
+    dailyVolume.add(sale.paymentToken, total);
+    if (isKalosAmmFill(sale)) continue; // no marketplace fee and no royalty on KalosAMM fills
     const collection = String(sale.nftAddress).toLowerCase();
     const owner = valueAt<OwnerFee>(NO_OWNER_FEE, ownerFeeChanges[collection] ?? [], sale);
     const hasOwner = owner.recipient !== ADDRESSES.null;
     const marketplaceFee = total * valueAt(0n, hasOwner ? feeWithCollectionOwnerChanges : feeChanges, sale) / BASIS_POINTS;
     const creatorFee = hasOwner ? total * owner.fee / BASIS_POINTS : 0n;
-    dailyVolume.add(sale.paymentToken, total);
     dailyFees.add(sale.paymentToken, marketplaceFee, LABELS.MARKETPLACE);
     dailyRevenue.add(sale.paymentToken, marketplaceFee, LABELS.MARKETPLACE_PROTOCOL);
     dailyFees.add(sale.paymentToken, creatorFee, LABELS.CREATOR);
@@ -110,9 +116,9 @@ const adapter: SimpleAdapter = {
   chains: [CHAIN.ELYSIUM],
   start: KALOS_MARKET_START,
   methodology: {
-    Volume: 'Value of NFTs sold on the Kalos marketplace, from bought listings and accepted offers.',
-    Fees: "Fees charged on Kalos marketplace NFT sales: the 0.5% marketplace fee plus the collection creator's royalty, where the creator set one.",
-    UserFees: "Fees charged on Kalos marketplace NFT sales, taken out of the sale price: the 0.5% marketplace fee plus the collection creator's royalty, where the creator set one.",
+    Volume: 'Value of NFTs sold on the Kalos marketplace, from bought listings and accepted offers, including KALOS NFTs bought from or sold to KalosAMM pools.',
+    Fees: "Fees charged on Kalos marketplace NFT sales: the 0.5% marketplace fee plus the collection creator's royalty, where the creator set one. KalosAMM pool trades pay neither.",
+    UserFees: "Fees charged on Kalos marketplace NFT sales, taken out of the sale price: the 0.5% marketplace fee plus the collection creator's royalty, where the creator set one. KalosAMM pool trades pay neither.",
     Revenue: `The 0.5% marketplace fee on Kalos marketplace NFT sales, kept by Kalos. ${REFERRAL_EXCLUSION}`,
     ProtocolRevenue: `The 0.5% marketplace fee on Kalos marketplace NFT sales, sent to Kalos's own vaults and referral pool. ${REFERRAL_EXCLUSION}`,
     SupplySideRevenue: 'Creator royalties on Kalos marketplace NFT sales, paid to the collection creators.',
