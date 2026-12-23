@@ -8,6 +8,8 @@ import ADDRESSES from "../../helpers/coreAssets.json";
 const ROUTERS = [
   "0x13de29b8801fcaba9d476c68869a4286cf3203b3", // CloakRouterV4
   "0xa0aed21d694809ade5b001d413c826ca63247818", // CloakLaunchSwapV4
+  "0x6d7cae8b84992ac88c60f4e4c416ffdfd4ceb7d7", // CloakRouter, since Dec 12, 2026
+  "0xf9e30f01ef3b385464a2267e928c8deab4de2b1d", // CloakRouter, since Dec 23, 2026
 ];
 const LAUNCH_SWAP = "event LaunchSwap(bytes32 indexed id, address indexed assetIn, address indexed assetOut, uint256 amountIn, uint256 amountOut, uint256 leftover)";
 
