@@ -60,6 +60,7 @@ const adapter: SimpleAdapter = {
   fetch,
   chains: [CHAIN.MOVE],
   start: "2025-12-18",
+  deadFrom: "2026-11-30", // KAST MOVE cashback rewards ended; last process_airdrop was 2026-11-29
   methodology: {
     Volume:
       "Estimated daily card spend volume, derived from on-chain MOVE cashback rewards distributed by Kast's airdrop contract on Movement Network. Kast offers 4% cashback in MOVE tokens on qualifying card purchases, so total spend is calculated as cashback distributed divided by 0.04.",
