@@ -458,7 +458,7 @@ const methodology = {
   Revenue: PROTOCOL_SHARE_TEXT,
   ProtocolRevenue: PROTOCOL_SHARE_TEXT,
   SupplySideRevenue:
-    "Swap fees earned by liquidity providers and referral fees earned by front-ends.",
+    "Swap fees earned by liquidity providers and referral fees earned by frontends.",
 };
 
 const breakdownMethodology = {
