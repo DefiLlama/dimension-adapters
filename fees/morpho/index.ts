@@ -210,13 +210,14 @@ const MorphoBlueAbis = {
   AccrueInterest: "event AccrueInterest(bytes32 indexed id, uint256 prevBorrowRate, uint256 interest, uint256 feeShares)",
   Liquidate: "event Liquidate(bytes32 indexed id,address indexed caller,address indexed borrower,uint256 repaidAssets,uint256 repaidShares,uint256 seizedAssets,uint256 badDebtAssets,uint256 badDebtShares)",
   idToMarketParams: "function idToMarketParams(bytes32) view returns (address loanToken, address collateralToken, address oracle, address irm, uint256 lltv)",
+  market: "function market(bytes32) view returns (uint128 totalSupplyAssets, uint128 totalSupplyShares, uint128 totalBorrowAssets, uint128 totalBorrowShares, uint128 lastUpdate, uint128 fee)",
 };
 
 // AdaptiveCurveIrm caps the borrow rate at 800% APR, and a market only gets near the cap after weeks at full
 // utilization with nobody repaying, so that interest is never paid:
 // https://github.com/morpho-org/morpho-blue-irm/blob/main/src/adaptive-curve-irm/libraries/ConstantsLib.sol
 const MAX_BORROW_RATE = BigInt(7e18) / BigInt(365 * 24 * 60 * 60); // 700% APR as a per-second WAD rate, the unit of prevBorrowRate
-const MAX_BORROW_RATE_INTEREST_USD = 10_000; // below this the interest is counted as usual, so a dust market cannot stop the adapter
+const MAX_BORROW_RATE_INTEREST_USD = 10_000; // a day of interest below this is counted as usual, so a dust market cannot stop the adapter
 
 // https://docs.morpho.org/learn/concepts/liquidation/#liquidation-incentive-factor-lif
 function _getLIFFromLLTV(lltv: bigint): bigint {
@@ -278,10 +279,19 @@ const fetchEvents = async (
     if (BigInt(log.prevBorrowRate) < MAX_BORROW_RATE || isExcluded(id)) continue;
     interestAboveMaxRate[id] = (interestAboveMaxRate[id] ?? BigInt(0)) + BigInt(log.interest);
   }
+  // the adapter runs on hourly windows, where the interest of one window says little about the size of the market:
+  // also take a day of interest at MAX_BORROW_RATE on what is borrowed at the window end
+  const aboveMaxRateIds = Object.keys(interestAboveMaxRate);
+  const aboveMaxRateMarkets = aboveMaxRateIds.length ? await options.api.multiCall({
+    abi: MorphoBlueAbis.market,
+    calls: aboveMaxRateIds.map((id) => ({ target: blue, params: [id] })),
+  }) : [];
   const brokenMarkets: Array<string> = [];
-  for (const [id, interest] of Object.entries(interestAboveMaxRate)) {
+  for (let i = 0; i < aboveMaxRateIds.length; i++) {
+    const id = aboveMaxRateIds[i];
+    const dayOfInterest = BigInt(aboveMaxRateMarkets[i].totalBorrowAssets) * MAX_BORROW_RATE * BigInt(24 * 60 * 60) / BigInt(1e18);
     const balances = options.createBalances();
-    balances.add(marketMap[id].loanAsset, interest);
+    balances.add(marketMap[id].loanAsset, dayOfInterest > interestAboveMaxRate[id] ? dayOfInterest : interestAboveMaxRate[id]);
     const usd = await balances.getUSDValue();
     if (usd >= MAX_BORROW_RATE_INTEREST_USD) brokenMarkets.push(`${id} ($${Math.round(usd)})`);
   }
