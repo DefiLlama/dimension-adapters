@@ -25,18 +25,22 @@ export const DefaultRainContracts: Record<string, string> = {
   [CHAIN.AVAX]: "0x753Fb325Ca30f229E616eA8E6Eb620D0Bb29D0Df",
 };
 
-/** Rain Coordinator contracts, start = 2026-11-04. */
-export const RainCoordinatorContracts: Record<string, { address: string; start: number }> = {
+/** Rain Coordinator contracts per chain, in date order: Rain rotates the address and the old one stops emitting. */
+export const RainCoordinatorContracts: Record<string, { address: string; start: number; end?: number }[]> = {
   // https://repo.sourcify.dev/8453/0x199cE51868ECC2d7c3cA622fE9EB4991eF6bA15b
-  [CHAIN.BASE]: { address: "0x199cE51868ECC2d7c3cA622fE9EB4991eF6bA15b", start: 1793750400 },
-  // not on Sourcify; same address and deployer as Optimism, emits the same Liquidation since block 521219677
-  [CHAIN.ARBITRUM]: { address: "0x0bbB2e4C8F159406ADD28506F33D20Fbec4E57F4", start: 1793750400 },
+  [CHAIN.BASE]: [{ address: "0x199cE51868ECC2d7c3cA622fE9EB4991eF6bA15b", start: 1793750400 }],
+  [CHAIN.ARBITRUM]: [
+    // not on Sourcify; same address and deployer as Optimism, emits the same Liquidation since block 521219677
+    { address: "0x0bbB2e4C8F159406ADD28506F33D20Fbec4E57F4", start: 1793750400, end: 1797638400 },
+    // rotated 2026-12-18; first log block 534672283 (2026-12-19 04:31:03 UTC), Kolo Liquidations resume 2026-12-19 14:23:38 UTC
+    { address: "0xd37ddbf3010d472e49a7c9e8ed8bdc4dec64bd7a", start: 1797638400 },
+  ],
   // https://repo.sourcify.dev/10/0x0bbB2e4C8F159406ADD28506F33D20Fbec4E57F4
-  [CHAIN.OPTIMISM]: { address: "0x0bbB2e4C8F159406ADD28506F33D20Fbec4E57F4", start: 1793750400 },
+  [CHAIN.OPTIMISM]: [{ address: "0x0bbB2e4C8F159406ADD28506F33D20Fbec4E57F4", start: 1793750400 }],
   // https://repo.sourcify.dev/43114/0x0bbB2e4C8F159406ADD28506F33D20Fbec4E57F4
-  [CHAIN.AVAX]: { address: "0x0bbB2e4C8F159406ADD28506F33D20Fbec4E57F4", start: 1793750400 },
+  [CHAIN.AVAX]: [{ address: "0x0bbB2e4C8F159406ADD28506F33D20Fbec4E57F4", start: 1793750400 }],
   // same address and bytecode as Optimism; first Liquidation in block 96786407 (2026-11-05)
-  [CHAIN.POLYGON]: { address: "0x0bbB2e4C8F159406ADD28506F33D20Fbec4E57F4", start: 1793750400 },
+  [CHAIN.POLYGON]: [{ address: "0x0bbB2e4C8F159406ADD28506F33D20Fbec4E57F4", start: 1793750400 }],
 };
 
 export interface RainCardChainConfig {
@@ -85,8 +89,10 @@ export function rainCardAdapterExport(
         });
       });
 
-      const coordinator = RainCoordinatorContracts[options.chain];
-      if (coordinator && options.endTimestamp > coordinator.start) {
+      for (const coordinator of RainCoordinatorContracts[options.chain] ?? []) {
+        if (options.endTimestamp <= coordinator.start) continue;
+        if (coordinator.end != null && options.startTimestamp >= coordinator.end) continue;
+
         const coordinatorLogs = await options.getLogs({
           target: coordinator.address,
           eventAbi: COORDINATOR_LIQUIDATION_EVENT,
