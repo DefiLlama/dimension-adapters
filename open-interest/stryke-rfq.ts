@@ -14,9 +14,9 @@ const requestStateV4 = 'function requests(address maker,uint256 quoteNonce) view
 // here under the same ids, without burning the old supply.
 const optionMaker = '0x1c1Fb93F285e356Ca51e194AD07aBAcb108b6020';
 const optionMakerFromBlock: Record<string, number> = { robinhood: 137652367, arbitrum: 533159937 };
-// CoinGecko id per underlying (market = bytes32 ticker). Gold and stocks use 1:1 tokenized
-// versions (PAXG = 1 troy oz; METAx / SPCXx / ANTx xStocks = 1 share). Markets without a price source
-// (CL as of November 2026) are skipped and logged.
+// CoinGecko id per underlying (market = bytes32 ticker). Gold, oil and stocks use 1:1 tokenized
+// versions (PAXG = 1 troy oz; WTIC = 1 barrel; METAx / SPCXx / ANTx xStocks = 1 share). WTIC has no
+// price before 2026-12-18, so CL adds nothing before then. Unmapped markets are skipped and logged.
 const coins: Record<string, string> = {
   '0x4254430000000000000000000000000000000000000000000000000000000000': 'bitcoin', // BTC
   '0x4554480000000000000000000000000000000000000000000000000000000000': 'ethereum', // ETH
@@ -27,6 +27,7 @@ const coins: Record<string, string> = {
   '0x4d45544100000000000000000000000000000000000000000000000000000000': 'meta-xstock', // META
   '0x5350435800000000000000000000000000000000000000000000000000000000': 'spacex-xstocks', // SPCX
   '0x414e540000000000000000000000000000000000000000000000000000000000': 'anthropic-xstock', // ANT (Anthropic)
+  '0x434c000000000000000000000000000000000000000000000000000000000000': 'energy-substantiation-wti-crude-oil', // CL (WTI crude; USO is a fund share, not a barrel)
 };
 const ticker = (market: string) => Buffer.from(market.slice(2), 'hex').toString().replace(/\0+$/, '');
 
@@ -123,7 +124,7 @@ const adapter: SimpleAdapter = {
   adapter: chainConfig,
   fetch,
   methodology: {
-    OpenInterest: 'Outstanding supply, excluding writer-held buybacks, of unexpired Stryke RFQ option series on BTC, ETH, HYPE, ZEC, SOL, gold, META, SpaceX and Anthropic, counted once on the position chain and valued at the underlying price at the window end (gold, META, SpaceX and Anthropic via their PAXG, METAx, SPCXx and ANTx tokenized versions); excludes underlyings without a price source (crude oil), external hedge positions, and is not capital at risk.',
+    OpenInterest: 'Outstanding supply, excluding writer-held buybacks, of unexpired Stryke RFQ option series on BTC, ETH, HYPE, ZEC, SOL, gold, WTI crude oil, META, SpaceX and Anthropic, counted once on the position chain and valued at the underlying price at the window end (gold, crude oil, META, SpaceX and Anthropic via their PAXG, WTIC, METAx, SPCXx and ANTx tokenized versions); excludes underlyings without a price source, external hedge positions, and is not capital at risk.',
   },
 };
 
