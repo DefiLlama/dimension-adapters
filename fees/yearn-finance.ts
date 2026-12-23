@@ -2,10 +2,11 @@ import { Adapter, FetchOptions, FetchResultV2 } from "../adapters/types";
 import { getConfig } from "../helpers/cache";
 import { CHAIN } from "../helpers/chains";
 import { METRIC } from "../helpers/metrics";
+import ADDRESSES from "../helpers/coreAssets.json";
 
 const methodology = {
-  Fees: 'Total yields from deposited assets across all vaults',
-  SupplySideRevenue: 'Total yields are distributed to depositors',
+  Fees: 'Total yields generated from deposited assets across all vaults, before fees',
+  SupplySideRevenue: 'Yields distributed to depositors after fees',
   Revenue: 'Performance and management fees to Yearn treasury',
   ProtocolRevenue: '10% of the performance and management fees go to Yearn treasury',
   HoldersRevenue: '90% of the protocol revenue goes to stYFI stakers since 2026-02-05'
@@ -13,10 +14,10 @@ const methodology = {
 
 const breakdownMethodology = {
   Fees: {
-    [METRIC.ASSETS_YIELDS]: 'Total yields from deposited assets across all vaults',
+    [METRIC.ASSETS_YIELDS]: 'Total yields generated from deposited assets across all vaults, before fees',
   },
   SupplySideRevenue: {
-    [METRIC.ASSETS_YIELDS]: 'Total yields are distributed to depositors',
+    [METRIC.ASSETS_YIELDS]: 'Yields distributed to depositors after fees',
   },
   Revenue: {
     [METRIC.ASSETS_YIELDS]: 'Performance fees to Yearn treasury',
@@ -79,6 +80,10 @@ const ContractAbis = {
   pricePerShare: 'uint256:pricePerShare',
   performanceFee: 'uint16:performanceFee',
   managementFee: 'uint16:managementFee',
+  totalDebt: 'uint256:totalDebt',
+  accountant: 'address:accountant',
+  // Accountant.Fee struct, bps
+  getVaultConfig: 'function getVaultConfig(address) view returns (uint16 managementFee, uint16 performanceFee, uint16 refundRatio, uint16 maxFee, uint16 maxGain, uint16 maxLoss, bool custom)',
   decimals: 'uint8:decimals',
 }
 
@@ -99,6 +104,8 @@ interface IVault {
   totalSupply: number;
   performanceFeeRate: number;
   managementFeeRate: number;
+  maxFeeRate?: number;
+  feeBearingDebt?: number;
   decimals: number;
   isV1: boolean;
 }
@@ -206,6 +213,22 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
     calls: configs.map((config: any) => config.address),
     permitFailure: true,
   })
+  // v3 allocator vaults have no fee getters; the fee lives on accountant().getVaultConfig(vault)
+  const vaultAccountants = await options.api.multiCall({
+    abi: ContractAbis.accountant,
+    calls: configs.map((config: any) => config.address),
+    permitFailure: true,
+  })
+  const accountantCalls = configs
+    .map((config: any, idx: number) => ({ target: vaultAccountants[idx], params: [config.address] }))
+    .filter((call: any) => call.target && call.target !== ADDRESSES.null)
+  const accountantConfigs = await options.api.multiCall({
+    abi: ContractAbis.getVaultConfig,
+    calls: accountantCalls,
+    permitFailure: true,
+  })
+  const accountantFees: any = {}
+  accountantCalls.forEach((call: any, idx: number) => accountantFees[call.params[0]] = accountantConfigs[idx])
   const vaultPriceShareBefore = await options.fromApi.multiCall({
     abi: ContractAbis.pricePerShare,
     calls: configs.map((config: any) => config.address),
@@ -213,6 +236,12 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
   })
   const vaultPriceShareAfter = await options.toApi.multiCall({
     abi: ContractAbis.pricePerShare,
+    calls: configs.map((config: any) => config.address),
+    permitFailure: true,
+  })
+  // management fee is charged on debt deployed to strategies, not on idle assets
+  const vaultTotalDebt = await options.api.multiCall({
+    abi: ContractAbis.totalDebt,
     calls: configs.map((config: any) => config.address),
     permitFailure: true,
   })
@@ -229,7 +258,9 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
       const totalSupply = Math.min(Number(vaultTotalSupplyBefore[idx]), Number(vaultTotalSupply[idx]))
       const priceShareBefore = vaultPriceShareBefore[idx]
       const priceShareAfter = vaultPriceShareAfter[idx]
-      const performanceFeesRate = vaultPerformanceFees[idx]
+      const accountantFee = accountantFees[configs[idx].address]
+      const performanceFeeRate = Number(vaultPerformanceFees[idx] ?? accountantFee?.performanceFee ?? 0) / 1e4
+      const managementFeeRate = Number(vaultManagementFees[idx] ?? accountantFee?.managementFee ?? 0) / 1e4
 
       vaults.push({
         vault: configs[idx].address,
@@ -237,8 +268,10 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
         totalSupply,
         priceShareBefore: priceShareBefore,
         priceShareAfter: priceShareAfter,
-        performanceFeeRate: Number(performanceFeesRate) / 1e4,
-        managementFeeRate: vaultManagementFees[idx] ? Number(vaultManagementFees[idx]) / 1e4 : 0,
+        performanceFeeRate,
+        managementFeeRate,
+        maxFeeRate: Number(accountantFee?.maxFee ?? 0) / 1e4,
+        feeBearingDebt: vaultTotalDebt[idx] == null ? undefined : Number(vaultTotalDebt[idx]),
         decimals: vaultDecimals[idx],
         isV1: false,
       })
@@ -256,12 +289,25 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
     // smaller of start/end supply, so shares deposited or withdrawn within the window don't earn its share price growth
     const tf = vault.totalSupply * priceShareGrowth / (10 ** priceDecimals)
 
-    const performanceFees = tf * vault.performanceFeeRate
-    const managementFees = tf * vault.managementFeeRate
-    const protocolFees = performanceFees + managementFees
+    // PPS growth is net of fees: add back the management fee, gross up the performance fee, apply the accountant maxFee cap
+    let fees = tf
+    let performanceFees = 0
+    let managementFees = 0
+    if (tf > 0 && vault.performanceFeeRate < 1) {
+      const managedAssets = vault.feeBearingDebt ?? vault.totalSupply * vault.priceShareAfter / (10 ** priceDecimals)
+      managementFees = managedAssets * vault.managementFeeRate * (options.endTimestamp - options.startTimestamp) / (365 * 24 * 3600)
+      fees = (tf + managementFees) / (1 - vault.performanceFeeRate)
+      performanceFees = fees * vault.performanceFeeRate
+      const maxFeeRate = vault.maxFeeRate ?? 0
+      if (maxFeeRate > 0 && maxFeeRate < 1 && fees - tf > fees * maxFeeRate) {
+        fees = tf / (1 - maxFeeRate)
+        managementFees = Math.min(managementFees, fees - tf)
+        performanceFees = fees - tf - managementFees
+      }
+    }
 
-    dailyFees.add(vault.token, tf, METRIC.ASSETS_YIELDS)
-    dailySupplySideRevenue.add(vault.token, tf - protocolFees, METRIC.ASSETS_YIELDS)
+    dailyFees.add(vault.token, fees, METRIC.ASSETS_YIELDS)
+    dailySupplySideRevenue.add(vault.token, tf, METRIC.ASSETS_YIELDS)
     dailyProtocolRevenue.add(vault.token, performanceFees, METRIC.ASSETS_YIELDS)
     dailyProtocolRevenue.add(vault.token, managementFees, METRIC.MANAGEMENT_FEES)
   }
