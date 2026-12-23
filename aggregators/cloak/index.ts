@@ -12,6 +12,7 @@ const ROUTERS = [
   "0xf9e30f01ef3b385464a2267e928c8deab4de2b1d", // CloakRouter, since Dec 23, 2026
 ];
 const LAUNCH_SWAP = "event LaunchSwap(bytes32 indexed id, address indexed assetIn, address indexed assetOut, uint256 amountIn, uint256 amountOut, uint256 leftover)";
+const TRADE_FEE = "event TradeFeePaid(bytes32 indexed id, address indexed asset, address indexed to, uint256 amount)";
 
 // sides that always have a price: native HYPE and USDC. A launch token may have none yet, so a swap is valued by its
 // HYPE or USDC side when it has one, and by what it spent otherwise.
@@ -21,12 +22,15 @@ const PRICED = new Set([NATIVE, ADDRESSES.elysium.USDC.toLowerCase()]);
 const fetch = async (options: FetchOptions) => {
   const dailyVolume = options.createBalances();
   const swaps = await options.getLogs({ targets: ROUTERS, eventAbi: LAUNCH_SWAP });
-  // amountIn is what the swap actually spent (the leftover is returned to the trader); amountOut is what it bought
+  const fees = await options.getLogs({ targets: ROUTERS, eventAbi: TRADE_FEE });
+  const feeOf = new Map(fees.map((f: any) => [`${f.id}-${String(f.asset).toLowerCase()}`, BigInt(f.amount)]));
+  // amountIn is what the swap actually spent (the leftover is returned to the trader); amountOut is what it bought.
+  // Neither includes Cloak's trade fee when it was taken in that same asset, so it is added back
   for (const s of swaps) {
     const assetIn = String(s.assetIn).toLowerCase();
     const assetOut = String(s.assetOut).toLowerCase();
-    if (!PRICED.has(assetIn) && PRICED.has(assetOut)) dailyVolume.add(assetOut, s.amountOut);
-    else dailyVolume.add(assetIn, s.amountIn);
+    const [asset, amount] = !PRICED.has(assetIn) && PRICED.has(assetOut) ? [assetOut, s.amountOut] : [assetIn, s.amountIn];
+    dailyVolume.add(asset, BigInt(amount) + (feeOf.get(`${s.id}-${asset}`) ?? 0n));
   }
   return { dailyVolume };
 };
@@ -39,7 +43,7 @@ const adapter: SimpleAdapter = {
   chains: [CHAIN.ELYSIUM],
   start: "2026-11-13", // Cloak v2's mainnet deploy (the factory's first block, 6033579)
   methodology: {
-    Volume: "The amount spent by every private swap Cloak's router makes between shielded vaults (Gloam's main vault and Cloak's launch and ecosystem vaults), valued by its HYPE or USDC side when it has one (launch tokens may have no price yet), else by what it spent.",
+    Volume: "The amount spent by every private swap Cloak's router makes between shielded vaults (Gloam's main vault and Cloak's launch and ecosystem vaults), valued by its HYPE or USDC side when it has one (launch tokens may have no price yet), else by what it spent. Cloak's trade fee is included.",
   },
 };
 
