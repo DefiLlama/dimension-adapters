@@ -220,7 +220,10 @@ const fetch = async (options: FetchOptions) => {
         }),
         api.multiCall({ abi: "address:asset", calls: listaVaults, permitFailure: true }),
       ]);
-      listaVaults.forEach((_, i) => {
+      listaVaults.forEach((vault, i) => {
+        // A failed read with fee shares to convert would silently drop that vault's management fee.
+        if (feeShares[i] > 0n && (assets[i] == null || !tokens[i]))
+          throw new Error(`lista-lending: cannot value ${feeShares[i]} fee shares of vault ${vault}`);
         const feeAssets = assets[i] ? BigInt(assets[i]) : 0n;
         if (feeAssets > 0n && tokens[i]) {
           // Vault management fee is Lista revenue carved out of the market supply side.
