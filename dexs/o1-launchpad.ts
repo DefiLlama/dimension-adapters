@@ -148,9 +148,9 @@ const fetch = async (options: FetchOptions) => {
   async function syncRegistry() {
     const cached: { sources?: string; through?: number; pools?: Pool[] } = await getCache(registryKey, chain);
     const reuse = cached.sources === sources && cached.through !== undefined && Array.isArray(cached.pools);
-    if (reuse && cached.through! >= toBlock) return cached.pools!;
-    // Replace the cached tail on each advance so orphaned launches disappear after a reorg.
+    // Refresh the recent tail even on retries so orphaned launches disappear after a reorg.
     let nextBlock = reuse ? Math.max(firstLaunchBlock, cached.through! + 1 - reorgLookbackBlocks) : firstLaunchBlock;
+    if (toBlock < nextBlock) return cached.pools!;
     const registry = reuse ? cached.pools!.filter(pool => pool.block < nextBlock) : [];
     while (nextBlock <= toBlock) {
       const last = Math.min(toBlock, nextBlock + logRange * rangesPerCheckpoint - 1);
@@ -160,8 +160,9 @@ const fetch = async (options: FetchOptions) => {
         registry.push({ id: lower(args.poolId), factory: address, block: blockNumber,
           quote: lower(args.quote), tokenIsCurrency0: lower(args.token) < lower(args.quote) });
       }
-      // Commit the cursor with the pools only after the entire inclusive range succeeds.
-      await setCache(registryKey, chain, { sources, through: last, pools: registry });
+      // A partial tail refresh for an older backfill must not replace a newer checkpoint.
+      if (!reuse || last >= cached.through!)
+        await setCache(registryKey, chain, { sources, through: last, pools: registry });
       nextBlock = last + 1;
     }
     return registry;
