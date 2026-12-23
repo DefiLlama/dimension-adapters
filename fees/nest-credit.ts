@@ -8,6 +8,9 @@ const VAULTS_API = "https://api.nest.credit/v1/vaults";
 const FEE_RATE_BASE = 1e4;
 const YEAR_IN_SECS = 365 * 24 * 60 * 60;
 
+// 28.3M USDC management fee accrued by mistake on the treasury hub, waived in full by Nest in 0x86bf48875945e7759a211028994f7be6225b8a55dd01520ba0e8aa2e5b5b9861
+const WAIVED_FEE_TX = "0x45ae03a45debb3e180e88a4873bc357993395f9bc1c2319b051780fe99ea634f";
+
 const abis = {
     totalSupply: "uint256:totalSupply",
     decimals: "uint8:decimals",
@@ -102,6 +105,7 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
         eventAbi: abis.feeAccrued,
         targets: accountants,
         flatten: false,
+        onlyArgs: false,
     });
 
     const timespan = options.toTimestamp - options.fromTimestamp;
@@ -114,10 +118,11 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
         if (resolved[i].isHub) {
             if (!token) throw new Error(`nest-credit: base() failed on hub accountant ${accountants[i]}`);
             // ExchangeRateUpdated is the post-fee net rate, so booked fees sit on top of Assets Yields.
-            for (const { feeType, amount } of feeAccruedLogs[i]) {
-                const label = Number(feeType) === 0 ? METRIC.MANAGEMENT_FEES : METRIC.PERFORMANCE_FEES;
-                dailyFees.add(token, amount, label);
-                dailyProtocolRevenue.add(token, amount, label);
+            for (const { args, transactionHash } of feeAccruedLogs[i]) {
+                if (transactionHash.toLowerCase() === WAIVED_FEE_TX) continue;
+                const label = Number(args.feeType) === 0 ? METRIC.MANAGEMENT_FEES : METRIC.PERFORMANCE_FEES;
+                dailyFees.add(token, args.amount, label);
+                dailyProtocolRevenue.add(token, args.amount, label);
             }
         }
 
