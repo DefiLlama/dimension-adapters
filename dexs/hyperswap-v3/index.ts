@@ -55,11 +55,10 @@ const getPoolDayDatas = async (startOfDay: number) => {
   return poolDayDatas
 }
 
-// Self-trades: in each tx one contract minted liquidity into the WHYPE/kHYPE 0.01% pool, swapped ~227k WHYPE
-// against it and burned it again, so ~$31M of volume moved no value between parties.
-const EXCLUDED_TXS: Record<string, { pool: string, txs: string[] }> = {
+// Volume only: in each tx one contract swapped against liquidity it minted and burned in that same tx, but the protocol fee was still paid.
+const SELF_TRADES: Record<string, { pool: string, txs: string[] }> = {
   '2026-11-15': {
-    pool: '0x5cbe810071de393de35e574fb2830e16da794bab',
+    pool: '0x5cbe810071de393de35e574fb2830e16da794bab', // WHYPE/kHYPE 0.01%
     txs: [
       '0x0faf87788a56af18b87dcd04e3fc85e8d3138c81f35931a357cf2edfb26acb94',
       '0x42767dc0b42c7edb73496680d9c59e5d17b350a2733380dbff3184a9f27a1321',
@@ -67,28 +66,16 @@ const EXCLUDED_TXS: Record<string, { pool: string, txs: string[] }> = {
   },
 }
 
-// volume and fees of the excluded txs' swaps, keyed by pool
-const getExcludedByPool = async (exclusion?: { pool: string, txs: string[] }) => {
-  const excluded: Record<string, { volume: number, fees: number }> = {}
-  if (!exclusion) return excluded
+const getSelfTradeVolume = async ({ pool, txs }: { pool: string, txs: string[] }): Promise<number> => {
   const query = gql`
     query q{
-      swaps(where: {pool: "${exclusion.pool}", transaction_in: ${JSON.stringify(exclusion.txs)}}, first: 1000) {
+      swaps(where: {pool: "${pool}", transaction_in: ${JSON.stringify(txs)}}, first: 1000) {
         amountUSD
-        pool {
-          id
-          feeTier
-        }
       }
     }
   `
   const data = await request(GRAPH_URL, query)
-  data.swaps.forEach((swap: any) => {
-    const pool = excluded[swap.pool.id] ??= { volume: 0, fees: 0 }
-    pool.volume += Number(swap.amountUSD)
-    pool.fees += Number(swap.amountUSD) * Number(swap.pool.feeTier) / 1e6
-  })
-  return excluded
+  return data.swaps.reduce((total: number, swap: any) => total + Number(swap.amountUSD), 0)
 }
 
 const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
@@ -100,7 +87,6 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   const dailySupplySideRevenue = options.createBalances()
 
   const poolDayDatas = await getPoolDayDatas(options.startOfDay)
-  const excludedByPool = await getExcludedByPool(EXCLUDED_TXS[options.dateString])
 
   const slot0s = await options.toApi.multiCall({
     abi: SLOT0_ABI,
@@ -108,11 +94,10 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   })
 
   poolDayDatas.forEach((e: any, i: number) => {
-    const excluded = excludedByPool[e.pool.id] ?? { volume: 0, fees: 0 }
-    const fees = Number(e.feesUSD) - excluded.fees
+    const fees = Number(e.feesUSD)
     const protocolFees = fees * protocolFeeShare(Number(slot0s[i].feeProtocol))
 
-    dailyVolume.addUSDValue(Number(e.volumeUSD) - excluded.volume)
+    dailyVolume.addUSDValue(Number(e.volumeUSD))
     dailyFees.addUSDValue(fees, METRIC.SWAP_FEES)
     dailyRevenue.addUSDValue(protocolFees * TREASURY_SHARE, 'Token Swap Fees To Protocol')
     dailyRevenue.addUSDValue(protocolFees * BUYBACK_SHARE, 'Token Swap Fees To Buy Back And Burn SWAP')
@@ -120,6 +105,9 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
     dailySupplySideRevenue.addUSDValue(fees - protocolFees, 'Token Swap Fees To LPs')
     dailyHoldersRevenue.addUSDValue(protocolFees * BUYBACK_SHARE, METRIC.TOKEN_BUY_BACK)
   })
+
+  const selfTrades = SELF_TRADES[options.dateString]
+  if (selfTrades) dailyVolume.addUSDValue(-(await getSelfTradeVolume(selfTrades)))
 
   return {
     dailyVolume,
