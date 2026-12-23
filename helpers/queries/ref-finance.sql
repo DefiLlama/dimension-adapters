@@ -1,5 +1,5 @@
 -- Queries Rhea Dex (formerly Ref Finance) swaps on NEAR for a single day
--- One row per combination of pool, token sold and token bought
+-- One row per combination of pool, trader, token sold and token bought
 -- https://github.com/rhea-finance/cross-chain-sdk/blob/main/src/config/config.ts
 WITH readiness AS (
   SELECT count(*) > 0 AS indexed
@@ -19,13 +19,15 @@ WITH readiness AS (
 ), exchange_pools AS (
   SELECT
     receipt_id,
+    tx_from,
     row_number() OVER (PARTITION BY receipt_id ORDER BY index_in_action_receipt, ord) AS hop,
     pool_id
   FROM (
     SELECT
       receipt_id,
       index_in_action_receipt,
-        TRY(json_parse(from_utf8(from_base64(action_function_call_call_args_base64)))) AS args
+      tx_from,
+      TRY(json_parse(from_utf8(from_base64(action_function_call_call_args_base64)))) AS args
     FROM near.actions
     WHERE block_date = DATE '{{day}}'
       AND receipt_receiver_account_id = 'v2.ref-finance.near'
@@ -41,6 +43,7 @@ WITH readiness AS (
   SELECT
     'exchange' AS venue,
     p.pool_id,
+    p.tx_from AS trader,
     element_at(h.parts, 3) AS token_in,
     element_at(h.parts, 6) AS token_out,
     CAST(element_at(h.parts, 2) AS DOUBLE) AS amount_in,
@@ -64,6 +67,7 @@ WITH readiness AS (
   FROM dcl_events
   CROSS JOIN UNNEST(CAST(json_extract(event, '$.data') AS ARRAY(ROW(
     pool_id VARCHAR,
+    swapper VARCHAR,
     token_in VARCHAR,
     token_out VARCHAR,
     amount_in DOUBLE,
@@ -71,20 +75,25 @@ WITH readiness AS (
     total_fee DOUBLE,
     protocol_fee DOUBLE,
     referral_fee DOUBLE
-  )))) AS swap(pool_id, token_in, token_out, amount_in, amount_out, total_fee, protocol_fee, referral_fee)
+  )))) AS swap(pool_id, trader, token_in, token_out, amount_in, amount_out, total_fee, protocol_fee, referral_fee)
+), swaps AS (
+  SELECT all_swaps.*, count(*) OVER (PARTITION BY venue, pool_id, trader) AS trader_swaps
+  FROM (SELECT * FROM exchange_swaps UNION ALL SELECT * FROM dcl_swaps) all_swaps
 ), results AS (
   SELECT
     venue,
     pool_id,
+    IF(trader_swaps >= {{min_swaps}}, trader) AS trader,
     token_in,
     token_out,
+    count(*) AS swaps,
     sum(amount_in) AS amount_in,
     sum(amount_out) AS amount_out,
     sum(total_fee) AS total_fee,
     sum(protocol_fee) AS protocol_fee,
     sum(referral_fee) AS referral_fee
-  FROM (SELECT * FROM exchange_swaps UNION ALL SELECT * FROM dcl_swaps) all_swaps
-  GROUP BY 1, 2, 3, 4
+  FROM swaps
+  GROUP BY 1, 2, 3, 4, 5
 )
 SELECT readiness.indexed, results.*
 FROM readiness
