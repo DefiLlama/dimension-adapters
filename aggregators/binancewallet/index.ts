@@ -3,11 +3,6 @@ import { queryDuneSql } from "../../helpers/dune";
 import { CHAIN } from "../../helpers/chains";
 import { getAllDexTokensBlacklisted } from "../../helpers/lists";
 import ADDRESSES from "../../helpers/coreAssets.json";
-import { LifiDiamonds } from "../../helpers/aggregators/lifi";
-
-// LiquidMesh router and its OrderRecord event, as read by aggregators/liquidmesh
-const LIQUIDMESH_ROUTER = "0x3d90f66b534dd8482b181e24655a9e8265316be9";
-const LIQUIDMESH_ORDER_RECORD = "0xe5b9f85c5caca875a8b78e5b2d88de86d7793cbff3d81ea4ecbec4c2b9ad7beb";
 
 const chainConfig: Record<string, { start: string; duneChain: string; address: string }> = {
   [CHAIN.ETHEREUM]: { start: "2025-01-01", duneChain: "ethereum", address: "0xb300000b72DEAEb607a12d5f54773D1C19c7028d" },
@@ -93,22 +88,7 @@ const prefetch = async (options: FetchOptions) => {
       WHERE rn = 1
       GROUP BY 1
     ),
-    -- BSC router transactions with no dex.trades row (RFQ makers, Ondo GM mint/redeem,
-    -- pools with non-standard swap events) are still swaps when the sender sends one token or BNB
-    -- and receives a different one. Bridge sends, deposits and prediction-market buys return no
-    -- different token and are skipped. Native BNB counts as WBNB so a wrap is not a swap.
-    -- Router transactions that emit LiFiGenericSwapCompleted at LI.FI's diamond or OrderRecord at
-    -- LiquidMesh's router are left out: aggregators/lifi and aggregators/liquidmesh already count them.
-    bsc_routed_txs AS (
-      SELECT DISTINCT tx_hash
-      FROM bnb.logs
-      WHERE TIME_RANGE
-        AND tx_to = ${chainConfig[CHAIN.BSC].address}
-        AND (
-          (contract_address = ${LifiDiamonds[CHAIN.BSC].id} AND topic0 = 0x38eee76fd911eabac79da7af16053e809be0e12c8637f156e77e1af309b99537)
-          OR (contract_address = ${LIQUIDMESH_ROUTER} AND topic0 = ${LIQUIDMESH_ORDER_RECORD})
-        )
-    ),
+    -- BSC router swaps with no dex.trades row (RFQ makers, Ondo GM mint/redeem, pools with custom swap events).
     bsc_dex_txs AS (
       SELECT DISTINCT tx_hash
       FROM dex.trades
@@ -119,26 +99,34 @@ const prefetch = async (options: FetchOptions) => {
     bsc_transfers AS (
       SELECT
         tx_hash,
-        tx_from,
-        "from" AS sender,
-        "to" AS receiver,
+        IF("to" = tx_from, 1, 0) - IF("from" = tx_from, 1, 0) AS direction,
+        CAST(amount_raw AS DOUBLE) AS amount,
         IF(contract_address = 0x0000000000000000000000000000000000000000, ${ADDRESSES.bsc.WBNB}, contract_address) AS token,
         amount_usd
       FROM tokens_bnb.transfers
       WHERE TIME_RANGE
         AND tx_to = ${chainConfig[CHAIN.BSC].address}
         AND tx_hash NOT IN (SELECT tx_hash FROM bsc_dex_txs)
-        AND tx_hash NOT IN (SELECT tx_hash FROM bsc_routed_txs)
+    ),
+    -- net change per token for the sender, so split fills add up and refunds cancel out
+    bsc_net_tokens AS (
+      SELECT
+        tx_hash,
+        token,
+        SUM(direction * amount) AS net_amount,
+        SUM(direction * amount_usd) AS net_usd
+      FROM bsc_transfers
+      GROUP BY 1, 2
     ),
     bsc_router_txs AS (
       SELECT
         tx_hash,
-        ARRAY_AGG(DISTINCT token) FILTER (WHERE sender = tx_from) AS sent_tokens,
-        ARRAY_AGG(DISTINCT token) FILTER (WHERE receiver = tx_from) AS received_tokens,
-        MAX(amount_usd) FILTER (WHERE sender = tx_from) AS sent_usd,
-        MAX(amount_usd) FILTER (WHERE receiver = tx_from) AS received_usd,
+        COUNT_IF(net_amount < 0) AS sent_tokens,
+        COUNT_IF(net_amount > 0) AS received_tokens,
+        -SUM(net_usd) FILTER (WHERE net_amount < 0) AS sent_usd,
+        SUM(net_usd) FILTER (WHERE net_amount > 0) AS received_usd,
         BOOL_OR(token IN (${blacklisted.toString()})) AS has_blacklisted
-      FROM bsc_transfers
+      FROM bsc_net_tokens
       GROUP BY 1
     ),
     bsc_router_swaps AS (
@@ -147,9 +135,8 @@ const prefetch = async (options: FetchOptions) => {
         -- the smaller priced side, or the one side that is priced
         COALESCE(SUM(COALESCE(LEAST(sent_usd, received_usd), sent_usd, received_usd)), 0) AS trading_volume
       FROM bsc_router_txs
-      WHERE sent_tokens IS NOT NULL
-        AND received_tokens IS NOT NULL
-        AND CARDINALITY(ARRAY_EXCEPT(received_tokens, sent_tokens)) > 0
+      WHERE sent_tokens > 0
+        AND received_tokens > 0
         AND NOT has_blacklisted
         AND COALESCE(LEAST(sent_usd, received_usd), sent_usd, received_usd) < 10000000
     ),
@@ -194,7 +181,6 @@ const adapter: SimpleAdapter = {
   adapter: chainConfig,
   prefetch,
   isExpensiveAdapter: true,
-  doublecounted: true, // on BSC most router swaps are routed through LiquidMesh or LI.FI, which count them too
 };
 
 export default adapter;
