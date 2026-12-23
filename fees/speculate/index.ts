@@ -13,7 +13,7 @@ const NOT_PLAYERS = [
   "0x9ec63822d4bbadd0f52af2d796189596e03009dd", // house mirror NFT minter / exit relayer
 ];
 
-const chainConfig: Record<string, { start: string; usdc: string; wallets: string[] }> = {
+export const chainConfig: Record<string, { start: string; usdc: string; wallets: string[] }> = {
   [CHAIN.ELYSIUM]: {
     start: "2026-11-08",
     usdc: ADDRESSES.elysium.USDC,
@@ -45,7 +45,7 @@ const SALES = "Pack And Spin Sales";
 const PAYOUTS = "Player Payouts";
 const CARDS = "Card Purchases From Beezie";
 
-const fetchEvm = async (options: FetchOptions) => {
+export const fetchEvm = async (options: FetchOptions) => {
   const { usdc, wallets } = chainConfig[options.chain];
   const dailyVolume = options.createBalances();
   const dailyFees = options.createBalances();
