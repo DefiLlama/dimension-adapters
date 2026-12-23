@@ -87,7 +87,8 @@ const fetch = async (options: FetchOptions) => {
     SELECT
       token,
       SUM(COALESCE(trading_fee, 0)) AS trading_fee,
-      SUM(COALESCE(trading_fee, 0) * creator_pct / 100) AS creator_fee,
+      -- Meteora rounds the creator share down on every swap, so floor per swap before summing
+      SUM(FLOOR(COALESCE(trading_fee, 0) * creator_pct / 100)) AS creator_fee,
       SUM(COALESCE(protocol_fee, 0)) AS protocol_fee,
       SUM(COALESCE(referral_fee, 0)) AS referral_fee
     FROM swaps
