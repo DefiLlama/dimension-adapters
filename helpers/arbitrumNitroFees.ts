@@ -134,9 +134,19 @@ async function getBlocksWithNonceChange(chain: string, account: string, stateBlo
   return blocks;
 }
 
+async function getBlockReceipts(chain: string, block: number): Promise<any[]> {
+  try {
+    const receipts = await rpcCall(chain, "eth_getBlockReceipts", [toHex(block)]);
+    if (Array.isArray(receipts)) return receipts;
+  } catch { } // not every node serves eth_getBlockReceipts (e.g. Alchemy's public World Mobile endpoint)
+  const { transactions } = await rpcCall(chain, "eth_getBlockByNumber", [toHex(block), false]);
+  const receipts: any[] = [];
+  for (const hash of transactions) receipts.push(await rpcCall(chain, "eth_getTransactionReceipt", [hash]));
+  return receipts;
+}
+
 async function getBlockFeesFromReceipts(chain: string, block: number, sinks: Set<string>): Promise<bigint> {
-  const receipts = await rpcCall(chain, "eth_getBlockReceipts", [toHex(block)]);
-  if (!Array.isArray(receipts)) throw new Error(`${chain}: eth_getBlockReceipts returned no receipts for block ${block}`);
+  const receipts = await getBlockReceipts(chain, block);
   return receipts.reduce((total: bigint, receipt: any) => {
     if (receipt.type === SUBMIT_RETRYABLE_TX_TYPE || sinks.has(receipt.from.toLowerCase())) return total;
     return total + BigInt(receipt.gasUsed) * BigInt(receipt.effectiveGasPrice);
