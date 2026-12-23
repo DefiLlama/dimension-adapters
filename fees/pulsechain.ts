@@ -3,6 +3,10 @@ import { PromisePool } from "@supercharge/promise-pool";
 import { FetchOptions, ProtocolType, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { METRIC } from "../helpers/metrics";
+import ADDRESSES from "../helpers/coreAssets.json";
+
+// WPLS is 1:1 with PLS and has a live price in coins; the native PLS price is absent while CoinGecko's pulsechain price is stale
+const WPLS = ADDRESSES.pulse.WPLS.toLowerCase();
 
 const fetch = async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
@@ -34,7 +38,7 @@ const fetch = async (options: FetchOptions) => {
   });
   if (errors.length) throw errors[0];
 
-  dailyFees.addGasToken(results.reduce((sum, fee) => sum + fee, 0n), METRIC.TRANSACTION_BASE_FEES);
+  dailyFees.add(WPLS, results.reduce((sum, fee) => sum + fee, 0n), METRIC.TRANSACTION_BASE_FEES);
 
   return { dailyFees, dailyRevenue: dailyFees, dailyHoldersRevenue: dailyFees };
 }
