@@ -3,6 +3,7 @@ import {
   FetchOptions,
   SimpleAdapter,
 } from "../../adapters/types";
+import ADDRESSES from "../../helpers/coreAssets.json";
 import { CHAIN } from "../../helpers/chains";
 import { getSqlFromFile, queryDuneSql } from "../../helpers/dune";
 import { METRIC } from "../../helpers/metrics";
@@ -275,6 +276,35 @@ function getSwapFees(
   };
 }
 
+// DefiLlama is missing historical prices for wNEAR before October 2021 and Rainbow Bridge tokens before 2023 under
+// their NEAR ids, so these use the underlying asset's price. Bridged tokens keep their original decimals.
+function getPricing(token: string): {
+  priceKey: string;
+  rawToPricedFactor: number;
+} {
+  if (token === "wrap.near") {
+    // CoinGecko prices whole tokens
+    return {
+      priceKey: "coingecko:near",
+      rawToPricedFactor: 1e-24,
+    };
+  }
+  if (token === "aurora") {
+    // The `aurora` contract represents ETH bridged from Ethereum.
+    return {
+      priceKey: `ethereum:${ADDRESSES.ethereum.WETH}`,
+      rawToPricedFactor: 1,
+    };
+  }
+  if (token.endsWith(".factory.bridge.near")) {
+    return {
+      priceKey: `ethereum:0x${token.split(".")[0]}`,
+      rawToPricedFactor: 1,
+    };
+  }
+  return { priceKey: `near:${token}`, rawToPricedFactor: 1 };
+}
+
 const fetch = async (options: FetchOptions) => {
   const sql = getSqlFromFile("helpers/queries/ref-finance.sql", {
     day: options.dateString,
@@ -311,10 +341,13 @@ const fetch = async (options: FetchOptions) => {
       amount_out: boughtAmount,
     } = swap;
 
-    // the sold token if its price is trusted, else the bought token, else this swap isn't trusted
-    const countedToken = [soldToken, boughtToken].find((token) =>
-      TRUSTED_PRICE_TOKEN_IDS.has(token),
-    );
+    // wNEAR if either side is wNEAR (the trusted token with the longest price history), else the sold token if
+    // its price is trusted, else the bought token, else this swap isn't trusted
+    const countedToken = [soldToken, boughtToken].includes("wrap.near")
+      ? "wrap.near"
+      : [soldToken, boughtToken].find((token) =>
+          TRUSTED_PRICE_TOKEN_IDS.has(token),
+        );
     if (!countedToken || !soldAmount) {
       continue;
     }
@@ -326,29 +359,34 @@ const fetch = async (options: FetchOptions) => {
 
     const soldToCountedFactor =
       countedToken === soldToken ? 1 : boughtAmount / (soldAmount - fees);
+    const { priceKey, rawToPricedFactor } = getPricing(countedToken);
+    const soldToPricedFactor = soldToCountedFactor * rawToPricedFactor;
 
     if (!washSwaps.has(swap)) {
-      dailyVolume.add(countedToken, soldAmount * soldToCountedFactor);
+      dailyVolume.add(priceKey, soldAmount * soldToPricedFactor, {
+        skipChain: true,
+      });
     }
     if (fees) {
-      dailyFees.add(countedToken, fees * soldToCountedFactor, METRIC.SWAP_FEES);
-      dailyRevenue.add(
-        countedToken,
-        protocolFees * soldToCountedFactor,
-        SWAP_FEES_TO_PROTOCOL,
-      );
+      dailyFees.add(priceKey, fees * soldToPricedFactor, {
+        skipChain: true,
+        label: METRIC.SWAP_FEES,
+      });
+      dailyRevenue.add(priceKey, protocolFees * soldToPricedFactor, {
+        skipChain: true,
+        label: SWAP_FEES_TO_PROTOCOL,
+      });
       dailySupplySideRevenue.add(
-        countedToken,
-        (fees - protocolFees - referralFees) * soldToCountedFactor,
-        SWAP_FEES_TO_LPS,
+        priceKey,
+        (fees - protocolFees - referralFees) * soldToPricedFactor,
+        { skipChain: true, label: SWAP_FEES_TO_LPS },
       );
     }
     if (referralFees) {
-      dailySupplySideRevenue.add(
-        countedToken,
-        referralFees * soldToCountedFactor,
-        SWAP_FEES_TO_REFERRERS,
-      );
+      dailySupplySideRevenue.add(priceKey, referralFees * soldToPricedFactor, {
+        skipChain: true,
+        label: SWAP_FEES_TO_REFERRERS,
+      });
     }
   }
 
