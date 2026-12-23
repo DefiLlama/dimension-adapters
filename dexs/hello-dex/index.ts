@@ -1,6 +1,7 @@
 import { PromisePool } from "@supercharge/promise-pool";
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
+import ADDRESSES from "../../helpers/coreAssets.json";
 import { METRIC } from "../../helpers/metrics";
 import { getUniV3LogAdapter, UniGetRevenueRatioProps } from "../../helpers/uniswap";
 import { httpGet, httpPost } from "../../utils/fetchURL";
@@ -25,10 +26,7 @@ const LABELS = {
   LP: "LP fees",
   PROTOCOL: "Protocol fees",
   USER: "Trading fees",
-  COIN_TAX: "Coin tax",
-  TAX_CREATOR: "Coin tax to creators",
-  TAX_STAKERS: "Coin tax to coin stakers",
-  TAX_BURNED: "Coin tax burned",
+  SCOUT: "Swap fees to Scouts",
 };
 
 // --- EVM chains ---
@@ -58,9 +56,11 @@ const fetchEvm = async (options: FetchOptions) => {
 const RPC = "https://rpc-mainnet.supra.com";
 const HELLO = "0x93cc6143f53b3bea6aa8a95691fc7af8a505e22a4c7929f2188c7d21ecb7bb64";
 const SWAP_EVENT = `${HELLO}::pool::Swap`;
-// Some launched coins carry a buy/sell tax (at most 5%) that the pool charges on top of its swap fee
-const TAX_EVENT = `${HELLO}::tax::TaxCollected`;
-const SUPRA_FA = "0xa"; // the SUPRA coin's paired fungible asset
+// fungible assets the pools hold -> the coin type DefiLlama prices them by (same map as the TVL adapter)
+const FA_TO_COIN: Record<string, string> = {
+  "0xa": ADDRESSES.supra.SUPRA,
+  "0xbb3c1ca1ef67b1a994f2463978695c7bf890710182f75edef05ad08490be3658": ADDRESSES.supra.dexUSDC,
+};
 const PAGE = 100; // the most events /rpc/v3/events returns a page
 const FIRST_BLOCK = 62163569; // the first pool on mainnet (2026-12-14), a floor for the block search
 
@@ -87,6 +87,7 @@ const blockAt = async (ts: number, head: { height: number; time: number }): Prom
 const getEvents = async (type: string, from: number, to: number): Promise<any[]> => {
   const out: any[] = [];
   if (from >= to) return out;
+  const seen = new Set<string>();
   let cursor = "";
   while (true) {
     const url = `${RPC}/rpc/v3/events/${encodeURIComponent(type)}?limit=${PAGE}&start_height=${from}&end_height=${to}${cursor ? `&start=${cursor}` : ""}`;
@@ -95,10 +96,23 @@ const getEvents = async (type: string, from: number, to: number): Promise<any[]>
     if (!Array.isArray(list)) throw new Error(`hello-dex: no event list from Supra for ${type}`);
     out.push(...list);
     const next = String(res.headers["x-supra-cursor"] ?? "");
+    if (seen.has(next)) throw new Error(`hello-dex: Supra event cursor repeated for ${type}`);
     if (!list.length || !next) return out;
-    if (next === cursor) throw new Error(`hello-dex: Supra event cursor stuck for ${type}`);
+    seen.add(next);
     cursor = next;
   }
+};
+
+const view = async (fn: string, arg: string): Promise<any[]> =>
+  (await httpPost(`${RPC}/rpc/v3/view`, { function: `${HELLO}::${fn}`, type_arguments: [], arguments: [arg] })).result;
+
+// The part of a pool's protocol share that goes to its Scout (the referrer who brought the coin), as fee_engine::settle splits it
+const getScoutRatio = async (pool: string): Promise<number> => {
+  const [scout] = await view("fee_engine::pool_info", pool);
+  const [shareBps, , active] = await view("fee_engine::scout", scout);
+  if (!active) return 0; // also when the pool has no Scout
+  const [lpBps, scoutCapBps] = (await view("fee_engine::split_of", pool)).map(Number);
+  return lpBps < 10000 ? Math.min(Number(shareBps), scoutCapBps) / (10000 - lpBps) : 0;
 };
 
 const fetchSupra = async (options: FetchOptions) => {
@@ -114,24 +128,19 @@ const fetchSupra = async (options: FetchOptions) => {
   const to = await blockAt(options.endTimestamp, head);
 
   const swaps = await getEvents(SWAP_EVENT, from, to);
-  const taxes = await getEvents(TAX_EVENT, from, to);
 
-  // a pool's two tokens never change, so the current state is enough
+  // a pool's two tokens never change and its Scout is set when the coin launches, so the current state is enough
   const tokens: Record<string, string[]> = {};
+  const scoutRatios: Record<string, number> = {};
   const { errors } = await PromisePool.withConcurrency(5).for([...new Set<string>(swaps.map((e) => e.event.data.pool))])
     .process(async (pool) => {
-      const res = await httpPost(`${RPC}/rpc/v3/view`, { function: `${HELLO}::pool::pool_info`, type_arguments: [], arguments: [pool] });
-      tokens[pool] = [res.result[0].inner, res.result[1].inner];
+      const [token0, token1] = await view("pool::pool_info", pool);
+      tokens[pool] = [token0.inner, token1.inner];
+      scoutRatios[pool] = await getScoutRatio(pool);
     });
   if (errors.length) throw errors[0];
 
-  const add = (balances: any, asset: string, amount: number, label?: string) => {
-    if (asset === SUPRA_FA) balances.addCGToken("supra", amount / 1e8, label);
-    else balances.add(asset, amount, label);
-  };
-
-  // what each swap traded, by transaction, pool and token, to value the coin tax taken in the same swap
-  const traded: Record<string, Record<string, number>> = {};
+  const add = (balances: any, asset: string, amount: number, label?: string) => balances.add(FA_TO_COIN[asset] ?? asset, amount, label);
 
   for (const e of swaps) {
     const s = e.event.data;
@@ -139,30 +148,16 @@ const fetchSupra = async (options: FetchOptions) => {
     const [tokenIn, tokenOut] = s.zero_for_one ? [token0, token1] : [token1, token0];
     const amountIn = Number(s.amount_in);
     if (!amountIn) continue;
-    const legs = traded[`${e.transaction_hash}|${s.pool}`] ??= {};
-    legs[tokenIn] = (legs[tokenIn] ?? 0) + amountIn;
-    legs[tokenOut] = (legs[tokenOut] ?? 0) + Number(s.amount_out);
-    // Priced on the SUPRA leg when there is one. The fee is charged on the token paid in, so on the other leg it is the same share.
-    const [asset, amount] = tokenOut === SUPRA_FA ? [tokenOut, Number(s.amount_out)] : [tokenIn, amountIn];
+    // Valued on the leg with a price when only the token paid out has one. The fee is charged on the token paid in, so on the other leg it is the same share.
+    const [asset, amount] = FA_TO_COIN[tokenOut] && !FA_TO_COIN[tokenIn] ? [tokenOut, Number(s.amount_out)] : [tokenIn, amountIn];
     const fee = amount * Number(s.fee) / amountIn;
     const protocolFee = amount * Number(s.protocol_fee) / amountIn;
     add(dailyVolume, asset, amount);
     add(dailyFees, asset, fee, METRIC.SWAP_FEES);
-    add(dailyRevenue, asset, protocolFee, LABELS.PROTOCOL);
+    const scoutFee = protocolFee * scoutRatios[s.pool];
+    add(dailyRevenue, asset, protocolFee - scoutFee, LABELS.PROTOCOL);
     add(dailySupplySideRevenue, asset, fee - protocolFee, LABELS.LP);
-  }
-
-  // The tax is charged in the coin; it is valued in the pool's other token at the price of its swap. None of it goes to HELLO.
-  for (const e of taxes) {
-    const t = e.event.data;
-    const legs = traded[`${e.transaction_hash}|${t.pool}`];
-    const quote = tokens[t.pool]?.find((token) => token !== t.token);
-    if (!quote || !legs?.[t.token]) throw new Error(`hello-dex: coin tax without a swap in ${e.transaction_hash}`);
-    const value = (amount: string) => Number(amount) * legs[quote] / legs[t.token];
-    add(dailyFees, quote, value(t.amount), LABELS.COIN_TAX);
-    if (Number(t.to_creator)) add(dailySupplySideRevenue, quote, value(t.to_creator), LABELS.TAX_CREATOR);
-    if (Number(t.to_holders)) add(dailySupplySideRevenue, quote, value(t.to_holders), LABELS.TAX_STAKERS);
-    if (Number(t.burned)) add(dailySupplySideRevenue, quote, value(t.burned), LABELS.TAX_BURNED);
+    if (scoutFee) add(dailySupplySideRevenue, asset, scoutFee, LABELS.SCOUT);
   }
 
   return {
@@ -179,26 +174,21 @@ const fetch = (options: FetchOptions) => options.chain === CHAIN.SUPRA ? fetchSu
 
 const methodology = {
   Volume: "Swaps through HELLO DEX pools, from the pools' Swap events. On Ethereum, BNB Chain and Base only pools holding at least $200 are counted, up to the 42 largest per chain; on Supra every pool is. A multi-hop route counts once per pool it passes through.",
-  Fees: "The swap fee of each pool (0.01% to 2.5%, fixed when the pool is created). On Supra also the buy/sell tax some launched coins carry (at most 5%), which the pool charges on top.",
-  UserFees: "Traders pay every swap fee and coin tax.",
-  Revenue: "The protocol share of each swap fee, set per pool (40% to 70%) and read from every Swap event. It goes to the HELLO treasury; on newer pools a Scout who brought the coin can earn 2.5 to 5 points of it.",
-  ProtocolRevenue: "The protocol share of each swap fee.",
-  SupplySideRevenue: "The rest of each swap fee, which goes to the pool's liquidity providers, and the coin tax, which goes to the coin's creator and stakers or is burned.",
+  Fees: "The swap fee of each pool (0.01% to 2.5%, fixed when the pool is created). The buy/sell tax some launched coins carry on Supra is a token tax and is not counted.",
+  UserFees: "Traders pay every swap fee.",
+  Revenue: "The protocol share of each swap fee, set per pool (40% to 70%) and read from every Swap event, less what goes to Scouts on Supra.",
+  ProtocolRevenue: "The same as revenue: it goes to the HELLO treasury.",
+  SupplySideRevenue: "The rest of each swap fee, which goes to the pool's liquidity providers. On a Supra pool whose coin was brought by a Scout (a referrer), also the Scout's 2.5% to 5% of the swap fee, paid out of the protocol share.",
 };
 
 const breakdownMethodology = {
-  Fees: {
-    [METRIC.SWAP_FEES]: "Swap fees paid by traders.",
-    [LABELS.COIN_TAX]: "Buy/sell tax of launched coins on Supra, charged by the pool.",
-  },
-  UserFees: { [LABELS.USER]: "Swap fees and coin tax paid by traders." },
-  Revenue: { [LABELS.PROTOCOL]: "The protocol share of swap fees." },
-  ProtocolRevenue: { [LABELS.PROTOCOL]: "The protocol share of swap fees." },
+  Fees: { [METRIC.SWAP_FEES]: "Swap fees paid by traders." },
+  UserFees: { [LABELS.USER]: "Swap fees paid by traders." },
+  Revenue: { [LABELS.PROTOCOL]: "The protocol share of swap fees, less the Scouts' part." },
+  ProtocolRevenue: { [LABELS.PROTOCOL]: "The protocol share of swap fees, less the Scouts' part." },
   SupplySideRevenue: {
     [LABELS.LP]: "The share of swap fees kept by liquidity providers.",
-    [LABELS.TAX_CREATOR]: "The part of a coin's tax paid to its creator.",
-    [LABELS.TAX_STAKERS]: "The part of a coin's tax paid to the people staking that coin.",
-    [LABELS.TAX_BURNED]: "The part of a coin's tax burned in that coin.",
+    [LABELS.SCOUT]: "The part of the protocol share paid to the Scout who referred the pool's coin (Supra).",
   },
 };
 
