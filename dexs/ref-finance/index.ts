@@ -35,17 +35,13 @@ const TRUSTED_PRICE_TOKEN_IDS = new Set([
   "zec.omft.near", // ZEC (NEAR Intents)
 ]);
 
-// Two traders might be wash trading if they trade in opposite directions in the same pool and together end the day
-// close to where they started in both tokens, without a profit. This tolerance limits how much their amounts can
-// differ and how much each trader can trade in the opposite direction.
+// Limits how much two traders' amounts can differ and how much each can trade in reverse.
 const WASH_TOLERANCE = 0.01;
 
-// Only check traders with at least this many swaps in the same pool on the same day. The SQL groups all other swaps by
-// pool without identifying individual traders. We don't exclude traders who round-trip on their own, as market makers
-// can look the same.
+// Limits wash trading checks to traders with at least this many swaps per pool per day.
 const WASH_MIN_SWAPS = 2;
 
-interface IRow {
+interface Swap {
   venue: "exchange" | "dcl";
   pool_id: string | null;
   trader: string | null;
@@ -54,11 +50,11 @@ interface IRow {
   swaps: number;
   amount_in: number; // sold amount
   amount_out: number; // bought amount
-  total_fee: number | null; // fees in the sold token, as reported by concentrated-liquidity swap events; 0 for exchange-contract rows
+  total_fee: number | null; // fees in the sold token, as reported by concentrated-liquidity swap events; 0 for exchange-contract swaps
   protocol_fee: number | null;
   referral_fee: number | null;
 }
-interface Row extends Partial<IRow> {
+interface QueryRow extends Partial<Swap> {
   indexed: boolean;
 }
 
@@ -74,49 +70,48 @@ type OneWayTrader = {
 // One-way traders with the same pool, number of swaps and two tokens.
 type OneWayGroup = { forward: OneWayTrader[]; reverse: OneWayTrader[] };
 
-const poolKey = (row: IRow) => `${row.venue}-${row.pool_id}`;
-const traderPoolKey = (row: IRow) => `${poolKey(row)}-${row.trader}`;
+const poolKey = (swap: Swap) => `${swap.venue}-${swap.pool_id}`;
+const traderPoolKey = (swap: Swap) => `${poolKey(swap)}-${swap.trader}`;
 
 function getOneWayTrader(
   traderPoolKey: string,
-  rows: IRow[],
+  swaps: Swap[],
 ): OneWayTrader | undefined {
-  if (rows.length > 2) return;
-  for (const main of rows) {
+  if (swaps.length > 2) return;
+  for (const main of swaps) {
     if (!main.amount_in || !main.amount_out) continue;
-    const reverse = rows.find((row) => row !== main); // their swaps the other way, if any
+    const reverse = swaps.find((swap) => swap !== main); // their swaps the other way, if any
     if (
       reverse &&
       (reverse.token_in !== main.token_out ||
         reverse.token_out !== main.token_in)
     )
       return;
-    const reverseSold = reverse?.amount_in ?? 0; // of the token the main swaps bought
-    const reverseBought = reverse?.amount_out ?? 0; // of the token the main swaps sold
+    const boughtTokenSoldBack = reverse?.amount_in ?? 0;
+    const soldTokenBoughtBack = reverse?.amount_out ?? 0;
     if (
-      reverseSold <= WASH_TOLERANCE * main.amount_out &&
-      reverseBought <= WASH_TOLERANCE * main.amount_in
+      boughtTokenSoldBack <= WASH_TOLERANCE * main.amount_out &&
+      soldTokenBoughtBack <= WASH_TOLERANCE * main.amount_in
     ) {
       return {
         traderPoolKey,
         soldToken: main.token_in,
         boughtToken: main.token_out,
-        soldAmount: main.amount_in - reverseBought,
-        boughtAmount: main.amount_out - reverseSold,
+        soldAmount: main.amount_in - soldTokenBoughtBack,
+        boughtAmount: main.amount_out - boughtTokenSoldBack,
       };
     }
   }
 }
 
-const withinTolerance = (a: number, b: number, tolerance: number) => {
-  return Math.abs(a - b) <= tolerance * Math.max(a, b);
-};
+const isWithinWashTolerance = (a: number, b: number) =>
+  Math.abs(a - b) <= WASH_TOLERANCE * Math.max(a, b);
 
 // x sold what y bought and y sold what x bought, both within WASH_TOLERANCE, without a combined profit
 function isWashPair(x: OneWayTrader, y: OneWayTrader): boolean {
   if (
-    !withinTolerance(x.soldAmount, y.boughtAmount, WASH_TOLERANCE) ||
-    !withinTolerance(y.soldAmount, x.boughtAmount, WASH_TOLERANCE)
+    !isWithinWashTolerance(x.soldAmount, y.boughtAmount) ||
+    !isWithinWashTolerance(y.soldAmount, x.boughtAmount)
   ) {
     return false;
   }
@@ -129,29 +124,31 @@ function isWashPair(x: OneWayTrader, y: OneWayTrader): boolean {
   return netSoldToken + netBoughtToken * rate <= 0;
 }
 
-function groupRowsByTrader(rows: IRow[]): Map<string, IRow[]> {
-  const rowsByTrader = new Map<string, IRow[]>();
-  for (const row of rows) {
-    if (!row.trader) continue;
-    const key = traderPoolKey(row);
-    const traderRows = rowsByTrader.get(key);
-    if (traderRows) traderRows.push(row);
-    else rowsByTrader.set(key, [row]);
+function groupSwaps(
+  swaps: Swap[],
+  getKey: (swap: Swap) => string,
+): Map<string, Swap[]> {
+  const swapsByKey = new Map<string, Swap[]>();
+  for (const swap of swaps) {
+    const key = getKey(swap);
+    const keySwaps = swapsByKey.get(key);
+    if (keySwaps) keySwaps.push(swap);
+    else swapsByKey.set(key, [swap]);
   }
-  return rowsByTrader;
+  return swapsByKey;
 }
 
-function groupOneWayTraders(rowsByTrader: Map<string, IRow[]>): OneWayGroup[] {
+function groupOneWayTraders(swapsByTrader: Map<string, Swap[]>): OneWayGroup[] {
   const groups = new Map<string, OneWayGroup>();
-  for (const [traderPoolKey, traderRows] of rowsByTrader) {
-    const trader = getOneWayTrader(traderPoolKey, traderRows);
+  for (const [traderPoolKey, traderSwaps] of swapsByTrader) {
+    const trader = getOneWayTrader(traderPoolKey, traderSwaps);
     if (!trader) continue;
-    const swaps = traderRows.reduce((sum, row) => sum + row.swaps, 0);
+    const swapCount = traderSwaps.reduce((sum, swap) => sum + swap.swaps, 0);
     const isForward = trader.soldToken < trader.boughtToken;
     const tokens = isForward
       ? `${trader.soldToken}|${trader.boughtToken}`
       : `${trader.boughtToken}|${trader.soldToken}`;
-    const groupKey = `${poolKey(traderRows[0])}|${swaps}|${tokens}`;
+    const groupKey = `${poolKey(traderSwaps[0])}|${swapCount}|${tokens}`;
     let group = groups.get(groupKey);
     if (!group) {
       group = { forward: [], reverse: [] };
@@ -177,17 +174,62 @@ function findWashPairs(groups: OneWayGroup[]): Set<string> {
   return wash;
 }
 
-// Returns the swap rows that are wash trading which should be excluded from volume
-// Two traders are considered wash trading when they:
-// - traded the same two tokens in the same pool, with the same number of swaps
-// - each traded one way (any trades the other way under WASH_TOLERANCE), in opposite directions
-// - together ended within WASH_TOLERANCE of where they started in both tokens
-// - made no combined profit
-function findWashTrading(rows: IRow[]): Set<IRow> {
-  const rowsByTrader = groupRowsByTrader(rows);
-  const groups = groupOneWayTraders(rowsByTrader);
-  const wash = findWashPairs(groups);
-  return new Set(rows.filter((row) => wash.has(traderPoolKey(row))));
+// Traders who break even in every token over the day, allowing for rounding, may be wash trading.
+function findRoundTripTraders(swaps: Swap[]): Set<Swap> {
+  const swapsByTrader = groupSwaps(
+    swaps.filter((swap) => swap.trader && swap.amount_in && swap.amount_out),
+    (swap) => swap.trader!,
+  );
+
+  const roundTrips = new Set<Swap>();
+  for (const traderSwaps of swapsByTrader.values()) {
+    const balances = new Map<
+      string,
+      { net: number; roundingAllowance: number }
+    >();
+    const track = (
+      token: string,
+      change: number,
+      roundingAllowance: number,
+    ) => {
+      const balance = balances.get(token) ?? { net: 0, roundingAllowance: 0 };
+      balance.net += change;
+      balance.roundingAllowance += roundingAllowance;
+      balances.set(token, balance);
+    };
+    for (const swap of traderSwaps) {
+      const coarserUnitInSold = Math.max(1, swap.amount_in / swap.amount_out);
+      const coarserUnitInBought = Math.max(1, swap.amount_out / swap.amount_in);
+      track(swap.token_in, -swap.amount_in, swap.swaps * coarserUnitInSold);
+      track(swap.token_out, swap.amount_out, swap.swaps * coarserUnitInBought);
+    }
+    const isFlat = [...balances.values()].every(
+      ({ net, roundingAllowance }) => Math.abs(net) <= roundingAllowance,
+    );
+    if (isFlat) traderSwaps.forEach((swap) => roundTrips.add(swap));
+  }
+  return roundTrips;
+}
+
+// Returns the swaps that are wash trading which should be excluded from volume:
+// - A trader breaks even in every token, allowing for rounding.
+// - Two traders in the same pool:
+//   - Make the same number of swaps between the same two tokens.
+//   - Trade almost entirely in opposite directions.
+//   - End the day with nearly unchanged combined balances in both tokens.
+//   - Make no combined profit.
+function findWashTrading(swaps: Swap[]): Set<Swap> {
+  const swapsByTraderPool = groupSwaps(
+    swaps.filter((swap) => swap.trader),
+    traderPoolKey,
+  );
+  const washSwaps = findRoundTripTraders(swaps);
+  for (const key of findWashPairs(groupOneWayTraders(swapsByTraderPool))) {
+    for (const swap of swapsByTraderPool.get(key)!) {
+      washSwaps.add(swap);
+    }
+  }
+  return washSwaps;
 }
 
 // Fee rate history on the exchange contract
@@ -255,7 +297,7 @@ async function getFeeRatesByPool(poolIds: number[], day: string) {
 }
 
 function getSwapFees(
-  swap: IRow,
+  swap: Swap,
   feeRatesByPool: Awaited<ReturnType<typeof getFeeRatesByPool>>,
 ) {
   if (swap.venue === "exchange") {
@@ -310,19 +352,19 @@ const fetch = async (options: FetchOptions) => {
     day: options.dateString,
     min_swaps: WASH_MIN_SWAPS,
   });
-  const rows: Row[] = await queryDuneSql(options, sql);
+  const rows: QueryRow[] = await queryDuneSql(options, sql);
   if (!rows[0]?.indexed)
     throw new Error(
       `ref-finance: (Rhea Dex) missing Dune NEAR index for ${options.dateString}`,
     );
 
-  const swaps = rows.filter((row): row is Row & IRow => !!row.venue);
+  const swaps = rows.filter((row): row is QueryRow & Swap => !!row.venue);
   const washSwaps = findWashTrading(swaps);
 
   const exchangePools = new Set(
     swaps
-      .filter((row) => row.venue === "exchange" && row.pool_id !== null)
-      .map((row) => Number(row.pool_id)),
+      .filter((swap) => swap.venue === "exchange" && swap.pool_id !== null)
+      .map((swap) => Number(swap.pool_id)),
   );
   const feeRatesByPool = await getFeeRatesByPool(
     [...exchangePools],
