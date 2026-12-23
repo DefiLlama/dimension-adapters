@@ -4,10 +4,16 @@ import ADDRESSES from './coreAssets.json'
 
 // Ink deployment: https://explorer.inkonchain.com/address/0x7e038e8ceedab75294f9c41a9f670f4cfcbda704
 const factory = '0x7e038e8ceedab75294f9c41a9f670f4cfcbda704'
+// https://explorer.inkonchain.com/address/0x1df678dc7b628707ab961ed19c61c1182fb12844
 const instant = '0x1df678dc7b628707ab961ed19c61c1182fb12844'
+// https://explorer.inkonchain.com/address/0x882bd944bde7349d9e114da7cdead36039c0a044
 const classicHook = '0x882bd944bde7349d9e114da7cdead36039c0a044'
+// https://explorer.inkonchain.com/address/0x360e68faccca8ca495c1b759fd9eee466db9fb32
 const manager = '0x360e68faccca8ca495c1b759fd9eee466db9fb32'
+// First deployment block: https://explorer.inkonchain.com/block/64375624
 const deploymentBlock = 64375624
+// InkTideBondingCurve.protocolFeeShareBps and Instant V2 sweep allocate 20% of base fees to treasury.
+const treasuryDivisor = 5n
 const launch = 'event TokenLaunched(address indexed token,address indexed curve,address indexed deployer,address pairToken,uint256 launchConfigId,uint256 graduationThreshold)'
 const lower = (s: string) => s.toLowerCase()
 const abs = (x: bigint) => x < 0n ? -x : x
@@ -54,7 +60,7 @@ export async function measure(o: FetchOptions, fees: boolean) {
     const surcharge = surcharges.get(key(l)) ?? 0n
     surcharges.delete(key(l))
     const charge = BigInt(a.fee) + BigInt(a.tax)
-    if (fees) fee(quote, charge, (BigInt(a.fee) - surcharge) / 5n + surcharge, 'Classic curve')
+    if (fees) fee(quote, charge, (BigInt(a.fee) - surcharge) / treasuryDivisor + surcharge, 'Classic curve')
     else dailyVolume.add(quote, a.quoteIn ?? (BigInt(a.quoteOut) + charge), 'Classic curve')
   }
   const pools = new Map<string, { token: string, quote: string, label: string }>()
@@ -89,7 +95,7 @@ export async function measure(o: FetchOptions, fees: boolean) {
       const value = (n: bigint) => currency === pool.quote ? n : n * trade.quoteAmount / trade.tokenAmount
       const base = BigInt(a.feeAmount), tax = BigInt(a.taxAmount)
       const treasuryTax = pool.label === 'Instant V2' && trade.buy ? tax : 0n
-      fee(pool.quote, value(base + tax), value(base / 5n + treasuryTax), pool.label)
+      fee(pool.quote, value(base + tax), value(base / treasuryDivisor + treasuryTax), pool.label)
     }
   }
   // Both factories charge the Classic factory's current launchFee. Replay same-block changes in log order.
@@ -97,10 +103,18 @@ export async function measure(o: FetchOptions, fees: boolean) {
     const created = launches.filter(l => l.blockNumber >= start)
     if (created.length) {
       const updates = await read(factory, 'event LaunchFeeUpdated(uint256 launchFee)')
-      for (const l of created) {
-        const updatesBefore = updates.filter(u => u.blockNumber === l.blockNumber && index(u) < index(l)).sort(order)
-        const price = updatesBefore[updatesBefore.length - 1]?.args.launchFee ?? await o.api.call({ target: factory, abi: 'uint256:launchFee', block: l.blockNumber - 1 })
-        fee(ADDRESSES.null, BigInt(price), BigInt(price), 'Token creation')
+      // Start at the first creation. At most one archive read, regardless of launch count.
+      created.sort(order)
+      updates.sort(order)
+      const first = created[0]
+      const prior = updates.filter(u => order(u, first) < 0)
+      let price = BigInt(prior.length ? prior[prior.length - 1].args.launchFee :
+        await o.api.call({ target: factory, abi: 'uint256:launchFee', block: first.blockNumber - 1 }))
+      let next = prior.length
+      for (const creation of created) {
+        while (next < updates.length && order(updates[next], creation) < 0)
+          price = BigInt(updates[next++].args.launchFee)
+        fee(ADDRESSES.null, price, price, 'Token creation')
       }
     }
   }
