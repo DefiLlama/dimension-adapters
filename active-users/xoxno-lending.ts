@@ -47,7 +47,7 @@ function dayRange(timestamp: number) {
 }
 
 async function fetchUserStats(options: FetchOptions): Promise<UserStatsExport> {
-  const { startTime, endTime } = dayRange(options.startTimestamp);
+  const { startTime, endTime } = dayRange(options.startOfDay);
   const path = CHAIN_CONFIGS[options.chain].userStatsExportPath;
   const url = `${API_BASE}${path}?startTime=${startTime}&endTime=${endTime}`;
   const response = await fetch(url, {

@@ -53,7 +53,7 @@ function sumField(points: LiquidationPoint[], field: keyof LiquidationPoint) {
 }
 
 async function fetchLiquidations(options: FetchOptions) {
-  const { startTime, endTime } = dayRange(options.startTimestamp);
+  const { startTime, endTime } = dayRange(options.startOfDay);
   const path = CHAIN_CONFIGS[options.chain].liquidationsExportPath;
   const url = `${API_BASE}${path}?startTime=${startTime}&endTime=${endTime}&bin=1d`;
   const response = await fetch(url, {
