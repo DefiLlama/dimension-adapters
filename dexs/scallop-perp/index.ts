@@ -1,36 +1,20 @@
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
-import fetchURL from "../../utils/fetchURL";
+import { queryEventsInWindow } from "../../helpers/sui";
 
-// Scallop Perp's public indexer API. `/volume` sums the USD notional of every order fill in [from, to)
-// (filled_size * filled_price / 10^size_decimal), straight from indexed fills, independent of price bars.
-// On-chain source, kept here so the adapter can be rebuilt if the API disappears:
-// package 0xdd2794f696b4ee8616b8787c1ed2ef1d42c0efde912dc30cbae8a90fa25fc50a, event position::OrderFilledEvent
-// (price with 9 decimals).
-const BASE_URL = "https://perp.apis.scallop.io";
+const ORDER_FILLED_EVENT = "0xdd2794f696b4ee8616b8787c1ed2ef1d42c0efde912dc30cbae8a90fa25fc50a::position::OrderFilledEvent";
 
-// First UTC day Scallop Perp volume is tracked from.
-const START_DATE = "2026-12-18";
-
-type VolumeResponse = {
-  complete: boolean; // true once every fill up to `to` is indexed
-  volume_usd: string; // USD as a decimal string
-};
+// Every trading::SymbolMarket sets size_decimal = 9, whatever the coin's own decimals
+const SIZE_DECIMALS = 9;
+const PRICE_DECIMALS = 9;
 
 const fetch = async (options: FetchOptions) => {
-  const { startTimestamp, endTimestamp } = options;
-
-  // fetchURL throws on any non-2xx response, so an API failure fails the run instead of storing a false zero.
-  const res: VolumeResponse = await fetchURL(`${BASE_URL}/volume?from=${startTimestamp}&to=${endTimestamp}`);
-
-  // Fills for the window are not fully indexed yet: throw so the window is retried later.
-  if (!res.complete) throw new Error(`scallop-perp: fills not fully indexed for ${startTimestamp}-${endTimestamp}`);
-
-  const volume = Number(res.volume_usd);
-  if (!Number.isFinite(volume)) throw new Error(`scallop-perp: invalid volume_usd ${res.volume_usd}`);
-
   const dailyVolume = options.createBalances();
-  dailyVolume.addUSDValue(volume);
+  const fills = await queryEventsInWindow(ORDER_FILLED_EVENT, options);
+
+  for (const { filled_size, filled_price } of fills)
+    dailyVolume.addUSDValue((Number(filled_size) / 10 ** SIZE_DECIMALS) * (Number(filled_price) / 10 ** PRICE_DECIMALS));
+
   return { dailyVolume };
 };
 
@@ -39,10 +23,9 @@ const adapter: SimpleAdapter = {
   pullHourly: true,
   fetch,
   chains: [CHAIN.SUI],
-  start: START_DATE,
+  start: "2026-12-17",
   methodology: {
-    Volume:
-      "Sum of the USD notional (filled size × fill price) of every Scallop Perp order fill in the period, read from Scallop's indexer.",
+    Volume: "USD value of every trade filled on Scallop Perp. Traders trade against the liquidity pool, so each trade is counted once. Excludes liquidations.",
   },
 };
 
