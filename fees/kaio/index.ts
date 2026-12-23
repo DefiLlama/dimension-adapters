@@ -3,253 +3,143 @@ import { FetchOptions, FetchResult, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
 import { nearView } from "../../helpers/near";
-import { getTokenSupply as getSolanaTokenSupply } from "../../helpers/solana";
+import { getTokenSupply } from "../../helpers/solana";
+import { graphqlCall } from "../../helpers/sui";
 
-// KAIO Instrument Registry on Ethereum; audited NAV per share is stored under this key.
 // https://docs.kaio.xyz/guide-to-using-kaio/smart-contracts/registries/instrument-registry
-const NAV_REGISTRY = "0xF038aca83759589Ef59eFdF10ac63b323137C1D1";
+const INSTRUMENT_REGISTRY = "0xF038aca83759589Ef59eFdF10ac63b323137C1D1";
+// keccak256("AUDITED_NAV_PER_SHARE")
 const AUDITED_NAV_PER_SHARE = "0x74e3ef52e302554b3ee08d165247f757c92468d2e258e02549f2b438d2032605";
-const NAV_ABI = "function getUint(bytes32 _id, bytes32 _key) view returns (uint256)";
 const YEAR_IN_SECONDS = 365 * 24 * 60 * 60;
-const NAV_DECIMALS = 6;
 
-// Ethereum fund tokens and instrument IDs from DefiLlama/rwa-registry/registry/assets/kaio/*.json and
-// DefiLlama/defillama-server/coins/src/adapters/rwa/kaio.ts. The annual management fee rates are
-// published on RWA.xyz.
+// feeRate: annual management fee listed on https://app.rwa.xyz/assets/<symbol>
 const FUNDS = {
     CASHx: {
-        address: "0x42975aae7a124257e7fda7f5e8382f51449b784a",
+        token: "0x42975aae7a124257e7fda7f5e8382f51449b784a",
         instrumentId: "0x3636313431343936306633613839373337393633303932640000000000000000",
-        feeRate: 0.0015, // https://app.rwa.xyz/assets/CASHx
+        feeRate: 0.0015,
     },
     MACROx: {
-        address: "0x98a833de3ead762adc5518ec280b648bba04b642",
+        token: "0x98a833de3ead762adc5518ec280b648bba04b642",
         instrumentId: "0x3636313431343633306633613839373337393633303932630000000000000000",
-        feeRate: 0.005, // https://app.rwa.xyz/assets/MACROx
+        feeRate: 0.005,
     },
     SCOPEx: {
-        address: "0x8e3035610d61e6cd5f783b9abb39006527f621c3",
+        token: "0x8e3035610d61e6cd5f783b9abb39006527f621c3",
         instrumentId: "0x3636633433643637363564313665353638356639333338340000000000000000",
-        feeRate: 0.005, // https://app.rwa.xyz/assets/SCOPEx
+        feeRate: 0.005,
     },
     VOLTx: {
-        address: "0xd5feb0b03b1c06045c0e0bd28470345e880c4213",
+        token: "0xd5feb0b03b1c06045c0e0bd28470345e880c4213",
         instrumentId: "0x3637313739666237366165623037313161373136386634300000000000000000",
-        feeRate: 0.0105, // https://app.rwa.xyz/assets/VOLTx
+        feeRate: 0.0105,
     },
     "MCAS-TA": {
-        address: "0x406e0817c800b8bd9430e244b5a086addef2304c",
+        token: "0x406e0817c800b8bd9430e244b5a086addef2304c",
         instrumentId: "0x3639623238653336316565373564303231343865323133340000000000000000",
-        feeRate: 0.0055, // https://app.rwa.xyz/assets/MCAS-TA
+        feeRate: 0.0055,
     },
     "MCAS-TD": {
-        address: "0xa5d272188311fe07cdcd3d87d9ad27d8c2d6c44c",
+        token: "0xa5d272188311fe07cdcd3d87d9ad27d8c2d6c44c",
         instrumentId: "0x3639623138363261326330366266373233613434663031390000000000000000",
-        feeRate: 0.0075, // https://app.rwa.xyz/assets/MCAS-TD
+        feeRate: 0.0075,
     },
-} as const;
-
-type FundSymbol = keyof typeof FUNDS;
-
-interface ReceiptToken {
-    address: string;
-    fund: FundSymbol;
-    decimals: number;
-}
-
-// Receipt tokens whose supply is attributed to the chain that holds them. Bridged tokens such as
-// Sei, Sui, and Solana CASHx stay in the Ethereum residual, matching the previous API-backed split.
-// Addresses are from DefiLlama/rwa-registry/registry/assets/kaio/*.json and the legacy IMX/Near
-// receipts in DefiLlama-Adapters.
-const RECEIPT_TOKENS: Partial<Record<string, ReceiptToken[]>> = {
-    [CHAIN.AVAX]: [
-        { address: "0xC1Cd4CCd9E74be61EDdd5C06f962657Bd5D57aF3", fund: "VOLTx", decimals: 18 },
-    ],
-    [CHAIN.BASE]: [
-        { address: "0xcc777c52ee9Ee5A57965a8E56F06211Fad34Fb3B", fund: "MCAS-TA", decimals: 18 },
-        { address: "0xcf2Ca1B21e6f5dA7A2744f89667dE4E450791C79", fund: "MCAS-TD", decimals: 18 },
-    ],
-    [CHAIN.SOLANA]: [
-        { address: "CcFMf9DJ65joeTxLNJe6Wyd9CbkVtfjf6yiX2fXKFVre", fund: "MCAS-TA", decimals: 9 },
-    ],
-    [CHAIN.APTOS]: [
-        { address: "0xabd58a12ca7f20dd397787bd87b674cc2f8cd7168718d5b7a71daa5d89836079", fund: "MACROx", decimals: 9 },
-        { address: "0x7647a37bb1ee1f42953ca4a00f1cf347254d38a2aa31d2e37176bbb94c14cf75", fund: "SCOPEx", decimals: 9 },
-    ],
-    [CHAIN.NEAR]: [
-        { address: "libre_instrument_1.near", fund: "CASHx", decimals: 18 },
-    ],
-    [CHAIN.IMMUTABLEX]: [
-        { address: "0xcf2Ca1B21e6f5dA7A2744f89667dE4E450791C79", fund: "CASHx", decimals: 18 },
-    ],
 };
 
-const chains = [
-    CHAIN.ETHEREUM,
-    CHAIN.POLYGON,
-    CHAIN.AVAX,
-    CHAIN.IMMUTABLEX,
-    CHAIN.SUI,
-    CHAIN.NEAR,
-    CHAIN.APTOS,
-    CHAIN.SOLANA,
-    CHAIN.XDC,
-    CHAIN.INJECTIVE,
-    CHAIN.HEDERA,
-    CHAIN.BASE,
-];
+type Fund = keyof typeof FUNDS;
 
-interface PrefetchedData {
-    navs: Record<FundSymbol, number>;
-    fundSupplies: Record<FundSymbol, number>;
-    receiptSupplies: Record<string, Partial<Record<FundSymbol, number>>>;
+// Receipts are backed by fund tokens escrowed on Ethereum. Receipts not listed here (Sei) stay in the Ethereum total.
+const RECEIPT_TOKENS: Record<string, { fund: Fund; token: string }[]> = {
+    [CHAIN.AVAX]: [{ fund: "VOLTx", token: "0xC1Cd4CCd9E74be61EDdd5C06f962657Bd5D57aF3" }],
+    [CHAIN.IMMUTABLEX]: [{ fund: "CASHx", token: "0xcf2Ca1B21e6f5dA7A2744f89667dE4E450791C79" }],
+    [CHAIN.BASE]: [
+        { fund: "MCAS-TA", token: "0xcc777c52ee9Ee5A57965a8E56F06211Fad34Fb3B" },
+        { fund: "MCAS-TD", token: "0xcf2Ca1B21e6f5dA7A2744f89667dE4E450791C79" },
+    ],
+    [CHAIN.SUI]: [
+        { fund: "MCAS-TA", token: "0xb89be6f0e47ac4017a2a48fc6c6471aafb0fa4e2dbd0074909e180308c75e0d9::libre_receipt_token::LIBRE_RECEIPT_TOKEN" },
+        { fund: "MCAS-TD", token: "0x0a5e993594a28a6efd8afdee84b8cd5f1c8037edf59fe49274c2893a58ead807::libre_receipt_token::LIBRE_RECEIPT_TOKEN" },
+    ],
+    [CHAIN.SOLANA]: [{ fund: "MCAS-TA", token: "CcFMf9DJ65joeTxLNJe6Wyd9CbkVtfjf6yiX2fXKFVre" }],
+    [CHAIN.APTOS]: [
+        { fund: "MACROx", token: "0xabd58a12ca7f20dd397787bd87b674cc2f8cd7168718d5b7a71daa5d89836079" },
+        { fund: "SCOPEx", token: "0x7647a37bb1ee1f42953ca4a00f1cf347254d38a2aa31d2e37176bbb94c14cf75" },
+    ],
+    [CHAIN.NEAR]: [{ fund: "CASHx", token: "libre_instrument_1.near" }],
+};
+
+async function getReceiptSupply(chain: string, token: string): Promise<number> {
+    switch (chain) {
+        case CHAIN.SOLANA:
+            return getTokenSupply(token);
+        case CHAIN.NEAR:
+            return (await nearView(token, "ft_total_supply")) / 1e18;
+        case CHAIN.APTOS: {
+            const supply = await sdk.chains.aptos.getResource({ chain, account: token, type: "0x1::fungible_asset::ConcurrentSupply" });
+            return supply.current.value / 1e9;
+        }
+        case CHAIN.SUI: {
+            const { coinMetadata } = await graphqlCall(`query ($coinType: String!) { coinMetadata(coinType: $coinType) { supply } }`, { coinType: token });
+            return coinMetadata.supply / 1e9;
+        }
+        default:
+            return (await sdk.api2.abi.call({ abi: "erc20:totalSupply", chain, target: token })) / 1e18;
+    }
 }
 
-function toHuman(raw: string | number | bigint, decimals: number): number {
-    const value = BigInt(raw);
-    const scale = BigInt(10) ** BigInt(decimals);
-    const whole = value / scale;
-    const fraction = value % scale;
-    return Number(whole) + Number(fraction) / 10 ** decimals;
-}
-
-async function getReceiptSupplies(chain: string, tokens: ReceiptToken[]): Promise<Partial<Record<FundSymbol, number>>> {
-    const supplies: Partial<Record<FundSymbol, number>> = {};
-
-    if (chain === CHAIN.SOLANA) {
-        for (const token of tokens) {
-            // The Solana helper returns the UI amount already divided by the mint's decimals.
-            supplies[token.fund] = (supplies[token.fund] ?? 0) + await getSolanaTokenSupply(token.address);
-        }
-        return supplies;
-    }
-
-    if (chain === CHAIN.NEAR) {
-        for (const token of tokens) {
-            const raw = await nearView(token.address, "ft_total_supply", {});
-            supplies[token.fund] = (supplies[token.fund] ?? 0) + toHuman(raw, token.decimals);
-        }
-        return supplies;
-    }
-
-    if (chain === CHAIN.APTOS) {
-        for (const token of tokens) {
-            const resource = await sdk.chains.aptos.getResource({
-                chain: CHAIN.APTOS,
-                account: token.address,
-                type: "0x1::fungible_asset::ConcurrentSupply",
-            });
-            const raw = resource?.current?.value;
-            if (raw === undefined) throw new Error(`Missing Aptos receipt supply for ${token.address}`);
-            supplies[token.fund] = (supplies[token.fund] ?? 0) + toHuman(raw, token.decimals);
-        }
-        return supplies;
-    }
-
-    const result = await sdk.api.abi.multiCall({
-        abi: "function totalSupply() view returns (uint256)",
-        calls: tokens.map((token) => ({ target: token.address })),
-        chain,
-    });
-    tokens.forEach((token, index) => {
-        const entry = result.output[index];
-        if (!entry?.success || entry.output === undefined || entry.output === null) {
-            throw new Error(`Missing receipt supply for ${token.address} on ${chain}`);
-        }
-        supplies[token.fund] = (supplies[token.fund] ?? 0) + toHuman(entry.output, token.decimals);
-    });
-    return supplies;
-}
-
-async function prefetch(_options: FetchOptions): Promise<PrefetchedData> {
-    const fundEntries = Object.entries(FUNDS) as [FundSymbol, (typeof FUNDS)[FundSymbol]][];
-
-    const navResults = await sdk.api.abi.multiCall({
-        abi: NAV_ABI,
-        calls: fundEntries.map(([, fund]) => ({
-            target: NAV_REGISTRY,
-            params: [fund.instrumentId, AUDITED_NAV_PER_SHARE],
-        })),
+async function prefetch(_options: FetchOptions): Promise<Record<string, number>> {
+    const funds = Object.keys(FUNDS) as Fund[];
+    const navs = await sdk.api2.abi.multiCall({
+        abi: "function getUint(bytes32 id, bytes32 key) view returns (uint256)",
         chain: CHAIN.ETHEREUM,
+        target: INSTRUMENT_REGISTRY,
+        calls: funds.map((fund) => ({ params: [FUNDS[fund].instrumentId, AUDITED_NAV_PER_SHARE] })),
     });
-    const supplyResults = await sdk.api.abi.multiCall({
-        abi: "function totalSupply() view returns (uint256)",
-        calls: fundEntries.map(([, fund]) => ({ target: fund.address })),
+    const supplies = await sdk.api2.abi.multiCall({
+        abi: "erc20:totalSupply",
         chain: CHAIN.ETHEREUM,
+        calls: funds.map((fund) => FUNDS[fund].token),
     });
 
-    const navs = {} as Record<FundSymbol, number>;
-    const fundSupplies = {} as Record<FundSymbol, number>;
-    fundEntries.forEach(([symbol], index) => {
-        const navEntry = navResults.output[index];
-        if (!navEntry?.success || navEntry.output === undefined || navEntry.output === null) {
-            throw new Error(`Missing KAIO NAV for ${symbol}`);
-        }
-        const nav = Number(navEntry.output) / 10 ** NAV_DECIMALS;
-        if (!Number.isFinite(nav) || nav <= 0) throw new Error(`Invalid KAIO NAV for ${symbol}: ${navEntry.output}`);
-        navs[symbol] = nav;
-
-        const supplyEntry = supplyResults.output[index];
-        if (!supplyEntry?.success || supplyEntry.output === undefined || supplyEntry.output === null) {
-            throw new Error(`Missing KAIO supply for ${symbol}`);
-        }
-        fundSupplies[symbol] = toHuman(supplyEntry.output, 18);
+    const annualFeePerShare = {} as Record<Fund, number>;
+    const annualFees: Record<string, number> = { [CHAIN.ETHEREUM]: 0 };
+    funds.forEach((fund, i) => {
+        if (!Number(navs[i])) throw new Error(`Missing KAIO NAV for ${fund}`);
+        annualFeePerShare[fund] = (navs[i] / 1e6) * FUNDS[fund].feeRate;
+        annualFees[CHAIN.ETHEREUM] += (supplies[i] / 1e18) * annualFeePerShare[fund];
     });
 
-    const receiptSupplies: Record<string, Partial<Record<FundSymbol, number>>> = {};
-    for (const [chain, tokens] of Object.entries(RECEIPT_TOKENS)) {
-        if (!tokens?.length) continue;
-        receiptSupplies[chain] = await getReceiptSupplies(chain, tokens);
+    for (const [chain, receipts] of Object.entries(RECEIPT_TOKENS)) {
+        annualFees[chain] = 0;
+        for (const { fund, token } of receipts) {
+            const fee = (await getReceiptSupply(chain, token)) * annualFeePerShare[fund];
+            annualFees[chain] += fee;
+            annualFees[CHAIN.ETHEREUM] -= fee;
+        }
     }
-
-    return { navs, fundSupplies, receiptSupplies };
+    return annualFees;
 }
 
 async function fetch(options: FetchOptions): Promise<FetchResult> {
-    const { navs, fundSupplies, receiptSupplies } = options.preFetchedResults as PrefetchedData;
     const periodInYears = (options.toTimestamp - options.fromTimestamp) / YEAR_IN_SECONDS;
-    const feeForSupply = (fund: FundSymbol, supply: number) =>
-        supply * navs[fund] * FUNDS[fund].feeRate * periodInYears;
-
-    let totalFee = 0;
-    for (const [fund, supply] of Object.entries(fundSupplies) as [FundSymbol, number][]) {
-        totalFee += feeForSupply(fund, supply);
-    }
-
-    const receiptFees: Record<string, number> = {};
-    let totalReceiptFee = 0;
-    for (const [chain, supplies] of Object.entries(receiptSupplies)) {
-        let chainFee = 0;
-        for (const [fund, supply] of Object.entries(supplies) as [FundSymbol, number][]) {
-            chainFee += feeForSupply(fund, supply);
-        }
-        receiptFees[chain] = chainFee;
-        totalReceiptFee += chainFee;
-    }
-
-    const chainFee = options.chain === CHAIN.ETHEREUM
-        ? totalFee - totalReceiptFee
-        : receiptFees[options.chain] ?? 0;
-    if (chainFee < 0) throw new Error(`Negative KAIO fee for ${options.chain}: ${chainFee}`);
-
     const dailyFees = options.createBalances();
-    const dailyRevenue = options.createBalances();
-    const dailyProtocolRevenue = options.createBalances();
-    dailyFees.addUSDValue(chainFee, METRIC.MANAGEMENT_FEES);
-    dailyRevenue.addUSDValue(chainFee, METRIC.MANAGEMENT_FEES);
-    dailyProtocolRevenue.addUSDValue(chainFee, METRIC.MANAGEMENT_FEES);
+    dailyFees.addUSDValue(options.preFetchedResults[options.chain] * periodInYears, METRIC.MANAGEMENT_FEES);
 
     return {
         dailyFees,
-        dailyRevenue,
-        dailyProtocolRevenue,
+        dailyRevenue: dailyFees,
+        dailyProtocolRevenue: dailyFees,
     };
 }
 
 const adapter: SimpleAdapter = {
     prefetch,
     fetch,
-    chains,
+    adapter: {
+        [CHAIN.ETHEREUM]: {},
+        ...Object.fromEntries(Object.keys(RECEIPT_TOKENS).map((chain) => [chain, {}])),
+        [CHAIN.POLYGON]: { deadFrom: "2026-12-09" }, // last Polygon receipts were redeemed
+    },
     methodology: {
         Fees: "Estimated daily management fees from each KAIO fund's on-chain supply and audited NAV, using the annual fund fee rates listed on RWA.xyz.",
         Revenue: "Management fees are counted as protocol revenue.",
