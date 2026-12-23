@@ -23,6 +23,7 @@ const badDays: Record<string, string[]> = {
   ],
   [CHAIN.RADIXDLT]: [
     '2026-10-03',
+    '2026-10-17',
   ],
 }
 
@@ -84,7 +85,10 @@ const adapter: SimpleAdapter = {
     },
     [CHAIN.RADIXDLT]: {
       fetch: async (options: FetchOptions): Promise<FetchResultGeneric> => {
-        if (badDays[options.chain]?.includes(options.dateString)) {
+        const daily: RadixPlazaResponse = (await fetchURL(radix_endpoint + `?timestamp=${options.startTimestamp}`));
+
+        // For a day without a record the API returns the latest earlier one.
+        if (daily.date !== options.startTimestamp || badDays[options.chain]?.includes(options.dateString)) {
           return {
             dailyVolume: 0,
             dailyUserFees: 0,
@@ -94,8 +98,6 @@ const adapter: SimpleAdapter = {
             dailySupplySideRevenue: 0,
           }
         }
-
-        const daily: RadixPlazaResponse = (await fetchURL(radix_endpoint + `?timestamp=${options.toTimestamp}`));
 
         const dailySupplySideRevenue = daily.feesUSD;
         const dailyProtocolRevenue = daily.royaltiesUSD;
