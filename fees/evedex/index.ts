@@ -1,7 +1,7 @@
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
-import fetchURL, { fetchURLAutoHandleRateLimit } from "../../utils/fetchURL";
+import { fetchURLAutoHandleRateLimit } from "../../utils/fetchURL";
 import { getConfig } from "../../helpers/cache";
 import PromisePool from "@supercharge/promise-pool";
 
@@ -15,9 +15,13 @@ const CONTRACTS = {
 const USDT_DECIMALS = 1e6;
 
 const URLS = {
-  market: "https://trading-api.evedex.com/api/market",
   instruments: "https://trading-api.evedex.com/api/market/instrument",
   ohlcv: "https://market-data-api.evedex.com/api/history",
+};
+
+// Candles before these times are copied from another exchange, not Evedex trades
+const TRADING_START: Record<string, number> = {
+  SOXLUSD: Date.parse("2026-12-21T15:00:00Z"),
 };
 
 const LABELS = {
@@ -42,10 +46,7 @@ const sumAmounts = (logs: any[]) => logs.reduce((sum: number, log: any) => sum +
 
 const fetch = async (options: FetchOptions) => {
   const { startTimestamp, endTimestamp } = options;
-  const [market, instruments] = await Promise.all([
-    fetchURL(URLS.market),
-    getConfig('evedex/instruments', URLS.instruments),
-  ]);
+  const instruments = await getConfig('evedex/instruments', URLS.instruments);
   const [cashbackWithdrawLogs, cashbackCrumbsLogs, vaultLogs, billingLogs] = await Promise.all([
     options.getLogs({ target: CONTRACTS.cashback, eventAbi: EVENT_ABIS.cashback.withdraw }),
     options.getLogs({ target: CONTRACTS.cashback, eventAbi: EVENT_ABIS.cashback.crumbs }),
@@ -53,28 +54,25 @@ const fetch = async (options: FetchOptions) => {
     options.getLogs({ target: CONTRACTS.billing, eventAbi: EVENT_ABIS.billing }),
   ]);
 
-  const markets = instruments
-    .filter((instrument: any) => instrument.type === "perpetual-futures")
-    .map((instrument: any) => instrument.name);
   const after = new Date(startTimestamp * 1000).toISOString();
   const before = new Date(endTimestamp * 1000).toISOString();
 
-  const { results: volumes } = await PromisePool
+  const { results: marketFees } = await PromisePool
     .withConcurrency(2)
-    .for(markets)
+    .for(instruments)
     .handleError((error) => { throw error; })
-    .process(async (market) => {
-      const candles = await fetchURLAutoHandleRateLimit(`${URLS.ohlcv}/${market}/list?after=${after}&before=${before}&group=1h`);
-      return candles
-        .filter((candle: any) => candle[0] >= startTimestamp * 1000 && candle[0] < endTimestamp * 1000)
+    .process(async ({ name, fees }: any) => {
+      const candles = await fetchURLAutoHandleRateLimit(`${URLS.ohlcv}/${name}/list?after=${after}&before=${before}&group=1h`);
+      const from = Math.max(startTimestamp * 1000, TRADING_START[name] ?? 0);
+      const twoSidedVolume = candles
+        .filter((candle: any) => candle[0] >= from && candle[0] < endTimestamp * 1000)
         .reduce((sum: number, candle: any) => sum + Number(candle[5]), 0);
+      return twoSidedVolume / 2 * (Number(fees.maker) + Number(fees.taker));
     });
 
-  const oneSidedVolume = volumes.reduce((sum, volume) => sum + volume, 0) / 2;
-  const feeRate = Number(market.fees.maker) + Number(market.fees.taker);
+  const tradingFees = marketFees.reduce((sum, fee) => sum + fee, 0);
   const cashbackVaultPayouts = sumAmounts([...cashbackWithdrawLogs, ...cashbackCrumbsLogs]);
   const vaultV2Payouts = sumAmounts(vaultLogs);
-  const tradingFees = oneSidedVolume * feeRate;
   const billingFees = sumAmounts(billingLogs);
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
@@ -97,8 +95,8 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "Trading fees paid by users on EVEDEX perpetual futures and billing fees charged by EVEDEX.",
-  UserFees: "Trading fees paid by users on EVEDEX perpetual futures and billing fees charged by EVEDEX.",
+  Fees: "Trading fees paid by users on all EVEDEX markets (crypto, stocks, forex, indices, commodities and premarket) and billing fees charged by EVEDEX.",
+  UserFees: "Trading fees paid by users on all EVEDEX markets (crypto, stocks, forex, indices, commodities and premarket) and billing fees charged by EVEDEX.",
   Revenue: "Trading fees kept by EVEDEX after cashback and VaultV2 payouts, plus billing fees.",
   ProtocolRevenue: "Trading fees kept by EVEDEX after cashback and VaultV2 payouts, plus billing fees.",
   SupplySideRevenue: "USDT cashback/Vault yields paid to users.",
@@ -106,7 +104,7 @@ const methodology = {
 
 const breakdownMethodology = {
   Fees: {
-    [LABELS.tradingFees]: "Perpetual futures trading fees, estimated from one-sided trading volume and EVEDEX maker/taker fee rates.",
+    [LABELS.tradingFees]: "Trading fees on all EVEDEX markets, estimated from each market's one-sided trading volume and its own maker and taker fee rates.",
     [LABELS.billingFees]: "Billing fees charged by EVEDEX subscriptions.",
   },
   Revenue: {
