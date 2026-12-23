@@ -40,7 +40,7 @@ type BlockRange = {
 type CometBftEventAttribute = { key?: string; value?: string };
 type CometBftEvent = { type?: string; attributes?: CometBftEventAttribute[] };
 type CometBftTxResult = { code?: number | string; gas_wanted?: string; gas_used?: string; events?: CometBftEvent[] };
-type CometBftTx = { hash?: string; height?: string; tx_result?: CometBftTxResult };
+export type CometBftTx = { hash?: string; height?: string; tx_result?: CometBftTxResult };
 type TxSearchResponse = { txs?: CometBftTx[]; total_count?: string };
 type BlockResponse = { block: { header: { time: string } } };
 type StatusResponse = { sync_info: { earliest_block_height: string; latest_block_height: string; earliest_block_time: string } };
@@ -146,7 +146,7 @@ function accumulateTxResults(metrics: CosmosChainMetricsAccumulator, txs: CometB
 /**
  * Fetches all transactions of one height window through paginated tx_search queries.
  */
-async function getWindowTxs(config: CosmosChainMetricConfig, window: BlockRange): Promise<CometBftTx[]> {
+export async function getWindowTxs(config: CosmosChainMetricConfig, window: BlockRange): Promise<CometBftTx[]> {
   const txs: CometBftTx[] = [];
   let page = 1;
   let totalCount = 0;
@@ -287,7 +287,12 @@ async function findHeightAtTimestamp(config: CosmosChainMetricConfig, targetTime
  * Resolves a timestamp window to an inclusive block range, throwing instead of silently
  * undercounting when the range is pruned on every configured RPC.
  */
-export async function getBlockRangeForTimestamps(config: CosmosChainMetricConfig, startTimestamp: number, endTimestamp: number): Promise<BlockRange> {
+export async function getBlockRangeForTimestamps(
+  config: CosmosChainMetricConfig,
+  startTimestamp: number,
+  endTimestamp: number,
+  { allowEmpty = false }: { allowEmpty?: boolean } = {},
+): Promise<BlockRange> {
   const { earliest, latest, earliestTime } = await getChainStatus(config);
   if (startTimestamp < earliestTime) {
     throw new Error(`${config.chain}: configured RPCs have blocks only from ${new Date(earliestTime * 1000).toISOString()}. Use an archive RPC to backfill.`);
@@ -297,6 +302,15 @@ export async function getBlockRangeForTimestamps(config: CosmosChainMetricConfig
   // endTimestamp may be beyond the current tip (partial day/hour): latest + 1 as the
   // search sentinel lets the window resolve through the latest block instead of dropping it
   const toBlock = (await findHeightAtTimestamp(config, endTimestamp, fromBlock, latest + 1)) - 1;
+  if (allowEmpty && toBlock === fromBlock - 1) {
+    // both adjacent blocks must be available to distinguish a quiet window from pruned data.
+    const previousTime = fromBlock > earliest ? await getBlockTime(config, fromBlock - 1) : null;
+    const nextTime = await getBlockTime(config, fromBlock);
+    if (previousTime === null || !Number.isFinite(previousTime) || previousTime >= startTimestamp
+      || nextTime === null || !Number.isFinite(nextTime) || nextTime < endTimestamp)
+      throw new Error(`${config.chain}: archive cannot confirm an empty window at ${new Date(startTimestamp * 1000).toISOString()}`);
+    return { fromBlock, toBlock };
+  }
   assertValidBlockRange(config.chain, fromBlock, toBlock);
 
   // a first block landing hours into the window means its start was pruned on every
