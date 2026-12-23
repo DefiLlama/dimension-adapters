@@ -118,50 +118,37 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
       })
 
     for (const event of events) {
-      // newRate - oldRate
-      const growthRate = event.newRate > event.oldRate ? Number(event.newRate - event.oldRate) : 0
-      if (growthRate > 10_000) continue
-      // don't need to make calls if there isn't rate growth
-      if (growthRate > 0) {
+      // a decline is a vault loss that offsets earlier rate gains
+      const growthRate = Number(event.newRate - event.oldRate)
+      // bad accountant updates move the rate by more than 1% of a share and are reverted within hours
+      if (growthRate === 0 || Math.abs(growthRate) > vaultRateBase / 100) continue
 
-        // get total staked in vault at the given block
-        // it's safe for performance because ExchangeRateUpdated events
-        // occur daily once
-        const totalSupplyAtUpdated = await sdk.api2.abi.call({
-          abi: BoringVaultAbis.totalSupply,
-          target: vault.vault,
-          block: event.blockNumber,
-          chain: options.chain,
-        })
-        const getAccountantState = await sdk.api2.abi.call({
-          abi: BoringVaultAbis.accountantState[vault.accountantAbiVersion],
+      const totalSupplyAtUpdated = Number(await sdk.api2.abi.call({
+        abi: BoringVaultAbis.totalSupply,
+        target: vault.vault,
+        block: event.blockNumber,
+        chain: options.chain,
+      }))
+      const supplySideYield = totalSupplyAtUpdated * growthRate / vaultRateBase
+
+      // only version 2 accountants charge a performance fee, on rate growth above the previous high
+      let performanceFee = 0
+      if (vault.accountantAbiVersion === 2) {
+        const stateBeforeUpdate = await sdk.api2.abi.call({
+          abi: BoringVaultAbis.accountantState[2],
           target: accountant,
-          block: event.blockNumber,
+          block: event.blockNumber - 1,
           chain: options.chain,
         })
-
-        let exchangeRate = vaultRateBase
-        let performanceFeeRate = 0
-        if (vault.accountantAbiVersion === 2) {
-          exchangeRate = Number(getAccountantState[4])
-
-          // only version 2 vaults have performance fee config
-          performanceFeeRate = Number(getAccountantState[11]) / AccountantFeeRateBase
-        } else {
-          exchangeRate = Number(getAccountantState[3])
-        }
-
-        // rate is always greater than or equal 1
-        const totalDeposited = Number(totalSupplyAtUpdated) * Number(exchangeRate) / vaultRateBase
-
-        const supplySideYield = Number(totalSupplyAtUpdated) * growthRate / vaultRateBase
-        const totalYield = supplySideYield / (1 - performanceFeeRate)
-        const protocolFee = totalYield - supplySideYield
-
-        dailyFees.add(token, totalYield)
-        dailySupplySideRevenue.add(token, supplySideYield)
-        dailyProtocolRevenue.add(token, protocolFee)
+        const highwaterMark = BigInt(stateBeforeUpdate[1])
+        const performanceFeeRate = Number(stateBeforeUpdate[11]) / AccountantFeeRateBase
+        const growthAboveHigh = Math.max(Number(event.newRate - highwaterMark), 0)
+        performanceFee = totalSupplyAtUpdated * growthAboveHigh / vaultRateBase * performanceFeeRate
       }
+
+      dailyFees.add(token, supplySideYield + performanceFee)
+      dailySupplySideRevenue.add(token, supplySideYield)
+      dailyProtocolRevenue.add(token, performanceFee)
     }
 
     // get total asset are deposited in vault
@@ -206,6 +193,7 @@ const methodology = {
 const adapter: Adapter = {
   version: 2,
   pullHourly: true,
+  allowNegativeValue: true, // exchange rates can fall; the loss is supply-side yield and performance fees stay profit-only
   methodology,
   fetch,
   adapter: {
