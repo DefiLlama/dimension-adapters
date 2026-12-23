@@ -157,7 +157,7 @@ const fetch: FetchV2 = async (options: FetchOptions) => {
     const totalAssets = vaultTotalAssets[i] ? vaultTotalAssets[i]  : 0;
 
     if (pricePerShareBefore && pricePerShareAfter && totalAssets) {
-      const interestPaid = (Number(pricePerShareAfter) - Number(pricePerShareBefore)) * Number(totalAssets) / 1e18
+      const interestPaid = (Number(pricePerShareAfter) - Number(pricePerShareBefore)) * Number(totalAssets) / Number(pricePerShareBefore)
       dailyFees.add(llamaVault.borrowed_token, interestPaid, 'LlamaLend Borrow Interest')
     }
 
