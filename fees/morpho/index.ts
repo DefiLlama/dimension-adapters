@@ -212,6 +212,12 @@ const MorphoBlueAbis = {
   idToMarketParams: "function idToMarketParams(bytes32) view returns (address loanToken, address collateralToken, address oracle, address irm, uint256 lltv)",
 };
 
+// AdaptiveCurveIrm caps the borrow rate at 800% APR, and a market only gets near the cap after weeks at full
+// utilization with nobody repaying, so that interest is never paid:
+// https://github.com/morpho-org/morpho-blue-irm/blob/main/src/adaptive-curve-irm/libraries/ConstantsLib.sol
+const MAX_BORROW_RATE = BigInt(7e18) / BigInt(365 * 24 * 60 * 60); // 700% APR as a per-second WAD rate, the unit of prevBorrowRate
+const MAX_BORROW_RATE_INTEREST_USD = 10_000; // below this the interest is counted as usual, so a dust market cannot stop the adapter
+
 // https://docs.morpho.org/learn/concepts/liquidation/#liquidation-incentive-factor-lif
 function _getLIFFromLLTV(lltv: bigint): bigint {
   const B = BigInt(3e17) // 0.3
@@ -263,6 +269,24 @@ const fetchEvents = async (
 
   // one predicate for both event types: an excluded market must not contribute interest OR liquidation bonus
   const isExcluded = (id: string) => blacklistedIds.includes(id.toLowerCase()) || cacheBlacklistedMarkets.includes(id.toLowerCase());
+
+  // a market that is not excluded yet and accrues real money above MAX_BORROW_RATE is broken: fail instead of
+  // publishing it, so the market gets checked and added to blacklistedMarketIds
+  const interestAboveMaxRate: Record<string, bigint> = {};
+  for (const log of accrueInterestLogs as Array<any>) {
+    const id = String(log.id).toLowerCase();
+    if (BigInt(log.prevBorrowRate) < MAX_BORROW_RATE || isExcluded(id)) continue;
+    interestAboveMaxRate[id] = (interestAboveMaxRate[id] ?? BigInt(0)) + BigInt(log.interest);
+  }
+  const brokenMarkets: Array<string> = [];
+  for (const [id, interest] of Object.entries(interestAboveMaxRate)) {
+    const balances = options.createBalances();
+    balances.add(marketMap[id].loanAsset, interest);
+    const usd = await balances.getUSDValue();
+    if (usd >= MAX_BORROW_RATE_INTEREST_USD) brokenMarkets.push(`${id} ($${Math.round(usd)})`);
+  }
+  if (brokenMarkets.length)
+    throw new Error(`morpho ${options.chain}: interest accrued above 700% borrow APR in ${brokenMarkets.join(', ')}, check the market and add it to blacklistedMarketIds`);
 
   const interests: Array<MorphoBlueAccrueInterestEvent> = accrueInterestLogs.filter((log: any) => !isExcluded(String(log.id))).map((log: any) => ({
     token: marketMap[String(log.id).toLowerCase()].loanAsset,
