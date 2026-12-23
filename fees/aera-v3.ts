@@ -97,16 +97,26 @@ const fetch = async (options: FetchOptions) => {
   if (!vaults.length) return { dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue, dailySupplySideRevenue };
 
   const stateCalls = vaults.map((vault) => ({ target: vault.calculator, params: [vault.address] }));
-  const vaultAddresses = vaults.map((vault) => vault.address);
-  const [numeraires, narrowStart, narrowEnd, wideStart, wideEnd, curatorClaimLogs, protocolClaimLogs] = await Promise.all([
+  const vaultIndex = new Map<string, number>(vaults.map((vault, i) => [vault.address.toLowerCase(), i]));
+  const [numeraires, narrowStart, narrowEnd, wideStart, wideEnd, rawCuratorClaimLogs, rawProtocolClaimLogs] = await Promise.all([
     fromApi.multiCall({ abi: abis.numeraire, calls: vaults.map((vault) => vault.calculator), permitFailure: true }),
     fromApi.multiCall({ abi: abis.getVaultState, calls: stateCalls, permitFailure: true }),
     toApi.multiCall({ abi: abis.getVaultState, calls: stateCalls, permitFailure: true }),
     fromApi.multiCall({ abi: abis.getVaultStateWide, calls: stateCalls, permitFailure: true }),
     toApi.multiCall({ abi: abis.getVaultStateWide, calls: stateCalls, permitFailure: true }),
-    getLogs({ targets: vaultAddresses, eventAbi: abis.feesClaimed, flatten: false }),
-    getLogs({ targets: vaultAddresses, eventAbi: abis.protocolFeesClaimed, flatten: false }),
+    getLogs({ noTarget: true, eventAbi: abis.feesClaimed, onlyArgs: false }),
+    getLogs({ noTarget: true, eventAbi: abis.protocolFeesClaimed, onlyArgs: false }),
   ]);
+  const curatorClaimLogs: any[][] = vaults.map(() => []);
+  const protocolClaimLogs: any[][] = vaults.map(() => []);
+  for (const log of rawCuratorClaimLogs) {
+    const i = vaultIndex.get(String(log.address).toLowerCase());
+    if (i !== undefined) curatorClaimLogs[i].push(log.args);
+  }
+  for (const log of rawProtocolClaimLogs) {
+    const i = vaultIndex.get(String(log.address).toLowerCase());
+    if (i !== undefined) protocolClaimLogs[i].push(log.args);
+  }
 
   vaults.forEach((vault, i) => {
     const wide = wideStart[i] && wideEnd[i];

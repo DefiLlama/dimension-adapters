@@ -59,9 +59,13 @@ const DEFAULTS: any = {
   XRPL_EVM_RPC: 'https://explorer.xrplevm.org/api/eth-rpc',
   MANTLE_ARCHIVAL_RPC: 'https://explorer.mantle.xyz/api/eth-rpc',
   GATELAYER_RPC: 'https://www.gatescan.org/gatelayer/api/eth-rpc',
-  BITKUB_WHITELISTED_RPC: 'https://dataseed.bitkubchain.org,https://dataseed.bitkubchain.io,https://rpc.kubchain.io,https://www.kubscan.com/api/eth-rpc',
+  // the dataseed hosts, rpc.kubchain.io and kubscan all answer 403 to the production runner, so rpc.bitkubchain.io
+  // (5,000-block getLogs) leads
+  BITKUB_WHITELISTED_RPC: 'https://rpc.bitkubchain.io,https://dataseed.bitkubchain.org,https://dataseed.bitkubchain.io,https://rpc.kubchain.io,https://www.kubscan.com/api/eth-rpc',
   BITKUB_RPC_MAX_PARALLEL: '10',
   BITKUB_RPC_GET_LOGS_CONCURRENCY_LIMIT: '10',
+  // the SDK only knows 8822.rpc.thirdweb.com for IOTA EVM, which 429s under hourly load; the chain's own RPC is an archive node
+  IOTAEVM_RPC: 'https://json-rpc.evm.iotaledger.net',
   XDC_RPC: 'https://rpc.xdc.network,https://rpc.ankr.com/xdc', // xinfin.network endpoints 403, rpc.xdc.org stale ~2 months, xdcrpc.com load-balances onto stale/rate-limited backends
   XDC_ARCHIVAL_RPC: 'https://rpc.xdc.network', // archival + answers eth_getLogs over 5000 blocks
   // blockscout proxy first: it is the only public endpoint still serving historical state (eth_call at a past block).
@@ -107,7 +111,7 @@ const DEFAULTS: any = {
   RONIN_RPC: 'https://ronin.gateway.tenderly.co,https://gateway.tenderly.co/public/ronin',
   RSK_RPC: 'https://rootstock.blockscout.com/api/eth-rpc', // the rsk hosts in providers.json have no eth_getLogs, this blockscout proxy does
   GENSYN_RPC: 'https://gensyn-mainnet.explorer.alchemy.com/api/eth-rpc', // blockscout eth-rpc proxy
-  SHIDO_RPC: 'https://shidoscan.net/api/eth-rpc',
+  SHIDO_RPC: 'https://shidoscan.net/api/eth-rpc,https://evm.shidoscan.net', // second host added: shido block lookups fail intermittently in production with only the first
   BITCICHAIN_RPC: 'https://rpc.bitci.com', // chainId 1907; the sdk only knows this chain as "bitci"
   SAGA_RPC: "https://sagaevm.jsonrpc.sagarpc.io",
   SAGA_WHITELISTED_RPC: 'https://sagaevm-archive.jsonrpc.sagarpc.io',

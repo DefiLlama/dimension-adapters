@@ -189,6 +189,7 @@ async function fetchPremiumUsd(dateString: string, chainId: number): Promise<num
     `${PREMIUM_ENDPOINT}?${params.toString()}`,
   )) as PremiumSnapshot;
 
+  if (!response?.data) throw new Error("Panoptic premium snapshot endpoint returned no data");
   if (response.data.chainId !== chainId) {
     throw new Error(
       `Expected chain ${chainId} premium snapshot, got chain ${response.data.chainId}`,
@@ -209,16 +210,19 @@ async function fetchPremiumUsd(dateString: string, chainId: number): Promise<num
 
 async function fetch(options: FetchOptions) {
   const config = chainConfig[options.chain];
+  // The premium snapshot is served by the app host, which has redirected every request to the landing page since
+  // 2026-12-19. Notional volume, fees and revenue come from the subgraph, so a day without a snapshot is reported
+  // without dailyPremiumVolume (no value, not zero) instead of failing the whole adapter.
   const [pages, premiumUsd] = await Promise.all([
     fetchActivityPages(options, config),
-    fetchPremiumUsd(options.dateString, config.chainId),
+    fetchPremiumUsd(options.dateString, config.chainId).catch((e) => {
+      console.error(`panoptic-v2: no premium volume for ${options.chain} ${options.dateString}: ${e.message}`);
+      return null;
+    }),
   ]);
   const dailyNotionalVolume = options.createBalances();
-  const dailyPremiumVolume = options.createBalances();
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
-
-  dailyPremiumVolume.addUSDValue(premiumUsd);
 
   for (const page of pages) {
     for (const event of [...page.optionMints, ...page.optionBurns]) {
@@ -248,13 +252,17 @@ async function fetch(options: FetchOptions) {
     }
   }
 
-  return {
+  const result: Record<string, any> = {
     dailyNotionalVolume,
-    dailyPremiumVolume,
     dailyFees,
     dailyRevenue,
     dailyProtocolRevenue: dailyRevenue.clone(),
   };
+  if (premiumUsd !== null) {
+    result.dailyPremiumVolume = options.createBalances();
+    result.dailyPremiumVolume.addUSDValue(premiumUsd);
+  }
+  return result;
 }
 
 const adapter: SimpleAdapter = {

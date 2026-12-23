@@ -2,14 +2,14 @@ import ADDRESSES from "../helpers/coreAssets.json";
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 
-// LotteryFactoryV4: create() is permissionless, so every lottery is discovered from its Created events
+// LotteryFactoryV4: create() is permissionless and the factory keeps no list of lotteries, only the isLottery mapping.
+// Ticket sales are read by event signature across the chain, then the contracts that emitted them are checked
+// against that mapping, so no history of Created events is needed.
 const FACTORY = "0xa8Fd975fD30228149B29be8618434Db36a150CD6";
-const FACTORY_DEPLOY_BLOCK = 105978687;
 
-const CREATED =
-  "event Created(address indexed lottery, address indexed owner, address indexed rewardToken, address implementation, string name)";
 const PURCHASED =
   "event Purchased(uint64 indexed round, address indexed buyer, address asset, uint256 amount, uint256 firstTicket, uint32[] numbers)";
+const IS_LOTTERY = "function isLottery(address) view returns (bool)";
 const GET_ROUND =
   "function getRound(uint64 id) view returns ((uint8 state, uint64 start, uint64 end, uint64 beaconRound, uint64 deadline, uint128 priceUsdc, uint16 feeBps, uint16 futureBps, uint16 ownerBps, address treasury, uint256 tickets, uint256 prize, uint256 openingJackpot, uint256 croReceipts, uint256 usdcReceipts, uint256 outstanding, uint32 finalNumber, uint16[6] weights, uint256[6] winners, uint256[6] payout, uint256 ticketRewardQuote) r)";
 const OWNER = "function owner() view returns (address)";
@@ -31,33 +31,55 @@ const fetch = async (options: FetchOptions) => {
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  const created = await options.getLogs({ target: FACTORY, eventAbi: CREATED, fromBlock: FACTORY_DEPLOY_BLOCK, cacheInCloud: true });
-  const lotteries: string[] = created.map((log: any) => log.lottery);
-  const purchaseLogs: any[][] = await options.getLogs({ targets: lotteries, eventAbi: PURCHASED, flatten: false });
-  const purchases = purchaseLogs.flatMap((logs, i) => logs.map((log: any) => ({ ...log, lottery: lotteries[i] })));
+  // Cronos RPCs cap eth_getLogs at 2,000 blocks and the sdk pads each request by a few blocks, 1,900 keeps it under the cap
+  const logs: any[] = await options.getLogs({ noTarget: true, eventAbi: PURCHASED, entireLog: true, parseLog: true, maxBlockRange: 1900 });
 
-  if (purchases.length) {
-    const policy = await options.api.call({ target: FACTORY, abi: POLICY });
-    const { gasUsdc } = await options.api.call({ target: policy, abi: POLICY_GAS });
-    const rounds = await options.api.multiCall({ abi: GET_ROUND, calls: purchases.map(({ lottery, round }) => ({ target: lottery, params: [round] })) });
-    const owners = await options.api.multiCall({ abi: OWNER, calls: purchases.map(({ lottery }) => lottery) });
+  if (logs.length) {
+    // anyone can deploy a contract that emits the same event, only the ones the factory registered are counted
+    const emitters = [...new Set(logs.map((log) => log.address.toLowerCase()))];
+    const registered = await options.api.multiCall({ target: FACTORY, abi: IS_LOTTERY, calls: emitters });
+    const lotteries = emitters.filter((_, i) => registered[i] === true);
+    const lotterySet = new Set(lotteries);
+    const purchases = logs.filter((log) => lotterySet.has(log.address.toLowerCase()));
 
-    purchases.forEach(({ asset, amount }, i) => {
-      const round = rounds[i];
-      // LotteryV4._allocate: the robot's per-ticket share comes off first, then feeBps and ownerBps apply to the rest
-      const paid = BigInt(amount);
-      const gas = (paid * BigInt(gasUsdc)) / BigInt(round.priceUsdc);
-      const platformFee = ((paid - gas) * BigInt(round.feeBps)) / BPS;
-      const ownerFee = ((paid - gas) * BigInt(round.ownerBps)) / BPS;
-      // buyCro wraps native CRO and logs the zero address
-      const token = asset === ADDRESSES.null ? ADDRESSES.cronos.WCRO_1 : asset;
+    if (purchases.length) {
+      // one getRound call per lottery round sold in the window, not one per ticket purchase
+      const roundCalls = [...new Set(purchases.map((log) => `${log.address.toLowerCase()}-${log.args.round}`))].map((key) => {
+        const [target, round] = key.split("-");
+        return { key, target, params: [round] };
+      });
 
-      dailyFees.add(token, gas + platformFee + ownerFee, METRIC.TICKET_FEES);
-      dailyRevenue.add(token, gas, METRIC.GAS);
-      dailyRevenue.add(token, platformFee, METRIC.PLATFORM);
-      if (owners[i].toLowerCase() === round.treasury.toLowerCase()) dailyRevenue.add(token, ownerFee, METRIC.OWNER);
-      else dailySupplySideRevenue.add(token, ownerFee, METRIC.OWNER_TO_CREATORS);
-    });
+      const policy = await options.api.call({ target: FACTORY, abi: POLICY });
+      const { gasUsdc } = await options.api.call({ target: policy, abi: POLICY_GAS });
+      const roundResults = await options.api.multiCall({ abi: GET_ROUND, calls: roundCalls.map(({ target, params }) => ({ target, params })) });
+      const ownerResults = await options.api.multiCall({ abi: OWNER, calls: lotteries });
+
+      const rounds: Record<string, any> = {};
+      roundCalls.forEach(({ key }, i) => (rounds[key] = roundResults[i]));
+      const owners: Record<string, string> = {};
+      lotteries.forEach((lottery, i) => (owners[lottery] = ownerResults[i]));
+
+      purchases.forEach((log) => {
+        const lottery = log.address.toLowerCase();
+        const { asset, amount } = log.args;
+        const round = rounds[`${lottery}-${log.args.round}`];
+        const owner = owners[lottery];
+
+        // LotteryV4._allocate: the robot's per-ticket share comes off first, then feeBps and ownerBps apply to the rest
+        const paid = BigInt(amount);
+        const gas = (paid * BigInt(gasUsdc)) / BigInt(round.priceUsdc);
+        const platformFee = ((paid - gas) * BigInt(round.feeBps)) / BPS;
+        const ownerFee = ((paid - gas) * BigInt(round.ownerBps)) / BPS;
+        // buyCro wraps native CRO and logs the zero address
+        const token = asset === ADDRESSES.null ? ADDRESSES.cronos.WCRO_1 : asset;
+
+        dailyFees.add(token, gas + platformFee + ownerFee, METRIC.TICKET_FEES);
+        dailyRevenue.add(token, gas, METRIC.GAS);
+        dailyRevenue.add(token, platformFee, METRIC.PLATFORM);
+        if (owner.toLowerCase() === round.treasury.toLowerCase()) dailyRevenue.add(token, ownerFee, METRIC.OWNER);
+        else dailySupplySideRevenue.add(token, ownerFee, METRIC.OWNER_TO_CREATORS);
+      });
+    }
   }
 
   return {

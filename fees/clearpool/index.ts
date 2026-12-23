@@ -148,10 +148,10 @@ async function fetch(options: FetchOptions) {
     if (primePools.length) {
       const poolAssets = Object.fromEntries(primePools.map((pool: any) => [pool.pool.toLowerCase(), pool.asset]));
       const repaymentLogs = await options.getLogs({
-        targets: Object.keys(poolAssets),
+        noTarget: true,
         eventAbi: PRIME_REPAYED_EVENT,
         entireLog: true,
-        cacheInCloud: true,
+        parseLog: true,
       });
 
       for (const repayment of repaymentLogs) {

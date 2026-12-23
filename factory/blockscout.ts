@@ -7,7 +7,7 @@ import { createFactoryExports } from "./registry";
 const protocolChainMap: Record<string, string> = {
   "acala": CHAIN.ACALA,
   "ancient8": CHAIN.ANCIENT8,
-  "apechain": CHAIN.APECHAIN,
+  // "apechain": CHAIN.APECHAIN, moved to fees/apechain.ts: apechain.calderaexplorer.xyz is no longer Blockscout, fees now come from RPC receipts
   "aurora": CHAIN.AURORA,
   "bitcichain": CHAIN.BITCICHAIN,
   "bitgert": CHAIN.BITGERT,
