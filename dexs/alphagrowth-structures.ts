@@ -1,4 +1,5 @@
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
+import ADDRESSES from "../helpers/coreAssets.json";
 import { CHAIN } from "../helpers/chains";
 import { METRIC } from "../helpers/metrics";
 
@@ -11,7 +12,7 @@ const SWAP_TOPIC = "0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84a
 const FEE_DENOMINATOR = 1_000_000n;
 const Q192 = 2n ** 192n;
 
-const USDC = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48";
+const USDC = ADDRESSES.ethereum.USDC;
 // sUSDrf is an ERC-4626 vault over USDrf; both have 6 decimals, like USDC.
 const SUSDRF = "0x8f4507d315acf966Fe21F9f4feE4F7e1A6d4c400";
 
@@ -27,8 +28,8 @@ async function fetch(options: FetchOptions) {
   const dailyVolume = options.createBalances();
   const dailyFees = options.createBalances();
 
-  // USDrf and sUSDrf have no price, so every swap is valued in USDC. USDrf at the USDC/USDrf pool's price and sUSDrf
-  // at its ERC-4626 rate, both read at the window's end.
+  // sUSDrf has no price and USDrf has no price history, so swaps are valued in USDC using the USDC/USDrf pool price
+  // and sUSDrf's ERC-4626 rate at the window's end.
   const { sqrtPriceX96 } = await options.toApi.call({ target: STATE_VIEW, params: [POOL_USDC_USDRF], abi: "function getSlot0(bytes32 poolId) view returns (uint160 sqrtPriceX96, int24 tick, uint24 protocolFee, uint24 lpFee)" });
   const usdrfPerSusdrf = BigInt(await options.toApi.call({ target: SUSDRF, params: [1_000_000], abi: "function convertToAssets(uint256) view returns (uint256)" }));
   const usdrfToUsdc = (usdrf: bigint) => (usdrf * Q192) / (BigInt(sqrtPriceX96) ** 2n);
@@ -72,7 +73,7 @@ const adapter: SimpleAdapter = {
   start: "2026-11-26",
   doublecounted: true,
   methodology: {
-    Volume: "The input amount of every swap in the two Uniswap v4 hook pools, from the PoolManager's Swap events, valued in USDC.",
+    Volume: "The input amount of every swap in the two Uniswap v4 hook pools, from the PoolManager's Swap events, valued in USDC. Excludes buys filled by minting USDrf or staking into sUSDrf, which do not trade against the pools.",
     Fees: "Each swap's input amount times the fee in its Swap event.",
     UserFees: "Swappers pay all of the swap fee.",
     Revenue: "None: the protocol takes no cut.",
