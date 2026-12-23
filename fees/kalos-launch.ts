@@ -29,13 +29,15 @@ const ELYSIUM_PACE_MS = 300;
 const RETRY = { retries: 2, minTimeout: 3000, factor: 1 };
 const BPS = 10_000n;
 
-// the hook was deployed on 2026-12-06; the first pools were created on 2026-12-07 on every chain
+// the hook was deployed on 2026-12-06 and the first pools were created on 2026-12-07 on these five chains; on Ink the
+// hook was deployed on 2026-12-20 (block 64236101) and its first pool was created the same day
 const chainConfig: Record<string, { start: string }> = {
   [CHAIN.ELYSIUM]: { start: "2026-12-07" },
   [CHAIN.BASE]: { start: "2026-12-07" },
   [CHAIN.ROBINHOOD]: { start: "2026-12-07" },
   [CHAIN.BSC]: { start: "2026-12-07" },
   [CHAIN.HYPERLIQUID]: { start: "2026-12-07" },
+  [CHAIN.INK]: { start: "2026-12-20" },
 };
 
 // one per swap that paid a fee: feePips = the hook's fee on this swap, amount = the whole hook fee in the pair asset,
