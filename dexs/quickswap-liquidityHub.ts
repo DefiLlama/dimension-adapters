@@ -1,67 +1,48 @@
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
+import ADDRESSES from "../helpers/coreAssets.json";
 import { CHAIN } from "../helpers/chains";
-import fetchURL from "../utils/fetchURL";
+import { addOneToken } from "../helpers/prices";
 
-type OrbsDailyRow = {
-  evt_date?: string;
-  key?: string;
-  daily_total_calculated_value: number | null;
-  cumulative_total_calculated_value: number;
-};
+// https://github.com/orbs-network/liquidity-hub/blob/master/script/input/config.json
+const LIQUIDITY_HUB = "0x9B350b26B82F3c088e1C0C345a904ee5EB655E15";
 
-const CUMULATIVE_TOLERANCE = 1e-6;
+// Partner refs that Liquidity Hub tags QuickSwap orders with
+const QUICKSWAP_REFS = [
+  "0xaa9c9f1cd814ad4284ef1f6c30500563f27339ac",
+  "0xefacd63dfc145ffea81e1ed85f48454e3b98f964",
+];
 
-const getDate = (row: OrbsDailyRow) => row.evt_date ?? row.key ?? "";
+const RESOLVED_EVENT = "event Resolved(bytes32 indexed orderHash, address indexed swapper, address indexed ref, address inToken, address outToken, uint256 inAmount, uint256 outAmount)";
 
-const hasNoActivityBetween = (previous: OrbsDailyRow, next: OrbsDailyRow) => {
-  const previousCumulative = Number(previous.cumulative_total_calculated_value);
-  const nextCumulative = Number(next.cumulative_total_calculated_value);
-  const nextDaily = next.daily_total_calculated_value == null ? 0 : Number(next.daily_total_calculated_value);
-  return (
-    Number.isFinite(previousCumulative) &&
-    Number.isFinite(nextCumulative) &&
-    Number.isFinite(nextDaily) &&
-    Math.abs(nextCumulative - previousCumulative - nextDaily) < CUMULATIVE_TOLERANCE
-  );
-};
+const wrapNative = (token: string) => token === ADDRESSES.null ? ADDRESSES.polygon.WMATIC_2 : token;
 
-const fetch = async (options: FetchOptions) => {
-  const dailyResult = await fetchURL(
-    "https://hub.orbs.network/analytics-daily/v1",
-  );
-  const rows: OrbsDailyRow[] = [...(dailyResult?.result?.rows ?? [])]
-    .sort((a, b) => getDate(a).localeCompare(getDate(b)));
+const fetch = async ({ chain, createBalances, getLogs }: FetchOptions) => {
+  const dailyVolume = createBalances();
+  const swaps = await getLogs({ target: LIQUIDITY_HUB, eventAbi: RESOLVED_EVENT });
 
-  const targetIndex = rows.findIndex((row) => getDate(row) === options.dateString);
-  if (targetIndex >= 0) {
-    const row = rows[targetIndex];
-    if (row.daily_total_calculated_value != null) {
-      return {
-        dailyVolume: row.daily_total_calculated_value,
-      };
-    }
-    const previous = rows[targetIndex - 1];
-    if (previous && hasNoActivityBetween(previous, row)) {
-      return { dailyVolume: 0 };
-    }
-    throw new Error(`No data found for date ${options.dateString}`);
-  }
+  swaps
+    .filter(({ ref }) => QUICKSWAP_REFS.includes(ref.toLowerCase()))
+    .forEach(({ inToken, outToken, inAmount, outAmount }) => addOneToken({
+      chain,
+      balances: dailyVolume,
+      token0: wrapNative(inToken),
+      amount0: inAmount,
+      token1: wrapNative(outToken),
+      amount1: outAmount,
+    }));
 
-  const nextIndex = rows.findIndex((row) => getDate(row) > options.dateString);
-  const previous = nextIndex > 0 ? rows[nextIndex - 1] : undefined;
-  const next = nextIndex >= 0 ? rows[nextIndex] : undefined;
-  if (previous && next && hasNoActivityBetween(previous, next)) {
-    return { dailyVolume: 0 };
-  }
-
-  throw new Error(`No data found for date ${options.dateString}`);
+  return { dailyVolume };
 }
 
 const adapter: SimpleAdapter = {
-  version: 1,
+  version: 2,
+  pullHourly: true,
   fetch,
   chains: [CHAIN.POLYGON],
-  start: '2023-09-18',
+  start: '2024-11-20',
+  methodology: {
+    Volume: "Value of QuickSwap trades on Polygon that were filled through Orbs Liquidity Hub.",
+  },
 }
 
 export default adapter;
