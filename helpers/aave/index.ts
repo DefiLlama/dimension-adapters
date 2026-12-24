@@ -1392,6 +1392,8 @@ export const aaveProtocolConfigs: Record<string, { config: {[key: string]: AaveA
     config: {
       [CHAIN.ARBITRUM]: {
         start: '2024-04-02',
+        // drained on 2024-10-02 by a single 6.63M USDC borrow that was never repaid; later index growth is unpaid bad debt
+        deadFrom: '2024-10-02',
         pools: [
           {
             version: 2,
