@@ -11,7 +11,19 @@ const getPools = async () => {
 // (net of the 20% cut), so gross fees = LP fees / (1 - PROTOCOL_FEE_SHARE).
 const PROTOCOL_FEE_SHARE = 0.2;
 
+const MAX_SNAPSHOT_AGE_MS = 3 * 60 * 60 * 1000;
+
+const assertIndexerIsLive = async () => {
+  const samples = (await httpGet('https://api.ref.finance/v3/24h/chart/line?day=1')).data.list;
+  const latest = Math.max(...samples.map((sample: any) => Number(sample.time)));
+  if (!Number.isFinite(latest)) throw new Error('rhea: the 24h volume chart returned no samples, cannot tell whether the pool snapshot is current');
+  const age = Date.now() - latest;
+  if (age > MAX_SNAPSHOT_AGE_MS)
+    throw new Error(`rhea: the 24h volume chart has no sample since ${new Date(latest).toISOString()}, the pool api's volume_24h is a stale snapshot`);
+}
+
 const fetch = async (_options: FetchOptions) => {
+  await assertIndexerIsLive();
   const pools = await getPools();
 
   let dailyVolume = 0;
