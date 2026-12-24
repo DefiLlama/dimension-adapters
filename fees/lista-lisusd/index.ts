@@ -105,14 +105,8 @@ const opsMultisig = "0x1d60bbbef79fb9540d271dbb01925380323a8f66";
 // collection wallet are not booked as validator revenue.
 const opsMultisigDirectStart = 1796083200; // 2026-12-01 00:00 UTC
 
-// Liquidation profit: Moolah / broker liquidations settle their USDT profit to this receiver
-const liquidatorProfitReceiver =
-  "0x00000000000000000000000086e09296aeda129d3b0b4c134b3202b84cd8945c";
-const liquidationProfitSources = [
-  "0x0000000000000000000000006a87c15598929b2db22cf68a9a0dde5bf297a59a", // Liquidator
-  "0x0000000000000000000000003aa647a1e902833b61e503dbbfbc58992daa4868", // BrokerLiquidator
-  "0x000000000000000000000000ee3aa1af4ee231f2e1277a48fc4a2f29a3d7c028", // LiquidationVault
-];
+// Moolah (Lista Lending) liquidation profit is booked in fees/lista-lending. Only the CDP's own
+// liquidations (lisUSD, below) stay here.
 
 // Revenue breakdown labels
 const ETH_STAKING_PROFIT = "ETH Staking Profit";
@@ -281,16 +275,6 @@ const fetch = async (options: FetchOptions) => {
     ],
   });
 
-  // liquidation profit - USDT settled to the liquidator profit receiver. This receiver also
-  // collects StableSwap pool fees, so query once and keep only the liquidation sources.
-  const liquidationSourceSet = new Set(liquidationProfitSources.map((s) => s.toLowerCase()));
-  const liquidationProfitUsdt = (
-    await options.getLogs({
-      target: usdt,
-      topics: [transferHash, null, liquidatorProfitReceiver],
-    })
-  ).filter((log: any) => liquidationSourceSet.has((log.topics?.[1] ?? "").toLowerCase()));
-
   [...ethStakingEth].forEach((log) => {
     dailyFees.add(eth, Number(log.data), ETH_STAKING_PROFIT);
   });
@@ -342,9 +326,6 @@ const fetch = async (options: FetchOptions) => {
   [...freezeLista].forEach((log) => {
     dailyFees.subtractToken(lista, Number(log.data), FREEZE_LISTA);
   });
-  [...liquidationProfitUsdt].forEach((log) => {
-    dailyFees.add(usdt, Number(log.data), LIQUIDATION_PROFIT);
-  });
 
   // sLisUSD savings cost (LSR): the sLisUSD savings pool (LisUSDPoolSet) pays third-party
   // depositors the `duty` per-second rate, accrued synthetically through the getRate() index. That
@@ -383,7 +364,7 @@ const LISUSD_BREAKDOWN = {
   [BNB_STAKING_PROFIT]: 'Profit from BNB liquid staking, skimmed from the CDP BNB principal: SnBnbYieldConverterStrategy until 2026-09-30, the YieldAccount it moved to from 2026-10-02',
   [BORROW_INTEREST]: 'Interest paid by lisUSD borrowers',
   [VELISTA_EARLY_CLAIM_FEE]: 'Penalty paid for claiming veLista rewards early',
-  [LIQUIDATION_PROFIT]: 'Profit from CDP / lending liquidations',
+  [LIQUIDATION_PROFIT]: 'Profit from CDP liquidations (lisUSD). Lista Lending (Moolah) liquidation profit is reported under Lista Lending.',
   [VELISTA_AUTO_COMPOUND_FEE]: 'Fee taken on veLista auto-compounding',
   [PSM_CONVERT_FEE]: 'PSM (USDT) conversion fee',
   [USDT_STAKING_PROFIT]: 'Profit from USDT staking via VenusAdapter',

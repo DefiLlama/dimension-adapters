@@ -29,8 +29,13 @@ const WAD = 10n ** 18n;
 // moolah: the Moolah core. feeRecipient: Lista's LendingFeeRecipient, the fee recipient set on
 // self-operated MoolahVaults, used to keep only Lista's own vaults (third-party curators route their
 // fee elsewhere). The chain key doubles as the Lista API's `chain` value.
-const chainConfig: Record<string, { moolah: string; feeRecipient: string; start: string; moolahVaultAccount?: string; liquidation?: { sources: string[]; receiver: string } }> = {
-  [CHAIN.BSC]: { moolah: "0x8F73b65B4caAf64FBA2aF91cC5D4a2A1318E5D8C", feeRecipient: "0x2E2Eed557FAb1d2E11fEA1E1a23FF8f1b23551f3", start: "2025-04-16", moolahVaultAccount: "0xA0b8b78208Cfe45dDC7AC7B51B108B2742B32652" },
+const chainConfig: Record<string, { moolah: string; feeRecipient: string; start: string; moolahVaultAccount?: string; liquidation?: { sources: string[]; receiver: string; tokens?: string[] } }> = {
+  [CHAIN.BSC]: {
+    moolah: "0x8F73b65B4caAf64FBA2aF91cC5D4a2A1318E5D8C", feeRecipient: "0x2E2Eed557FAb1d2E11fEA1E1a23FF8f1b23551f3", start: "2025-04-16", moolahVaultAccount: "0xA0b8b78208Cfe45dDC7AC7B51B108B2742B32652",
+    // Liquidator, BrokerLiquidator, LiquidationVault -> liquidator profit receiver. USDT only: the same
+    // rule lista-lisusd used before this moved here (the receiver also collects StableSwap pool fees).
+    liquidation: { sources: ["0x6a87c15598929b2db22cf68a9a0dde5bf297a59a", "0x3aa647a1e902833b61e503dbbfbc58992daa4868", "0xee3aa1af4ee231f2e1277a48fc4a2f29a3d7c028"], receiver: "0x86e09296aeda129d3b0b4c134b3202b84cd8945c", tokens: ["0x55d398326f99059fF775485246999027B3197955"] },
+  },
   // Lista Lending launched on Ethereum later.
   [CHAIN.ETHEREUM]: {
     moolah: "0xf820fB4680712CD7263a0D3D024D5b5aEA82Fd70", feeRecipient: "0xd10a024602E042dcb9C19e21682c3b896c8B0d30", start: "2025-10-02",
@@ -289,11 +294,11 @@ const fetch = async (options: FetchOptions) => {
     });
   }
 
-  // ---- Liquidation profit (Ethereum, Robinhood; BSC is booked in lista-lisusd) ----
+  // ---- Liquidation profit ----
   // Seized collateral sits in the liquidation contracts until it is sold and the proceeds are sent
-  // to the RevenueCollector; only that transfer counts, in the vault asset tokens.
-  if (liquidation && vaults.length) {
-    const assets = (await api.multiCall({ abi: "address:asset", calls: vaults, permitFailure: true })).filter(Boolean);
+  // to the profit receiver; only that transfer counts, in the vault asset tokens (or the listed tokens).
+  if (liquidation) {
+    const assets = liquidation.tokens ?? (vaults.length ? (await api.multiCall({ abi: "address:asset", calls: vaults, permitFailure: true })).filter(Boolean) : []);
     if (assets.length) {
       const liquidationProfit = options.createBalances();
       await addTokensReceived({ options, target: liquidation.receiver, fromAdddesses: liquidation.sources, tokens: [...new Set(assets)], balances: liquidationProfit });
@@ -331,26 +336,26 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "Total borrow interest paid by borrowers across all Moolah markets, including the fixed interest (and late penalties) paid on fixed-term markets, plus liquidation profit on Ethereum and Robinhood.",
-  Revenue: "Lista's protocol cut (market protocol fee + MoolahVault management fee + the fixed-term InterestRelayer fee) plus the DAO's own MoolahVault position yield that the protocol keeps as revenue (sent to the treasury or used to fund the sLisUSD savings pool), plus liquidation profit on Ethereum and Robinhood.",
-  ProtocolRevenue: "Market protocol fee (interest × market fee), the fee the fixed-term InterestRelayers skim off the fixed interest before it reaches suppliers, the management fee on self-operated MoolahVaults, and the DAO's own MoolahVault position yield kept by the protocol (routed to the treasury as USDT, not a LISTA buy-back, or paid into the sLisUSD savings pool, whose cost lista-lisusd deducts), and liquidation profit on Ethereum and Robinhood.",
+  Fees: "Total borrow interest paid by borrowers across all Moolah markets, including the fixed interest (and late penalties) paid on fixed-term markets, plus liquidation profit.",
+  Revenue: "Lista's protocol cut (market protocol fee + MoolahVault management fee + the fixed-term InterestRelayer fee) plus the DAO's own MoolahVault position yield that the protocol keeps as revenue (sent to the treasury or used to fund the sLisUSD savings pool), plus liquidation profit.",
+  ProtocolRevenue: "Market protocol fee (interest × market fee), the fee the fixed-term InterestRelayers skim off the fixed interest before it reaches suppliers, the management fee on self-operated MoolahVaults, and the DAO's own MoolahVault position yield kept by the protocol (routed to the treasury as USDT, not a LISTA buy-back, or paid into the sLisUSD savings pool, whose cost lista-lisusd deducts), and liquidation profit.",
   SupplySideRevenue: "Borrow interest (variable and fixed-term) distributed to third-party suppliers/lenders, net of Lista's protocol cut and net of the DAO's own position yield reclassified to protocol revenue.",
 };
 
 const breakdownMethodology = {
   Fees: {
     [METRIC.BORROW_INTEREST]: "Total interest paid by borrowers across all Moolah markets, variable-rate and fixed-term.",
-    [METRIC.LIQUIDATION_FEES]: "Liquidation profit on Ethereum and Robinhood: proceeds the liquidation contracts send to the RevenueCollector after selling seized collateral (BSC liquidation profit is in lista-lisusd).",
+    [METRIC.LIQUIDATION_FEES]: "Liquidation profit: proceeds the liquidation contracts send to the profit receiver (RevenueCollector) after selling seized collateral.",
   },
   Revenue: {
     [METRIC.BORROW_INTEREST]: "Market protocol fee (interest × market fee), the fixed-term InterestRelayer fee, plus the DAO's own MoolahVault position yield kept by the protocol.",
     [METRIC.MANAGEMENT_FEES]: "Management fee on self-operated MoolahVaults (feeRecipient = Lista's LendingFeeRecipient).",
-    [METRIC.LIQUIDATION_FEES]: "Liquidation profit on Ethereum and Robinhood: proceeds the liquidation contracts send to the RevenueCollector after selling seized collateral (BSC liquidation profit is in lista-lisusd).",
+    [METRIC.LIQUIDATION_FEES]: "Liquidation profit: proceeds the liquidation contracts send to the profit receiver (RevenueCollector) after selling seized collateral.",
   },
   ProtocolRevenue: {
     [METRIC.BORROW_INTEREST]: "Market protocol fee (interest × market fee), the fixed-term InterestRelayer fee, plus the DAO's own MoolahVault position yield kept by the protocol.",
     [METRIC.MANAGEMENT_FEES]: "Management fee on self-operated MoolahVaults.",
-    [METRIC.LIQUIDATION_FEES]: "Liquidation profit on Ethereum and Robinhood: proceeds the liquidation contracts send to the RevenueCollector after selling seized collateral (BSC liquidation profit is in lista-lisusd).",
+    [METRIC.LIQUIDATION_FEES]: "Liquidation profit: proceeds the liquidation contracts send to the profit receiver (RevenueCollector) after selling seized collateral.",
   },
   SupplySideRevenue: {
     [METRIC.BORROW_INTEREST]: "Interest to third-party suppliers/lenders, net of the market fee, the fixed-term InterestRelayer fee, the vault management fee, and the DAO's own position yield reclassified to protocol revenue.",
