@@ -51,7 +51,6 @@ const LABEL = {
   LST_TRANSFER: "LST Transfer Fees",
   WRAP_TRANSFER: "Wrap Transfer Fees",
   ROUTER: "Router Fees",
-  MANAGED_SLOT: "Managed Swap Slot Reference Fees",
   LAUNCH_BURNED: "Launch Fees Burned",
   WRAP_MINT_HOLDERS: "Wrap Mint Fees To Holders",
   WRAP_SLOT_HOLDERS: "Wrap Slot Reference Fees To Holders",
@@ -78,6 +77,8 @@ const LABEL = {
   BURN_SLOT: "toroSOL Burns From Slot Reference Fees",
 };
 
+// programs/toro-protocol/src/state.rs SINK_SOURCE_*: 1 launch fee, 2 LST crank,
+// 3 wrap crank, 5 router fee, 6 slot-reference fee. Tags 0 and 4 are excluded.
 const SINK_BURN_LABEL: Record<number, string> = {
   1: LABEL.BURN_LAUNCH,
   2: LABEL.BURN_LST,
@@ -273,6 +274,8 @@ const fetch = async (options: FetchOptions) => {
   const vaults = new Map<string, Vault>();
   const pairs = new Map<string, Pair>();
   const ixTx = (disc: string) => new Set(rows.filter((row: any) => row.kind === "ix" && String(row.data).toLowerCase() === disc).map((row: any) => String(row.tx)));
+  // lib.rs #[discrim = 9] deposit_sol_with_referral, #[discrim = 54] execute_transfer_hook_adapter,
+  // #[discrim = 55] withdraw_sol_with_ratchet. Instruction data starts with that one byte.
   const stakeTx = ixTx("09");
   const hookTx = ixTx("36");
   const unstakeTx = ixTx("37");
@@ -418,6 +421,7 @@ const fetch = async (options: FetchOptions) => {
       const sol = u64(data, 40);
       const burned = u64(data, 48);
       const tag = parseInt(data.slice(64 * 2, 64 * 2 + 2), 16);
+      // state.rs SINK_SOURCE_LAUNCH_FEE = 1. Count the user-paid launch asset once.
       if (tag === 1) {
         const mint = sol > 0n ? SOL : torosol;
         const amount = sol > 0n ? sol : burned;
@@ -442,16 +446,14 @@ const fetch = async (options: FetchOptions) => {
       const pair = pairs.get(key(data, 8));
       if (!pair) throw new Error(`toro-protocol: managed swap ${event.tx} has no ManagedPairBootstrapped event`);
       const fee = u64(data, 90);
-      const aToB = data.slice(98 * 2, 98 * 2 + 2) === "01";
-      const mintA = pair.torosolIsA ? torosol : pair.asset;
-      const mintB = pair.torosolIsA ? pair.asset : torosol;
-      const inputMint = aToB ? mintA : mintB;
-      add(dailyFees, inputMint, fee, LABEL.MANAGED_SLOT);
-      add(dailyUserFees, inputMint, fee, LABEL.MANAGED_SLOT);
-      // liq_manager.rs crank_60_40 adds pending slot-ref fees to freshly collected Orca LP
-      // fees and takes the protocol sink from that combined total. Crank6040Executed does
-      // not emit the mixed inputs, so this fee stays in dailyFees and is not assigned to
-      // revenue or supply-side revenue. Orca LP fees are not counted here.
+      // liq_manager.rs crank_60_40 adds pending_slot_ref to freshly collected Orca LP fees
+      // and takes the protocol sink from that combined total. Crank6040Executed emits the
+      // mixed outputs, not the managed-swap input. A nonzero slot-reference fee therefore
+      // has no derivable revenue or supply-side split, and counting it in dailyFees alone
+      // would break dailyFees = dailyRevenue + dailySupplySideRevenue. Reject the hour
+      // rather than invent a split or publish the unknown remainder as zero.
+      if (fee > 0n)
+        throw new Error(`toro-protocol: managed swap ${event.tx} slot-reference fee split cannot be derived from the crank`);
     } else if (data.startsWith(EVENT.SlotRefFeeAssessed.discriminator)) {
       const fee = u64(data, 82);
       const scope = key(data, 8);
@@ -474,10 +476,10 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "Launch fees, wrap mint fees, unwrap fees, Token-2022 transfer fees harvested from launched LSTs and wrapped mints, router fees, and slot-reference fees paid on wraps, LST stakes and unstakes, and managed-pair swaps. Orca LP fees and flagship toroSOL staking rewards are excluded. Router routes that wrap or unwrap without emitting the wrap fee event are rejected rather than undercounted.",
-  UserFees: "Launch fees, wrap mint fees, unwrap fees, harvested Token-2022 transfer fees, router fees, and slot-reference fees paid by users.",
+  Fees: "Launch fees, wrap mint fees, unwrap fees, Token-2022 transfer fees harvested from launched LSTs and wrapped mints, router fees, and slot-reference fees paid on wraps and on LST stakes and unstakes. Orca LP fees and flagship toroSOL staking rewards are excluded. A nonzero managed-pair slot-reference fee is rejected, because the later crank mixes that fee with Orca LP fees and the split cannot be derived. Router routes that wrap or unwrap without emitting the wrap fee event are rejected rather than undercounted.",
+  UserFees: "Launch fees, wrap mint fees, unwrap fees, harvested Token-2022 transfer fees, router fees, and slot-reference fees paid by users on wraps and on LST stakes and unstakes.",
   Revenue: "Launch fees, router fees, and LST stake and unstake slot-reference fees burned to the toroSOL sink, plus the protocol share of harvested LST and wrap transfer fees, wrap slot-reference protocol cuts withheld from non-toroSOL vaults, and toroSOL wrap slot-reference protocol cuts that are burned.",
-  SupplySideRevenue: "Wrap mint fees, unwrap fees, and the holder remainder of wrap slot-reference fees retained for remaining wrapped-token holders, plus harvested transfer fees burned for holders, added to liquidity, or paid to creators and keepers. Managed-pair slot-reference fees are counted in Fees and left unallocated, because the later crank mixes them with Orca LP fees.",
+  SupplySideRevenue: "Wrap mint fees, unwrap fees, and the holder remainder of wrap slot-reference fees retained for remaining wrapped-token holders, plus harvested transfer fees burned for holders, added to liquidity, or paid to creators and keepers.",
   ProtocolRevenue: "Wrap transfer-fee protocol shares staged in a non-toroSOL vault treasury, and wrap slot-reference protocol cuts transferred to that treasury. LST protocol shares, toroSOL wrap protocol shares, and toroSOL wrap slot-reference cuts are burned and are not protocol revenue.",
   HoldersRevenue: "toroSOL burned from launch fees, LST cranks, wrap cranks, router fees, and slot-reference fees. Direct burns and liquidity-manager burns are excluded.",
 };
@@ -491,7 +493,6 @@ const breakdownMethodology = {
     [LABEL.LST_TRANSFER]: "Token-2022 transfer fees harvested from launched LST mints.",
     [LABEL.WRAP_TRANSFER]: "Token-2022 transfer fees harvested from wrapped mints.",
     [LABEL.ROUTER]: "Router fees charged on swaps routed by the protocol.",
-    [LABEL.MANAGED_SLOT]: "Slot-reference fees charged on managed-pair swaps. Orca LP fees are excluded. The later crank split is not assigned, because that crank mixes this fee with Orca LP fees.",
     [LABEL.LST_SLOT]: "Slot-reference fees charged on launched LST stakes and unstakes.",
   },
   UserFees: {
@@ -502,7 +503,6 @@ const breakdownMethodology = {
     [LABEL.LST_TRANSFER]: "Paid by users transferring a launched LST.",
     [LABEL.WRAP_TRANSFER]: "Paid by users transferring a wrapped mint.",
     [LABEL.ROUTER]: "Paid by the user whose swap the router executed.",
-    [LABEL.MANAGED_SLOT]: "Paid by the user swapping through a managed pair.",
     [LABEL.LST_SLOT]: "Paid by the user staking or unstaking a launched LST.",
   },
   Revenue: {
