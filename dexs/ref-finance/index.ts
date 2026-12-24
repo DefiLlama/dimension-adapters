@@ -442,17 +442,18 @@ const fetch = async (options: FetchOptions) => {
   };
 };
 
-const SWAP_FEES_TEXT = "Fees paid by traders when swapping tokens on Rhea Dex.";
+const SWAP_FEES_TEXT =
+  "Fees paid by traders on Rhea Dex swaps involving NEAR, staked NEAR, stablecoins, BTC, ETH or ZEC.";
 const PROTOCOL_SHARE_TEXT = "The share of swap fees earned by Rhea Dex.";
 
 const SWAP_FEES_BREAKDOWN_TEXT =
   "For simple, stable, rated and degen pools, swap fees are calculated by applying the pool's fee rate to the amount swapped. For concentrated-liquidity pools, swap fees are recorded directly in each swap event.";
 const PROTOCOL_SHARE_BREAKDOWN_TEXT =
-  "For simple, stable, rated and degen pools, Rhea Dex charged an additional 0.04% of the amount swapped on top of the pool fee until November 23, 2021. It then received 16% of swap fees until December 8, 2022. Since then, the exchange contract has determined its share of swap fees (20% as of December 2026). For concentrated-liquidity pools, the protocol fee is recorded directly in each swap event.";
+  "For simple, stable, rated and degen pools, Rhea Dex received 0.04% of the amount swapped out of each pool's fee until November 23, 2021. It then received 16% of swap fees until December 8, 2022. Since then, the exchange contract has determined its share of swap fees (20% as of December 2026). For concentrated-liquidity pools, the protocol fee is recorded directly in each swap event.";
 
 const methodology = {
   Volume:
-    "Total value of swaps across Rhea Dex pools on NEAR. Each swap is counted once using the value of NEAR, staked NEAR, stablecoins, BTC, ETH or ZEC. Identified wash trading is excluded.",
+    "Total value of swaps across Rhea Dex pools on NEAR. Each swap is counted once using the value of NEAR, staked NEAR, stablecoins, BTC, ETH or ZEC. Swaps between other tokens aren't counted. Identified wash trading is excluded.",
   Fees: SWAP_FEES_TEXT,
   UserFees: SWAP_FEES_TEXT,
   Revenue: PROTOCOL_SHARE_TEXT,
