@@ -68,6 +68,12 @@ const chainConfig: Record<string, { moolah: string; feeRecipient: string; start:
 const LISUSD_BSC = "0x0782b6d8c4551B9760e74c0545a9bCD90bdc41E5";
 const DAO_YIELD_RECIPIENT_BSC = "0x3b99A4177E3f430590A8473f353dD87a5a2e1BfC"; // DAO position-yield recipient -> swapped to USDT, forwarded to treasury (NOT a LISTA buy-back)
 const LISUSD_POOL_SET_BSC = "0x37DB1AE9B24055D1F9fE973Aea40B7EB2995D0Bf"; // sLisUSD savings pool, funded from the same claim
+// The sLisUSD savings interest is booked here from the day the DAO's MoolahVault yield started paying
+// into the pool (the income that funds it); before that it was funded from CDP income and stays in
+// lista-lisusd. Keep this in step with SLISUSD_COST_TO_LENDING there.
+const SLISUSD_COST_TO_LENDING = 1787616000; // 2026-08-25 00:00 UTC
+const RATE_SCALE = 10n ** 27n;
+const LSR_SAVINGS_COST = "sLisUSD Savings Cost";
 const VAULT_PAGE_SIZE = 100;
 const vaultListUrl = (chain: string, page: number) =>
   `https://api.lista.org/api/moolah/vault/list?page=${page}&pageSize=${VAULT_PAGE_SIZE}&sort=depositsUsd&order=desc&chain=${chain}`;
@@ -327,6 +333,23 @@ const fetch = async (options: FetchOptions) => {
     dailySupplySideRevenue.addBalances(daoYield.clone(-1), METRIC.BORROW_INTEREST);
   }
 
+  // ---- sLisUSD savings interest (moved here from lista-lisusd, same rule) ----
+  // Interest the sLisUSD pool pays its depositors: totalSupply x change in the getRate() index.
+  // SupplySideRevenue, and deducted from Revenue / ProtocolRevenue; Fees are unchanged.
+  if (moolahVaultAccount && options.startTimestamp >= SLISUSD_COST_TO_LENDING) {
+    const [rateFrom, rateTo, poolSupply] = await Promise.all([
+      options.fromApi.call({ target: LISUSD_POOL_SET_BSC, abi: "uint256:getRate" }),
+      options.toApi.call({ target: LISUSD_POOL_SET_BSC, abi: "uint256:getRate" }),
+      options.fromApi.call({ target: LISUSD_POOL_SET_BSC, abi: "uint256:totalSupply" }),
+    ]);
+    const savingsInterest = (BigInt(poolSupply) * (BigInt(rateTo) - BigInt(rateFrom))) / RATE_SCALE;
+    const cost = options.createBalances();
+    cost.add(LISUSD_BSC, savingsInterest, LSR_SAVINGS_COST);
+    dailySupplySideRevenue.addBalances(cost);
+    dailyRevenue.subtract(cost, LSR_SAVINGS_COST);
+    dailyProtocolRevenue.subtract(cost, LSR_SAVINGS_COST);
+  }
+
   return {
     dailyFees,
     dailyRevenue,
@@ -337,9 +360,9 @@ const fetch = async (options: FetchOptions) => {
 
 const methodology = {
   Fees: "Total borrow interest paid by borrowers across all Moolah markets, including the fixed interest (and late penalties) paid on fixed-term markets, plus liquidation profit.",
-  Revenue: "Lista's protocol cut (market protocol fee + MoolahVault management fee + the fixed-term InterestRelayer fee) plus the DAO's own MoolahVault position yield that the protocol keeps as revenue (sent to the treasury or used to fund the sLisUSD savings pool), plus liquidation profit.",
-  ProtocolRevenue: "Market protocol fee (interest × market fee), the fee the fixed-term InterestRelayers skim off the fixed interest before it reaches suppliers, the management fee on self-operated MoolahVaults, and the DAO's own MoolahVault position yield kept by the protocol (routed to the treasury as USDT, not a LISTA buy-back, or paid into the sLisUSD savings pool, whose cost lista-lisusd deducts), and liquidation profit.",
-  SupplySideRevenue: "Borrow interest (variable and fixed-term) distributed to third-party suppliers/lenders, net of Lista's protocol cut and net of the DAO's own position yield reclassified to protocol revenue.",
+  Revenue: "Lista's protocol cut (market protocol fee + MoolahVault management fee + the fixed-term InterestRelayer fee) plus the DAO's own MoolahVault position yield that the protocol keeps as revenue (sent to the treasury or used to fund the sLisUSD savings pool), plus liquidation profit.; from 2026-08-25 net of the sLisUSD savings interest that this yield funds",
+  ProtocolRevenue: "Market protocol fee (interest × market fee), the fee the fixed-term InterestRelayers skim off the fixed interest before it reaches suppliers, the management fee on self-operated MoolahVaults, and the DAO's own MoolahVault position yield kept by the protocol (routed to the treasury as USDT, not a LISTA buy-back, or paid into the sLisUSD savings pool, whose cost lista-lisusd deducts), and liquidation profit.; from 2026-08-25 net of the sLisUSD savings interest",
+  SupplySideRevenue: "Borrow interest (variable and fixed-term) distributed to third-party suppliers/lenders, net of Lista's protocol cut and net of the DAO's own position yield reclassified to protocol revenue.; from 2026-08-25 plus the interest paid to sLisUSD depositors",
 };
 
 const breakdownMethodology = {
@@ -348,16 +371,19 @@ const breakdownMethodology = {
     [METRIC.LIQUIDATION_FEES]: "Liquidation profit: proceeds the liquidation contracts send to the profit receiver (RevenueCollector) after selling seized collateral.",
   },
   Revenue: {
+    [LSR_SAVINGS_COST]: "From 2026-08-25: sLisUSD savings interest paid to depositors, deducted (negative).",
     [METRIC.BORROW_INTEREST]: "Market protocol fee (interest × market fee), the fixed-term InterestRelayer fee, plus the DAO's own MoolahVault position yield kept by the protocol.",
     [METRIC.MANAGEMENT_FEES]: "Management fee on self-operated MoolahVaults (feeRecipient = Lista's LendingFeeRecipient).",
     [METRIC.LIQUIDATION_FEES]: "Liquidation profit: proceeds the liquidation contracts send to the profit receiver (RevenueCollector) after selling seized collateral.",
   },
   ProtocolRevenue: {
+    [LSR_SAVINGS_COST]: "From 2026-08-25: sLisUSD savings interest paid to depositors, deducted (negative).",
     [METRIC.BORROW_INTEREST]: "Market protocol fee (interest × market fee), the fixed-term InterestRelayer fee, plus the DAO's own MoolahVault position yield kept by the protocol.",
     [METRIC.MANAGEMENT_FEES]: "Management fee on self-operated MoolahVaults.",
     [METRIC.LIQUIDATION_FEES]: "Liquidation profit: proceeds the liquidation contracts send to the profit receiver (RevenueCollector) after selling seized collateral.",
   },
   SupplySideRevenue: {
+    [LSR_SAVINGS_COST]: "From 2026-08-25: interest accrued to sLisUSD depositors in LisUSDPoolSet (totalSupply x change in getRate), funded by the DAO's MoolahVault yield; deducted from Revenue and ProtocolRevenue.",
     [METRIC.BORROW_INTEREST]: "Interest to third-party suppliers/lenders, net of the market fee, the fixed-term InterestRelayer fee, the vault management fee, and the DAO's own position yield reclassified to protocol revenue.",
   },
 };

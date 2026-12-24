@@ -87,6 +87,7 @@ const usdt = ADDRESSES.bsc.USDT;
 // EarnPool deposits (which are user principal: USDT sold via PSM into lisUSD via depositFor).
 const LISUSD_POOL_SET = "0x37DB1AE9B24055D1F9fE973Aea40B7EB2995D0Bf";
 const RATE_SCALE = 10n ** 27n;
+const slisUsdCostToLending = 1787616000; // 2026-08-25 00:00 UTC, keep in step with fees/lista-lending
 
 // Validator / node-operation revenue (BNB). Lista operates several BSC validators (operators
 // 0x7766…, 0x5f04…, 0x5b2b…). Each operator's commission accrues as StakeCredit shares, is
@@ -334,17 +335,20 @@ const fetch = async (options: FetchOptions) => {
   // period — the interest the pool actually pays — rather than the treasury's lumpy top-up
   // transfers. NOTE: the EarnPool -> pool transfers are user deposits (USDT sold via PSM into
   // lisUSD, credited to the depositor via depositFor), i.e. principal, NOT cost — excluded.
-  const [rateFrom, rateTo, poolSupply] = await Promise.all([
-    options.fromApi.call({ target: LISUSD_POOL_SET, abi: "uint256:getRate" }),
-    options.toApi.call({ target: LISUSD_POOL_SET, abi: "uint256:getRate" }),
-    options.fromApi.call({ target: LISUSD_POOL_SET, abi: "uint256:totalSupply" }),
-  ]);
-  const savingsInterest =
-    (BigInt(poolSupply) * (BigInt(rateTo) - BigInt(rateFrom))) / RATE_SCALE;
-
+  // From 2026-08-25 the savings interest is booked in fees/lista-lending, next to the DAO MoolahVault
+  // yield that funds it (SLISUSD_COST_TO_LENDING there).
   const dailySupplySideRevenue = options.createBalances();
+  if (options.startTimestamp < slisUsdCostToLending) {
+    const [rateFrom, rateTo, poolSupply] = await Promise.all([
+      options.fromApi.call({ target: LISUSD_POOL_SET, abi: "uint256:getRate" }),
+      options.toApi.call({ target: LISUSD_POOL_SET, abi: "uint256:getRate" }),
+      options.fromApi.call({ target: LISUSD_POOL_SET, abi: "uint256:totalSupply" }),
+    ]);
+    const savingsInterest =
+      (BigInt(poolSupply) * (BigInt(rateTo) - BigInt(rateFrom))) / RATE_SCALE;
 
-  dailySupplySideRevenue.add(lisUSD, savingsInterest, LSR_SAVINGS_COST);
+    dailySupplySideRevenue.add(lisUSD, savingsInterest, LSR_SAVINGS_COST);
+  }
 
 
   // Revenue = collected income kept by the protocol, net of the savings interest paid to depositors.
@@ -381,7 +385,7 @@ const LISUSD_BREAKDOWN = {
 const REVENUE_BREAKDOWN = {
   ...LISUSD_BREAKDOWN,
   [LSR_SAVINGS_COST]:
-    'sLisUSD savings interest (duty rate accrual) paid to depositors, deducted from revenue.',
+    'Until 2026-08-24: sLisUSD savings interest (duty rate accrual) paid to depositors, deducted from revenue. From 2026-08-25 it is reported under Lista Lending.',
 };
 
 const adapter: SimpleAdapter = {
@@ -400,9 +404,9 @@ const adapter: SimpleAdapter = {
   },
   methodology: {
     Fees: 'All protocol income collected by Lista DAO on BSC (staking profits, borrow interest, liquidation profit, PSM/veLista/LP/validator fees, launchpool income and voting rewards), net of frozen LISTA.',
-    Revenue: 'Collected income kept by the protocol, net of the sLisUSD savings interest paid out to sLisUSD depositors.',
-    ProtocolRevenue: 'Collected income kept by the protocol treasury, net of the sLisUSD savings interest.',
-    SupplySideRevenue: 'Interest earned by third-party sLisUSD depositors in the savings pool (LisUSDPoolSet), measured as the duty-rate accrual over the period (totalSupply * change in getRate index).',
+    Revenue: 'Collected income kept by the protocol, net of the sLisUSD savings interest paid out to sLisUSD depositors until 2026-08-24 (from 2026-08-25 that cost is reported under Lista Lending).',
+    ProtocolRevenue: 'Collected income kept by the protocol treasury, net of the sLisUSD savings interest until 2026-08-24.',
+    SupplySideRevenue: 'Until 2026-08-24: interest earned by third-party sLisUSD depositors in the savings pool (LisUSDPoolSet), measured as the duty-rate accrual over the period (totalSupply * change in getRate index). From 2026-08-25 it is reported under Lista Lending.',
   },
   breakdownMethodology: {
     Fees: LISUSD_BREAKDOWN,
