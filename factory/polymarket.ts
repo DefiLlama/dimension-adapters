@@ -55,6 +55,9 @@ const dexsConfigs: Record<string, { builder: string; start: string; builderCode:
   // Rambo (https://rambo.markets): builder name "rambo" and code as listed in https://data-api.polymarket.com/v2/builders/leaderboard
   // (verified); first attributed trade in https://clob.polymarket.com/builder/trades for this code: 2026-07-29
   "rambo": { builder: "rambo", start: "2026-07-29", builderCode: "0x35a59e49c8c64b279c7dfd19beff5642ba26b2cabaa9e1f9f3d301cfbcc90543" },
+  // PolyBot (https://polybot.trading): builder name "PolyBot" and code as listed in https://data-api.polymarket.com/v2/builders/leaderboard
+  // (verified, #38 all-time); first attributed v2 trade in https://clob.polymarket.com/builder/trades: 2026-04-28
+  "polybot": { builder: "PolyBot", start: "2026-04-28", builderCode: "0x7880aec93413f117ef14bd4e6d130875ab2c7d7d55a064fac3c2f7bd51516380" },
 };
 
 const feesConfigs: Record<string, { builderName: string; builderCode: string; start: string; revenueToHolders?: boolean; holdersRevenueRatio?: number; supplySideRevenueRatio?: number; holdersRevenueRatioAt?: (options: FetchOptions) => Promise<number> }> = {
