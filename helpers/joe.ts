@@ -9,7 +9,7 @@ interface IFactory {
   factory: string;
   version: FactoryVersion;
   fromBlock: number;
-  enumeratePairs?: boolean;
+  skipCacheRead?: boolean;
 }
 
 interface IPair {
@@ -46,30 +46,6 @@ function getAmountsFromBytesString(bytes: string): {amountX: number, amountY: nu
   }
 }
 
-async function getPairMetadata(options: FetchOptions, factory: IFactory): Promise<{ LBPair: string; tokenX: string; tokenY: string }[]> {
-  if (!factory.enumeratePairs) {
-    return options.getLogs({
-      target: factory.factory,
-      eventAbi: Abis.LBPairCreatedEvent,
-      fromBlock: factory.fromBlock,
-      cacheInCloud: true,
-    });
-  }
-
-  if ((await options.getToBlock()) < factory.fromBlock) return [];
-
-  const pairs = await options.api.fetchList({
-    target: factory.factory,
-    lengthAbi: 'uint256:getNumberOfLBPairs',
-    itemAbi: 'function getLBPairAtIndex(uint256 index) view returns (address)',
-  });
-  if (!pairs.length) return [];
-
-  const tokenXs = await options.api.multiCall({ abi: 'address:getTokenX', calls: pairs });
-  const tokenYs = await options.api.multiCall({ abi: 'address:getTokenY', calls: pairs });
-  return pairs.map((LBPair, index) => ({ LBPair, tokenX: tokenXs[index], tokenY: tokenYs[index] }));
-}
-
 function getFetch(exportConfig: ExportConfig, feesConfig?: ExportFeesConfig): FetchV2 {
   async function fetch(options: FetchOptions): Promise<FetchResultV2> {
     const dailyVolume = options.createBalances()
@@ -77,23 +53,29 @@ function getFetch(exportConfig: ExportConfig, feesConfig?: ExportFeesConfig): Fe
     const dailyRevenue = options.createBalances()
 
     for (const factory of exportConfig[options.chain].factories) {
-      const factoryPairs = await getPairMetadata(options, factory);
+      const lpPairCreatedEvents = await options.getLogs({
+        target: factory.factory,
+        eventAbi: Abis.LBPairCreatedEvent,
+        fromBlock: factory.fromBlock,
+        cacheInCloud: true,
+        skipCacheRead: factory.skipCacheRead,
+      })
 
       const feeParameters = factory.version === 2 ? await options.api.multiCall({
         abi: Abis.feeParameters,
-        calls: factoryPairs.map(event => event.LBPair),
+        calls: lpPairCreatedEvents.map(event => event.LBPair),
         permitFailure: true,
       }) : [];
 
       const pairs: {[key: string]: IPair} = {}
-      for (let i = 0; i < factoryPairs.length; i++) {
-        const { LBPair, tokenX, tokenY } = factoryPairs[i]
+      for (let i = 0; i < lpPairCreatedEvents.length; i++) {
+        const event = lpPairCreatedEvents[i]
         const feeParameter = feeParameters[i]
-        pairs[formatAddress(LBPair)] = {
+        pairs[formatAddress(event.LBPair)] = {
           factory: formatAddress(factory.factory),
           version: factory.version,
-          tokenX: formatAddress(tokenX),
-          tokenY: formatAddress(tokenY),
+          tokenX: formatAddress(event.tokenX),
+          tokenY: formatAddress(event.tokenY),
           protocolFeeShare: feeParameter ? feeParameter.protocolShare / 1e4 : 0,
         }
       }
