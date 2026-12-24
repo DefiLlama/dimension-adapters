@@ -17,8 +17,6 @@ const controllers_cost = [
 const controller_premium = "0x253553366da8546fc250f225fe3d25d0c782303b"; // 4 - 2023
 const controller_referrer = "0x59e16fccd424cc24e280be16e11bcd56fb0ce547"; // 5 - last v1 controller
 const base_registrar = "0x57f1887a8bf19b14fc0df6fd9b2acc9af147ea85"; // .eth BaseRegistrarImplementation, holds name expiries
-// chainlink eth/usd proxy: usdOracle() of 0x7542565191d074ce84fbfa92cae13acb84788ca9, the immutable prices() of 0x253553
-const eth_usd_feed = "0x5f4ec3df9cbd43714fe2740f5e3616155c5b8419";
 
 // ENSv2 went live on 2026-10-27 and permanently disabled new registrations on the v1
 // controllers above. Registrations now emit NameRegistered on the ENSv2 ETHRegistrar and are
@@ -40,10 +38,8 @@ const renewed =
   "event NameRenewed(string name, bytes32 indexed label, uint256 cost, uint256 expires)";
 const renewed_referrer =
   "event NameRenewed(string label, bytes32 indexed labelhash, uint256 cost, uint256 expires, bytes32 referrer)";
-// the base registrar logs every expiry change, whichever controller made it
 const registrar_registered = "event NameRegistered(uint256 indexed id, address indexed owner, uint256 expires)";
 const registrar_renewed = "event NameRenewed(uint256 indexed id, uint256 expires)";
-const answer_updated = "event AnswerUpdated(int256 indexed current, uint256 indexed roundId, uint256 updatedAt)";
 
 // ENSv2 emits the amount in the payment token, not the gas token. ETHRenewerV1 uses the same
 // canonical signature for NameRenewed, so one ABI covers both v2 contracts.
@@ -54,6 +50,42 @@ const renewed_v2 =
 
 const REGISTRATION = "Name registration fees";
 const RENEWAL = "Name renewal fees";
+
+// Controller 4 emits msg.value before the refund, so the price it kept is rebuilt from the renewed duration.
+// Source: renew() in https://etherscan.io/address/0x253553366Da8546fC250F225fe3d25d0C782303b#code
+const getPremiumRenewalPrices = async (options: FetchOptions): Promise<string[]> => {
+  const logs = await options.getLogs({ target: controller_premium, eventAbi: renewed });
+  // zero-cost events are ENSv2 renewals, counted from ETHRenewerV1
+  const renewals = logs.filter((log: any) => BigInt(log.cost) > 0n);
+  if (!renewals.length) return [];
+
+  const ids: string[] = renewals.map((log: any) => BigInt(log.label).toString());
+  const startExpiries = await options.fromApi.multiCall({
+    target: base_registrar,
+    abi: "function nameExpires(uint256 id) view returns (uint256)",
+    calls: ids,
+  });
+  const expiries: Record<string, bigint> = {};
+  ids.forEach((id, i) => { expiries[id] = BigInt(startExpiries[i]); });
+
+  const registrations = await getPositionedLogArgs(options, { target: base_registrar, eventAbi: registrar_registered });
+  const extensions = await getPositionedLogArgs(options, { target: base_registrar, eventAbi: registrar_renewed });
+  const durations: Record<string, string> = {};
+  [...registrations, ...extensions]
+    .sort((a, b) => a.blockNumber - b.blockNumber || a.logIndex - b.logIndex)
+    .forEach(({ id, expires }) => {
+      if (!(id in expiries)) return;
+      durations[`${id}:${expires}`] = (BigInt(expires) - expiries[id]).toString();
+      expiries[id] = BigInt(expires);
+    });
+
+  const prices = await options.api.multiCall({
+    target: controller_premium,
+    abi: "function rentPrice(string name, uint256 duration) view returns (uint256 base, uint256 premium)",
+    calls: renewals.map((log: any, i: number) => ({ params: [log.name, durations[`${ids[i]}:${log.expires}`]] })),
+  });
+  return prices.map((price: any) => price.base);
+};
 
 const fetch = async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
@@ -74,72 +106,15 @@ const fetch = async (options: FetchOptions) => {
     dailyFees.addGasToken(BigInt(tx.baseCost) + BigInt(tx.premium), REGISTRATION)
   );
 
-  // Renewals. The 2019/2020 controllers and the current controller (0x59e16f) emit the renewal
-  // price in ETH.
+  // Renewals: every v1 controller except 4 emits the price in ETH.
   const renewalsEth = await options.getLogs({ targets: controllers_cost, eventAbi: renewed });
   renewalsEth.forEach((tx: any) => dailyFees.addGasToken(tx.cost, RENEWAL));
 
   const referrerRenewals = await options.getLogs({ target: controller_referrer, eventAbi: renewed_referrer });
   referrerRenewals.forEach((tx: any) => dailyFees.addGasToken(tx.cost, RENEWAL));
 
-  // the 2023 controller (0x253553) emits msg.value, the eth sent before the refund, so bulk
-  // renewals that forward their whole balance overstate it. it keeps rentPrice(name, duration).base,
-  // read one block before, where duration is how far the renewal moved the name's expiry.
-  // ensv2 renewals reach it through ETHRenewerV1 with 0 eth and are counted from the renewer's event.
-  const premiumRenewals = await getPositionedLogArgs(options, { target: controller_premium, eventAbi: renewed });
-  const renewalsByBlock: Record<number, any[]> = {};
-  premiumRenewals
-    .filter((tx) => BigInt(tx.cost) > 0n)
-    .forEach((tx) => (renewalsByBlock[tx.blockNumber] ??= []).push(tx));
-  const expiryChanges: Record<string, any[]> = {};
-  // the eth/usd answer is the only price input that can change inside a block, at most once.
-  // a renewal after that change is priced with the new answer, the state at the end of the block.
-  const answerChangedAt: Record<number, number> = {};
-  if (Object.keys(renewalsByBlock).length) {
-    for (const eventAbi of [registrar_registered, registrar_renewed]) {
-      const changes = await getPositionedLogArgs(options, { target: base_registrar, eventAbi });
-      changes.forEach((e) => (expiryChanges[`${e.blockNumber}:${BigInt(e.id)}`] ??= []).push(e));
-    }
-    const aggregators = new Set<string>();
-    for (const block of [await options.getFromBlock(), await options.getToBlock()])
-      aggregators.add((await options.api.call({ target: eth_usd_feed, abi: "address:aggregator", block })).toLowerCase());
-    const answers = await getPositionedLogArgs(options, { targets: [...aggregators], eventAbi: answer_updated });
-    answers.forEach((e) => {
-      if (answerChangedAt[e.blockNumber] !== undefined) throw new Error(`ens: eth/usd answer changed twice in block ${e.blockNumber}`);
-      answerChangedAt[e.blockNumber] = e.logIndex;
-    });
-  }
-  for (const [block, renewals] of Object.entries(renewalsByBlock)) {
-    const expiries = await options.api.multiCall({
-      abi: "function nameExpires(uint256 id) view returns (uint256)",
-      target: base_registrar,
-      calls: renewals.map((tx) => BigInt(tx.label).toString()),
-      block: Number(block) - 1,
-    });
-    // the last registrar change before the event is this renewal's own. an earlier one in the same
-    // block (a registration or another renewal) is where its duration starts.
-    const calls = renewals.map((tx, i) => {
-      const earlier = (expiryChanges[`${block}:${BigInt(tx.label)}`] ?? [])
-        .filter((e) => e.logIndex < tx.logIndex)
-        .sort((a, b) => a.logIndex - b.logIndex);
-      if (!earlier.length || BigInt(earlier[earlier.length - 1].expires) !== BigInt(tx.expires))
-        throw new Error(`ens: no registrar renewal before ${tx.name} in block ${block}`);
-      const previousExpiry = earlier.length > 1 ? BigInt(earlier[earlier.length - 2].expires) : BigInt(expiries[i]);
-      return { params: [tx.name, (BigInt(tx.expires) - previousExpiry).toString()] };
-    });
-    const changedAt = answerChangedAt[Number(block)] ?? Infinity;
-    for (const afterChange of [false, true]) {
-      const priced = calls.filter((_, i) => (renewals[i].logIndex > changedAt) === afterChange);
-      if (!priced.length) continue;
-      const prices = await options.api.multiCall({
-        abi: "function rentPrice(string name, uint256 duration) view returns (uint256 base, uint256 premium)",
-        target: controller_premium,
-        calls: priced,
-        block: afterChange ? Number(block) : Number(block) - 1,
-      });
-      prices.forEach((price: any) => dailyFees.addGasToken(price.base, RENEWAL));
-    }
-  }
+  const premiumRenewalPrices = await getPremiumRenewalPrices(options);
+  premiumRenewalPrices.forEach((price) => dailyFees.addGasToken(price, RENEWAL));
 
   // ENSv2 (from 2026-10-27). Amounts are denominated in `paymentToken`, so they are added per
   // token instead of as the gas token. 100% still goes to the ENS treasury.
