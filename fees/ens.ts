@@ -38,6 +38,9 @@ const renewed =
   "event NameRenewed(string name, bytes32 indexed label, uint256 cost, uint256 expires)";
 const renewed_referrer =
   "event NameRenewed(string label, bytes32 indexed labelhash, uint256 cost, uint256 expires, bytes32 referrer)";
+// the base registrar logs every expiry change, whichever controller made it
+const registrar_registered = "event NameRegistered(uint256 indexed id, address indexed owner, uint256 expires)";
+const registrar_renewed = "event NameRenewed(uint256 indexed id, uint256 expires)";
 
 // ENSv2 emits the amount in the payment token, not the gas token. ETHRenewerV1 uses the same
 // canonical signature for NameRenewed, so one ABI covers both v2 contracts.
@@ -85,19 +88,29 @@ const fetch = async (options: FetchOptions) => {
   premiumRenewals
     .filter((tx) => BigInt(tx.cost) > 0n)
     .forEach((tx) => (renewalsByBlock[tx.blockNumber] ??= []).push(tx));
+  const expiryChanges: Record<string, any[]> = {};
+  if (Object.keys(renewalsByBlock).length) {
+    for (const eventAbi of [registrar_registered, registrar_renewed]) {
+      const changes = await getPositionedLogArgs(options, { target: base_registrar, eventAbi });
+      changes.forEach((e) => (expiryChanges[`${e.blockNumber}:${BigInt(e.id)}`] ??= []).push(e));
+    }
+  }
   for (const [block, renewals] of Object.entries(renewalsByBlock)) {
-    renewals.sort((a, b) => a.logIndex - b.logIndex);
     const expiries = await options.api.multiCall({
       abi: "function nameExpires(uint256 id) view returns (uint256)",
       target: base_registrar,
       calls: renewals.map((tx) => BigInt(tx.label).toString()),
       block: Number(block) - 1,
     });
-    // a name renewed twice in one block starts from the expiry its earlier renewal set
-    const expiryByLabel: Record<string, bigint> = {};
+    // the last registrar change before the event is this renewal's own. an earlier one in the same
+    // block (a registration or another renewal) is where its duration starts.
     const calls = renewals.map((tx, i) => {
-      const previousExpiry = expiryByLabel[tx.label] ?? BigInt(expiries[i]);
-      expiryByLabel[tx.label] = BigInt(tx.expires);
+      const earlier = (expiryChanges[`${block}:${BigInt(tx.label)}`] ?? [])
+        .filter((e) => e.logIndex < tx.logIndex)
+        .sort((a, b) => a.logIndex - b.logIndex);
+      if (!earlier.length || BigInt(earlier[earlier.length - 1].expires) !== BigInt(tx.expires))
+        throw new Error(`ens: no registrar renewal before ${tx.name} in block ${block}`);
+      const previousExpiry = earlier.length > 1 ? BigInt(earlier[earlier.length - 2].expires) : BigInt(expiries[i]);
       return { params: [tx.name, (BigInt(tx.expires) - previousExpiry).toString()] };
     });
     const prices = await options.api.multiCall({
