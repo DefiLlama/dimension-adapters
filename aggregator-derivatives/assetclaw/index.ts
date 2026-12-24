@@ -1,4 +1,3 @@
-import ADDRESSES from "../../helpers/coreAssets.json";
 import { FetchOptions, FetchResultV2, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 
@@ -10,8 +9,9 @@ import { CHAIN } from "../../helpers/chains";
 // (its fee wallet below) and its referral code "assetclaw". GMX echoes both in the
 // `PositionFeesCollected` event of each executed increase or decrease, so AssetClaw
 // volume is the subset of GMX V2 executions tagged with that receiver.
-// Liquidations and ADL are created by GMX keepers with a zero uiFeeReceiver; a keeper
-// decrease on a position carrying the "assetclaw" code is counted like GMX counts it.
+// Keeper liquidations and ADL carry a zero uiFeeReceiver and are not counted: GMX keeps
+// only the latest referral code per account, so a code alone does not prove that
+// AssetClaw routed the position.
 //
 // Fees are only AssetClaw's own take: the GMX UI fee (0.05% of trade size) and the
 // affiliate reward earned by the "assetclaw" code, whose owner is the same fee wallet.
@@ -75,13 +75,11 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
     if (!isAssetClawOrder && !isAssetClawReferral) continue;
 
     const collateralToken: string = addresses.collateralToken;
-    const isKeeperOrder = uiFeeReceiver === ADDRESSES.null;
-
-    if (isAssetClawOrder || (isAssetClawReferral && isKeeperOrder)) {
-      dailyVolume.addUSDValue(usd30(uint(uints, "tradeSizeUsd")));
-    }
 
     if (isAssetClawOrder) {
+      // Only executions of orders AssetClaw built count as AssetClaw volume.
+      dailyVolume.addUSDValue(usd30(uint(uints, "tradeSizeUsd")));
+
       const uiFee = uint(uints, "uiFeeAmount");
       if (uiFee > 0n) {
         dailyFees.add(collateralToken, uiFee.toString(), UI_FEES);
@@ -105,7 +103,7 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
 };
 
 const methodology = {
-  Volume: "Notional USD size of every GMX V2 position increase or decrease placed through AssetClaw (orders carrying the AssetClaw uiFeeReceiver), plus liquidations and ADL executed by GMX keepers on positions carrying the \"assetclaw\" referral code, from the PositionFeesCollected event. Same basis as GMX V2 marginVolumeUsd; this volume is also counted by GMX V2 Perps.",
+  Volume: "Notional USD size of every GMX V2 position increase or decrease placed through AssetClaw (orders carrying the AssetClaw uiFeeReceiver), from the PositionFeesCollected event. Keeper liquidations and ADL are not counted. Same basis as GMX V2 marginVolumeUsd; this volume is also counted by GMX V2 Perps.",
   Fees: "Fees collected by AssetClaw: the GMX UI fee (0.05% of trade size) on AssetClaw orders and the affiliate reward earned by the \"assetclaw\" referral code on GMX position fees. GMX position, borrowing and funding fees are counted under GMX V2 Perps.",
   UserFees: "The GMX UI fee paid by AssetClaw traders. Affiliate rewards are excluded because they are a rebate out of the fee the trader pays to GMX.",
   Revenue: "All AssetClaw fees (GMX UI fees and affiliate rewards) are revenue.",
