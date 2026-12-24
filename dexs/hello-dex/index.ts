@@ -1,17 +1,14 @@
-import { PromisePool } from "@supercharge/promise-pool";
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import ADDRESSES from "../../helpers/coreAssets.json";
 import { METRIC } from "../../helpers/metrics";
+import { getSupraEvents } from "../../helpers/supra";
 import { getUniV3LogAdapter, UniGetRevenueRatioProps } from "../../helpers/uniswap";
 import { httpGet, httpPost } from "../../utils/fetchURL";
-
-// HELLO DEX: concentrated-liquidity pools on Ethereum, BNB Chain, Base and Supra. https://app.hellotrade.fun
 
 const chainConfig: Record<string, { start: string; factories: { factory: string; fromBlock: number }[] }> = {
   [CHAIN.ETHEREUM]: { start: "2025-08-12", factories: [{ factory: "0x26AaA70d55fD0988Eb9528884c5cD90c95AE0FdF", fromBlock: 23123679 }] },
   [CHAIN.BASE]: { start: "2025-08-11", factories: [{ factory: "0x044963D0eA07aCCf3c4349a72811a42ACc2369d1", fromBlock: 34067682 }] },
-  // two live factories with the same pool contracts
   [CHAIN.BSC]: {
     start: "2025-08-27",
     factories: [
@@ -19,7 +16,7 @@ const chainConfig: Record<string, { start: string; factories: { factory: string;
       { factory: "0x10a572C329cff36Ac61319C0b2fDab17dd43520B", fromBlock: 140615419 },
     ],
   },
-  [CHAIN.SUPRA]: { start: "2026-12-14", factories: [] }, // Move pools, read by fetchSupra
+  [CHAIN.SUPRA]: { start: "2026-12-14", factories: [] },
 };
 
 const LABELS = {
@@ -29,12 +26,9 @@ const LABELS = {
   SCOUT: "Swap fees to Scouts",
 };
 
-// --- EVM chains ---
-
 const poolCreatedEvent = "event PoolCreated(address indexed token0, address indexed token1, uint24 indexed fee, int24 tickSpacing, address pool)";
 const swapEvent = "event Swap(address indexed sender, address indexed recipient, int256 amount0, int256 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick, uint128 protocolFeesToken0, uint128 protocolFeesToken1)";
 
-// The protocol share is set per pool and can change, so it is read from each Swap log
 const getRevenueRatio = ({ protocolFeeRatio }: UniGetRevenueRatioProps) => {
   if (protocolFeeRatio === undefined) throw new Error("hello-dex: protocol fee ratio missing");
   return { _revenueRatio: protocolFeeRatio, _protocolRevenueRatio: protocolFeeRatio };
@@ -51,68 +45,28 @@ const fetchEvm = async (options: FetchOptions) => {
   return getUniV3LogAdapter({ pools, swapEvent, userFeesRatio: 1, protocolFeesInSwapEvent: true, getRevenueRatio })(options);
 };
 
-// --- Supra (Move) ---
+const SUPRA_RPC = "https://rpc-mainnet.supra.com";
+const SUPRA_PACKAGE = "0x93cc6143f53b3bea6aa8a95691fc7af8a505e22a4c7929f2188c7d21ecb7bb64";
+const SUPRA_FUNGIBLE_ASSET = "0xa"; // SUPRA as a fungible asset, priced through its coin type
 
-const RPC = "https://rpc-mainnet.supra.com";
-const HELLO = "0x93cc6143f53b3bea6aa8a95691fc7af8a505e22a4c7929f2188c7d21ecb7bb64";
-const SWAP_EVENT = `${HELLO}::pool::Swap`;
-// fungible assets the pools hold -> the coin type DefiLlama prices them by (same map as the TVL adapter)
-const FA_TO_COIN: Record<string, string> = {
-  "0xa": ADDRESSES.supra.SUPRA,
-  "0xbb3c1ca1ef67b1a994f2463978695c7bf890710182f75edef05ad08490be3658": ADDRESSES.supra.dexUSDC,
-};
-const PAGE = 100; // the most events /rpc/v3/events returns a page
-const FIRST_BLOCK = 62163569; // the first pool on mainnet (2026-12-14), a floor for the block search
-
-const blockTime = async (height: number): Promise<number> => {
-  const block = await httpGet(`${RPC}/rpc/v1/block/height/${height}`);
-  return Math.floor(Number(block.header.timestamp.microseconds_since_unix_epoch) / 1e6);
+const assertSupraReached = async (timestamp: number) => {
+  const { header } = await httpGet(`${SUPRA_RPC}/rpc/v3/block`);
+  if (Number(header.timestamp.microseconds_since_unix_epoch) / 1e6 < timestamp)
+    throw new Error("hello-dex: the Supra RPC has not reached the end of the window yet");
 };
 
-// The first block at or after `ts` (unix seconds, not after the head): interpolation search, falling back to halving
-const blockAt = async (ts: number, head: { height: number; time: number }): Promise<number> => {
-  let lo = FIRST_BLOCK, loT = await blockTime(lo);
-  if (ts <= loT) return lo;
-  let hi = head.height, hiT = head.time; // invariant: time(lo) < ts <= time(hi)
-  while (hi - lo > 1) {
-    let mid = lo + Math.round(((ts - loT) / (hiT - loT)) * (hi - lo));
-    if (mid <= lo || mid >= hi || hi - lo < 64) mid = Math.floor((lo + hi) / 2);
-    const t = await blockTime(mid);
-    if (t < ts) { lo = mid; loT = t; } else { hi = mid; hiT = t; }
-  }
-  return hi;
+const supraView = async (name: string, argument: string): Promise<any[]> => {
+  const { result } = await httpPost(`${SUPRA_RPC}/rpc/v3/view`, { function: `${SUPRA_PACKAGE}::${name}`, type_arguments: [], arguments: [argument] });
+  return result;
 };
 
-// Every event of `type` in blocks [from, to), oldest first. The feed ends with an empty page and no cursor.
-const getEvents = async (type: string, from: number, to: number): Promise<any[]> => {
-  const out: any[] = [];
-  if (from >= to) return out;
-  const seen = new Set<string>();
-  let cursor = "";
-  while (true) {
-    const url = `${RPC}/rpc/v3/events/${encodeURIComponent(type)}?limit=${PAGE}&start_height=${from}&end_height=${to}${cursor ? `&start=${cursor}` : ""}`;
-    const res = await httpGet(url, undefined, { withMetadata: true });
-    const list = res.data?.data;
-    if (!Array.isArray(list)) throw new Error(`hello-dex: no event list from Supra for ${type}`);
-    out.push(...list);
-    const next = String(res.headers["x-supra-cursor"] ?? "");
-    if (seen.has(next)) throw new Error(`hello-dex: Supra event cursor repeated for ${type}`);
-    if (!list.length || !next) return out;
-    seen.add(next);
-    cursor = next;
-  }
-};
-
-const view = async (fn: string, arg: string): Promise<any[]> =>
-  (await httpPost(`${RPC}/rpc/v3/view`, { function: `${HELLO}::${fn}`, type_arguments: [], arguments: [arg] })).result;
-
-// The part of a pool's protocol share that goes to its Scout (the referrer who brought the coin), as fee_engine::settle splits it
-const getScoutRatio = async (pool: string): Promise<number> => {
-  const [scout] = await view("fee_engine::pool_info", pool);
-  const [shareBps, , active] = await view("fee_engine::scout", scout);
-  if (!active) return 0; // also when the pool has no Scout
-  const [lpBps, scoutCapBps] = (await view("fee_engine::split_of", pool)).map(Number);
-  return lpBps < 10000 ? Math.min(Number(shareBps), scoutCapBps) / (10000 - lpBps) : 0;
+// Share of the protocol fee paid to the pool's Scout, the referrer who brought the coin
+const getScoutShare = async (pool: string): Promise<number> => {
+  const [scout] = await supraView("fee_engine::pool_info", pool);
+  const [scoutBps, , isActive] = await supraView("fee_engine::scout", scout);
+  if (!isActive) return 0;
+  const [lpBps, maxScoutBps] = await supraView("fee_engine::split_of", pool);
+  return Math.min(Number(scoutBps), Number(maxScoutBps)) / (10000 - Number(lpBps));
 };
 
 const fetchSupra = async (options: FetchOptions) => {
@@ -121,43 +75,34 @@ const fetchSupra = async (options: FetchOptions) => {
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  const { header } = await httpGet(`${RPC}/rpc/v3/block`);
-  const head = { height: Number(header.height), time: Math.floor(Number(header.timestamp.microseconds_since_unix_epoch) / 1e6) };
-  if (head.time < options.endTimestamp) throw new Error("hello-dex: the Supra RPC has not reached the end of the window yet");
-  const from = await blockAt(options.startTimestamp, head);
-  const to = await blockAt(options.endTimestamp, head);
+  await assertSupraReached(options.endTimestamp);
+  const swaps = await getSupraEvents(options, `${SUPRA_PACKAGE}::pool::Swap`);
 
-  const swaps = await getEvents(SWAP_EVENT, from, to);
+  const poolTokens: Record<string, string[]> = {};
+  const scoutShares: Record<string, number> = {};
+  for (const pool of new Set<string>(swaps.map((swap) => swap.pool))) {
+    const [token0, token1] = await supraView("pool::pool_info", pool);
+    poolTokens[pool] = [token0.inner, token1.inner];
+    scoutShares[pool] = await getScoutShare(pool);
+  }
 
-  // a pool's two tokens never change and its Scout is set when the coin launches, so the current state is enough
-  const tokens: Record<string, string[]> = {};
-  const scoutRatios: Record<string, number> = {};
-  const { errors } = await PromisePool.withConcurrency(5).for([...new Set<string>(swaps.map((e) => e.event.data.pool))])
-    .process(async (pool) => {
-      const [token0, token1] = await view("pool::pool_info", pool);
-      tokens[pool] = [token0.inner, token1.inner];
-      scoutRatios[pool] = await getScoutRatio(pool);
-    });
-  if (errors.length) throw errors[0];
-
-  const add = (balances: any, asset: string, amount: number, label?: string) => balances.add(FA_TO_COIN[asset] ?? asset, amount, label);
-
-  for (const e of swaps) {
-    const s = e.event.data;
-    const [token0, token1] = tokens[s.pool];
-    const [tokenIn, tokenOut] = s.zero_for_one ? [token0, token1] : [token1, token0];
-    const amountIn = Number(s.amount_in);
+  for (const swap of swaps) {
+    const amountIn = Number(swap.amount_in);
     if (!amountIn) continue;
-    // Valued on the leg with a price when only the token paid out has one. The fee is charged on the token paid in, so on the other leg it is the same share.
-    const [asset, amount] = FA_TO_COIN[tokenOut] && !FA_TO_COIN[tokenIn] ? [tokenOut, Number(s.amount_out)] : [tokenIn, amountIn];
-    const fee = amount * Number(s.fee) / amountIn;
-    const protocolFee = amount * Number(s.protocol_fee) / amountIn;
-    add(dailyVolume, asset, amount);
-    add(dailyFees, asset, fee, METRIC.SWAP_FEES);
-    const scoutFee = protocolFee * scoutRatios[s.pool];
-    add(dailyRevenue, asset, protocolFee - scoutFee, LABELS.PROTOCOL);
-    add(dailySupplySideRevenue, asset, fee - protocolFee, LABELS.LP);
-    if (scoutFee) add(dailySupplySideRevenue, asset, scoutFee, LABELS.SCOUT);
+    const [token0, token1] = poolTokens[swap.pool];
+    const [tokenIn, tokenOut] = swap.zero_for_one ? [token0, token1] : [token1, token0];
+    const [token, amount] = tokenOut === SUPRA_FUNGIBLE_ASSET ? [tokenOut, Number(swap.amount_out)] : [tokenIn, amountIn];
+    const asset = token === SUPRA_FUNGIBLE_ASSET ? ADDRESSES.supra.SUPRA : token;
+    // fees are charged in the token paid in, so they are applied as a share of the amount valued
+    const fee = amount * Number(swap.fee) / amountIn;
+    const protocolFee = amount * Number(swap.protocol_fee) / amountIn;
+    const scoutFee = protocolFee * scoutShares[swap.pool];
+
+    dailyVolume.add(asset, amount);
+    dailyFees.add(asset, fee, METRIC.SWAP_FEES);
+    dailyRevenue.add(asset, protocolFee - scoutFee, LABELS.PROTOCOL);
+    dailySupplySideRevenue.add(asset, fee - protocolFee, LABELS.LP);
+    dailySupplySideRevenue.add(asset, scoutFee, LABELS.SCOUT);
   }
 
   return {
