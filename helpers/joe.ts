@@ -9,6 +9,7 @@ interface IFactory {
   factory: string;
   version: FactoryVersion;
   fromBlock: number;
+  skipCacheRead?: boolean;
 }
 
 interface IPair {
@@ -57,6 +58,7 @@ function getFetch(exportConfig: ExportConfig, feesConfig?: ExportFeesConfig): Fe
         eventAbi: Abis.LBPairCreatedEvent,
         fromBlock: factory.fromBlock,
         cacheInCloud: true,
+        skipCacheRead: factory.skipCacheRead,
       })
 
       const feeParameters = factory.version === 2 ? await options.api.multiCall({
