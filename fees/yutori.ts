@@ -17,12 +17,15 @@ const YTR = "0x5ebd8efb0ff0387702365ec0baccda20621f54eb";
 const FUEL = "0xbdfb54090704abe7c7649fbca3bd99e4dea22d12";
 // Buys YTR with the HYPE sent to it and burns it in the same call (YutoriBuyBurn.sol)
 const BUY_BURN = "0x2312541ba99dd84a15ec12de229eb93ecb416fbb";
+// YTR staking vault. Its HYPE rewards are the part of YTR's creator fees that the team pays in, streamed over 7 days
+const VAULT = "0xad81960c747ba6b0e5fd604bb16439547e382bcf";
 
 const OPEN_FEES = "Option Open Fees";
 const FUEL_FEES = "Fuel Fees";
 const HARD_FLOOR = "Hard Floor Premiums";
 const FUEL_BURNED = "Fuel Fees Burned";
 const HARD_FLOOR_TO_STAKERS = "Hard Floor Premiums To Stakers";
+const CREATOR_FEES_TO_STAKERS = "Creator Fees To Stakers";
 
 const fetchHyperliquid = async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
@@ -49,6 +52,7 @@ const fetchElysium = async (options: FetchOptions) => {
   const burned = await elysiumLogs(options, FUEL, "event Burned(address indexed user, uint256 amount, bytes32 indexed ref)");
   const premiums = await elysiumLogs(options, FUEL, "event PremiumPaid(address indexed user, uint256 amount, bytes32 indexed ref)");
   const buybacks = await elysiumLogs(options, BUY_BURN, "event Burned(uint256 indexed round, address indexed from, uint256 hypeIn, uint256 burned, uint256 usdcSpent, bytes32 ref)");
+  const rewards = await elysiumLogs(options, VAULT, "event RewardsAdded(address indexed from, uint256 amount)");
 
   burned.forEach((log: any) => {
     dailyFees.add(YTR, log.amount, FUEL_FEES);
@@ -61,17 +65,19 @@ const fetchElysium = async (options: FetchOptions) => {
   });
   // paid for with the open fees of earlier days, which are counted as fees and revenue on Hyperliquid
   buybacks.forEach((log: any) => dailyHoldersRevenue.addGasToken(log.hypeIn, METRIC.TOKEN_BUY_BACK));
+  // trading fees of the YTR token itself, not paid by option traders: only the part that reaches stakers is counted
+  rewards.forEach((log: any) => dailyHoldersRevenue.addGasToken(log.amount, CREATOR_FEES_TO_STAKERS));
 
   return { dailyFees, dailyUserFees: dailyFees.clone(), dailyRevenue, dailySupplySideRevenue, dailyProtocolRevenue: 0, dailyHoldersRevenue };
 };
 
 const methodology = {
-  Fees: "What traders pay yutori: 0.05% of an option's size in USDC when it opens, fuel (0.02% of the position's size per day, in YTR) and the optional Hard Floor premium (2% of the budget, in YTR). Hyperliquid's own trading fees and funding are not included.",
+  Fees: "What traders pay yutori: 0.05% of an option's size in USDC when it opens, fuel (0.02% of the position's size per day, in YTR) and the optional Hard Floor premium (2% of the budget, in YTR). Hyperliquid's own trading fees and funding, and the trading fees of the YTR token, are not included.",
   UserFees: "Same as Fees: all of them are paid by traders.",
-  Revenue: "Open fees and fuel.",
+  Revenue: "Open fees and fuel. Up to half of an open fee can go to the trader's inviter, in HYPE from a referral pool. The pool has paid nothing so far, so the whole fee is counted here.",
   SupplySideRevenue: "Hard Floor premiums, paid to the YTR stakers whose pool covers losses past an option's budget.",
   ProtocolRevenue: "None: fuel is burned, and the open fees are used to buy back and burn YTR.",
-  HoldersRevenue: "Fuel burned, and YTR bought back with the open fees and burned. A buyback is counted on the day it happens, on Elysium, not on the day its fees were paid.",
+  HoldersRevenue: "Fuel burned, and YTR bought back with the open fees and burned. A buyback is counted on the day it happens, on Elysium, not on the day its fees were paid. Also the HYPE streamed to YTR stakers: the part of the YTR token's creator fees that the team pays in.",
 };
 
 const REVENUE = {
@@ -101,6 +107,7 @@ const adapter: SimpleAdapter = {
     HoldersRevenue: {
       [FUEL_BURNED]: "YTR taken as fuel and burned.",
       [METRIC.TOKEN_BUY_BACK]: "HYPE spent buying YTR that is burned in the same transaction.",
+      [CREATOR_FEES_TO_STAKERS]: "HYPE from the YTR token's creator fees added to the staking vault. Only the part paid in for stakers, not all creator fees.",
     },
   },
 };
