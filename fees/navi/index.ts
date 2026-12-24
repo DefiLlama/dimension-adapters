@@ -1,6 +1,7 @@
 import {
     Adapter,
     FetchOptions,
+    FetchResultFees,
 } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
@@ -27,32 +28,42 @@ const methodology = {
 }
 
 // the API floors fromTimestamp to the UTC day; server v1 runs pass startTimestamp = (D-1) 23:59:59, so key off startOfDay
-const fetchNAVIStats = async ({ startOfDay, createBalances }: FetchOptions) => {
+const fetchNAVIStats = async ({ startOfDay, createBalances, api }: FetchOptions): Promise<FetchResultFees> => {
     const url = `${naviApiURL}?fromTimestamp=${startOfDay}&cf_pass=b35f13a110a4`
     const stats: DailyStats = (await fetchURL(url)).data;
 
-    const dailyFees = createBalances();
     const dailyRevenue = createBalances();
     const dailySupplySideRevenue = createBalances();
-
-    dailyFees.addUSDValue(stats.borrowInterestFee, METRIC.BORROW_INTEREST);
-    dailyFees.addUSDValue(stats.borrowRevenue, 'Borrow Fees');
-    dailyFees.addUSDValue(stats.flashLoanRevenue, METRIC.FLASHLOAN_FEES);
-    dailyFees.addUSDValue(stats.liquidationRevenue, METRIC.LIQUIDATION_FEES);
 
     dailyRevenue.addUSDValue(stats.borrowInterestRevenue, METRIC.BORROW_INTEREST);
     dailyRevenue.addUSDValue(stats.borrowRevenue, 'Borrow Fees');
     dailyRevenue.addUSDValue(stats.flashLoanRevenue, METRIC.FLASHLOAN_FEES);
     dailyRevenue.addUSDValue(stats.liquidationRevenue, METRIC.LIQUIDATION_FEES);
 
-    dailySupplySideRevenue.addUSDValue(stats.borrowInterestFee - stats.borrowInterestRevenue, METRIC.BORROW_INTEREST);
-
-    return {
-        dailyFees,
-        dailySupplySideRevenue,
+    const result: FetchResultFees = {
         dailyRevenue,
         dailyProtocolRevenue: dailyRevenue,
     };
+
+    // the endpoint intermittently reports borrowInterestFee 0 while borrowInterestRevenue is still
+    // accrued (2026-12-16, 2026-12-19..2026-12-23): gross borrow interest and the lenders' share
+    // cannot be derived without it, and subtracting the protocol share throws `value is negative`,
+    // which drops the day's storeable revenue too. Publish only the revenue metrics until restored.
+    if (stats.borrowInterestFee >= stats.borrowInterestRevenue) {
+        const dailyFees = createBalances();
+        dailyFees.addUSDValue(stats.borrowInterestFee, METRIC.BORROW_INTEREST);
+        dailyFees.addUSDValue(stats.borrowRevenue, 'Borrow Fees');
+        dailyFees.addUSDValue(stats.flashLoanRevenue, METRIC.FLASHLOAN_FEES);
+        dailyFees.addUSDValue(stats.liquidationRevenue, METRIC.LIQUIDATION_FEES);
+        dailySupplySideRevenue.addUSDValue(stats.borrowInterestFee - stats.borrowInterestRevenue, METRIC.BORROW_INTEREST);
+
+        result.dailyFees = dailyFees;
+        result.dailySupplySideRevenue = dailySupplySideRevenue;
+    } else {
+        api.log(`borrowInterestFee ${stats.borrowInterestFee} is below borrowInterestRevenue ${stats.borrowInterestRevenue}; publishing revenue metrics only`)
+    }
+
+    return result;
 };
 
 const adapter: Adapter = {
