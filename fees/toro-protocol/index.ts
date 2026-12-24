@@ -113,7 +113,12 @@ const harvestCaps = (live: number, creatorBps: number) => {
   return [...caps];
 };
 const feeCeil = (amount: bigint, bps: number) => (bps === 0 || amount === 0n ? 0n : (amount * BigInt(bps) + 9999n) / 10000n);
-const quoteWrap = (net: bigint, escrow: bigint, supply: bigint) => (supply === 0n ? net : (net * supply) / escrow);
+// wrap.rs quote_wrap_exact requires escrow_before > 0 once wrapped supply exists.
+const quoteWrap = (net: bigint, escrow: bigint, supply: bigint) => {
+  if (supply === 0n) return net;
+  if (escrow === 0n) return null;
+  return (net * supply) / escrow;
+};
 
 function reconstructWrapFee(actual: bigint, minted: bigint, escrow: bigint, supply: bigint, slotRef: bigint) {
   const fees = new Set<string>();
@@ -139,6 +144,8 @@ function reconstructWrap(actual: bigint, minted: bigint, escrowAfter: bigint, su
     const protocolCut = slotRef === 0n ? 0n : (slotRef * BigInt(bps)) / 10000n;
     const escrowBefore = escrowAfter - actual + protocolCut;
     if (supplyBefore < 0n || escrowBefore < 0n) continue;
+    // A candidate that implies an empty escrow while supply remains cannot be the wrap that happened.
+    if (supplyBefore > 0n && escrowBefore === 0n) continue;
     const fees = reconstructWrapFee(actual, minted, escrowBefore, supplyBefore, slotRef);
     // One admissible vault rate that fits two fees makes the wrap ambiguous.
     if (fees.length > 1) return null;
