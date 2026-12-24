@@ -34,6 +34,9 @@ const chainConfig: Record<string, { start: string; contracts?: string[]; program
       // newer BSC routers, same ProxyAdmin and implementation as 0x296b0019..
       "0xe971d5fcdcb48c88e9ff3a89130e8bc7199888f9",
       "0xacce36f51f4c0a88d3058632fee083a095c1b37b",
+      // newer BSC routers (deployed 2026-12-17, owner() 0x31781b4E7FB61756BD0a0Ef7850d5e7bf6270FC4, same Ave owner); first fee events 2026-12-22 09:33 UTC
+      "0x74d0df5041552858610273e5e18cd670af289c5b",
+      "0x9cdeed1f1c1a2993a7c2c43a84d23d46f9060d26",
     ],
   },
   [CHAIN.ETHEREUM]: {
