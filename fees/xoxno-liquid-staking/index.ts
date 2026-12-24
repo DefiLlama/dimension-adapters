@@ -32,7 +32,7 @@ function sumField(points: RevenuePoint[], field: keyof RevenuePoint): number {
 }
 
 const fetch_ = async (options: FetchOptions) => {
-  const { startTime, endTime } = dayRange(options.startTimestamp);
+  const { startTime, endTime } = dayRange(options.startOfDay);
   const url = `${API_BASE}${REVENUE_EXPORT_PATH}?startTime=${startTime}&endTime=${endTime}`;
 
   const response = await fetch(url, {
