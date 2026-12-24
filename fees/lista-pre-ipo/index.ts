@@ -63,6 +63,9 @@ const adapter: SimpleAdapter = {
     [CHAIN.BSC]: {
       fetch,
       start: "2026-08-01",
+      // Only one round so far: its USDT was raised in July 2026 and the distributor's single payment
+      // to the collection wallet was on 2026-08-14; the distributor has had no USDT since.
+      deadFrom: "2026-08-15",
     },
   },
   breakdownMethodology,
