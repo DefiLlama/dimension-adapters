@@ -69,7 +69,7 @@ function v7Rates(pool: any): FeeRates {
   return { lpRate: fee * (1 - carve), protocolRate: fee * carve + singleRate };
 }
 
-// V7 pools trade on the regulated tape, its daily rows are clipped to the window
+// counts only V7 pools on the regulated tape, its daily rows are clipped to the window
 async function v7Volumes(startTs: number, endTs: number): Promise<PoolVolume[]> {
   const from = new Date(startTs * 1000).toISOString();
   const to = new Date(endTs * 1000).toISOString();
@@ -77,8 +77,6 @@ async function v7Volumes(startTs: number, endTs: number): Promise<PoolVolume[]> 
   if (Date.parse(tape?.window?.from) !== startTs * 1000 || Date.parse(tape?.window?.to) !== endTs * 1000 || !Array.isArray(tape?.daily) || !Array.isArray(pools))
     throw new Error("tradecraft: malformed V7 tape response");
   const poolsById = new Map(pools.map((pool: any) => [pool.ammId, pool]));
-  const tapePoolIds = new Set((tape.pools ?? []).map((row: any) => row?.pool?.ammId));
-  for (const ammId of poolsById.keys()) if (!tapePoolIds.has(ammId)) throw new Error(`tradecraft: V7 pool ${ammId} is not on the tape`);
   const dailyUsd = new Map<string, number>();
   for (const row of tape.daily) {
     const usd = Number(row?.usdVolume);
@@ -123,8 +121,8 @@ const fetch = async (options: FetchOptions): Promise<FetchResult> => {
 };
 
 const methodology = {
-  Volume: "USD value of swaps on every Tradecraft pool, from Tradecraft's hourly per-pool volume (constant-product pools) and its regulated trading tape (concentrated-liquidity pools). Tradecraft prices swaps through a CC, USDCx or SBC leg, so pools without one of those tokens count as zero.",
-  Fees: "Swap fees charged on-ledger by each pool, 0.30% of the swap today (0.20% to liquidity providers and 0.10% to the operator), read per pool from Tradecraft's pool fee settings. Small-trade rebates that Tradecraft pays back outside the pools are not deducted.",
+  Volume: "USD value of swaps on Tradecraft constant-product pools (from hourly per-pool volume) and regulated concentrated-liquidity pools (from the regulated trading tape). Non-regulated V7 pools are not yet included. Tradecraft prices swaps through a CC, USDCx or SBC leg, so pools without one of those tokens count as zero.",
+  Fees: "Swap fees charged on-ledger by each tracked pool, 0.30% of the swap today (0.20% to liquidity providers and 0.10% to the operator), read per pool from Tradecraft's pool fee settings. Small-trade rebates that Tradecraft pays back outside the pools are not deducted.",
   UserFees: "Swap fees paid by traders on each Tradecraft swap, before any small-trade rebate paid back outside the pools.",
   SupplySideRevenue: "The liquidity provider share of swap fees, which stays in the pool reserves.",
   Revenue: "The operator share of swap fees kept by Tradecraft, before small-trade rebates paid back outside the pools.",
