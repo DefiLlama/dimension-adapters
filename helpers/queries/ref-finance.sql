@@ -78,7 +78,7 @@ WITH readiness AS (
     AND execution_status IN ('SUCCESS_VALUE', 'SUCCESS_RECEIPT_ID')
     AND starts_with(log, 'EVENT_JSON:')
     AND log LIKE '%"standard":"dcl.ref"%'
-    AND log LIKE '%"event":"swap"%'
+    AND log LIKE '%"event":"swap%' -- "swap" for swaps by input and limit orders that swap, "swap_desire" for swaps by output
 ), dcl_swaps AS (
   SELECT 'dcl' AS venue, swap.*
   FROM dcl_events
@@ -93,6 +93,7 @@ WITH readiness AS (
     protocol_fee DOUBLE,
     referral_fee DOUBLE
   )))) AS swap(pool_id, trader, token_in, token_out, amount_in, amount_out, total_fee, protocol_fee, referral_fee)
+  WHERE json_extract_scalar(event, '$.event') IN ('swap', 'swap_desire')
 ), swaps AS (
   SELECT all_swaps.*, count(*) OVER (PARTITION BY venue, pool_id, trader) AS trader_swaps
   FROM (SELECT * FROM exchange_swaps UNION ALL SELECT * FROM dcl_swaps) all_swaps
