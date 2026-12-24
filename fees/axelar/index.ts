@@ -4,7 +4,7 @@ import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
 import { ethers } from "ethers";
 
-const GAS_SERVICE = "0x2d5d7d31F671F86C 782533cc367F14109a082712";
+const GAS_SERVICE = "0x2d5d7d31F671F86C782533cc367F14109a082712";
 
 const iface = new ethers.Interface([
   "event GasPaidForContractCall(address indexed sourceAddress, string destinationChain, string destinationAddress, bytes32 indexed payloadHash, address gasToken, uint256 gasFeeAmount, address refundAddress)",
