@@ -39,7 +39,7 @@ const TRUSTED_PRICE_TOKEN_IDS = new Set([
 const WASH_TOLERANCE = 0.01;
 
 // Limits wash trading checks to traders with at least this many swaps per pool per day.
-const WASH_MIN_SWAPS = 2;
+const WASH_MIN_SWAPS = 1;
 
 interface Swap {
   venue: "exchange" | "dcl";
@@ -257,6 +257,7 @@ const FEE_BPS_BEFORE_CHANGE: {
     ["2025-09-26", 50],
     ["2025-10-28", 40],
   ],
+  8646: [["2026-09-22", 50]],
 };
 
 // Fee rate history on the protocol
