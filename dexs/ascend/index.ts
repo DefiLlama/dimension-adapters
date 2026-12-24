@@ -1,4 +1,3 @@
-import { id } from "ethers";
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 
@@ -9,22 +8,17 @@ import { CHAIN } from "../../helpers/chains";
 // matched against their on-chain topic0 and the field order against the escrow getters (held(), cumulativeFees()).
 const LAUNCHPAD = "0xe0dEF4221b9840a610D4e7d55812a79A6431a8eC"; // AscendLaunchpadV5, the hook on every launch pool
 const ESCROW_FACTORY = "0x63f6a8A8d0257c0363251a50cdE8A8b1046e4d19"; // launches every coin (Seat coins included) with its escrow
-const POOL_MANAGER = "0xE2e105d3F7209A9DA11f83cCf3E7398a753823F1"; // Uniswap V4 PoolManager on Elysium (launchpad.poolManager())
 // Receives the protocol leg of every Settled, pays it out to six fixed legs via distribute(asset).
 const PROTOCOL_SPLITTER = "0xFDA2703Df09b23caFfC30dEe6C73b4A12FC82faf";
 const DEPLOY_BLOCK = 422319; // first Ascend deployment block, 2026-11-04
 
-// Only the indexed poolId and escrow are used; the names of the other fields are unverified (the coin and pair asset are
-// read from the escrow's token() and quote() instead). The escrow emits Settled every time the keeper settles the pool's fees.
+// Only the indexed poolId and escrow are used; the names of the other fields are unverified (the pair asset is
+// read from the escrow's quote() instead). The escrow emits Settled every time the keeper settles the pool's fees.
 const ESCROW_LAUNCHED = "event EscrowLaunched(bytes32 indexed poolId, address indexed escrow, address indexed recipient, address arg3, address arg4, address ruleSet, bool arg6)";
 // gross = builder + creator + held + bid + protocol + buyback (checked on every log below)
 const SETTLED = "event Settled(uint8 phase, uint8 band, uint256 gross, uint256 builder, uint256 creator, uint256 held, uint256 bid, uint256 protocol, uint256 buyback)";
-// OpenZeppelin uniswap-hooks event, emitted by the launchpad after every launch-pool swap; the fee fields are the hook fee.
-const HOOK_SWAP = "event HookSwap(bytes32 indexed poolId, address indexed sender, int128 amount0, int128 amount1, uint128 hookLPfeeAmount0, uint128 hookLPfeeAmount1)";
 // Part of a sell filled directly by the launchpad's standing bid; this part never reaches the PoolManager Swap.
 const FILLED = "event Filled(bytes32 indexed poolId, uint256 tokensIn, uint256 fee, uint256 quoteOut)";
-const V4_SWAP = "event Swap(bytes32 indexed id, address indexed sender, int128 amount0, int128 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick, uint24 fee)";
-const V4_SWAP_TOPIC0 = id("Swap(bytes32,address,int128,int128,uint160,uint128,int24,uint24)");
 
 const SPLITTER_LEGS = ["teamPpm", "kntqBurnPpm", "strategicKntqPpm", "stakersPpm", "strategicHypePpm", "buybackPpm"];
 const PPM = 1_000_000n;
@@ -44,7 +38,6 @@ const LABEL = {
 };
 
 const lower = (a: string) => String(a).toLowerCase();
-const abs = (v: bigint) => (v < 0n ? -v : v);
 
 async function fetch(options: FetchOptions) {
   const dailyVolume = options.createBalances();
@@ -65,23 +58,19 @@ async function fetch(options: FetchOptions) {
 
   // Settled is emitted by thousands of escrows (one per coin) and has no indexed field: scan topic0 and keep Ascend escrows.
   const settledLogs = await options.getLogs({ noTarget: true, eventAbi: SETTLED, onlyArgs: false });
-  const hookSwaps = await options.getLogs({ target: LAUNCHPAD, eventAbi: HOOK_SWAP, onlyArgs: false });
   const fills = await options.getLogs({ target: LAUNCHPAD, eventAbi: FILLED });
   const settled = settledLogs.filter((log: any) => poolOfEscrow[lower(log.address)]);
 
-  // ---- pair asset and launched coin of every pool touched in the window (escrow.quote() / token(), immutable) ----
+  // ---- pair asset of every pool touched in the window (escrow.quote(), immutable) ----
   const pools = [...new Set([
     ...settled.map((log: any) => poolOfEscrow[lower(log.address)]),
-    ...hookSwaps.map((log: any) => lower(log.args.poolId)),
     ...fills.map((log: any) => lower(log.poolId)),
   ])];
   for (const p of pools) if (!escrowOf[p]) throw new Error(`Ascend: pool ${p} has no EscrowLaunched log`);
   const escrows = pools.map((p) => escrowOf[p]);
   const quotes = await options.api.multiCall({ abi: "address:quote", calls: escrows });
-  const coins = await options.api.multiCall({ abi: "address:token", calls: escrows });
   const quoteOf: Record<string, string> = {};
-  const coinOf: Record<string, string> = {};
-  pools.forEach((p, i) => { quoteOf[p] = lower(quotes[i]); coinOf[p] = lower(coins[i]); });
+  pools.forEach((p, i) => { quoteOf[p] = lower(quotes[i]); });
 
   // ---- fees: realized split of every settlement in the window ----
   // Six different getters on one contract: multiCall takes a single abi per batch, so these are plain calls.
@@ -128,37 +117,7 @@ async function fetch(options: FetchOptions) {
     dailyHoldersRevenue.add(quote, toKntqBurn, LABEL.toKntqBurn);
   }
 
-  // ---- volume: launch-pool swaps, in the pair asset, gross of the hook fee ----
-  // Every launch-pool Swap is followed in the same tx by one HookSwap for that pool. On a buy the hook takes its fee from the
-  // input before the swap, so the Swap amount is net of it and the fee from the matching HookSwap is added back. On a sell
-  // the fee comes out of the output after the swap, so the Swap amount is already gross.
-  const hookSwapsByKey: Record<string, any[]> = {};
-  for (const log of hookSwaps) (hookSwapsByKey[`${lower(log.transactionHash)}-${lower(log.args.poolId)}`] ??= []).push(log);
-
-  const activePools = [...new Set(hookSwaps.map((log: any) => lower(log.args.poolId)))];
-  const swaps: any[] = [];
-  for (let i = 0; i < activePools.length; i += 200) {
-    const chunk = activePools.slice(i, i + 200);
-    swaps.push(...await options.getLogs({ target: POOL_MANAGER, eventAbi: V4_SWAP, topics: [V4_SWAP_TOPIC0, chunk] as any, onlyArgs: false }));
-  }
-
-  for (const swap of swaps) {
-    const pool = lower(swap.args.id);
-    const quote = quoteOf[pool];
-    const quoteIs0 = quote < coinOf[pool]; // Uniswap V4 sorts currency0 < currency1
-    const amount = BigInt(quoteIs0 ? swap.args.amount0 : swap.args.amount1);
-    dailyVolume.add(quote, abs(amount));
-    if (amount >= 0n) continue; // sell: pool paid the quote out, already gross
-    // The creator's initial buy is swapped by the launchpad itself inside the launch tx and pays no hook fee
-    // (e.g. 0xf1d8639cd1c24e8dafdb32a0fdb3938053f4e4bba11122681b93cfeecedda2cf).
-    if (lower(swap.args.sender) === lower(LAUNCHPAD)) continue;
-    const hookSwap = (hookSwapsByKey[`${lower(swap.transactionHash)}-${pool}`] ?? [])
-      .filter((h) => Number(h.logIndex) > Number(swap.logIndex))
-      .sort((a, b) => Number(a.logIndex) - Number(b.logIndex))[0];
-    if (!hookSwap) throw new Error(`Ascend: no HookSwap after buy in tx ${swap.transactionHash}`);
-    dailyVolume.add(quote, quoteIs0 ? hookSwap.args.hookLPfeeAmount0 : hookSwap.args.hookLPfeeAmount1);
-  }
-
+  // Volume is only the standing-bid fills: launch-pool swaps run on the Uniswap v4 PoolManager and are counted by uniswap-v4.
   // Standing-bid fills: the seller received quoteOut after the fee was taken.
   for (const fill of fills) dailyVolume.add(quoteOf[lower(fill.poolId)], BigInt(fill.quoteOut) + BigInt(fill.fee));
 
@@ -166,7 +125,7 @@ async function fetch(options: FetchOptions) {
 }
 
 const methodology = {
-  Volume: "Value of all trades in Ascend launch pools, including sells filled by the launchpad's standing bids, measured in the pool's pair asset (USDC, HYPE or KNTQ) before the trading fee.",
+  Volume: "Sells of launched coins filled directly by the launchpad's standing bids, measured in the pool's pair asset (USDC, HYPE or KNTQ) before the trading fee. Swaps in Ascend's Uniswap v4 pools are counted under Uniswap v4.",
   Fees: "Trading fees charged by the Ascend launchpad on every launch-pool trade, counted when they are settled to each coin's creator escrow (normally within an hour of the trade).",
   UserFees: "Trading fees paid by traders on every Ascend launch-pool trade.",
   Revenue: "The part of trading fees sent to the Ascend protocol splitter, plus the part used by the launchpad's standing bids to buy launched coins into protocol treasuries.",

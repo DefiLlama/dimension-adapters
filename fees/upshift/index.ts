@@ -18,6 +18,13 @@ const CHAIN_ID_MAP: any = {
 }
 const ONE_YEAR = 365 * 24 * 60 * 60;
 
+// Sentora's Stellar vaults keep deposits idle; their share price rises only from Sentora's Merkl campaigns (api.merkl.xyz/v4/opportunities?chainId=4)
+const MERKL_REWARD_ONLY_VAULTS = new Set([
+  'CALFCZ4TY2CLHDHNJWCZX6JKYGUPV7P3GNQ3UVABXNE5JCV2E774APUM', // Sentora USDC
+  'CDUUKPCCGY5NAGCYWEBXVAGVUEDGICB4QLBQMLJTOE4F62AKOEVQPQTH', // Sentora PYUSD
+  'CAY66YC6UHJVYN2UZJSTT3N6EKAXEWGLUDRVFVCUDKXIIF62I4SZFFNJ', // Sentora XLM
+]);
+
 async function prefetch(_a: any): Promise<any> {
   return await getConfig('upshift-vaults', UPSHIFT_API);
 }
@@ -45,6 +52,7 @@ type UpshiftVault = {
   };
   performance_fee_waived_until_date?: string | null;
   management_fee_waived_until_date?: string | null;
+  underlying_vault_address?: string | null;
 };
 
 const snapshotSeconds = (s: Snapshot) => Date.parse(s.snapshot_datetime.split('.')[0] + 'Z') / 1000;
@@ -82,7 +90,9 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
   if (!vaultsData)
     throw new Error("No upshift vaults data")
 
-  const currentChainVaults = vaultsData.filter(vault => vault.chain === CHAIN_ID_MAP[options.chain]);
+  // a wrapper vault deposits into another Upshift vault whose yield is counted there, as in the TVL adapter
+  const currentChainVaults = vaultsData.filter(vault => vault.chain === CHAIN_ID_MAP[options.chain]
+    && !vault.underlying_vault_address && !MERKL_REWARD_ONLY_VAULTS.has(vault.address));
 
   const erc4626Vaults = currentChainVaults.filter(vault => !usesNavSnapshots(vault));
   const addresses = erc4626Vaults.map(vault => vault.address);
@@ -161,15 +171,15 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
 }
 
 const methodology = {
-  Fees: 'All yields generated from deposited assets in all vaults.',
+  Fees: 'Yield earned by assets deposited in Upshift vaults, counted in the vault that holds the assets and excluding the Sentora vaults on Stellar, whose only yield is Merkl rewards from Sentora\'s campaigns.',
   Revenue: 'Performance fees and management fees paid from user yields.',
   ProtocolRevenue: 'Performance fees and management fees paid from user yields.',
-  SupplySideRevenue: 'Yields are distributed to vaults suppliers post fees.',
+  SupplySideRevenue: 'Yield passed to vault depositors after fees, counted in the vault that holds the assets and excluding the Sentora vaults on Stellar, whose only yield is Merkl rewards from Sentora\'s campaigns.',
 }
 
 const breakdownMethodology = {
   Fees: {
-    [METRIC.ASSETS_YIELDS]: 'Yields generated from deposited assets in all vaults.',
+    [METRIC.ASSETS_YIELDS]: 'Yield earned by assets deposited in Upshift vaults, excluding the Sentora vaults on Stellar.',
     [METRIC.PERFORMANCE_FEES]: 'Performance fees paid by vault users.',
     [METRIC.MANAGEMENT_FEES]: 'Management fees paid by vault users.',
   },
@@ -178,7 +188,7 @@ const breakdownMethodology = {
     [METRIC.MANAGEMENT_FEES]: 'Management fees paid by vault users.',
   },
   SupplySideRevenue: {
-    'Assets Yields To Suppliers': 'Yields generated are distributed to vaults suppliers post fees.',
+    'Assets Yields To Suppliers': 'Yield passed to vault depositors after fees, excluding the Sentora vaults on Stellar.',
   },
 }
 

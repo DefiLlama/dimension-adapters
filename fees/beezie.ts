@@ -252,8 +252,10 @@ const fetchSolanaSwapFees = async (options: FetchOptions) => {
 // If an item is ever tokenized with a third-party consignor as creator, that
 // item's creator share stops being Beezie revenue and this would overstate.
 const SOLANA_MARKETPLACE_FEE_WALLETS = [
-  "ppUYoqfCmntA9MBtH5PjD1HS3WQQUw58PmpzbNA4e4p", // 5% platform fee
-  "DVNnFArZavoagFdyHyEYH9gmRRoma2vLW5dsy8Y2q9WR", // 1% creator commission
+  "GbrgaBuLmLH6PN8xE12HCTdZRwh3HxJoC4fVzfezgEnp", // 5% platform fee, from 2026-12-22
+  "6ZwUzXdnqkrU5XJWD2TC8bcxmRjrTcxjZPGGKq881iix", // 1% creator commission, from 2026-12-22
+  "ppUYoqfCmntA9MBtH5PjD1HS3WQQUw58PmpzbNA4e4p", // 5% platform fee, until 2026-12-22
+  "DVNnFArZavoagFdyHyEYH9gmRRoma2vLW5dsy8Y2q9WR", // 1% creator commission, until 2026-12-22
 ];
 
 const fetchSolana = async (options: FetchOptions) => {

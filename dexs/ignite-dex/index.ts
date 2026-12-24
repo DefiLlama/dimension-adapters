@@ -1,3 +1,4 @@
+import { Balances } from "@defillama/sdk";
 import { FetchOptions, FetchResult, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
@@ -10,6 +11,15 @@ import fetchURL from "../../utils/fetchURL";
 // Docs: https://ignite.trade/api-docs (OpenAPI: https://ignite.trade/ignite-market-data-openapi.json)
 const DAILY_URL = "https://api.ignite.trade/v1/market-data/daily";
 
+type PairTotals = {
+  ticker_id: string;
+  quote_currency: string;
+  volume_usd: string;
+  fees_usd: string;
+  lp_fees_usd: string;
+  protocol_fees_usd: string;
+};
+
 type WindowTotals = {
   start_time: number;
   end_time: number;
@@ -17,6 +27,18 @@ type WindowTotals = {
   fees_usd: string;
   lp_fees_usd: string;
   protocol_fees_usd: string;
+  pairs: PairTotals[];
+};
+
+const DOLLAR_QUOTES = new Set(["USDC", "USDT"]);
+const QUOTE_COINGECKO_IDS: Record<string, string> = {
+  LAX: "lithosphere-algorithmic",
+};
+
+const addQuoteAmount = (balances: Balances, quote: string, amount: number, label?: string) => {
+  if (DOLLAR_QUOTES.has(quote)) balances.addUSDValue(amount, label);
+  else if (QUOTE_COINGECKO_IDS[quote]) balances.addCGToken(QUOTE_COINGECKO_IDS[quote], amount, label);
+  else throw new Error(`ignite-dex: no valuation for quote currency ${quote}`);
 };
 
 const fetch = async (options: FetchOptions): Promise<FetchResult> => {
@@ -26,29 +48,31 @@ const fetch = async (options: FetchOptions): Promise<FetchResult> => {
   if (data?.start_time !== options.startTimestamp || data?.end_time !== options.endTimestamp)
     throw new Error("ignite-dex: API returned a different window than requested");
 
-  const volume = Number(data.volume_usd);
-  const fees = Number(data.fees_usd);
-  const lpFees = Number(data.lp_fees_usd);
-  const protocolFees = Number(data.protocol_fees_usd);
-  if (![volume, fees, lpFees, protocolFees].every((v) => Number.isFinite(v) && v >= 0))
+  const totals = [data.volume_usd, data.fees_usd, data.lp_fees_usd, data.protocol_fees_usd].map(Number);
+  if (!totals.every((v) => Number.isFinite(v) && v >= 0) || !Array.isArray(data.pairs))
     throw new Error("ignite-dex: malformed API response");
 
-  // Pairs are quoted in LAX, USDC or USDT; the API values each quote unit at USD 1 and
-  // counts every fill once (price x size), with the taker fee charged in the quote asset.
   const dailyVolume = options.createBalances();
-  dailyVolume.addUSDValue(volume);
-
   const dailyFees = options.createBalances();
-  dailyFees.addUSDValue(fees, METRIC.TRADING_FEES);
-
-  // Each fill's fee is split between the pair's liquidity pool (LPs) and the protocol
-  // fee account; the pool's protocol cut is currently 0, so LPs receive the whole fee on
-  // pairs with a pool.
   const dailySupplySideRevenue = options.createBalances();
-  dailySupplySideRevenue.addUSDValue(lpFees, METRIC.LP_FEES);
-
   const dailyRevenue = options.createBalances();
-  dailyRevenue.addUSDValue(protocolFees, METRIC.PROTOCOL_FEES);
+
+  const pairSums = [0, 0, 0, 0];
+  for (const pair of data.pairs) {
+    const amounts = [pair.volume_usd, pair.fees_usd, pair.lp_fees_usd, pair.protocol_fees_usd].map(Number);
+    if (!amounts.every((v) => Number.isFinite(v) && v >= 0))
+      throw new Error(`ignite-dex: malformed totals for pair ${pair.ticker_id}`);
+    amounts.forEach((v, i) => (pairSums[i] += v));
+
+    const [volume, fees, lpFees, protocolFees] = amounts;
+    addQuoteAmount(dailyVolume, pair.quote_currency, volume);
+    addQuoteAmount(dailyFees, pair.quote_currency, fees, METRIC.TRADING_FEES);
+    addQuoteAmount(dailySupplySideRevenue, pair.quote_currency, lpFees, METRIC.LP_FEES);
+    addQuoteAmount(dailyRevenue, pair.quote_currency, protocolFees, METRIC.PROTOCOL_FEES);
+  }
+
+  if (pairSums.some((sum, i) => Math.abs(sum - totals[i]) > 0.01 + totals[i] * 1e-6))
+    throw new Error("ignite-dex: the pair list does not add up to the window totals");
 
   return {
     dailyVolume,
@@ -62,8 +86,8 @@ const fetch = async (options: FetchOptions): Promise<FetchResult> => {
 
 const methodology = {
   Volume:
-    "Notional (price x size) of every fill on Ignite's public spot pairs quoted in LAX, USDC or USDT, counted once per fill, from Ignite's public market-data API.",
-  Fees: "Taker trading fees charged on those fills, in the quote asset.",
+    "Notional (price x size) of every fill on Ignite's public spot pairs, counted once per fill, from Ignite's public market-data API. USDC and USDT quoted pairs are counted at face value; LAX quoted pairs are counted in LAX and valued at LAX's market price.",
+  Fees: "Taker trading fees charged on those fills, in the quote asset and valued the same way.",
   UserFees: "Same as Fees: all trading fees are paid by takers.",
   Revenue: "The share of trading fees credited to the Ignite protocol fee account.",
   ProtocolRevenue: "The share of trading fees credited to the Ignite protocol fee account.",

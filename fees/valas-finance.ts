@@ -6,6 +6,13 @@ import { METRIC } from '../helpers/metrics';
 
 const DISABLED_ASSETS = [ADDRESSES.bsc.BUSD, ADDRESSES.bsc.BTUSD]
 
+const { WBNB, BTCB, ETH, USDC, USDT, DAI, CAKE, TUSD } = ADDRESSES.bsc
+const STUCK_RESERVES = [WBNB, BTCB, ETH, USDC, USDT, DAI, CAKE, TUSD].map(reserve => ({
+  reserve,
+  from: '2026-04-13',
+  reason: 'pool drained on 2026-04-12, no cash left at the max borrow rate and the debt is not repaid',
+}))
+
 const fetch = async (options: FetchOptions) => {
   let dailyFees = options.createBalances()
   let dailyProtocolRevenue = options.createBalances()
@@ -17,9 +24,7 @@ const fetch = async (options: FetchOptions) => {
         version: 2,
         lendingPoolProxy: '0xE29A55A6AEFf5C8B1beedE5bCF2F0Cb3AF8F91f5',
         dataProvider: '0xc9704604E18982007fdEA348e8DDc7CC652E34cA',
-        stuckReserves: [
-          { reserve: ADDRESSES.bsc.WBNB, from: '2026-06-23', reason: 'no cash at 100% utilization and max rate, no repayments; 0xDC6E5D08 WBNB loop underwater, left 132.8 WBNB bad debt after the 2026-12-20 liquidations' },
-        ],
+        stuckReserves: STUCK_RESERVES,
       },
     ],
   }

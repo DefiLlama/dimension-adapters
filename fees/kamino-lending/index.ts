@@ -1,3 +1,4 @@
+import * as sdk from "@defillama/sdk";
 import { Adapter, FetchOptions, FetchV2 } from "../../adapters/types";
 import fetchURL from "../../utils/fetchURL";
 import { CHAIN } from "../../helpers/chains";
@@ -5,15 +6,43 @@ import { METRIC } from "../../helpers/metrics";
 
 // Define the URL of the endpoint
 const AllezLabsKaminoFeeEndpoint = 'https://allez-xyz--kamino-fees-api-get-fees-lifetime-kamino.modal.run';
+// Hourly fees per lending market: https://docs.allez.xyz/api/kamino/lend/fees-and-revenue/
+const AllezLabsKaminoLendApi = 'https://api.allez.xyz/v1/kamino/lend';
 const ORIGINATION_FEES = 'Origination Fees';
+
+async function fetchRecordFromLendApi({ startOfDay, dateString }: FetchOptions) {
+    const lastHour = startOfDay + 23 * 3600;
+    const { data: markets } = await fetchURL(`${AllezLabsKaminoLendApi}/info/markets`);
+
+    const hourlyFeesByMarket: any[][] = await sdk.util.runInPromisePool({
+        items: markets,
+        concurrency: 10,
+        processor: async ({ lending_market }: any) =>
+            (await fetchURL(`${AllezLabsKaminoLendApi}/fees-and-revenue/markets/${lending_market}/hourly?start_timestamp=${startOfDay}&end_timestamp=${lastHour}`)).data,
+    });
+
+    const activeMarkets = hourlyFeesByMarket.filter((rows) => rows.length);
+    const isDayComplete = activeMarkets.length > 0 && activeMarkets.every((rows) => rows.some((row) => row.timestamp === lastHour));
+    if (!isDayComplete) throw new Error(`Allez lend API has not published the full day yet: ${dateString}`);
+
+    const hourlyFees = activeMarkets.flat();
+    const sumBy = (getValue: (row: any) => number) => hourlyFees.reduce((sum, row) => sum + getValue(row), 0);
+
+    return {
+        KlendInterestFeesUSD: sumBy((row) => row.interest_generated_usd_f),
+        // The API sometimes reports an hour's protocol share above the interest it comes from
+        KlendInterestRevenueUSD: sumBy((row) => Math.min(row.protocol_interest_revenue_usd_f, row.interest_generated_usd_f)),
+        KlendLiquidationFeesUSD: sumBy((row) => row.liquidation_fees_usd_f),
+        KlendLiquidationRevenueUSD: sumBy((row) => row.protocol_liquidation_fees_usd_f),
+        KlendOriginationFeesUSD: sumBy((row) => row.origination_fee_usd_f),
+    };
+}
 
 // Function to make the GET request
 const fetch: FetchV2 = async (options: FetchOptions) => {
     const historicalFeesRes = await fetchURL(AllezLabsKaminoFeeEndpoint)
     const record = historicalFeesRes['data'].find((row: any) => row.day === options.dateString)
-
-    if (!record)
-        throw new Error(`No record found for date: ${options.dateString}`);
+        ?? await fetchRecordFromLendApi(options);
 
     const { KlendInterestFeesUSD, KlendInterestRevenueUSD, KlendLiquidationFeesUSD, KlendLiquidationRevenueUSD, KlendOriginationFeesUSD } = record;
 
@@ -78,5 +107,3 @@ const adapter: Adapter = {
     breakdownMethodology,
 }
 export default adapter;
-
-
