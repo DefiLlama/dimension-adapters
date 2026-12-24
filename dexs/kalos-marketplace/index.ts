@@ -15,6 +15,9 @@ const KALOS_MARKET_START = '2026-11-06';
 // KalosMarket proxy deployed and initialized in this block (initialize() calls setFee, which emits UpdateFee)
 const KALOS_MARKET_DEPLOY_BLOCK = 1_197_313;
 const BASIS_POINTS = 10_000n;
+// Uniswap v4 PoolManager: seller or bidder on KalosAMM fills, which pay no marketplace fee or royalty and are already counted by dexs/uniswap-v4
+const POOL_MANAGER = '0xe2e105d3f7209a9da11f83ccf3e7398a753823f1';
+const isKalosAmmFill = (sale: PositionedLogArgs) => [sale.seller, sale.bidder].some((account) => String(account).toLowerCase() === POOL_MANAGER);
 
 const ItemSoldEvent = 'event ItemSold(address seller, address buyer, address nftAddress, uint256 tokenId, uint64 quantity, uint128 pricePerItem, address paymentToken)';
 const BidAcceptedEvent = 'event BidAccepted(address seller, address bidder, address nftAddress, uint256 tokenId, uint64 quantity, uint128 pricePerItem, address paymentToken, uint8 bidType)';
@@ -70,7 +73,7 @@ const fetch = async (options: FetchOptions) => {
   // listings bought (ItemSold) and offers accepted (BidAccepted)
   const sold = await getPositionedLogArgs(options, { target: KALOS_MARKET, eventAbi: ItemSoldEvent });
   const accepted = await getPositionedLogArgs(options, { target: KALOS_MARKET, eventAbi: BidAcceptedEvent });
-  const sales = [...sold, ...accepted];
+  const sales = [...sold, ...accepted].filter((sale) => !isKalosAmmFill(sale));
   if (!sales.length) return { dailyVolume, dailyFees, dailyUserFees: dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue, dailySupplySideRevenue };
 
   // the fee settings in effect at each sale, rebuilt from their change events (no state reads); both market fees have been
@@ -110,7 +113,7 @@ const adapter: SimpleAdapter = {
   chains: [CHAIN.ELYSIUM],
   start: KALOS_MARKET_START,
   methodology: {
-    Volume: 'Value of NFTs sold on the Kalos marketplace, from bought listings and accepted offers.',
+    Volume: 'Value of NFTs sold on the Kalos marketplace, from bought listings and accepted offers. Excludes KalosAMM pool trades, which are Uniswap v4 swaps.',
     Fees: "Fees charged on Kalos marketplace NFT sales: the 0.5% marketplace fee plus the collection creator's royalty, where the creator set one.",
     UserFees: "Fees charged on Kalos marketplace NFT sales, taken out of the sale price: the 0.5% marketplace fee plus the collection creator's royalty, where the creator set one.",
     Revenue: `The 0.5% marketplace fee on Kalos marketplace NFT sales, kept by Kalos. ${REFERRAL_EXCLUSION}`,
