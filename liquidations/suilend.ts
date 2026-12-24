@@ -6,6 +6,11 @@ const SUILEND = '0xf95b06141ed4a174f239417323bde3f209b972f5930d8521ea38a52aff3a6
 
 const LiquidateEvent = `${SUILEND}::lending_market::LiquidateEvent`
 const ReserveAssetDataEvent = `${SUILEND}::reserve::ReserveAssetDataEvent`
+// Since 2026-12-20 the reserve state event is emitted from the v2 package as ReserveAssetDataEventV2<...::reserve::ReserveWitness>
+const RESERVE_ASSET_DATA_EVENT_V2_SUFFIX = '::suilend_reserve::ReserveAssetDataEventV2<'
+
+const isReserveAssetDataEvent = (eventType: string) =>
+  eventType === ReserveAssetDataEvent || eventType.includes(RESERVE_ASSET_DATA_EVENT_V2_SUFFIX)
 
 const LENDING_MARKETS = new Set([
   '0x84030d26d85eaa7035084a057f2f11f701b7e2e4eda87551becbc7c97505ece1', // LendingMarket<suilend::MAIN_POOL>
@@ -23,8 +28,11 @@ const EVENT_PAGE = 'pageInfo { hasNextPage endCursor } nodes { contents { type {
 // transaction, so the ratio is the one the liquidation settled at. It is supply_amount (a Decimal scaled by 1e18) / ctoken_supply.
 async function getCtokenRatio(digest: string, page: EventPage, reserveId: string): Promise<[bigint, bigint]> {
   while (true) {
-    const r = page.nodes.find(e => e.contents.type.repr === ReserveAssetDataEvent && e.contents.json.reserve_id === reserveId)
-    if (r) return [BigInt(r.contents.json.supply_amount.value), BigInt(r.contents.json.ctoken_supply) * 10n ** 18n]
+    const r = page.nodes.find(e => isReserveAssetDataEvent(e.contents.type.repr) && e.contents.json.reserve_id === reserveId)
+    if (r) {
+      const supplyAmount = typeof r.contents.json.supply_amount === 'string' ? r.contents.json.supply_amount : r.contents.json.supply_amount.value
+      return [BigInt(supplyAmount), BigInt(r.contents.json.ctoken_supply) * 10n ** 18n]
+    }
     if (!page.pageInfo.hasNextPage) throw new Error(`suilend: no ReserveAssetDataEvent for reserve ${reserveId} in tx ${digest}`)
     const data = await graphqlCall(`query ($digest: String!, $after: String) {
       transaction(digest: $digest) { effects { events(first: 50, after: $after) { ${EVENT_PAGE} } } }
