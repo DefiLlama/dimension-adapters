@@ -1,5 +1,6 @@
 import { Adapter, FetchOptions } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
+import { getPositionedLogArgs } from "../helpers/logs";
 
 // ENS .eth registrar controllers, oldest -> newest. Verified against ENS's own Dune model
 // (ethereumnameservice_ethereum.ETHRegistrarController_1..5) and the on-chain event schemas.
@@ -15,6 +16,7 @@ const controllers_cost = [
 ];
 const controller_premium = "0x253553366da8546fc250f225fe3d25d0c782303b"; // 4 - 2023
 const controller_referrer = "0x59e16fccd424cc24e280be16e11bcd56fb0ce547"; // 5 - last v1 controller
+const base_registrar = "0x57f1887a8bf19b14fc0df6fd9b2acc9af147ea85"; // .eth BaseRegistrarImplementation, holds name expiries
 
 // ENSv2 went live on 2026-10-27 and permanently disabled new registrations on the v1
 // controllers above. Registrations now emit NameRegistered on the ENSv2 ETHRegistrar and are
@@ -66,21 +68,46 @@ const fetch = async (options: FetchOptions) => {
     dailyFees.addGasToken(BigInt(tx.baseCost) + BigInt(tx.premium), REGISTRATION)
   );
 
-  // Renewals. Unit quirk: the 2023 controller (0x253553) emits NameRenewed.cost in USD
-  // (attoUSD, 1e18 = $1), NOT ETH wei - a known bug in that controller version. Its
-  // registration events are still ETH, and the 2019/2020 controllers and the current controller
-  // (0x59e16f) emit renewal cost in ETH. ENS's own analytics work around this with a dedicated
-  // conversion table; here we add the 2023 controller's renewals as a USD value and the rest as
-  // the gas token. Verified on-chain: a 0x253553 renewal tx sending 0.22 ETH emits cost summing
-  // to ~257 (=$257), while a 0x59e16f renewal of 0.0065 ETH emits cost 0.0064 (ETH).
+  // Renewals. The 2019/2020 controllers and the current controller (0x59e16f) emit the renewal
+  // price in ETH.
   const renewalsEth = await options.getLogs({ targets: controllers_cost, eventAbi: renewed });
   renewalsEth.forEach((tx: any) => dailyFees.addGasToken(tx.cost, RENEWAL));
 
   const referrerRenewals = await options.getLogs({ target: controller_referrer, eventAbi: renewed_referrer });
   referrerRenewals.forEach((tx: any) => dailyFees.addGasToken(tx.cost, RENEWAL));
 
-  const renewalsUsd = await options.getLogs({ target: controller_premium, eventAbi: renewed });
-  renewalsUsd.forEach((tx: any) => dailyFees.addUSDValue(Number(tx.cost) / 1e18, RENEWAL));
+  // the 2023 controller (0x253553) emits msg.value, the eth sent before the refund, so bulk
+  // renewals that forward their whole balance overstate it. it keeps rentPrice(name, duration).base,
+  // read one block before, where duration is how far the renewal moved the name's expiry.
+  // ensv2 renewals reach it through ETHRenewerV1 with 0 eth and are counted from the renewer's event.
+  const premiumRenewals = await getPositionedLogArgs(options, { target: controller_premium, eventAbi: renewed });
+  const renewalsByBlock: Record<number, any[]> = {};
+  premiumRenewals
+    .filter((tx) => BigInt(tx.cost) > 0n)
+    .forEach((tx) => (renewalsByBlock[tx.blockNumber] ??= []).push(tx));
+  for (const [block, renewals] of Object.entries(renewalsByBlock)) {
+    renewals.sort((a, b) => a.logIndex - b.logIndex);
+    const expiries = await options.api.multiCall({
+      abi: "function nameExpires(uint256 id) view returns (uint256)",
+      target: base_registrar,
+      calls: renewals.map((tx) => BigInt(tx.label).toString()),
+      block: Number(block) - 1,
+    });
+    // a name renewed twice in one block starts from the expiry its earlier renewal set
+    const expiryByLabel: Record<string, bigint> = {};
+    const calls = renewals.map((tx, i) => {
+      const previousExpiry = expiryByLabel[tx.label] ?? BigInt(expiries[i]);
+      expiryByLabel[tx.label] = BigInt(tx.expires);
+      return { params: [tx.name, (BigInt(tx.expires) - previousExpiry).toString()] };
+    });
+    const prices = await options.api.multiCall({
+      abi: "function rentPrice(string name, uint256 duration) view returns (uint256 base, uint256 premium)",
+      target: controller_premium,
+      calls,
+      block: Number(block) - 1,
+    });
+    prices.forEach((price: any) => dailyFees.addGasToken(price.base, RENEWAL));
+  }
 
   // ENSv2 (from 2026-10-27). Amounts are denominated in `paymentToken`, so they are added per
   // token instead of as the gas token. 100% still goes to the ENS treasury.
