@@ -1,10 +1,9 @@
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
-import { httpGet } from "../utils/fetchURL";
+import { fetchURLAutoHandleRateLimit } from "../utils/fetchURL";
 
-// Perpium (https://perpium.xyz) launches coins on third-party launchpads on Elysium. Each coin's share of its trading fees
-// is paid to the coin's own wallet and split by a rule set at launch. That split is an offchain ledger with no contract
-// emitting it, so it is read from Perpium's public API: one `fee_allocated` event per credit, in the fee asset, by leg.
+// The split of each coin's fees is an offchain ledger, so it is read from Perpium's API. On chain, fees arrive in the coin's
+// treasury_wallet_address and the treasury share goes to the Safe 0xf7A58B05e8Ba4fDF769b5D01ee0917871210a82b.
 const API = "https://perpium.xyz/api/v1/tokens";
 const PERP = "0x231e303fc99f8ff35fb089c707981e3767d4e6b7"; // Perpium's own token
 const COINS_PAGE = 200;
@@ -13,18 +12,23 @@ const EVENTS_PAGE = 100;
 const FEES = "Coin Trading Fees";
 const TO_TREASURY = "Coin Trading Fees To Treasury";
 const TO_STAKERS = "Coin Trading Fees To PERP Stakers And Holders";
-// Every other leg goes to the coin it came from, not to Perpium.
+const TO_BUYBACKS = "Coin Trading Fees To PERP Buybacks";
+const PERP_HOLDERS_LABELS: Record<string, string> = {
+  staking: TO_STAKERS,
+  holders: TO_STAKERS,
+  liquidity: TO_BUYBACKS, // the API's "liquidity" leg is spent on buying back the coin
+};
 const SUPPLY_LABELS: Record<string, string> = {
   engine: "Coin Trading Fees To Coin Engines",
   creator: "Coin Trading Fees To Creators",
-  liquidity: "Coin Trading Fees To Coin Liquidity",
+  liquidity: "Coin Trading Fees To Coin Buybacks",
   staking: "Coin Trading Fees To Coin Stakers And Holders",
   holders: "Coin Trading Fees To Coin Stakers And Holders",
   project_treasury: "Coin Trading Fees To Coin Treasuries",
 };
 
 const getData = async (url: string) => {
-  const res = await httpGet(url);
+  const res = await fetchURLAutoHandleRateLimit(url);
   if (!res?.ok) throw new Error(`Perpium: unexpected response from ${url}`);
   return res.data;
 };
@@ -58,9 +62,9 @@ const fetch = async (options: FetchOptions) => {
           if (leg === "treasury" || leg === "operations") {
             dailyRevenue.add(asset.address, amountUnits, TO_TREASURY);
             dailyProtocolRevenue.add(asset.address, amountUnits, TO_TREASURY);
-          } else if (isPerp && (leg === "staking" || leg === "holders")) {
-            dailyRevenue.add(asset.address, amountUnits, TO_STAKERS);
-            dailyHoldersRevenue.add(asset.address, amountUnits, TO_STAKERS);
+          } else if (isPerp && PERP_HOLDERS_LABELS[leg]) {
+            dailyRevenue.add(asset.address, amountUnits, PERP_HOLDERS_LABELS[leg]);
+            dailyHoldersRevenue.add(asset.address, amountUnits, PERP_HOLDERS_LABELS[leg]);
           } else {
             if (!SUPPLY_LABELS[leg]) throw new Error(`Perpium: unknown fee leg ${leg}`);
             dailySupplySideRevenue.add(asset.address, amountUnits, SUPPLY_LABELS[leg]);
@@ -75,11 +79,11 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "The share of trading fees that coins launched through Perpium receive from their launchpads, counted when credited. The launchpads' own share is not included.",
-  Revenue: "The part of those fees allocated to Perpium's treasury, and to stakers and holders of PERP.",
-  ProtocolRevenue: "The part allocated to Perpium's treasury.",
-  HoldersRevenue: "The part of the PERP coin's fees allocated to PERP stakers and holders.",
-  SupplySideRevenue: "The part that goes back to each coin: its perp position (engine), creator, liquidity, stakers, holders and own treasury.",
+  Fees: "The share of trading fees that coins launched through Perpium receive from their launchpads, counted when credited. Excludes the launchpads' own share and profits from the coins' perp positions.",
+  Revenue: "The part of coin trading fees allocated to Perpium's treasury, to PERP stakers and holders, and to PERP buybacks. Excludes profits from the coins' perp positions.",
+  ProtocolRevenue: "The part of coin trading fees allocated to Perpium's treasury.",
+  HoldersRevenue: "The part of the PERP coin's trading fees paid to PERP stakers and holders or spent on PERP buybacks.",
+  SupplySideRevenue: "The part of coin trading fees that goes back to the coins: their perp positions, creators and own treasuries, plus buybacks, stakers and holders of coins other than PERP.",
 };
 
 const breakdownMethodology = {
@@ -87,13 +91,17 @@ const breakdownMethodology = {
   Revenue: {
     [TO_TREASURY]: "Treasury share of every coin's fees.",
     [TO_STAKERS]: "Staker and holder share of the PERP coin's fees.",
+    [TO_BUYBACKS]: "Share of the PERP coin's fees spent on buying back PERP.",
   },
   ProtocolRevenue: { [TO_TREASURY]: "Treasury share of every coin's fees." },
-  HoldersRevenue: { [TO_STAKERS]: "Staker and holder share of the PERP coin's fees." },
+  HoldersRevenue: {
+    [TO_STAKERS]: "Staker and holder share of the PERP coin's fees.",
+    [TO_BUYBACKS]: "Share of the PERP coin's fees spent on buying back PERP.",
+  },
   SupplySideRevenue: {
-    [SUPPLY_LABELS.engine]: "Share that funds each coin's perp position on Hyperliquid and its buybacks.",
+    [SUPPLY_LABELS.engine]: "Share that funds each coin's perp position on Hyperliquid.",
     [SUPPLY_LABELS.creator]: "Share paid to the coin's creator.",
-    [SUPPLY_LABELS.liquidity]: "Share set aside for the coin's liquidity.",
+    [SUPPLY_LABELS.liquidity]: "Share spent on buying back coins other than PERP.",
     [SUPPLY_LABELS.staking]: "Share paid to stakers and holders of coins other than PERP.",
     [SUPPLY_LABELS.project_treasury]: "Share paid to a treasury chosen by the coin's creator.",
   },
@@ -101,10 +109,11 @@ const breakdownMethodology = {
 
 const adapter: SimpleAdapter = {
   version: 2,
-  pullHourly: false, // the API is rate limited and each run reads every coin's feed
+  pullHourly: true,
   fetch,
   chains: [CHAIN.ELYSIUM],
   start: "2026-11-19",
+  doublecounted: true, // the launchpads (ascend, montra) already count these fees
   methodology,
   breakdownMethodology,
 };
