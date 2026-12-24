@@ -4,15 +4,7 @@ import { CHAIN } from "../helpers/chains";
 import { METRIC } from "../helpers/metrics";
 import { httpPost } from "../utils/fetchURL";
 
-// Official contract addresses: https://docs.hyperlink.xyz/security/smart-contracts
-// Staking docs (0% staking/unstaking fee, 100% of rewards accrue to hlHYPE): https://docs.hyperlink.xyz/more/staking
-// Companion HyperEVM contracts:
-//   HLHYPE token:        0xBee62d1b61Af920098873BD0336b46a5EFdC0E83
-//   StakingVault:        0x4325Bb2dDe712Fc1A8cE304dc05DbC932Adb77DE
-//   StakingVaultManager: 0xC445ba9b8E27e083889Ee4ac2ed3415E4BC675f6
-// HyperlinkTokenRelay delegates all HYPE backing hlHYPE on HyperCore; its HyperCore delegated
-// balance matches StakingVaultManager.totalBalance() (which reads HyperCore precompiles and
-// cannot be queried at historical HyperEVM blocks).
+// Delegates all HYPE backing hlHYPE on HyperCore: https://docs.hyperlink.xyz/security/smart-contracts
 const HYPERLINK_TOKEN_RELAY = "0x47472cD62C99b8b5Ce7e84e733515133e9AEC0bD";
 const HYPERLIQUID_INFO_API = "https://api.hyperliquid.xyz/info";
 
@@ -30,28 +22,21 @@ const fetch = async (options: FetchOptions) => {
     user: HYPERLINK_TOKEN_RELAY,
   });
 
-  if (!Array.isArray(rewards) || !rewards.length) {
-    throw new Error("hyperlink-hlhype: no delegator rewards returned from Hyperliquid info API");
-  }
-
   const fromMs = options.fromTimestamp * 1000;
   const toMs = options.toTimestamp * 1000;
-  const latestRewardMs = rewards.reduce((max, r) => Math.max(max, r.time), 0);
+  const windowRewards = rewards.filter(({ source, time }) => source === "delegation" && time >= fromMs && time < toMs);
 
-  if (fromMs > latestRewardMs) {
-    throw new Error(`hyperlink-hlhype: no HyperCore reward distribution yet for ${options.dateString}`);
+  if (!windowRewards.length) {
+    throw new Error(`hyperlink-hlhype: no delegation reward found for ${options.dateString}`);
   }
 
   const dailyFees = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  for (const reward of rewards) {
-    if (reward.source !== "delegation") continue;
-    if (reward.time >= fromMs && reward.time < toMs) {
-      const amountWei = parseUnits(reward.totalAmount, 18);
-      dailyFees.addGasToken(amountWei, METRIC.STAKING_REWARDS);
-      dailySupplySideRevenue.addGasToken(amountWei, LABEL_STAKING_REWARDS_TO_HOLDERS);
-    }
+  for (const { totalAmount } of windowRewards) {
+    const amountWei = parseUnits(totalAmount, 18);
+    dailyFees.addGasToken(amountWei, METRIC.STAKING_REWARDS);
+    dailySupplySideRevenue.addGasToken(amountWei, LABEL_STAKING_REWARDS_TO_HOLDERS);
   }
 
   return {
