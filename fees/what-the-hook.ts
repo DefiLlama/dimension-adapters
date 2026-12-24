@@ -287,9 +287,9 @@ async function bookModern(options: FetchOptions, book: Book, { emitters, events,
 				book(currency, BigInt(log.args.swapperAmount), "toTraders");
 				book(currency, BigInt(log.args.lpAmount), "toLPs");
 			} else if (abi === RECAPTURE) {
-				// no ProtocolRevenue comes with a recapture, so the treasury's share is read here
+				// Elysium executors also emit the treasury's share as ProtocolRevenue, Robinhood's HOOKR executors do not
 				const currency = low(log.args.currency);
-				book(currency, BigInt(log.args.treasuryAmount), "toProtocol");
+				if (!events.includes(TREASURY)) book(currency, BigInt(log.args.treasuryAmount), "toProtocol");
 				book(currency, BigInt(log.args.hookAmount), "toHooks");
 			} else if (abi === SPLIT) {
 				// the integration pays the trader, the creator, the pool's LPs and itself out of its part
@@ -319,22 +319,22 @@ const adapter: SimpleAdapter = {
 	pullHourly: true,
 	doublecounted: true, // the hooked pools are Uniswap v4 pools
 	methodology: {
-		Fees: "Realized arbitrage profit captured by the hook. Legacy Robinhood uses the hook distribution total; newer stacks sum the executor's settled payout allocations in the original profit currency. Arbitrage the HOOKR integration runs itself is counted at the total it reports.",
-		Revenue: "The protocol treasury share of captured arbitrage, plus legacy Robinhood donations to protocol-owned pools.",
-		ProtocolRevenue: "Same as Revenue. Nothing is distributed to token holders on chain.",
-		SupplySideRevenue: "Captured profit allocated to cashback recipients, LPs, referrers, partners or integrating hooks.",
-		UserFees: "Zero. The hook does not charge swappers.",
+		Fees: "Arbitrage profit captured when a swap opens a price gap between connected pools, including the DELTA and HOOKR integrations. It is counted in full, before it is shared out. Swappers are not charged.",
+		Revenue: "The share of captured arbitrage profit kept by the What The Hook treasury. On the first Robinhood hook, since 2 September 2026, this is 90% on the WTH token's own pools and 40% on pools that integrate WTH; before that date it was the profit donated to the protocol's own pools. On the v2 hook, Elysium and the HOOKR integration the share varies, and the amount actually allocated to the treasury is counted.",
+		ProtocolRevenue: "The share of captured arbitrage profit kept by the What The Hook treasury, including profit donated to the protocol's own pools before 2 September 2026. Nothing is distributed to token holders.",
+		SupplySideRevenue: "The rest of the captured arbitrage profit: cashback to traders, and the shares of liquidity providers, referrers, partners such as DELTA, and integrating hooks such as HOOKR.",
+		UserFees: "Zero. Swappers are not charged and can receive cashback.",
 	},
 	breakdownMethodology: {
-		Fees: { [LABEL.captured]: "Realized arbitrage profit captured by the hook." },
-		Revenue: { [LABEL.toProtocol]: "Treasury payments and legacy donations to protocol-owned pools." },
-		ProtocolRevenue: { [LABEL.toProtocol]: "Treasury payments and legacy donations to protocol-owned pools." },
+		Fees: { [LABEL.captured]: "Arbitrage profit captured when a swap opens a price gap between connected pools, including the DELTA and HOOKR integrations." },
+		Revenue: { [LABEL.toProtocol]: "Arbitrage profit paid to the What The Hook treasury, plus profit donated to the protocol's own WETH/WTH pools before 2 September 2026." },
+		ProtocolRevenue: { [LABEL.toProtocol]: "Arbitrage profit paid to the What The Hook treasury, plus profit donated to the protocol's own WETH/WTH pools before 2 September 2026." },
 		SupplySideRevenue: {
-			[LABEL.toTraders]: "Cashback allocated to the trader or their aggregator.",
-			[LABEL.toLPs]: "The LP share of realized profit before any donation currency conversion.",
-			[LABEL.toReferrers]: "Referral payouts made by the executor.",
-			[LABEL.toPartners]: "Partner treasury payouts made by the executor.",
-			[LABEL.toHooks]: "Recaptured profit allocated to an integrating hook, before quote conversion, and what the HOOKR integration keeps of an arbitrage it runs itself, out of which it pays the trader, the creator and the pool's LPs.",
+			[LABEL.toTraders]: "Cashback paid to the trader whose swap opened the price gap, or to the aggregator that routed it.",
+			[LABEL.toLPs]: "Share of the profit given to liquidity providers, excluding donations to the protocol's own pools.",
+			[LABEL.toReferrers]: "Share of the profit paid to referrers.",
+			[LABEL.toPartners]: "Share of the profit paid to partners whose pools started the arbitrage, such as DELTA.",
+			[LABEL.toHooks]: "Share of the profit allocated to integrating hooks. For arbitrage HOOKR runs itself, this is everything the What The Hook treasury does not keep; HOOKR pays its traders, creators and liquidity providers out of it.",
 		},
 	},
 };
