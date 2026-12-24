@@ -26,11 +26,13 @@ const METRICS = {
     STRC_PRICE_FLUCTUATIONS: "Effect of STRC price fluctuations",
     STRC_YIELD_TO_STAKERS: "STRC rewards to stakers",
     USDAT_YIELD_TO_PROTOCOL: "Tbill yields to protocol",
+    USDAT_YIELD_TO_RISK_RESERVE: "Tbill yields to risk reserve",
 }
 
 // Sources:
 // - USDat / sUSDat docs: https://saturncredit.gitbook.io/saturn-docs/solution
 // - Fees (no performance fee in V2, deposit and withdrawal fees stay in the vault): https://saturncredit.gitbook.io/saturn-docs/get-started/saturn-faqs
+// - Risk reserve funded by the USDat reserve yield until the V2 upgrade: https://web.archive.org/web/20260929081634/https://saturncredit.gitbook.io/saturn-docs/operations-and-governance/fees-and-risk-reserve
 // - Verified contracts: https://etherscan.io/address/0xD166337499E176bbC38a1FBd113Ab144e5bd2Df7#code
 // - M0 JMI yield model: https://docs.m0.org/build/models/treasury/jmi/overview/
 const Event = {
@@ -183,7 +185,8 @@ const fetch = async (options: FetchOptions) => {
     // USDat mints its reserve yield to Saturn's yield recipient; USDat held by sUSDat earns none of it.
     usdatYieldLogs.forEach((log: any) => {
         dailyFees.add(USDAT, log.amount, 'Asset yields - Tbill');
-        dailyRevenue.add(USDAT, log.amount, METRICS.USDAT_YIELD_TO_PROTOCOL);
+        if (postMigration) dailyRevenue.add(USDAT, log.amount, METRICS.USDAT_YIELD_TO_PROTOCOL);
+        else dailySupplySideRevenue.add(USDAT, log.amount, METRICS.USDAT_YIELD_TO_RISK_RESERVE);
     })
 
     return {
@@ -196,9 +199,9 @@ const fetch = async (options: FetchOptions) => {
 
 const methodology = {
     Fees: "Yield on the reserves backing USDat, STRC dividends paid into sUSDat, the change in value of the STRC and STRCon held by sUSDat, and sUSDat deposit and withdrawal fees.",
-    Revenue: "Yield on the reserves backing USDat, all kept by Saturn, and sUSDat deposit fees until the 2026-09-30 V2 upgrade.",
-    ProtocolRevenue: "Yield on the reserves backing USDat, which USDat mints to Saturn's yield recipient, and sUSDat deposit fees until the 2026-09-30 V2 upgrade.",
-    SupplySideRevenue: "STRC dividends, the change in value of the STRC and STRCon held by sUSDat, and, since the 2026-09-30 V2 upgrade, sUSDat deposit and withdrawal fees kept in the vault; excludes the separately funded USDat surplus that vests into sUSDat.",
+    Revenue: "Yield on the reserves backing USDat since the 2026-09-30 V2 upgrade, all kept by Saturn, and sUSDat deposit fees before it.",
+    ProtocolRevenue: "Yield on the reserves backing USDat since the 2026-09-30 V2 upgrade, which USDat mints to Saturn's yield recipient, and sUSDat deposit fees before it.",
+    SupplySideRevenue: "STRC dividends, the change in value of the STRC and STRCon held by sUSDat, the yield on the reserves backing USDat until the 2026-09-30 V2 upgrade, which funded Saturn's risk reserve, and sUSDat deposit and withdrawal fees kept in the vault since then; excludes the separately funded USDat surplus that vests into sUSDat.",
 };
 
 const breakdownMethodology = {
@@ -210,16 +213,17 @@ const breakdownMethodology = {
     },
     Revenue: {
         [METRIC.DEPOSIT_WITHDRAW_FEES]: "Deposit fees kept by Saturn until the 2026-09-30 V2 upgrade.",
-        [METRICS.USDAT_YIELD_TO_PROTOCOL]: "USDat reserve yield, minted to Saturn's yield recipient.",
+        [METRICS.USDAT_YIELD_TO_PROTOCOL]: "USDat reserve yield since the 2026-09-30 V2 upgrade, minted to Saturn's yield recipient.",
     },
     ProtocolRevenue: {
         [METRIC.DEPOSIT_WITHDRAW_FEES]: "Deposit fees kept by Saturn until the 2026-09-30 V2 upgrade.",
-        [METRICS.USDAT_YIELD_TO_PROTOCOL]: "USDat reserve yield, minted to Saturn's yield recipient.",
+        [METRICS.USDAT_YIELD_TO_PROTOCOL]: "USDat reserve yield since the 2026-09-30 V2 upgrade, minted to Saturn's yield recipient.",
     },
     SupplySideRevenue: {
         [METRICS.STRC_PRICE_FLUCTUATIONS]: "Effect of STRC price fluctuations on sUSDat",
         [METRIC.DEPOSIT_WITHDRAW_FEES]: "sUSDat deposit and withdrawal fees kept in the vault for its holders since the 2026-09-30 V2 upgrade.",
         [METRICS.STRC_YIELD_TO_STAKERS]: "STRC dividends, which vest in full to sUSDat holders.",
+        [METRICS.USDAT_YIELD_TO_RISK_RESERVE]: "USDat reserve yield until the 2026-09-30 V2 upgrade, which funded Saturn's risk reserve.",
     },
 };
 
