@@ -250,13 +250,14 @@ const fetchEvents = async (
   });
 
   // asset_usage is 'all', so a market is excluded if either leg uses an excluded asset
-  const excludedAssets = new Set(await getExcludedAssets(options.chain, options.dateString));
+  // strict feed reads: every market with events counts here, so a run without the feed would publish what it excludes
+  const excludedAssets = new Set(await getExcludedAssets(options.chain, options.dateString, true));
   const assetExcludedIds = marketIds.filter(id => excludedAssets.has(marketMap[id].loanAsset.toLowerCase()) || excludedAssets.has(marketMap[id].collateralAsset.toLowerCase()));
 
   const blacklistedIds = [
     ...assetExcludedIds,
     ...(blacklistedMarketIds[options.chain]?.filter(item => item.from <= options.dateString).map(item => item.id.toLowerCase()) ?? []),
-    ...(await getExcludedMarketIds(options.chain, options.dateString)), // morpho's own feed, additive
+    ...(await getExcludedMarketIds(options.chain, options.dateString, true)), // morpho's own feed, additive
   ];
 
   const morphoInsolventMarketsCacheKey = `tvl-adapter-cache/cache/insolvent-markets/morpho-blue.json`;
