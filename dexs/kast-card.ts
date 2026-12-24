@@ -1,69 +1,74 @@
-import { FetchOptions, SimpleAdapter } from "../adapters/types";
+import ADDRESSES from "../helpers/coreAssets.json";
+import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
+import { queryAllium } from "../helpers/allium";
 import { CHAIN } from "../helpers/chains";
-import { httpPost } from "../utils/fetchURL";
+import { addTokensReceived } from "../helpers/token";
 
-const MOVEMENT_GRAPHQL = "https://indexer.mainnet.movementnetwork.xyz/v1/graphql";
+// KAST's accounts at its card issuer Rain, matched on-chain to the KAST settlement totals on https://paymentscan.xyz/cards/kast
+const chainConfig: Record<string, { account: string; stablecoins: string[]; start: string }> = {
+  [CHAIN.SOLANA]: {
+    account: "BF61sKmrHMVMGJadHApPyEeas4k7dS84QSt3odNEb8Mw",
+    stablecoins: [ADDRESSES.solana.USDC, ADDRESSES.solana.USDT],
+    start: "2025-10-01",
+  },
+  [CHAIN.ETHEREUM]: {
+    account: "0x8ea5d97a7cd261565d00a07ede8919ab12027428",
+    stablecoins: [ADDRESSES.ethereum.USDC, ADDRESSES.ethereum.USDT],
+    start: "2025-03-17",
+  },
+  [CHAIN.POLYGON]: {
+    account: "0x0926001dab5f1806a1e890ee05eb9efe21d44c67",
+    stablecoins: [ADDRESSES.polygon.USDC_CIRCLE, ADDRESSES.polygon.USDT],
+    start: "2025-09-01",
+  },
+  [CHAIN.BASE]: {
+    account: "0x466d0314677e5d890cec6d5ab7f4bdaa1685e607",
+    stablecoins: [ADDRESSES.base.USDC],
+    start: "2025-09-30",
+  },
+  [CHAIN.ARBITRUM]: {
+    account: "0xf26345105c41afb76e334fc9d4a7fd77541cb900",
+    stablecoins: [ADDRESSES.arbitrum.USDC_CIRCLE, ADDRESSES.arbitrum.USDT],
+    start: "2025-09-07",
+  },
+};
 
-// Kast's confirmed distribution wallet on Movement Network
-// Distributes MOVE cashback rewards via airdrop::process_airdrop
-const KAST_DISTRIBUTION_WALLET = "0x45006561c97199f8e3169048406dd56dcc4c17c08b667cdf67eb4571e7827f01";
+const fetchEvm = async (options: FetchOptions) => {
+  const { account, stablecoins } = chainConfig[options.chain];
+  const dailyVolume = await addTokensReceived({ options, fromAddressFilter: account, tokens: stablecoins, skipIndexer: true });
+  return { dailyVolume };
+};
 
-// MOVE token has 8 decimals on Movement Network
-const MOVE_DECIMALS = 1e8;
+const fetchSolana = async (options: FetchOptions) => {
+  const { account, stablecoins } = chainConfig[options.chain];
+  const settlements = await queryAllium(`
+    SELECT mint, SUM(raw_amount) AS amount
+    FROM solana.assets.transfers
+    WHERE from_address = '${account}'
+      AND mint IN (${stablecoins.map((mint) => `'${mint}'`).join(", ")})
+      AND block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp})
+      AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
+    GROUP BY mint
+  `);
 
-// Kast gives 4% cashback in MOVE on qualifying card spend
-const CASHBACK_RATE = 0.04;
-
-const fetch = async (options: FetchOptions) => {
-  const startDate = new Date(options.startTimestamp * 1000).toISOString();
-  const endDate = new Date(options.endTimestamp * 1000).toISOString();
-
-  // Query total MOVE distributed by Kast's airdrop contract in the time window
-  const query = `{
-    coin_activities_aggregate(
-      where: {
-        owner_address: {_eq: "${KAST_DISTRIBUTION_WALLET}"},
-        activity_type: {_eq: "0x1::coin::WithdrawEvent"},
-        entry_function_id_str: {_like: "%airdrop::process_airdrop"},
-        transaction_timestamp: {_gte: "${startDate}", _lt: "${endDate}"}
-      }
-    ) {
-      aggregate {
-        count
-        sum { amount }
-      }
-    }
-  }`;
-
-  const response = await httpPost(MOVEMENT_GRAPHQL, { query }, {
-    headers: { "Content-Type": "application/json" },
-  });
-
-  const aggregate = response?.data?.coin_activities_aggregate?.aggregate;
-  if (!aggregate || !aggregate.sum?.amount) {
-    return { dailyVolume: 0 };
-  }
-
-  const moveDistributed = Number(aggregate.sum.amount) / MOVE_DECIMALS;
-
-  // Card spend volume = cashback distributed / cashback rate (4%)
-  // If Kast distributed 1000 MOVE in cashback, users spent 25000 MOVE worth of purchases
   const dailyVolume = options.createBalances();
-  const estimatedSpendInMove = moveDistributed / CASHBACK_RATE;
-  dailyVolume.addCGToken("movement", estimatedSpendInMove);
-
+  settlements.forEach(({ mint, amount }: { mint: string; amount: string }) => dailyVolume.add(mint, amount));
   return { dailyVolume };
 };
 
 const adapter: SimpleAdapter = {
-  version: 1,
-  fetch,
-  chains: [CHAIN.MOVE],
-  start: "2025-12-18",
-  deadFrom: "2026-11-30", // KAST MOVE cashback rewards ended; last process_airdrop was 2026-11-29
+  version: 2,
+  pullHourly: true,
+  dependencies: [Dependencies.ALLIUM],
+  adapter: Object.fromEntries(
+    Object.entries(chainConfig).map(([chain, { start }]) => [
+      chain,
+      { fetch: chain === CHAIN.SOLANA ? fetchSolana : fetchEvm, start },
+    ]),
+  ),
   methodology: {
     Volume:
-      "Estimated daily card spend volume, derived from on-chain MOVE cashback rewards distributed by Kast's airdrop contract on Movement Network. Kast offers 4% cashback in MOVE tokens on qualifying card purchases, so total spend is calculated as cashback distributed divided by 0.04.",
+      "KAST card spend, measured as the USDC and USDT that KAST's accounts pay out to settle with its card issuer, Rain. Settlements are batched about once a day, so spend is counted on the day it settles rather than the day of purchase.",
   },
 };
 
