@@ -6,16 +6,11 @@ import { getSupraEvents } from "../../helpers/supra";
 import { getUniV3LogAdapter, UniGetRevenueRatioProps } from "../../helpers/uniswap";
 import { httpGet, httpPost } from "../../utils/fetchURL";
 
-const chainConfig: Record<string, { start: string; factories: { factory: string; fromBlock: number }[] }> = {
-  [CHAIN.ETHEREUM]: { start: "2025-08-12", factories: [{ factory: "0x26AaA70d55fD0988Eb9528884c5cD90c95AE0FdF", fromBlock: 23123679 }] },
-  [CHAIN.BASE]: { start: "2025-08-11", factories: [{ factory: "0x044963D0eA07aCCf3c4349a72811a42ACc2369d1", fromBlock: 34067682 }] },
-  [CHAIN.BSC]: {
-    start: "2025-08-27",
-    factories: [
-      { factory: "0x0F9823775b670Bd123A6369DE2a6E8B30341FdAE", fromBlock: 59040304 },
-      { factory: "0x10a572C329cff36Ac61319C0b2fDab17dd43520B", fromBlock: 140615419 },
-    ],
-  },
+// fromBlock is the first block of the start day
+const chainConfig: Record<string, { start: string; factories: string[]; fromBlock?: number }> = {
+  [CHAIN.ETHEREUM]: { start: "2025-08-12", factories: ["0x26AaA70d55fD0988Eb9528884c5cD90c95AE0FdF"], fromBlock: 23121240 },
+  [CHAIN.BASE]: { start: "2025-08-11", factories: ["0x044963D0eA07aCCf3c4349a72811a42ACc2369d1"], fromBlock: 34040526 },
+  [CHAIN.BSC]: { start: "2025-08-27", factories: ["0x0F9823775b670Bd123A6369DE2a6E8B30341FdAE", "0x10a572C329cff36Ac61319C0b2fDab17dd43520B"], fromBlock: 59006054 },
   [CHAIN.SUPRA]: { start: "2026-12-14", factories: [] },
 };
 
@@ -35,13 +30,9 @@ const getRevenueRatio = ({ protocolFeeRatio }: UniGetRevenueRatioProps) => {
 };
 
 const fetchEvm = async (options: FetchOptions) => {
-  const toBlock = await options.getToBlock();
-  const pools: string[] = [];
-  for (const { factory, fromBlock } of chainConfig[options.chain].factories) {
-    if (fromBlock > toBlock) continue;
-    const logs = await options.getLogs({ target: factory, eventAbi: poolCreatedEvent, fromBlock, cacheInCloud: true });
-    pools.push(...logs.map((log: any) => log.pool));
-  }
+  const { factories, fromBlock } = chainConfig[options.chain];
+  const poolsCreated = await options.getLogs({ targets: factories, eventAbi: poolCreatedEvent, fromBlock, cacheInCloud: true });
+  const pools = poolsCreated.map((log: any) => log.pool);
   return getUniV3LogAdapter({ pools, swapEvent, userFeesRatio: 1, protocolFeesInSwapEvent: true, getRevenueRatio })(options);
 };
 
