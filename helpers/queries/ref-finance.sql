@@ -2,8 +2,10 @@
 -- One row per combination of pool, trader, token sold and token bought
 -- https://github.com/rhea-finance/cross-chain-sdk/blob/main/src/config/config.ts
 WITH readiness AS (
-  SELECT count(*) > 0 AS indexed
-  FROM (SELECT 1 FROM near.logs WHERE block_date = DATE '{{day}}' + INTERVAL '1' DAY LIMIT 1)
+  SELECT
+    EXISTS (SELECT 1 FROM near.logs WHERE block_date = DATE '{{day}}' + INTERVAL '1' DAY)
+    AND EXISTS (SELECT 1 FROM near.actions WHERE block_date = DATE '{{day}}' + INTERVAL '1' DAY)  -- The day is complete once both tables the query reads have rows from the next day
+    AS indexed
 ), exchange_hops AS (
   SELECT
     receipt_id,
