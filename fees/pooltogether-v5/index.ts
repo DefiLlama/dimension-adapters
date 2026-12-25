@@ -23,6 +23,16 @@ const POOL_VAULTS: Record<POOLTOGETHER_CHAIN, Lowercase<string>> = {
     [CHAIN.WC]: '0x0045cc66ecf34da9d8d89ad5b36cb82061c0907c'
 };
 
+// Block ranges where users deposited right before a prize pool's shutdownAt() to claim a share of the leftover pot; the deposits were paid back, so they are not yield
+const SHUTDOWN_DEPOSIT_BLOCKS: Partial<Record<POOLTOGETHER_CHAIN, [number, number][]>> = {
+    [CHAIN.ARBITRUM]: [[520397846, 520398724], [520440570, 520440570], [520647413, 520691689]],
+    [CHAIN.BASE]: [[53423339, 53423463]],
+    [CHAIN.ETHEREUM]: [[26700551, 26703070]],
+    [CHAIN.XDAI]: [[49048987, 49048987], [49049222, 49049222], [49060922, 49061033]],
+    [CHAIN.OPTIMISM]: [[158982213, 158985762]],
+    [CHAIN.WC]: [[37104119, 37105946], [37117308, 37117308]],
+};
+
 const EVENT_ABI = {
     CONTRIBUTE_PRIZE_TOKENS: 'event ContributePrizeTokens (address indexed vault, uint24 indexed drawId, uint256 amount)',
 };
@@ -39,12 +49,17 @@ async function fetch(options: FetchOptions) {
         abi: 'address:prizeToken'
     });
 
-    const yieldLogs = await options.getLogs({
+    const contributionLogs = await options.getLogs({
         target: prizePool,
         eventAbi: EVENT_ABI.CONTRIBUTE_PRIZE_TOKENS,
+        onlyArgs: false,
     });
 
-    yieldLogs.forEach(yieldLog => {
+    const shutdownDepositBlocks = SHUTDOWN_DEPOSIT_BLOCKS[options.chain as POOLTOGETHER_CHAIN] ?? [];
+    const yieldLogs = contributionLogs.filter(({ blockNumber }) =>
+        !shutdownDepositBlocks.some(([from, to]) => Number(blockNumber) >= from && Number(blockNumber) <= to));
+
+    yieldLogs.forEach(({ args: yieldLog }) => {
         allContributions.add(prizeToken, yieldLog.amount);
 
         if (yieldLog.vault.toLowerCase() === poolVault) {
@@ -65,11 +80,11 @@ async function fetch(options: FetchOptions) {
 }
 
 const methodology = {
-    Fees: "All the yields earned by pooltogether's assets",
-    Revenue: "Users in POOL vaults get a % of all prize odds (typically range from 4%-12%)",
+    Fees: "All the yields earned by pooltogether's assets, excluding deposits made right before a prize pool shut down to claim a share of its leftover pot",
+    Revenue: "Users in POOL vaults get a % of all prize odds (typically range from 4%-12%) while a prize pool is running, and a share of its payouts once it has shut down",
     ProtocolRevenue: "Pooltogether doesn't charge any fees",
-    HoldersRevenue: "Users in POOL vaults get a % of all prize odds (typically range from 4%-12%)",
-    SupplySideRevenue: "All the yields are distributed as lottery prizes",
+    HoldersRevenue: "Users in POOL vaults get a % of all prize odds (typically range from 4%-12%) while a prize pool is running, and a share of its payouts once it has shut down",
+    SupplySideRevenue: "All the yields are distributed as lottery prizes, or paid out to holders of a share of the prize pool once it has shut down",
 };
 
 const adapter: SimpleAdapter = {
