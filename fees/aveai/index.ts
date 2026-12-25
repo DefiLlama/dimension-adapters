@@ -4,8 +4,6 @@ import ADDRESSES from "../../helpers/coreAssets.json";
 import { getSqlFromFile, queryDuneSql } from "../../helpers/dune";
 import { METRIC } from "../../helpers/metrics";
 
-const DUNE_SOLANA_DELAY = 10 * 3600;
-
 // Ave runs several routers in parallel on each EVM chain. Each one is a proxy under the chain's ProxyAdmin (BSC 0x0e3525f7..,
 // Base 0x82a908a7.., Ethereum 0x5fa3422b.., X Layer 0x77edae6a.., Robinhood 0xc2402c84.., Arc 0x15c3759c..). Every ProxyAdmin
 // and every router's owner() is 0x31781b4E7FB61756BD0a0Ef7850d5e7bf6270FC4, the owner named in dexs/aveai, and the fee events
@@ -98,9 +96,6 @@ const fetchEVM = async (options: FetchOptions) => {
 };
 
 const fetchSolana = async (options: FetchOptions) => {
-  if (options.endTimestamp > Date.now() / 1e3 - DUNE_SOLANA_DELAY)
-    throw new Error("aveai: day ended less than 10 hours ago, waiting for Dune Solana indexing");
-
   const { solana } = ADDRESSES;
   const query = getSqlFromFile("fees/aveai/solana-fees.sql", {
     program: chainConfig[options.chain].program,
