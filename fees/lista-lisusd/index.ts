@@ -33,97 +33,38 @@ const transferHash =
   "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 const HelioETHProvider = "0x0326c157bfF399e25dd684613aEF26DBb40D3BA4";
 // const MasterVault = "0x986b40C2618fF295a49AC442c5ec40febB26CC54";
-const SnBnbYieldConverterStrategy =
-  "0x0000000000000000000000006f28fec449dbd2056b76ac666350af8773e03873";
-// BNB yield skim. The CDP BNB principal left SnBnbYieldConverterStrategy for this YieldAccount on
-// 2026-09-30 (the strategy keeps a small residue, still counted above), so from 2026-10-01 almost
-// all of this revenue stream stopped being seen. The skimmed slisBNB does not move through the
-// YieldAccount itself — it sits as Moolah collateral and the lending slisBNB provider sends it
-// straight to the revenue distributor — so the YieldSkimmed event is read instead of a Transfer:
-// slisAmount is exactly what the treasury receives: every YieldSkimmed since the account went live
-// (2026-10-02 .. 2026-10-08) is matched to the wei by an slisBNB transfer in the same transaction,
-// and it stays correct when the skim's recipient changes. That 1:1 is observational, not a contract
-// rule — a skim that paid out partially, or split to a second recipient, would over-report here.
-// The account is an ERC-1967 clone (implementation 0xa7274686a9e20081dedc6951b43e13051e8baa87) and
-// exposes no registry getter, so a second instance would have to be added by hand.
-// https://bscscan.com/address/0xfd4057cd72a31a080a0f6cf234a922f2f647c608
-const yieldAccount = "0xfd4057cd72a31a080a0f6cf234a922f2f647c608";
-const CeETHVault = "0xA230805C28121cc97B348f8209c79BEBEa3839C0";
 const HayJoin = "0x4C798F81de7736620Cd8e6510158b1fE758e22F7";
 
-// Auto Launchpool income (native BNB). The clisBNB launchpool reward distributors forward the DAO's
-// share of each launchpool round to the DAO collection wallet (SafeReceived). Only these two senders
-// are counted as launchpool income: the same Safe also receives the validator revenue forwarded from
-// the ListaDAOCredit Safe (0x0D92…), which is already booked as Validator Rewards on 0x0D92's own
-// SafeReceived, so it must not be counted a second time here.
+// The DAO's share of clisBNB launchpool rewards. The DAO collection wallet also receives validator
+// commission, which is booked in fees/lista-slisbnb, so only these two senders count here.
 const launchpoolDistributors = new Set([
   "0x81a62b329cc8939494d8613f614171a9955a46e8", // ClisBNBLaunchPoolDistributor
   "0x8b7d334d243b74d63c4b963893267a0f5240f990", // ClisBNBLaunchPoolDistributorPendle
 ]);
 
-// Voting rewards (USDT). Bribes / gauge-voting incentives earned by the DAO's veCAKE / veTHE
-// positions are collected by the ops bribe wallet (0x85ce…) and pushed into this VotingReward
-// buyback contract, where the bot swaps them to USDT and the contract forwards the USDT to its
-// receiver() — the DAO collection wallet — in the same tx (BoughtBack). That forwarded USDT is the
-// realised income; the intermediate swap legs (router -> contract) are the same money and are not
-// counted.
+// Swaps the DAO's veCAKE / veTHE gauge bribes to USDT and forwards it to the DAO collection wallet.
 const votingRewardBuyback =
   "0x000000000000000000000000098a0c419915bffa99983abee5d960c193cc9bfb";
 
 // token
 const lista = "0xFceB31A79F71AC9CBDCF853519c1b12D379EdC46";
 const cake = ADDRESSES.bsc.CAKE;
-const slisBNB = "0xb0b84d294e0c75a6abe60171b70edeb2efd14a1b";
-const eth = ADDRESSES.bsc.ETH;
-const wbeth = ADDRESSES.bsc.wBETH;
 const bnb = ADDRESSES.bsc.WBNB;
 const lisUSD = "0x0782b6d8c4551B9760e74c0545a9bCD90bdc41E5";
 const usdt = ADDRESSES.bsc.USDT;
-// sLisUSD savings pool (LisUSDPoolSet) — a MakerDAO-DSR-style pool. Depositor value accrues
-// synthetically at the `duty` per-second rate via the getRate() index (getRate = rpow(duty, dt) *
-// rate); the treasury tops the pool up in lisUSD to keep it solvent. The interest earned by
-// third-party sLisUSD depositors is SupplySideRevenue, measured as the exact rate accrual over the
-// period (totalSupply * ΔgetRate / RATE_SCALE) — NOT the lumpy top-up transfers and NOT the
-// EarnPool deposits (which are user principal: USDT sold via PSM into lisUSD via depositFor).
+// sLisUSD savings pool: depositors earn through the getRate() index.
 const LISUSD_POOL_SET = "0x37DB1AE9B24055D1F9fE973Aea40B7EB2995D0Bf";
 const RATE_SCALE = 10n ** 27n;
-
-// Validator / node-operation revenue (BNB). Lista operates several BSC validators (operators
-// 0x7766…, 0x5f04…, 0x5b2b…). Each operator's commission accrues as StakeCredit shares, is
-// undelegated and claimed monthly and forwarded to the ops multisig (0x1d60…8f66); the ops multisig
-// then deposits the DAO's share into this ListaDAOCredit Safe, which forwards it to the DAO
-// collection wallet (0x0970…) a few days later. The Safe receipt (SafeReceived) is therefore the
-// amount the DAO actually books as validator revenue, and it is counted once here. From 2026-12 the
-// ops multisig may also skip ListaDAOCredit and deposit the DAO's share straight into the DAO
-// collection wallet, so BNB that wallet receives from the ops multisig is Validator Rewards too (the
-// ListaDAOCredit -> collection wallet forward has a different sender and is not counted twice). The previous
-// extra leg (daily stListaDAO share mints to 0x7766…) covered only one of the validators, valued
-// shares 1:1 as BNB, and double-counted the commission already contained in the Safe deposit.
-const listaDAOCredit = "0x0D92Ac7a4590874a493eB62b37D3Ea3390966B13";
-const opsMultisig = "0x1d60bbbef79fb9540d271dbb01925380323a8f66";
-// The direct route is only counted from 2026-12-01; earlier ops multisig deposits into the
-// collection wallet are not booked as validator revenue.
-const opsMultisigDirectStart = 1796083200; // 2026-12-01 00:00 UTC
-
-// Liquidation profit: Moolah / broker liquidations settle their USDT profit to this receiver
-const liquidatorProfitReceiver =
-  "0x00000000000000000000000086e09296aeda129d3b0b4c134b3202b84cd8945c";
-const liquidationProfitSources = [
-  "0x0000000000000000000000006a87c15598929b2db22cf68a9a0dde5bf297a59a", // Liquidator
-  "0x0000000000000000000000003aa647a1e902833b61e503dbbfbc58992daa4868", // BrokerLiquidator
-  "0x000000000000000000000000ee3aa1af4ee231f2e1277a48fc4a2f29a3d7c028", // LiquidationVault
-];
+// Lending yield became the pool's main funding on this day; keep in step with fees/lista-lending.
+const slisUsdCostToLending = 1790899200; // 2026-10-02 00:00 UTC
 
 // Revenue breakdown labels
-const ETH_STAKING_PROFIT = "ETH Staking Profit";
-const BNB_STAKING_PROFIT = "BNB Liquid Staking Profit";
 const BORROW_INTEREST = "Borrow Interest";
 const VELISTA_EARLY_CLAIM_FEE = "veLista Early Claim Fee";
 const LIQUIDATION_PROFIT = "Liquidation Profit";
 const VELISTA_AUTO_COMPOUND_FEE = "veLista Auto Compound Fee";
 const PSM_CONVERT_FEE = "PSM Convert Fee";
 const USDT_STAKING_PROFIT = "USDT Staking Profit";
-const VALIDATOR_REWARDS = "Validator Rewards";
 const LP_STAKING_REWARDS = "LP Staking Rewards";
 const FREEZE_LISTA = "Freeze LISTA";
 const LSR_SAVINGS_COST = "sLisUSD Savings Cost";
@@ -133,41 +74,6 @@ const VOTING_REWARDS = "Voting Rewards";
 const fetch = async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
   const treasury = options.startOfDay>=newTreasuryActivationTime?newTreasury:oldTreasury;
-
-  // eth staking profit - helioETHProvider and CeETHVault
-  const ethStakingEth = await options.getLogs({
-    target: eth,
-    topics: [
-      transferHash,
-      "0x000000000000000000000000a230805c28121cc97b348f8209c79bebea3839c0",
-      treasury,
-    ],
-  });
-
-  const ethStakingWbeth = await options.getLogs({
-    target: wbeth,
-    topics: [
-      transferHash,
-      "0x000000000000000000000000a230805c28121cc97b348f8209c79bebea3839c0",
-      treasury,
-    ],
-  });
-
-  // BNB provide Fee - MasterVault
-  // No fees charged for now
-
-  // bnb liquid staking profit - SnBnbYieldConverterStrategy
-  const bnbLiquidStakingProfit = await options.getLogs({
-    target: slisBNB,
-    topics: [transferHash, SnBnbYieldConverterStrategy, treasury],
-  });
-
-  // bnb yield skim - YieldAccount (see above)
-  const bnbYieldSkim = await options.getLogs({
-    target: yieldAccount,
-    eventAbi:
-      "event YieldSkimmed(uint256 slisAmount, uint256 bnbValue, uint256 claimableAtCall)",
-  });
 
   // borrow lisUSD interest
   const borrowLisUSDInterest = await options.getLogs({
@@ -232,11 +138,6 @@ const fetch = async (options: FetchOptions) => {
     ],
   });
 
-  const validatorRewardsListaDAOCredit = await options.getLogs({
-    target: listaDAOCredit,
-    eventAbi: "event SafeReceived(address indexed sender, uint256 value)",
-  });
-
   // Native BNB received by the DAO collection wallet, split by sender
   const daoCollectionReceipts = await options.getLogs({
     target: daoCollectionWallet,
@@ -246,11 +147,6 @@ const fetch = async (options: FetchOptions) => {
   const launchpoolIncome = daoCollectionReceipts.filter((log: any) =>
     launchpoolDistributors.has(String(log.sender).toLowerCase())
   );
-  // Validator revenue the ops multisig deposits straight into the collection wallet
-  const validatorRewardsOpsMultisig =
-    options.startTimestamp >= opsMultisigDirectStart
-      ? daoCollectionReceipts.filter((log: any) => String(log.sender).toLowerCase() === opsMultisig)
-      : [];
 
   // Voting rewards: USDT forwarded by the buyback contract to the DAO collection wallet
   const votingRewards = await options.getLogs({
@@ -281,28 +177,6 @@ const fetch = async (options: FetchOptions) => {
     ],
   });
 
-  // liquidation profit - USDT settled to the liquidator profit receiver. This receiver also
-  // collects StableSwap pool fees, so query once and keep only the liquidation sources.
-  const liquidationSourceSet = new Set(liquidationProfitSources.map((s) => s.toLowerCase()));
-  const liquidationProfitUsdt = (
-    await options.getLogs({
-      target: usdt,
-      topics: [transferHash, null, liquidatorProfitReceiver],
-    })
-  ).filter((log: any) => liquidationSourceSet.has((log.topics?.[1] ?? "").toLowerCase()));
-
-  [...ethStakingEth].forEach((log) => {
-    dailyFees.add(eth, Number(log.data), ETH_STAKING_PROFIT);
-  });
-  [...ethStakingWbeth].forEach((log) => {
-    dailyFees.add(wbeth, Number(log.data), ETH_STAKING_PROFIT);
-  });
-  [...bnbLiquidStakingProfit].forEach((log) => {
-    dailyFees.add(slisBNB, Number(log.data), BNB_STAKING_PROFIT);
-  });
-  [...bnbYieldSkim].forEach((log: any) => {
-    dailyFees.add(slisBNB, log.slisAmount, BNB_STAKING_PROFIT);
-  });
   [...borrowLisUSDInterest].forEach((log) => {
     dailyFees.add(lisUSD, Number(log.data), BORROW_INTEREST);
   });
@@ -324,9 +198,6 @@ const fetch = async (options: FetchOptions) => {
   [...usdtStakingProfit].forEach((log) => {
     dailyFees.add(usdt, log.amount, USDT_STAKING_PROFIT);
   });
-  [...validatorRewardsListaDAOCredit, ...validatorRewardsOpsMultisig].forEach((log) => {
-    dailyFees.add(bnb, Number(log.value), VALIDATOR_REWARDS);
-  });
   [...launchpoolIncome].forEach((log) => {
     dailyFees.add(bnb, Number(log.value), LAUNCHPOOL_INCOME);
   });
@@ -342,29 +213,20 @@ const fetch = async (options: FetchOptions) => {
   [...freezeLista].forEach((log) => {
     dailyFees.subtractToken(lista, Number(log.data), FREEZE_LISTA);
   });
-  [...liquidationProfitUsdt].forEach((log) => {
-    dailyFees.add(usdt, Number(log.data), LIQUIDATION_PROFIT);
-  });
 
-  // sLisUSD savings cost (LSR): the sLisUSD savings pool (LisUSDPoolSet) pays third-party
-  // depositors the `duty` per-second rate, accrued synthetically through the getRate() index. That
-  // interest is SupplySideRevenue and the protocol's Revenue is net of it (the treasury funds it
-  // out of the lisUSD revenue already counted in Fees above). Measure the exact accrual over the
-  // period — the interest the pool actually pays — rather than the treasury's lumpy top-up
-  // transfers. NOTE: the EarnPool -> pool transfers are user deposits (USDT sold via PSM into
-  // lisUSD, credited to the depositor via depositFor), i.e. principal, NOT cost — excluded.
-  const [rateFrom, rateTo, poolSupply] = await Promise.all([
-    options.fromApi.call({ target: LISUSD_POOL_SET, abi: "uint256:getRate" }),
-    options.toApi.call({ target: LISUSD_POOL_SET, abi: "uint256:getRate" }),
-    options.fromApi.call({ target: LISUSD_POOL_SET, abi: "uint256:totalSupply" }),
-  ]);
-  const savingsInterest =
-    (BigInt(poolSupply) * (BigInt(rateTo) - BigInt(rateFrom))) / RATE_SCALE;
-
+  // Interest accrued to sLisUSD depositors. lisUSD transfers into the pool are user deposits or top-ups, not cost.
   const dailySupplySideRevenue = options.createBalances();
+  if (options.startTimestamp < slisUsdCostToLending) {
+    const [rateFrom, rateTo, poolSupply] = await Promise.all([
+      options.fromApi.call({ target: LISUSD_POOL_SET, abi: "uint256:getRate" }),
+      options.toApi.call({ target: LISUSD_POOL_SET, abi: "uint256:getRate" }),
+      options.fromApi.call({ target: LISUSD_POOL_SET, abi: "uint256:totalSupply" }),
+    ]);
+    const savingsInterest =
+      (BigInt(poolSupply) * (BigInt(rateTo) - BigInt(rateFrom))) / RATE_SCALE;
 
-  dailySupplySideRevenue.add(lisUSD, savingsInterest, LSR_SAVINGS_COST);
-
+    dailySupplySideRevenue.add(lisUSD, savingsInterest, LSR_SAVINGS_COST);
+  }
 
   // Revenue = collected income kept by the protocol, net of the savings interest paid to depositors.
   const dailyRevenue = dailyFees.clone();
@@ -379,16 +241,12 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const LISUSD_BREAKDOWN = {
-  [ETH_STAKING_PROFIT]: 'Profit from ETH / wBETH liquid staking (HelioETHProvider, CeETHVault)',
-  [BNB_STAKING_PROFIT]: 'Profit from BNB liquid staking, skimmed from the CDP BNB principal: SnBnbYieldConverterStrategy until 2026-09-30, the YieldAccount it moved to from 2026-10-02',
   [BORROW_INTEREST]: 'Interest paid by lisUSD borrowers',
   [VELISTA_EARLY_CLAIM_FEE]: 'Penalty paid for claiming veLista rewards early',
-  [LIQUIDATION_PROFIT]: 'Profit from CDP / lending liquidations',
+  [LIQUIDATION_PROFIT]: 'Profit from liquidating lisUSD borrowers',
   [VELISTA_AUTO_COMPOUND_FEE]: 'Fee taken on veLista auto-compounding',
   [PSM_CONVERT_FEE]: 'PSM (USDT) conversion fee',
   [USDT_STAKING_PROFIT]: 'Profit from USDT staking via VenusAdapter',
-  [VALIDATOR_REWARDS]:
-    'BNB validator commission, booked once when the ops multisig deposits it into the ListaDAOCredit Safe or, from 2026-12, straight into the DAO collection wallet (SafeReceived)',
   [LP_STAKING_REWARDS]: 'CAKE / LISTA rewards from PancakeSwap LP staking',
   [LAUNCHPOOL_INCOME]:
     'BNB share of clisBNB launchpool rewards forwarded by the launchpool distributors to the DAO collection wallet (SafeReceived)',
@@ -400,7 +258,7 @@ const LISUSD_BREAKDOWN = {
 const REVENUE_BREAKDOWN = {
   ...LISUSD_BREAKDOWN,
   [LSR_SAVINGS_COST]:
-    'sLisUSD savings interest (duty rate accrual) paid to depositors, deducted from revenue.',
+    'Interest paid to sLisUSD depositors, deducted from revenue. From 2026-10-02 it is reported under Lista Lending, whose yield funds most of it.',
 };
 
 const adapter: SimpleAdapter = {
@@ -418,16 +276,16 @@ const adapter: SimpleAdapter = {
     },
   },
   methodology: {
-    Fees: 'All protocol income collected by Lista DAO on BSC (staking profits, borrow interest, liquidation profit, PSM/veLista/LP/validator fees, launchpool income and voting rewards), net of frozen LISTA.',
-    Revenue: 'Collected income kept by the protocol, net of the sLisUSD savings interest paid out to sLisUSD depositors.',
-    ProtocolRevenue: 'Collected income kept by the protocol treasury, net of the sLisUSD savings interest.',
-    SupplySideRevenue: 'Interest earned by third-party sLisUSD depositors in the savings pool (LisUSDPoolSet), measured as the duty-rate accrual over the period (totalSupply * change in getRate index).',
+    Fees: 'Protocol income collected by Lista DAO on BSC outside the Lending and Liquid Staking products (lisUSD borrow interest, CDP liquidation profit, PSM and Venus income, veLista and LP fees, launchpool income and voting rewards), net of frozen LISTA. Staking income and validator commission are reported under Lista Liquid Staking.',
+    Revenue: 'Collected income kept by the protocol, net of the interest paid to sLisUSD depositors until 2026-10-01 (reported under Lista Lending afterwards).',
+    ProtocolRevenue: 'Collected income kept by the protocol treasury, net of the interest paid to sLisUSD depositors until 2026-10-01.',
+    SupplySideRevenue: 'Interest earned by sLisUSD depositors in the savings pool until 2026-10-01. From 2026-10-02 it is reported under Lista Lending.',
   },
   breakdownMethodology: {
     Fees: LISUSD_BREAKDOWN,
     Revenue: REVENUE_BREAKDOWN,
     ProtocolRevenue: REVENUE_BREAKDOWN,
-    SupplySideRevenue: { [LSR_SAVINGS_COST]: 'Duty-rate interest accrued to sLisUSD depositors in LisUSDPoolSet over the period.' },
+    SupplySideRevenue: { [LSR_SAVINGS_COST]: 'Interest accrued to sLisUSD depositors until 2026-10-01.' },
   }
 };
 
