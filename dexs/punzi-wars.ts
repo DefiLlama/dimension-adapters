@@ -6,10 +6,9 @@ import { CHAIN } from "../helpers/chains";
 const NATIVE_MARKET_CREATED = 'event PUNZIDeployed(address indexed instance, string symbol, uint8 supplyCurve, uint8 supportCurve)'
 const ERC20_MARKET_CREATED = 'event PUNZIErc20Deployed(address indexed instance, string symbol, address indexed collateralToken, uint8 supplyCurve, uint8 supportCurve)'
 
-const NATIVE_BUY = 'event Buy(address indexed buyer, uint256 nativeIn, uint256 tokensMinted, uint256 pricePerToken, uint256 fee)'
-const NATIVE_SELL = 'event Sell(address indexed seller, uint256 tokensBurned, uint256 nativeOut, uint256 pricePerToken, uint256 fee)'
-const ERC20_BUY = 'event Buy(address indexed buyer, uint256 collateralIn, uint256 tokensMinted, uint256 pricePerToken, uint256 fee)'
-const ERC20_SELL = 'event Sell(address indexed seller, uint256 tokensBurned, uint256 collateralOut, uint256 pricePerToken, uint256 fee)'
+// Both native and ERC-20 markets emit the exact same Buy and Sell event signatures (topic0)
+const BUY_EVENT = 'event Buy(address indexed buyer, uint256 collateralIn, uint256 tokensMinted, uint256 pricePerToken, uint256 fee)'
+const SELL_EVENT = 'event Sell(address indexed seller, uint256 tokensBurned, uint256 collateralOut, uint256 pricePerToken, uint256 fee)'
 
 // A factory and the block it was deployed in.
 type Factory = { factory: string; fromBlock: number }
@@ -56,22 +55,34 @@ const fetch = async (options: FetchOptions) => {
 
   // Volume is each trade's collateral with fees included: a buy's amount already includes the 1% buy fee,
   // and a sale's amount is what the seller received after the 3% sell fee, so the sale's fee is added back.
-  if (nativeCreated.length) {
-    const markets = nativeCreated.map((log: any) => log.instance)
-    const buys = await options.getLogs({ targets: markets, eventAbi: NATIVE_BUY })
-    const sells = await options.getLogs({ targets: markets, eventAbi: NATIVE_SELL })
-    buys.forEach((log: any) => dailyVolume.addGasToken(log.nativeIn))
-    sells.forEach((log: any) => dailyVolume.addGasToken(BigInt(log.nativeOut) + BigInt(log.fee)))
-  }
+  // NATIVE_BUY/ERC20_BUY and NATIVE_SELL/ERC20_SELL share the same event signatures, so 2 topic scans cover all markets.
+  const nativeMarkets = new Set<string>(nativeCreated.map((log: any) => String(log.instance).toLowerCase()))
+  const erc20Collateral = new Map<string, string>(
+    erc20Created.map((log: any) => [String(log.instance).toLowerCase(), log.collateralToken])
+  )
 
-  if (erc20Created.length) {
-    const markets = erc20Created.map((log: any) => log.instance)
-    const buys = await options.getLogs({ targets: markets, eventAbi: ERC20_BUY, flatten: false })
-    const sells = await options.getLogs({ targets: markets, eventAbi: ERC20_SELL, flatten: false })
-    erc20Created.forEach((created: any, i: number) => {
-      buys[i].forEach((log: any) => dailyVolume.add(created.collateralToken, log.collateralIn))
-      sells[i].forEach((log: any) => dailyVolume.add(created.collateralToken, BigInt(log.collateralOut) + BigInt(log.fee)))
-    })
+  if (nativeMarkets.size || erc20Collateral.size) {
+    const [buys, sells] = await Promise.all([
+      options.getLogs({ noTarget: true, eventAbi: BUY_EVENT, onlyArgs: false }),
+      options.getLogs({ noTarget: true, eventAbi: SELL_EVENT, onlyArgs: false }),
+    ])
+    for (const log of buys) {
+      const market = String(log.address).toLowerCase()
+      if (nativeMarkets.has(market)) dailyVolume.addGasToken(log.args.collateralIn)
+      else {
+        const token = erc20Collateral.get(market)
+        if (token) dailyVolume.add(token, log.args.collateralIn)
+      }
+    }
+    for (const log of sells) {
+      const market = String(log.address).toLowerCase()
+      const gross = BigInt(log.args.collateralOut) + BigInt(log.args.fee)
+      if (nativeMarkets.has(market)) dailyVolume.addGasToken(gross)
+      else {
+        const token = erc20Collateral.get(market)
+        if (token) dailyVolume.add(token, gross)
+      }
+    }
   }
 
   return { dailyVolume }

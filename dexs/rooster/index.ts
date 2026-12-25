@@ -31,42 +31,36 @@ const fetch = async (options: FetchOptions) => {
     cacheInCloud: true,
   });
 
-  const pools = [...new Set(logs.map((log: any) => log.poolAddress))];
-  const tokenAs = await options.api.multiCall({
-    abi: "address:tokenA",
-    calls: pools!,
-    permitFailure: true,
-  });
-  const tokenBs = await options.api.multiCall({
-    abi: "address:tokenB",
-    calls: pools!,
-    permitFailure: true,
-  });
+  const poolMap = new Map<string, { tokenA: string; tokenB: string; feeAIn: number; feeBIn: number }>();
+  for (const log of logs) {
+    poolMap.set(String(log.poolAddress).toLowerCase(), {
+      tokenA: log.tokenA,
+      tokenB: log.tokenB,
+      feeAIn: Number(log.feeAIn),
+      feeBIn: Number(log.feeBIn),
+    });
+  }
+  if (!poolMap.size) return { dailyVolume, dailyFees };
 
   const swapLogs = await options.getLogs({
-    targets: pools,
+    noTarget: true,
     eventAbi: mavV2SwapEvent,
     topic: "0x103ed084e94a44c8f5f6ba8e3011507c41063177e29949083c439777d8d63f60",
-    flatten: false,
+    onlyArgs: false,
   });
 
-  const feesA = logs.map((log: any) => Number(log.feeAIn));
-  const feesB = logs.map((log: any) => Number(log.feeBIn));
-
-  swapLogs.forEach((log: any[], index: number) => {
-    const tokenA = tokenAs[index];
-    const tokenB = tokenBs[index];
-    if (!log.length) return;
-    log.forEach((i: any) => {
-      // element 3 is amount in
-      const amount = Number(i[3]);
-      // element 2,1 is tokenAIn
-      const tokenAIn = Boolean(i[2][1]);
-      const fee = tokenAIn ? feesA[index] : feesB[index];
-      dailyFees.add(tokenAIn ? tokenA : tokenB, amount * (fee / 1e18));
-      dailyVolume.add(tokenAIn ? tokenA : tokenB, amount);
-    });
-  });
+  for (const log of swapLogs) {
+    const pool = poolMap.get(String(log.address).toLowerCase());
+    if (!pool) continue;
+    const i = log.args;
+    // element 3 is amount in
+    const amount = Number(i[3]);
+    // element 2,1 is tokenAIn
+    const tokenAIn = Boolean(i[2][1]);
+    const fee = tokenAIn ? pool.feeAIn : pool.feeBIn;
+    dailyFees.add(tokenAIn ? pool.tokenA : pool.tokenB, amount * (fee / 1e18));
+    dailyVolume.add(tokenAIn ? pool.tokenA : pool.tokenB, amount);
+  }
 
   return {
     dailyVolume,

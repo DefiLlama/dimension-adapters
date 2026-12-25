@@ -1,5 +1,5 @@
 import { CHAIN } from "../helpers/chains";
-import { getUniV3LogAdapter, UniGetRevenueRatioProps, uniV3Exports } from "../helpers/uniswap";
+import { getPoolsFromSwapLogs, getUniV3LogAdapter, UniGetRevenueRatioProps, uniV3Exports } from "../helpers/uniswap";
 import { createFactoryExports } from "./registry";
 import { FetchOptions } from "../adapters/types";
 import { getLogsSplitAtCap } from "../helpers/logs";
@@ -1373,18 +1373,11 @@ protocols['9mm'].breakdownMethodology = {
   HoldersRevenue: { 'Tokenholder fees': 'The other half of the kept share, passed on to token holders.' },
   SupplySideRevenue: { 'LP fees': 'Swap fee left after the protocol share, kept by the liquidity providers.' },
 }
-// the shared PoolCreated cache for this factory only holds pools created from 2026-10-06, so read the factory's own logs
+// the shared PoolCreated cache for this factory only holds pools created from 2026-10-06, so take the pools from the window's swaps
 protocols['9mm'].adapter[CHAIN.PULSECHAIN].fetch = async (options: FetchOptions) => {
   const config = configs['9mm'][CHAIN.PULSECHAIN]
-  const firstPoolBlock = 18947040 // first PoolCreated, 2023-11-28
-  const poolLogs = await options.getLogs({
-    target: config.factory, fromBlock: firstPoolBlock, toBlock: await options.getToBlock(),
-    eventAbi: 'event PoolCreated(address indexed token0, address indexed token1, uint24 indexed fee, int24 tickSpacing, address pool)',
-    onlyArgs: false, cacheInCloud: true, maxBlockRange: 500_000, // one request over the whole range comes back short on some pulse nodes
-  })
-  // a node without old history answers with recent logs only: refuse a pool list without the first pool
-  if (!poolLogs.some(log => log.blockNumber === firstPoolBlock)) throw new Error('9mm: pulse PoolCreated logs incomplete, first pool missing')
-  return getUniV3LogAdapter({ ...config, factory: undefined, pools: poolLogs.map(log => log.args.pool) })(options)
+  const pools = await getPoolsFromSwapLogs(options, config.factory, config.swapEvent)
+  return getUniV3LogAdapter({ ...config, factory: undefined, pools })(options)
 }
 
 feesProtocols['cleopatra-exchange'].breakdownMethodology = {

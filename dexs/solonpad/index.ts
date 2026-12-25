@@ -30,23 +30,22 @@ const fetch = async (options: FetchOptions) => {
   const curveToPairToken = new Map<string, string>(
     tokenLaunchedLogs.map((log: any) => [log.curve.toLowerCase(), log.pairToken]),
   );
-  const curves = Array.from(curveToPairToken.keys());
-  if (!curves.length) return { dailyVolume };
+  if (!curveToPairToken.size) return { dailyVolume };
 
   const [buys, sells] = await Promise.all([
-    options.getLogs({ targets: curves, eventAbi: CURVE_BUY_EVENT, flatten: false }),
-    options.getLogs({ targets: curves, eventAbi: CURVE_SELL_EVENT, flatten: false }),
+    options.getLogs({ noTarget: true, eventAbi: CURVE_BUY_EVENT, onlyArgs: false }),
+    options.getLogs({ noTarget: true, eventAbi: CURVE_SELL_EVENT, onlyArgs: false }),
   ]);
 
-  buys.forEach((logs: any[], i: number) => {
-    const pairToken = curveToPairToken.get(curves[i])!;
-    for (const log of logs) dailyVolume.add(pairToken, log.quoteIn);
-  });
-  sells.forEach((logs: any[], i: number) => {
-    const pairToken = curveToPairToken.get(curves[i])!;
+  for (const log of buys) {
+    const pairToken = curveToPairToken.get(String(log.address).toLowerCase());
+    if (pairToken) dailyVolume.add(pairToken, log.args.quoteIn);
+  }
+  for (const log of sells) {
+    const pairToken = curveToPairToken.get(String(log.address).toLowerCase());
     // quoteOut is net of fee and tax; add them back for the gross traded amount.
-    for (const log of logs) dailyVolume.add(pairToken, BigInt(log.quoteOut) + BigInt(log.fee) + BigInt(log.tax));
-  });
+    if (pairToken) dailyVolume.add(pairToken, BigInt(log.args.quoteOut) + BigInt(log.args.fee) + BigInt(log.args.tax));
+  }
 
   return { dailyVolume };
 };
