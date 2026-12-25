@@ -144,6 +144,7 @@ const configs: Record<string, JoeLBProtocolConfig> = {
             factory: '0x8e42f2F4101563bF679975178e880FD87d3eFd4e',
             version: 2.1 as any,
             fromBlock: 27099340,
+            skipCacheRead: true, // temporary: cached pair list is missing 60 of 147 pairs
           },
         ]
       },

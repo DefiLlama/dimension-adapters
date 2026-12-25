@@ -17,6 +17,7 @@ const FUNDS = [
   { vault: '0x6097C97446606F4D916286F73D381D032cDE7757', poolId: '0x3d560f3ffc8710faf8d17de7604d1ea9ca51fce8a000d284343f69f14e8794a0' }, // gsHOOD
   { vault: '0x6625D7704133CdF07dB1E01c3B597eBC8348E356', poolId: '0xb8b330e4881f83e81211a947feabedf75418822e5cd5e1c76ca866be38d2c1b1' }, // gHOOD3x
   { vault: '0x241f864c87236C2AbaF87e9567F1f020362390b7', poolId: '0x4f348b08b5da3cfafd1501f80e98e51abddf5c601df2b9267ee28c894896565c' }, // gsAIX
+  { vault: '0x8c1d676da94B2e46A9320FDbd67b41F9f941b2d5', poolId: '0x330d9bab5dc6ae74552ece3340360f2aa13b21815c46f737a693f41bb002ee35' }, // gAI3x
 ]
 const FUND_VAULTS = FUNDS.map(f => f.vault)
 const FUND_POOL_IDS = new Set(FUNDS.map(f => f.poolId))
@@ -25,7 +26,10 @@ const FUND_POOL_IDS = new Set(FUNDS.map(f => f.poolId))
 // Loan token: USDG, or a fund's shares (interest valued at NAV through the fund's convertToAssets)
 const LENDING_CORE = '0x05B8818B45c6cF2b66C5b4E92fBE2D62a8E53bF4'
 const MARKETS: Record<string, string> = {
-  '0xb19f2319f657bf75ab4cc7978680eb8e35d7372b0387d14caa11b7f9b7efa703': USDG, // gUSDG lends USDG to the gHOOD3x engine
+  '0xb19f2319f657bf75ab4cc7978680eb8e35d7372b0387d14caa11b7f9b7efa703': USDG, // gUSDG lends USDG to the first gHOOD3x engine (exiting, kept for history)
+  '0x17b9f996d00999a10e28ef0164d7eefaebe5e33d9ed090d73494915cce6c3744': USDG, // gUSDG lends USDG to the gHOOD3x engine
+  '0xe58fea5d830493ac98e62fc89bc60145ca00a6fc690623d3a03b4fd365e31021': USDG, // gUSDG lent USDG to the first gAI3x engine (kept for history)
+  '0x7046c2374f809333d3a3551cf3ec7acbb021d95f38afc8f8c8af2bcf249cf611': USDG, // gUSDG lends USDG to the gAI3x engine
   '0xcbbc40c5fc11c290fbf4e2026ea895eb65285f2df18c2e679ce8b195931b1227': '0x5BE5B092ad0D1f0C81f394F0E00086196115779c', // gHOOD lent to the gsHOOD engine
   '0x6abf09f22023264ebbce9cd6bc9d71dec639487354b236e6188df3d5840c302c': '0x0a4Be7073bc336e451082502D768E8D644CA780c', // gAIX lent to the gsAIX engine
 }

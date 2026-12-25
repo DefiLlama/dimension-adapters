@@ -19,6 +19,7 @@ const comptrollerABI = {
   accrueInterest: "event AccrueInterest(uint256 cashPrior,uint256 interestAccumulated,uint256 borrowIndex,uint256 totalBorrows)",
   reserveFactor: "uint256:reserveFactorMantissa",
   exchangeRateStored: "uint256:exchangeRateStored",
+  exchangeRateCurrent: "uint256:exchangeRateCurrent",
   totalSupply: "uint256:totalSupply",
 };
 
@@ -111,10 +112,13 @@ export async function getFees(market: string, { createBalances, api, getLogs, ch
  * Calculates daily borrow fees and protocol revenue for Compound V2 pools
  * using exchange rate progression across the time window.
  *
- * In Compound V2, borrow interest increases exchangeRateStored for pool
- * suppliers after deducting the protocol reserve factor. This helper measures
- * the underlying asset growth across blocks and reconstructs the gross
- * borrow interest (dailyFees) and protocol reserve cut (dailyRevenue).
+ * In Compound V2, borrow interest increases exchangeRateCurrent for pool
+ * suppliers after deducting the protocol reserve factor. Reading
+ * exchangeRateCurrent at both boundary blocks simulates accrual to each block,
+ * so days without a market interaction do not show a false drop and catch-up
+ * spike. This helper measures the underlying asset growth across blocks and
+ * reconstructs the gross borrow interest (dailyFees) and protocol reserve cut
+ * (dailyRevenue).
  *
  * @param market - The Comptroller contract address
  * @param options - FetchOptions providing block range APIs and balance builders
@@ -145,8 +149,8 @@ export async function getFeesUseExchangeRates(market: string, { createBalances, 
   })
   const reserveFactors = await api.multiCall({ calls: markets, abi: abis.reserveFactor ?? comptrollerABI.reserveFactor, });
   
-  const marketExchangeRatesBefore = await fromApi.multiCall({ calls: markets, abi: comptrollerABI.exchangeRateStored, });
-  const marketExchangeRatesAfter = await toApi.multiCall({ calls: markets, abi: comptrollerABI.exchangeRateStored, });
+  const marketExchangeRatesBefore = await fromApi.multiCall({ calls: markets, abi: comptrollerABI.exchangeRateCurrent, });
+  const marketExchangeRatesAfter = await toApi.multiCall({ calls: markets, abi: comptrollerABI.exchangeRateCurrent, });
   const totalSupplies = await toApi.multiCall({ calls: markets, abi: comptrollerABI.totalSupply, });
   const underlyingDecimals = await toApi.multiCall({ calls: underlyings, abi: 'uint8:decimals', permitFailure: true });
   

@@ -59,26 +59,32 @@ export function getFeesExport({ VOTER_ADDRESS, FACTORY_ADDRESS,  }: { VOTER_ADDR
     bribeAndFeeLogs.forEach((e: any, idx: number) => {
       const voterGauge = voterGauges[idx].toLowerCase()
       e.forEach((l: any) => {
+        // notifications from the gauge itself are claimed swap fees, already counted from the pair Fees events below
         if (l.from.toLowerCase() !== voterGauge) {
           dailyFees.add(l.reward, l.amount, "Bribes from other protocols")
           dailyRevenue.add(l.reward, l.amount, "Bribes from other protocols")
         }
-        else {
-          // the gauge forwards the pair's swap fees (claimFees) to voters: already in dailyFees via the
-          // pair Fees events below, so only book it as revenue
-          dailyRevenue.add(l.reward, l.amount, METRIC.SWAP_FEES)
-        }
       })
     })
 
-    lpTokens.map((_: string, index: number) => {
-      const token0 = token0s[index]
-      const token1 = token1s[index]
-      tradefeeLogs[index]
-        .map((p: any) => {
-          dailyFees.add(token0, p.amount0, METRIC.SWAP_FEES)
-          dailyFees.add(token1, p.amount1, METRIC.SWAP_FEES)
-        })
+    const gaugeByPool = Object.fromEntries(allLPTokens.map((pool: string, index: number) => [pool, poolsGauges[index]]))
+    const [gaugeBalances, totalSupplies] = await Promise.all([
+      api.multiCall({ abi: 'erc20:balanceOf', calls: lpTokens.map((pool: string) => ({ target: pool, params: gaugeByPool[pool] })) }),
+      api.multiCall({ abi: 'erc20:totalSupply', calls: lpTokens }),
+    ])
+
+    lpTokens.forEach((pool: string, index: number) => {
+      const hasGauge = gaugeByPool[pool] !== ADDRESSES.null
+      // voters earn the swap fees of the LP tokens staked in the gauge, unstaked LPs keep theirs
+      const votersShare = (amount: any) => BigInt(amount) * BigInt(gaugeBalances[index]) / BigInt(totalSupplies[index])
+
+      tradefeeLogs[index].forEach((p: any) => {
+        dailyFees.add(token0s[index], p.amount0, METRIC.SWAP_FEES)
+        dailyFees.add(token1s[index], p.amount1, METRIC.SWAP_FEES)
+        if (!hasGauge) return;
+        dailyRevenue.add(token0s[index], votersShare(p.amount0), METRIC.SWAP_FEES)
+        dailyRevenue.add(token1s[index], votersShare(p.amount1), METRIC.SWAP_FEES)
+      })
     });
 
     return { dailyFees, dailyRevenue, dailyHoldersRevenue: dailyRevenue, };
