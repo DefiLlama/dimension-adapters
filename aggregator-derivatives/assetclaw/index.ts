@@ -1,24 +1,9 @@
 import { FetchOptions, FetchResultV2, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 
-// AssetClaw (https://assetclaw.xyz) is a cross-chain app for Asset Chain whose AI-agent
-// tools (an MCP server) also build perpetual orders that the user's own wallet signs.
-// This adapter covers its GMX V2 integration on Arbitrum One.
-//
-// Attribution: every GMX order AssetClaw builds carries AssetClaw's `uiFeeReceiver`
-// (its fee wallet below) and its referral code "assetclaw". GMX echoes both in the
-// `PositionFeesCollected` event of each executed increase or decrease, so AssetClaw
-// volume is the subset of GMX V2 executions tagged with that receiver.
-// Keeper liquidations and ADL carry a zero uiFeeReceiver and are not counted: GMX keeps
-// only the latest referral code per account, so a code alone does not prove that
-// AssetClaw routed the position.
-//
-// Fees are only AssetClaw's own take: the GMX UI fee (0.05% of trade size) and the
-// affiliate reward earned by the "assetclaw" code, whose owner is the same fee wallet.
-// GMX position, borrowing and funding fees are counted under GMX V2 Perps.
-//
-// GMX V2 EventEmitter (Arbitrum One):
-// https://arbiscan.io/address/0xC8ee91A54287DB53897056e12D9819156D3822Fb
+// AssetClaw orders on GMX V2 carry its uiFeeReceiver, echoed in PositionFeesCollected.
+// Keeper liquidations and ADL have a zero uiFeeReceiver and are not counted: a referral code alone does not prove AssetClaw placed the trade.
+// GMX V2 EventEmitter: https://arbiscan.io/address/0xC8ee91A54287DB53897056e12D9819156D3822Fb
 const EVENT_EMITTER = "0xC8ee91A54287DB53897056e12D9819156D3822Fb";
 const EVENT_LOG_1_TOPIC = "0x137a44067c8961cd7e1d876f4754a5a3a75989b4552f1843fc69c3b372def160";
 const POSITION_FEES_COLLECTED_TOPIC = "0xe096982abd597114bdaa4a60612f87fabfcc7206aa12d61c50e7ba1e6c291100";
@@ -33,6 +18,8 @@ const EVENT_LOG_1_ABI = "event EventLog1(address msgSender, string eventName, st
 
 const UI_FEES = "GMX UI Fees";
 const AFFILIATE_REWARDS = "GMX Affiliate Rewards";
+const UI_FEES_TO_TREASURY = "GMX UI Fees To Treasury";
+const AFFILIATE_REWARDS_TO_TREASURY = "GMX Affiliate Rewards To Treasury";
 
 type KeyValue = { key?: string; value?: any; 0?: string; 1?: any };
 
@@ -54,6 +41,7 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   const dailyVolume = options.createBalances();
   const dailyFees = options.createBalances();
   const dailyUserFees = options.createBalances();
+  const dailyRevenue = options.createBalances();
 
   // uiFeeReceiver is not indexed, so the receiver filter runs on the decoded payload.
   const logs = await options.getLogs({
@@ -77,19 +65,22 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
     const collateralToken: string = addresses.collateralToken;
 
     if (isAssetClawOrder) {
-      // Only executions of orders AssetClaw built count as AssetClaw volume.
       dailyVolume.addUSDValue(usd30(uint(uints, "tradeSizeUsd")));
 
       const uiFee = uint(uints, "uiFeeAmount");
       if (uiFee > 0n) {
         dailyFees.add(collateralToken, uiFee.toString(), UI_FEES);
         dailyUserFees.add(collateralToken, uiFee.toString(), UI_FEES);
+        dailyRevenue.add(collateralToken, uiFee.toString(), UI_FEES_TO_TREASURY);
       }
     }
 
     if (isAssetClawReferral) {
       const affiliateReward = uint(uints, "referral.affiliateRewardAmount");
-      if (affiliateReward > 0n) dailyFees.add(collateralToken, affiliateReward.toString(), AFFILIATE_REWARDS);
+      if (affiliateReward > 0n) {
+        dailyFees.add(collateralToken, affiliateReward.toString(), AFFILIATE_REWARDS);
+        dailyRevenue.add(collateralToken, affiliateReward.toString(), AFFILIATE_REWARDS_TO_TREASURY);
+      }
     }
   }
 
@@ -97,8 +88,8 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
     dailyVolume,
     dailyFees,
     dailyUserFees,
-    dailyRevenue: dailyFees.clone(),
-    dailyProtocolRevenue: dailyFees.clone(),
+    dailyRevenue,
+    dailyProtocolRevenue: dailyRevenue.clone(),
   };
 };
 
@@ -119,12 +110,12 @@ const breakdownMethodology = {
     [UI_FEES]: "GMX uiFee paid by AssetClaw traders.",
   },
   Revenue: {
-    [UI_FEES]: "GMX uiFee paid to the AssetClaw uiFeeReceiver.",
-    [AFFILIATE_REWARDS]: "Affiliate rewards paid to the \"assetclaw\" referral code owner.",
+    [UI_FEES_TO_TREASURY]: "GMX uiFee paid to the AssetClaw uiFeeReceiver.",
+    [AFFILIATE_REWARDS_TO_TREASURY]: "Affiliate rewards paid to the \"assetclaw\" referral code owner.",
   },
   ProtocolRevenue: {
-    [UI_FEES]: "GMX uiFee paid to the AssetClaw uiFeeReceiver.",
-    [AFFILIATE_REWARDS]: "Affiliate rewards paid to the \"assetclaw\" referral code owner.",
+    [UI_FEES_TO_TREASURY]: "GMX uiFee paid to the AssetClaw uiFeeReceiver.",
+    [AFFILIATE_REWARDS_TO_TREASURY]: "Affiliate rewards paid to the \"assetclaw\" referral code owner.",
   },
 };
 
@@ -133,7 +124,7 @@ const adapter: SimpleAdapter = {
   pullHourly: true,
   doublecounted: true, // settles on GMX V2, whose Arbitrum volume and fees are already tracked
   chains: [CHAIN.ARBITRUM],
-  start: "2026-12-23", // first executed AssetClaw order on GMX: 2026-12-24 ~18:48 UTC; one day earlier so the first day's hourly windows are not skipped
+  start: "2026-12-24",
   fetch,
   methodology,
   breakdownMethodology,
