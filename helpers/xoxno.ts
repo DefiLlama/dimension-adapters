@@ -11,7 +11,7 @@ const API_CHAINS: Record<string, string> = {
   [CHAIN.STELLAR]: "STELLAR",
 };
 
-export async function fetchXoxnoExport(path: string): Promise<any> {
+async function fetchXoxnoExport(path: string): Promise<any> {
   const response = await fetch(`${API_BASE}${path}`, {
     headers: HEADERS,
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -22,8 +22,6 @@ export async function fetchXoxnoExport(path: string): Promise<any> {
   return response.json();
 }
 
-// The exports always send finite numbers. Anything else means the data is
-// unavailable: throw rather than record a false value.
 export function xoxnoNumber(value: unknown): number {
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
     throw new Error(`XOXNO export returned an invalid number: ${value}`);
@@ -31,8 +29,7 @@ export function xoxnoNumber(value: unknown): number {
   return value;
 }
 
-// Sums of [from, to). endTimestamp is the exclusive end, so consecutive hourly
-// windows tile the day exactly.
+// The export sums [from, to).
 export const fetchXoxnoTotals = (path: string, options: FetchOptions) =>
   fetchXoxnoExport(
     `${path}?from=${options.startTimestamp}&to=${options.endTimestamp}`,

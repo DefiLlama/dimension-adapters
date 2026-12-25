@@ -3,19 +3,9 @@ import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
 import { fetchXoxnoTotals, xoxnoNumber } from "../../helpers/xoxno";
 
-// Window totals indexed by XOXNO from its swap-aggregator contracts, one per chain:
-//
+// Totals indexed by XOXNO from its swap-aggregator contracts:
 // MultiversX erd1qqqqqqqqqqqqqpgq5rf2sppxk2xu4m0pkmugw2es4gak3rgjah0sxvajva
-// Since 2026-10-09 every swap emits an "aggregate" event (endpoint `xo`) with
-// the caller, referral id, inputs, output, protocol fee and referral fee.
-// Earlier swaps are the successful `xo` calls and what the contract paid back,
-// with the fee rates that the contract had at the time.
-//
 // Stellar CCVENFSVCBYDHVOACFZXMNNYVOZ3LKXPZYU5LUI4N7KTXOKRVYD7F3TR
-// Since 2026-11-19 every swap emits a ["router", "swap"] event { sender,
-// token_in, token_out, amount_in, amount_out, referral_id, fee_token,
-// static_fee, referral_fee }. Earlier swaps are the token transfers in and out
-// of the router and its stored fee balances.
 const chainConfig: Record<string, { exportPath: string; start: string }> = {
   [CHAIN.ELROND]: {
     exportPath: "/integrations/swap/multiversx/totals",
