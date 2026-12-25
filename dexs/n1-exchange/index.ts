@@ -52,31 +52,40 @@ async function fetch(options: FetchOptions): Promise<FetchResultVolume> {
         `${N1_API}/market/${market.marketId}/stats`,
       );
 
-      if (
-        stats.volumeQuote24h === null ||
-        stats.indexPrice === null ||
-        stats.perpStats?.open_interest === null
-      ) {
+      const openInterestBase = stats.perpStats?.open_interest ?? null;
+      if (stats.volumeQuote24h === null || openInterestBase === null) {
         throw new Error(`N1 market ${market.marketId} returned null stats`);
       }
 
       const volume = Number(stats.volumeQuote24h);
-      const indexPrice = Number(stats.indexPrice);
-      const openInterest = Number(stats.perpStats?.open_interest);
+      const openInterest = Number(openInterestBase);
       if (
         !Number.isFinite(volume) ||
         volume < 0 ||
-        !Number.isFinite(indexPrice) ||
-        indexPrice < 0 ||
         !Number.isFinite(openInterest) ||
         openInterest < 0
       ) {
         throw new Error(`N1 market ${market.marketId} returned invalid stats`);
       }
 
+      // Inactive N1 markets can have no index oracle (null indexPrice) with zero
+      // open interest; only nonzero open interest needs an index price.
+      let openInterestUsd = 0;
+      if (stats.indexPrice === null) {
+        if (openInterest > 0) {
+          throw new Error(`N1 market ${market.marketId} returned null index price with open interest`);
+        }
+      } else {
+        const indexPrice = Number(stats.indexPrice);
+        if (!Number.isFinite(indexPrice) || indexPrice < 0) {
+          throw new Error(`N1 market ${market.marketId} returned invalid stats`);
+        }
+        openInterestUsd = openInterest * indexPrice;
+      }
+
       return {
         volume,
-        openInterest: openInterest * indexPrice,
+        openInterest: openInterestUsd,
       };
     });
 
