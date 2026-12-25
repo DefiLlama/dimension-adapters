@@ -47,6 +47,7 @@ const LABEL = {
   LAUNCH: "Launch Fees",
   WRAP_MINT: "Wrap Mint Fees",
   WRAP_SLOT: "Wrap Slot Reference Fees",
+  WRAP_REFERRAL: "Wrap Referral Fees",
   UNWRAP: "Unwrap Fees",
   LST_TRANSFER: "LST Transfer Fees",
   WRAP_TRANSFER: "Wrap Transfer Fees",
@@ -58,6 +59,7 @@ const LABEL = {
   WRAP_SLOT_BURNED: "Wrap Slot Reference Fees Burned",
   LST_SLOT: "LST Stake Slot Reference Fees",
   LST_SLOT_BURNED: "LST Stake Slot Reference Fees Burned",
+  WRAP_REFERRERS: "Wrap Referral Fees To Referrers",
   UNWRAP_HOLDERS: "Unwrap Fees To Holders",
   LST_BURNED: "LST Transfer Fees Burned",
   LST_LIQUIDITY: "LST Transfer Fees To Liquidity",
@@ -361,6 +363,12 @@ const fetch = async (options: FetchOptions) => {
       } else if (protocolCut > 0n) {
         add(dailyRevenue, vault.unwrapped, protocolCut, LABEL.WRAP_SLOT_BURNED);
       }
+      // wrap.rs mints referrer_wrapped_out out of the user's quoted output, so it is a
+      // user-paid fee in the wrapped mint, on top of the fees retained in escrow.
+      const referral = u64(data, 152);
+      add(dailyFees, vault.wrapped, referral, LABEL.WRAP_REFERRAL);
+      add(dailyUserFees, vault.wrapped, referral, LABEL.WRAP_REFERRAL);
+      add(dailySupplySideRevenue, vault.wrapped, referral, LABEL.WRAP_REFERRERS);
     }
     if (!inWindow(event)) continue;
 
@@ -476,10 +484,10 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "Launch fees, wrap mint fees, unwrap fees, Token-2022 transfer fees harvested from launched LSTs and wrapped mints, router fees, and slot-reference fees paid on wraps and on LST stakes and unstakes. Orca LP fees and flagship toroSOL staking rewards are excluded. A nonzero managed-pair slot-reference fee is rejected, because the later crank mixes that fee with Orca LP fees and the split cannot be derived. Router routes that wrap or unwrap without emitting the wrap fee event are rejected rather than undercounted.",
-  UserFees: "Launch fees, wrap mint fees, unwrap fees, harvested Token-2022 transfer fees, router fees, and slot-reference fees paid by users on wraps and on LST stakes and unstakes.",
+  Fees: "Launch fees, wrap mint fees, wrap referral fees, unwrap fees, Token-2022 transfer fees harvested from launched LSTs and wrapped mints, router fees, and slot-reference fees paid on wraps and on LST stakes and unstakes. Orca LP fees and flagship toroSOL staking rewards are excluded. A nonzero managed-pair slot-reference fee is rejected, because the later crank mixes that fee with Orca LP fees and the split cannot be derived. Router routes that wrap or unwrap without emitting the wrap fee event are rejected rather than undercounted.",
+  UserFees: "Launch fees, wrap mint fees, wrap referral fees, unwrap fees, harvested Token-2022 transfer fees, router fees, and slot-reference fees paid by users on wraps and on LST stakes and unstakes.",
   Revenue: "Launch fees, router fees, and LST stake and unstake slot-reference fees burned to the toroSOL sink, plus the protocol share of harvested LST and wrap transfer fees, wrap slot-reference protocol cuts withheld from non-toroSOL vaults, and toroSOL wrap slot-reference protocol cuts that are burned.",
-  SupplySideRevenue: "Wrap mint fees, unwrap fees, and the holder remainder of wrap slot-reference fees retained for remaining wrapped-token holders, plus harvested transfer fees burned for holders, added to liquidity, or paid to creators and keepers.",
+  SupplySideRevenue: "Wrap mint fees, unwrap fees, and the holder remainder of wrap slot-reference fees retained for remaining wrapped-token holders, wrap referral fees paid to referrers, plus harvested transfer fees burned for holders, added to liquidity, or paid to creators and keepers.",
   ProtocolRevenue: "Wrap transfer-fee protocol shares staged in a non-toroSOL vault treasury, and wrap slot-reference protocol cuts transferred to that treasury. LST protocol shares, toroSOL wrap protocol shares, and toroSOL wrap slot-reference cuts are burned and are not protocol revenue.",
   HoldersRevenue: "toroSOL burned from launch fees, LST cranks, wrap cranks, router fees, and slot-reference fees. Direct burns and liquidity-manager burns are excluded.",
 };
@@ -489,6 +497,7 @@ const breakdownMethodology = {
     [LABEL.LAUNCH]: "Launch fees paid in SOL or toroSOL when an LST or wrapped mint is created. A SOL payment and the toroSOL later burned from it are counted once.",
     [LABEL.WRAP_MINT]: "Wrap mint fees retained in the vault escrow, recovered from the wrap event and the vault balances implied by that event.",
     [LABEL.WRAP_SLOT]: "Slot-reference fees charged on wraps.",
+    [LABEL.WRAP_REFERRAL]: "Referral share of wrapped tokens minted to the referrer out of the user's wrap output.",
     [LABEL.UNWRAP]: "Unwrap fees retained in the vault escrow.",
     [LABEL.LST_TRANSFER]: "Token-2022 transfer fees harvested from launched LST mints.",
     [LABEL.WRAP_TRANSFER]: "Token-2022 transfer fees harvested from wrapped mints.",
@@ -499,6 +508,7 @@ const breakdownMethodology = {
     [LABEL.LAUNCH]: "Paid by the launcher.",
     [LABEL.WRAP_MINT]: "Paid by the user wrapping tokens.",
     [LABEL.WRAP_SLOT]: "Paid by the user wrapping tokens.",
+    [LABEL.WRAP_REFERRAL]: "Paid by the user wrapping tokens.",
     [LABEL.UNWRAP]: "Paid by the user unwrapping tokens.",
     [LABEL.LST_TRANSFER]: "Paid by users transferring a launched LST.",
     [LABEL.WRAP_TRANSFER]: "Paid by users transferring a wrapped mint.",
@@ -517,6 +527,7 @@ const breakdownMethodology = {
   SupplySideRevenue: {
     [LABEL.WRAP_MINT_HOLDERS]: "Wrap mint fees retained in escrow for remaining wrapped-token holders.",
     [LABEL.WRAP_SLOT_HOLDERS]: "Holder remainder of wrap slot-reference fees retained in escrow for remaining wrapped-token holders.",
+    [LABEL.WRAP_REFERRERS]: "Wrap referral fees minted to the referrer.",
     [LABEL.UNWRAP_HOLDERS]: "Unwrap fees retained in escrow for remaining wrapped-token holders.",
     [LABEL.LST_BURNED]: "Harvested LST transfer fees burned to raise LST backing.",
     [LABEL.LST_LIQUIDITY]: "Harvested LST transfer fees routed to managed-pair liquidity.",
