@@ -39,15 +39,27 @@ const fetch = async (options: FetchOptions) => {
   };
 };
 
+const SOLANA_TREE_MINT = '9gaCDFUN1Kvz1YfocbcowtzZq8PCebdfgT5AmJz5yEVY';
+const SPL_TOKEN_PROGRAM = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+// TREE token account of the Solana incinerator (1nc1nerator11111111111111111111111111111111), which nobody can sign for.
+// Buy & burn on tree.news swaps into this account, so those burns are transfers and not burn instructions.
+const INCINERATOR_TREE_ACCOUNT = 'D77wTAaY4eoNWit229T33pYTRM17Hj6bXk2SpSjshgLy';
+
+// TREE on Solana is a Wormhole wrapped token: bridging it out burns it, through a burn called by the bridge program
+// (outer_executing_account = wormDTUJ6AWPNvk59vGQbDvGJmqbDTdgWgAqcLBCgUb). That TREE is released on the other chain, so
+// it is not revenue. A user burning TREE calls the token program directly.
 const fetchSolana = async (options: FetchOptions) => {
   const data: IData[] = await queryDuneSql(options, `
     SELECT 
       CAST(COALESCE(SUM(amount), 0) AS VARCHAR) AS burned_tokens
-    FROM spl_token_solana.spl_token_call_burn
-    WHERE account_mint = '9gaCDFUN1Kvz1YfocbcowtzZq8PCebdfgT5AmJz5yEVY'
-      AND call_block_time >= FROM_UNIXTIME(${options.startTimestamp})
-      AND call_block_time < FROM_UNIXTIME(${options.endTimestamp})
-      AND amount <= 100000 * POWER(10, 8)  -- 100k cap to remove treasury burns
+    FROM tokens_solana.transfers
+    WHERE TIME_RANGE
+      AND token_mint_address = '${SOLANA_TREE_MINT}'
+      AND (
+        (action = 'burn' AND outer_executing_account = '${SPL_TOKEN_PROGRAM}' AND from_token_account <> '${INCINERATOR_TREE_ACCOUNT}')
+        OR (action = 'transfer' AND to_token_account = '${INCINERATOR_TREE_ACCOUNT}')
+      )
+      AND CAST(amount AS DOUBLE) <= 100000 * POWER(10, 8)  -- 100k cap to remove treasury burns
   `);
 
   const dailyFees = options.createBalances();
