@@ -34,6 +34,9 @@ const adapter: Adapter = {
   chains: [CHAIN.ARBITRUM],
   fetch,
   start: '2021-08-10',
+  // priority gas auctions replaced timeboost on arbitrum one, the last auction resolved on 2026-09-23 16:08 utc.
+  // their priority fees are part of the gas price, so the arbitrum chain fees already count them.
+  deadFrom: '2026-09-24',
   pullHourly: true,
   methodology: {
     Fees: 'All priority/boost ETH fees paid by users for transactions.',
