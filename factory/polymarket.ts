@@ -119,6 +119,7 @@ const ctfExchangeConfigs: Record<string, CtfExchangeConfig> = {
     // https://pred-1.gitbook.io/pred-docs, https://github.com/orgs/pred-org/repositories
     chain: CHAIN.BASE, start: "2026-02-05", currency: ADDRESSES.base.USDC,
     exchanges: [
+      "0x14C384ffC84871464917BF51f2deDb7DfEaAcba3", // CTF_EXCHANGE v2 (pred.app current)
       "0x03C6c6fbdc0c719Dc878fCe24deBaBC31B2B4a27", // CTF_EXCHANGE
       "0x90B036c618196634200F0323c420C50CdBBCf07C", // NEG_RISK_CTF_EXCHANGE
       "0xd3460060A8363C24babC411a11444d5d985342EF", // CROSS_MATCHING_ADAPTER

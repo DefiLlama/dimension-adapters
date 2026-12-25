@@ -5,6 +5,7 @@ import { CHAIN } from "../../helpers/chains";
 // Same current and historical deployments tracked by dexs/pred/index.ts.
 // Both exchanges and cross-matching adapters emit OrderFilled for fills they execute.
 const EXCHANGES = [
+  "0x14C384ffC84871464917BF51f2deDb7DfEaAcba3", // CTF_EXCHANGE v2 (pred.app current)
   "0x03C6c6fbdc0c719Dc878fCe24deBaBC31B2B4a27", // CTF exchange
   "0x90B036c618196634200F0323c420C50CdBBCf07C", // Neg-risk exchange
   "0xd3460060A8363C24babC411a11444d5d985342EF", // Cross-matching adapter
