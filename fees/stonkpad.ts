@@ -1,3 +1,4 @@
+import { getProvider } from "@defillama/sdk";
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 
@@ -35,10 +36,8 @@ const LABELS = {
   ANTI_SNIPE: "Anti-Snipe Fees",
   PLATFORM_TO_TEAM: "Platform Fees To Team",
   PLATFORM_TO_BUYBACK: "Platform Fees To STONKPAD Buyback And Burn",
+  PLATFORM_TO_CREATORS: "Platform Fees To Creators",
   ANTI_SNIPE_TO_TEAM: "Anti-Snipe Fees To Team",
-  STONKPAD_TAX_TO_TEAM: "STONKPAD Tax To Team",
-  STONKPAD_TAX_TO_BURN: "STONKPAD Tax To Buyback And Burn",
-  STONKPAD_TAX_TO_HOLDERS: "STONKPAD Tax To Holders",
   TAX_TO_CREATORS: "Token Tax To Creators",
   TAX_TO_TOKEN_BURN: "Token Tax To Token Buyback And Burn",
   TAX_TO_TOKEN_HOLDERS: "Token Tax To Token Holders",
@@ -67,7 +66,15 @@ const fetch = async (options: FetchOptions) => {
     addQuote(dailyHoldersRevenue, quote, amount, label);
   };
 
-  const logs = await options.getLogs({ target: HOOK, eventAbi: TRADE });
+  const rawLogs = await options.getLogs({ target: HOOK, eventAbi: TRADE, entireLog: true, parseLog: true });
+  const logs = rawLogs.map((log: any) => ({
+    id: log.args.id,
+    sender: log.args.sender,
+    isBuy: log.args.isBuy,
+    quoteAmount: log.args.quoteAmount,
+    fee: log.args.fee,
+    blockNumber: Number(log.blockNumber),
+  }));
 
   // terms of the pools traded in the window: the pair asset and the tax, both fixed at launch
   const ids = [...new Set(logs.map((log: any) => lower(log.id)))];
@@ -88,6 +95,21 @@ const fetch = async (options: FetchOptions) => {
     buybackBps = lower(treasury) === lower(FEE_SPLITTER) ? BigInt(await options.api.call({ target: FEE_SPLITTER, abi: "uint256:BUYBACK_BPS" })) : 0n;
     if (buybackBps > BPS) throw new Error("stonkpad: buyback share over 100%");
     return buybackBps;
+  };
+
+  // Genesis launches: until genesisUntil the platform fee of the pool goes to its creator (the hook tests
+  // block.timestamp < genesisUntil). A window that contains genesisUntil is decided trade by trade, from its block.
+  const blockTimes: Record<number, number> = {};
+  const isGenesisTrade = async (launch: any, blockNumber: number) => {
+    const genesisUntil = Number(launch.genesisUntil);
+    if (genesisUntil <= options.startTimestamp) return false;
+    if (genesisUntil >= options.endTimestamp) return true;
+    if (blockTimes[blockNumber] === undefined) {
+      const block = await getProvider(options.chain).getBlock(blockNumber);
+      if (!block) throw new Error(`stonkpad: no block ${blockNumber}`);
+      blockTimes[blockNumber] = Number(block.timestamp);
+    }
+    return blockTimes[blockNumber] < genesisUntil;
   };
 
   for (const log of logs) {
@@ -115,7 +137,7 @@ const fetch = async (options: FetchOptions) => {
     if (platformPart > normal) platformPart = normal;
     const taxPart = normal - platformPart;
     const snipePart = fee - normal;
-    let creatorPart = (taxPart * BigInt(tax.creatorBps)) / BPS;
+    const creatorPart = (taxPart * BigInt(tax.creatorBps)) / BPS;
     const burnPart = (taxPart * BigInt(tax.burnBps)) / BPS;
     const dividendPart = (taxPart * BigInt(tax.dividendBps)) / BPS;
     const liquidityPart = taxPart - creatorPart - burnPart - dividendPart;
@@ -124,10 +146,9 @@ const fetch = async (options: FetchOptions) => {
     addQuote(dailyFees, quote, taxPart, LABELS.TAX);
     addQuote(dailyFees, quote, snipePart, LABELS.ANTI_SNIPE);
 
-    // Genesis launches: for the creator's first 30 days the platform fee goes to the creator too. The window is treated
-    // as Genesis while it starts before genesisUntil (no Genesis launch exists yet).
-    if (Number(launch.genesisUntil) > options.startTimestamp) {
-      creatorPart += platformPart;
+    if (await isGenesisTrade(launch, log.blockNumber)) {
+      // the creator keeps the platform fee: not revenue of StonkPad
+      addQuote(dailySupplySideRevenue, quote, platformPart, LABELS.PLATFORM_TO_CREATORS);
     } else {
       const toBuyback = (platformPart * (await buybackShare())) / BPS;
       toHolders(quote, toBuyback, LABELS.PLATFORM_TO_BUYBACK);
@@ -135,15 +156,10 @@ const fetch = async (options: FetchOptions) => {
     }
     toTeam(quote, snipePart, LABELS.ANTI_SNIPE_TO_TEAM);
 
-    if (isStonkpad) {
-      toTeam(quote, creatorPart, LABELS.STONKPAD_TAX_TO_TEAM);
-      toHolders(quote, burnPart, LABELS.STONKPAD_TAX_TO_BURN);
-      toHolders(quote, dividendPart, LABELS.STONKPAD_TAX_TO_HOLDERS);
-    } else {
-      addQuote(dailySupplySideRevenue, quote, creatorPart, LABELS.TAX_TO_CREATORS);
-      addQuote(dailySupplySideRevenue, quote, burnPart, LABELS.TAX_TO_TOKEN_BURN);
-      addQuote(dailySupplySideRevenue, quote, dividendPart, LABELS.TAX_TO_TOKEN_HOLDERS);
-    }
+    // token taxes are never revenue, the $STONKPAD pool's own tax included: all of it is supply side
+    addQuote(dailySupplySideRevenue, quote, creatorPart, LABELS.TAX_TO_CREATORS);
+    addQuote(dailySupplySideRevenue, quote, burnPart, LABELS.TAX_TO_TOKEN_BURN);
+    addQuote(dailySupplySideRevenue, quote, dividendPart, LABELS.TAX_TO_TOKEN_HOLDERS);
     addQuote(dailySupplySideRevenue, quote, liquidityPart, LABELS.TAX_TO_LIQUIDITY);
   }
 
@@ -160,10 +176,10 @@ const fetch = async (options: FetchOptions) => {
 const methodology = {
   Fees: "Fees paid by traders on StonkPad pools: the 1% platform fee, each token's own buy and sell tax (0% to 5%), and the anti-snipe fee on buys in a pool's first 20 seconds.",
   UserFees: "Platform fees, token taxes and anti-snipe fees paid by traders on StonkPad pools.",
-  Revenue: "The 1% platform fee, the anti-snipe fees, and the $STONKPAD pool's tax except the part added to its liquidity.",
-  ProtocolRevenue: "70% of the platform fee (marketing and dev wallets), the anti-snipe fees, and the creator share of the $STONKPAD pool's tax.",
-  HoldersRevenue: "30% of the platform fee, used to buy back and burn $STONKPAD, plus the shares of the $STONKPAD pool's tax that buy back and burn $STONKPAD and that are paid to its holders as dividends.",
-  SupplySideRevenue: "The tax of every other launched token, which goes where its creator set at launch (creator wallets, buyback and burn of the token, dividends to its holders, liquidity added to its pool), and the liquidity share of the $STONKPAD pool's tax.",
+  Revenue: "The 1% platform fee and the anti-snipe fees. Token taxes are not revenue.",
+  ProtocolRevenue: "The anti-snipe fees and the platform fee sent to the team: 70% of it (marketing and dev wallets) since the StonkPadFeeSplitter went live on 2026-12-21, all of it before.",
+  HoldersRevenue: "30% of the platform fee since the StonkPadFeeSplitter went live on 2026-12-21, used to buy back and burn $STONKPAD. Nothing before that date.",
+  SupplySideRevenue: "The tax of every launched token, the $STONKPAD pool's included, which goes where the token's creator set at launch (creator wallets, buyback and burn of the token, dividends to its holders, liquidity added to its pool), and the platform fee of Genesis launches, which goes to their creator.",
 };
 
 const breakdownMethodology = {
@@ -179,23 +195,18 @@ const breakdownMethodology = {
   },
   Revenue: {
     [LABELS.PLATFORM_TO_TEAM]: "The platform fee sent to the team: 70% of it since the StonkPadFeeSplitter (2026-12-21), all of it before.",
-    [LABELS.PLATFORM_TO_BUYBACK]: "30% of the platform fee, used by the StonkPadFeeSplitter to buy back and burn $STONKPAD.",
+    [LABELS.PLATFORM_TO_BUYBACK]: "30% of the platform fee since the StonkPadFeeSplitter (2026-12-21), used to buy back and burn $STONKPAD.",
     [LABELS.ANTI_SNIPE_TO_TEAM]: "Anti-snipe fees, sent to the team's anti-snipe treasury.",
-    [LABELS.STONKPAD_TAX_TO_TEAM]: "Creator share (25%) of the $STONKPAD pool's 3% tax, paid to the team wallet.",
-    [LABELS.STONKPAD_TAX_TO_BURN]: "Burn share (25%) of the $STONKPAD pool's 3% tax, used to buy back and burn $STONKPAD.",
-    [LABELS.STONKPAD_TAX_TO_HOLDERS]: "Dividend share (25%) of the $STONKPAD pool's 3% tax, paid to $STONKPAD holders.",
   },
   ProtocolRevenue: {
     [LABELS.PLATFORM_TO_TEAM]: "The platform fee sent to the team: 70% of it since the StonkPadFeeSplitter (2026-12-21), all of it before.",
     [LABELS.ANTI_SNIPE_TO_TEAM]: "Anti-snipe fees, sent to the team's anti-snipe treasury.",
-    [LABELS.STONKPAD_TAX_TO_TEAM]: "Creator share (25%) of the $STONKPAD pool's 3% tax, paid to the team wallet.",
   },
   HoldersRevenue: {
-    [LABELS.PLATFORM_TO_BUYBACK]: "30% of the platform fee, used by the StonkPadFeeSplitter to buy back and burn $STONKPAD.",
-    [LABELS.STONKPAD_TAX_TO_BURN]: "Burn share (25%) of the $STONKPAD pool's 3% tax, used to buy back and burn $STONKPAD.",
-    [LABELS.STONKPAD_TAX_TO_HOLDERS]: "Dividend share (25%) of the $STONKPAD pool's 3% tax, paid to $STONKPAD holders.",
+    [LABELS.PLATFORM_TO_BUYBACK]: "30% of the platform fee since the StonkPadFeeSplitter (2026-12-21), used to buy back and burn $STONKPAD.",
   },
   SupplySideRevenue: {
+    [LABELS.PLATFORM_TO_CREATORS]: "The platform fee of Genesis launches, paid to the launch's creator until its Genesis period ends.",
     [LABELS.TAX_TO_CREATORS]: "The share of a launched token's tax paid to its creator or the wallets the creator named.",
     [LABELS.TAX_TO_TOKEN_BURN]: "The share of a launched token's tax used to buy back and burn that token.",
     [LABELS.TAX_TO_TOKEN_HOLDERS]: "The share of a launched token's tax paid to that token's holders as dividends.",
