@@ -24,7 +24,21 @@ const chainConfig: Record<string, { start: string, chainName: string }> = {
     [CHAIN.STORY]: { start: '2025-03-06', chainName: 'story' },
 };
 
-const ENTROPY_REQUEST_ABI = 'event RequestedWithCallback (address indexed provider, address indexed requestor, uint64 indexed sequenceNumber, bytes32 userRandomNumber, tuple(address provider,uint64 sequenceNumber,uint32 numHashes,bytes32 commitment,uint64 blockNumber, address requester,bool useBlockhash, bool isRequestWithCallback) request)';
+// Entropy V2 still emits the V1 request and withdrawal events. Read only one version of each.
+// https://github.com/pyth-network/pyth-crosschain/blob/main/target_chains/ethereum/contracts/contracts/entropy/Entropy.sol#L358-L388
+const REQUEST = 'tuple(address provider,uint64 sequenceNumber,uint32 numHashes,bytes32 commitment,uint64 blockNumber,address requester,bool useBlockhash,bool isRequestWithCallback)';
+const CALLBACK = `event RequestedWithCallback(address indexed provider,address indexed requestor,uint64 indexed sequenceNumber,bytes32 userRandomNumber,${REQUEST} request)`;
+const DIRECT = `event Requested(${REQUEST} request)`;
+const WITHDRAWAL = 'event Withdrawal(address provider,address recipient,uint128 withdrawnAmount)';
+const DAO_WITHDRAWAL = 'event FeeWithdrawn(address targetAddress,uint256 amount)';
+// The V1 getter is available on both versions. Decode the common fields through currentCommitmentSequenceNumber.
+const PROVIDER_INFO = 'function getProviderInfo(address) view returns (tuple(uint128 feeInWei,uint128 accruedFeesInWei,bytes32,uint64,bytes,bytes,uint64,uint64,bytes32,uint64))';
+
+async function getAccruals(api: FetchOptions['api'], target: string, providers: string[]) {
+    const info = await api.multiCall({ target, abi: PROVIDER_INFO, calls: providers });
+    const dao = await api.call({ target, abi: 'uint128:getAccruedPythFees' });
+    return { dao: BigInt(dao), providers: info.map(([, accruedFeesInWei]) => BigInt(accruedFeesInWei)) };
+}
 
 async function fetch(options: FetchOptions): Promise<FetchResult> {
     const dailyFees = options.createBalances();
@@ -42,36 +56,41 @@ async function fetch(options: FetchOptions): Promise<FetchResult> {
         }
     }
     
-    const pythEntropyContract = chainInfo.contract_addr;
+    const target = chainInfo.contract_addr;
+    const logs = (eventAbi: string) => options.getLogs({ target, eventAbi });
+    const callbacks = await logs(CALLBACK);
+    const direct = await logs(DIRECT);
+    const providers = [...new Set<string>([
+        ...callbacks.map(log => log.provider.toLowerCase()),
+        ...direct.map(log => log.request.provider.toLowerCase()),
+    ])];
+    if (!providers.length) return { dailyFees, dailyRevenue, dailySupplySideRevenue };
 
-    // Get total fee per request (current rate - note: historical fees may differ)
-    let feePerRequest = await options.api.call({
-        target: pythEntropyContract,
-        abi: 'function getFeeV2() view returns (uint128)',
-        permitFailure: true,
-    });
-    // Get Pyth protocol fee per request (goes to Pyth DAO)
-    let pythFeePerRequest = await options.api.call({
-        target: pythEntropyContract,
-        abi: 'function getPythFee() view returns (uint128)',
-        permitFailure: true,
-    });
-
-    const requestLogs = await options.getLogs({
-        target: pythEntropyContract,
-        eventAbi: ENTROPY_REQUEST_ABI
-    });
-
-    const numRequests = BigInt(requestLogs.length);
-
-    if(!feePerRequest || !pythFeePerRequest) {
-        feePerRequest = chainInfo.default_fee;
-        pythFeePerRequest = 0;
+    // requestHelper credits the exact provider charge (including custom callback gas)
+    // and the rest of the payment to the DAO. Withdrawals reduce those balances.
+    // https://github.com/pyth-network/pyth-crosschain/blob/main/target_chains/ethereum/contracts/contracts/entropy/Entropy.sol#L233-L239
+    const before = await getAccruals(options.fromApi, target, providers);
+    const after = await getAccruals(options.toApi, target, providers);
+    const withdrawn = new Map<string, bigint>();
+    for (const log of await logs(WITHDRAWAL)) {
+        const provider = log.provider.toLowerCase();
+        withdrawn.set(provider, (withdrawn.get(provider) ?? 0n) + BigInt(log.withdrawnAmount));
     }
 
-    dailyFees.addGasToken(BigInt(feePerRequest) * numRequests, "Randomness Service Fees");
-    dailyRevenue.addGasToken(BigInt(pythFeePerRequest) * numRequests, "Randomness Service Fees To Pyth DAO");
-    dailySupplySideRevenue.addGasToken(BigInt(feePerRequest - pythFeePerRequest) * numRequests, "Randomness Service Fees To Providers");
+    let providerFees = 0n;
+    for (const [i, provider] of providers.entries()) {
+        const earned = after.providers[i] - before.providers[i] + (withdrawn.get(provider) ?? 0n);
+        if (earned < 0n) throw new Error(`Negative Entropy accrual for ${provider}`);
+        providerFees += earned;
+    }
+
+    let daoFees = after.dao - before.dao;
+    for (const log of await logs(DAO_WITHDRAWAL)) daoFees += BigInt(log.amount);
+    if (daoFees < 0n) throw new Error('Negative Entropy DAO accrual');
+
+    dailyFees.addGasToken(providerFees + daoFees, "Randomness Service Fees");
+    dailyRevenue.addGasToken(daoFees, "Randomness Service Fees To Pyth DAO");
+    dailySupplySideRevenue.addGasToken(providerFees, "Randomness Service Fees To Providers");
 
     return {
         dailyFees,
