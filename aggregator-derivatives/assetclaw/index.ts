@@ -94,28 +94,28 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
 };
 
 const methodology = {
-  Volume: "Notional USD size of every GMX V2 position increase or decrease placed through AssetClaw (orders carrying the AssetClaw uiFeeReceiver), from the PositionFeesCollected event. Keeper liquidations and ADL are not counted. Same basis as GMX V2 marginVolumeUsd; this volume is also counted by GMX V2 Perps.",
-  Fees: "Fees collected by AssetClaw: the GMX UI fee (0.05% of trade size) on AssetClaw orders and the affiliate reward earned by the \"assetclaw\" referral code on GMX position fees. GMX position, borrowing and funding fees are counted under GMX V2 Perps.",
-  UserFees: "The GMX UI fee paid by AssetClaw traders. Affiliate rewards are excluded because they are a rebate out of the fee the trader pays to GMX.",
-  Revenue: "All AssetClaw fees (GMX UI fees and affiliate rewards) are revenue.",
-  ProtocolRevenue: "All revenue accrues to the AssetClaw fee wallet.",
+  Volume: "Dollar size, including leverage, of perpetual positions opened, increased, reduced or closed through AssetClaw on GMX V2; forced closures (liquidations and auto-deleveraging) are not counted.",
+  Fees: "AssetClaw's 0.05% fee on the size of each trade, plus the referral rewards GMX pays AssetClaw out of its own trading fees; the trading, borrowing and funding fees charged by GMX are excluded.",
+  UserFees: "AssetClaw's 0.05% fee on the size of each trade, paid by traders on top of GMX's fees; referral rewards are excluded because GMX pays them, not the trader.",
+  Revenue: "The 0.05% trade fee paid by traders and the referral rewards paid by GMX, all kept by AssetClaw.",
+  ProtocolRevenue: "The 0.05% trade fee paid by traders and the referral rewards paid by GMX, all collected by the AssetClaw treasury wallet.",
 };
 
 const breakdownMethodology = {
   Fees: {
-    [UI_FEES]: "GMX uiFee (uiFeeFactor x trade size) paid by AssetClaw traders to the AssetClaw uiFeeReceiver.",
-    [AFFILIATE_REWARDS]: "Affiliate share of GMX position fees paid to the owner of the \"assetclaw\" referral code.",
+    [UI_FEES]: "0.05% of the size of each trade placed through AssetClaw, paid by the trader on top of GMX's fees; the fee on token swaps made as part of a trade is not counted.",
+    [AFFILIATE_REWARDS]: "Share of GMX's trading fee that GMX pays AssetClaw when a trader uses the AssetClaw referral code.",
   },
   UserFees: {
-    [UI_FEES]: "GMX uiFee paid by AssetClaw traders.",
+    [UI_FEES]: "0.05% of the size of each trade placed through AssetClaw, paid by the trader on top of GMX's fees.",
   },
   Revenue: {
-    [UI_FEES_TO_TREASURY]: "GMX uiFee paid to the AssetClaw uiFeeReceiver.",
-    [AFFILIATE_REWARDS_TO_TREASURY]: "Affiliate rewards paid to the \"assetclaw\" referral code owner.",
+    [UI_FEES_TO_TREASURY]: "The 0.05% fee traders pay on trades placed through AssetClaw, all kept by AssetClaw.",
+    [AFFILIATE_REWARDS_TO_TREASURY]: "Referral rewards GMX pays out of its trading fees, all kept by AssetClaw.",
   },
   ProtocolRevenue: {
-    [UI_FEES_TO_TREASURY]: "GMX uiFee paid to the AssetClaw uiFeeReceiver.",
-    [AFFILIATE_REWARDS_TO_TREASURY]: "Affiliate rewards paid to the \"assetclaw\" referral code owner.",
+    [UI_FEES_TO_TREASURY]: "The 0.05% fee traders pay on trades placed through AssetClaw, collected by the AssetClaw treasury wallet.",
+    [AFFILIATE_REWARDS_TO_TREASURY]: "Referral rewards GMX pays out of its trading fees, collected by the AssetClaw treasury wallet.",
   },
 };
 
