@@ -6,9 +6,8 @@ import * as sdk from "@defillama/sdk";
 import PromisePool from "@supercharge/promise-pool";
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
-import { decodePlutusData } from "../../helpers/cardano";
+import { decodePlutusData, PlutusData } from "../../helpers/cardano";
 import { METRIC } from "../../helpers/metrics";
-import { fields, poolState } from "./poolState";
 import pools from "./pools.json";
 import { openInterest } from "./accrual";
 import { appliedPayment } from "./service";
@@ -19,9 +18,29 @@ const REPAY = "Repayment Service";
 
 // Live markets from https://surflending.org/api/getPoolIds; `from` is the pool creation block.
 type Market = typeof pools[number];
+type Utxo = { address: string; amount: { unit: string; quantity: string }[]; inline_datum: string | null };
 const cardano = sdk.chains.cardano;
 const TO_LENDERS = "Borrow Interest To Lenders";
 const TO_RESERVE = "Borrow Interest To Protocol Reserve";
+
+function fields(value: PlutusData, count: number): PlutusData[] {
+  if (typeof value !== "object" || !("fields" in value) || value.constructor !== 0 || value.fields.length !== count)
+    throw new Error("Surf Lending: unexpected pool datum");
+  return value.fields;
+}
+
+function poolState(utxos: Utxo[], pool: Market) {
+  const matches = utxos.filter(u => u.address === pool.address && u.amount.some(a => a.unit === pool.nft && a.quantity === "1"));
+  if (!matches.length) return;
+  if (matches.length !== 1 || !matches[0].inline_datum) throw new Error(`Surf Lending: missing unique datum for ${pool.poolId}`);
+
+  const [ref, supplied, borrowed, reserve, shares] = fields(decodePlutusData(matches[0].inline_datum), 5);
+  const [hash, index] = fields(ref, 2);
+  if (`${hash}:${index}` !== pool.poolId || typeof supplied !== "bigint" || typeof borrowed !== "bigint" ||
+      typeof reserve !== "bigint" || typeof shares !== "bigint" || supplied < 0n || borrowed < 0n || reserve < 0n || shares < 0n)
+    throw new Error(`Surf Lending: invalid pool state for ${pool.poolId}`);
+  return { supplied, borrowed, reserve, shares };
+}
 
 // Shelley epoch 208 began 2020-07-29 21:44:51 UTC; epochs last 5 days.
 const EPOCH_SECONDS = 432000;
