@@ -16,6 +16,12 @@ function getUnixTimeNow() {
   return Math.floor(Date.now() / 1000)
 }
 
+// the sdk throws a plain object without a message when every RPC fails; url paths are cut because they can hold API keys
+function getErrorMessage(error: any): string {
+  if (!error?.llamaRPCError) return String(error?.message ?? error)
+  return sdk.util.formError(error).message.replace(/(https?:\/\/[^\/\s]+)\/\S*/g, '$1')
+}
+
 function genUID(length: number = 10): string {
   const characters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
   let result = ''
@@ -383,7 +389,7 @@ async function _runAdapter({
       if (!allowChainFailures) throw error
 
       removeChainData(chain)
-      failedChains.push({ chain, error: String((error as any)?.message ?? error).slice(0, 2000) })
+      failedChains.push({ chain, error: getErrorMessage(error).slice(0, 2000) })
       return undefined
     }
   }
