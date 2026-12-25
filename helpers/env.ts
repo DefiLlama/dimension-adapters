@@ -56,6 +56,8 @@ const DEFAULTS: any = {
   FUSE_RPC: 'https://explorer-node.fuse.io',
   SWELLCHAIN_ARCHIVAL_RPC: 'https://explorer.swellnetwork.io/api/eth-rpc',
   PULSECHAIN_ARCHIVAL_RPC: 'https://api.scan.pulsechain.com/api/eth-rpc',
+  // nodes with full log history: rpc.degenprotocol.io in the sdk list answers older ranges with 0 logs and no error
+  PULSE_RPC: 'https://rpc.pulsechain.com,https://369.rpc.thirdweb.com,https://rpc.pulseheartbeat.com',
   XRPL_EVM_RPC: 'https://explorer.xrplevm.org/api/eth-rpc',
   MANTLE_ARCHIVAL_RPC: 'https://explorer.mantle.xyz/api/eth-rpc',
   GATELAYER_RPC: 'https://www.gatescan.org/gatelayer/api/eth-rpc',

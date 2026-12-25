@@ -675,7 +675,7 @@ export const getUniV2LogAdapter: any = (v2Config: UniV2Config): FetchV2 => {
     // the multiCall even with permitFailure. A pair's stable flag never changes, so read it at the head there.
     const stableApi = useSyncReserves ? new ChainApi({ chain }) : api
     const isStablePair = noStablePairs ? [] : await stableApi.multiCall({ abi: 'bool:stable', calls: pairIds, permitFailure: true })
-    const pairFeeRates: (number | null)[] | undefined = pairFee && (await api.multiCall({ abi: pairFee.abi, calls: pairIds, permitFailure: true })).map((fee: string | null) => fee == null ? null : Number(fee) / pairFee.denominator)
+    const pairFeeRates: number[] | undefined = pairFee && (await api.multiCall({ abi: pairFee.abi, calls: pairIds })).map((fee: string) => Number(fee) / pairFee.denominator)
 
     const allLogs = preScannedSwapLogs
       ? pairIds.map(pair => preScannedSwapLogs![pair].map((log: any) => log.args))
@@ -686,8 +686,7 @@ export const getUniV2LogAdapter: any = (v2Config: UniV2Config): FetchV2 => {
       if (!logs.length) return;
       const pair = pairIds[index]
       if (blacklistPoolsSet && blacklistPoolsSet.has(pair.toLowerCase())) return;
-      if (pairFeeRates && pairFeeRates[index] == null) return;
-      let _fees = pairFeeRates ? pairFeeRates[index]! : isStablePair[index] ? stableFees : fees
+      let _fees = pairFeeRates ? pairFeeRates[index] : isStablePair[index] ? stableFees : fees
       const [token0, token1] = pairObject[pair]
       const trackNonCore = skipPoolFilter && !isCoreAsset(chain, token0) && !isCoreAsset(chain, token1) && !whitelistPoolsSet?.has(pair.toLowerCase())
       logs.forEach((log: any) => {
@@ -757,6 +756,20 @@ const defaultAlgebraV3PoolCreatedEvent = 'event Pool (address indexed token0, ad
 const defaultFeeChangeEvent = 'event SetFee(uint24 feeOld, uint24 feeNew)'
 // Algebra Constants.COMMUNITY_FEE_DENOMINATOR, same on V1.9 and Integral
 const COMMUNITY_FEE_DENOMINATOR = 1e3
+
+// Pools of a V3 factory that swapped in the window: the Swap emitters that factory.getPool confirms
+export async function getPoolsFromSwapLogs(options: FetchOptions, factory: string, swapEvent = defaultV3SwapEvent): Promise<string[]> {
+  const swapLogs = await options.getLogs({ noTarget: true, eventAbi: swapEvent, onlyArgs: false })
+  const emitters = [...new Set<string>(swapLogs.map((log: any) => log.address.toLowerCase()))]
+  const [token0s, token1s, fees] = await Promise.all(
+    ['address:token0', 'address:token1', 'function fee() view returns (uint24)'].map(abi => options.api.multiCall({ abi, calls: emitters, permitFailure: true }))
+  )
+  const candidates = emitters
+    .map((pool, i) => ({ pool, params: [token0s[i], token1s[i], fees[i]] }))
+    .filter(({ params }) => params.every(param => param != null))
+  const registered = await options.api.multiCall({ target: factory, abi: 'function getPool(address,address,uint24) view returns (address)', calls: candidates.map(({ params }) => ({ params })) })
+  return candidates.filter(({ pool }, i) => registered[i]?.toLowerCase() === pool).map(({ pool }) => pool)
+}
 
 export const getUniV3LogAdapter: any = ({ factory, extraKey, poolCreatedEvent, swapEvent = defaultV3SwapEvent, customLogic, isAlgebraV3 = false, isAlgebraV2 = false, feeFromSlot0 = false, feeChangeEvent = defaultFeeChangeEvent, userFeesRatio, revenueRatio, protocolRevenueRatio, holdersRevenueRatio, blacklistPools, whitelistPools, blacklistTokens, blacklistedAddresses, pools, getRevenueRatio, dynamicProtocolFees = false, algebraCommunityFee = false, noStateReads = false, protocolFeesInSwapEvent = false, scanLogsByTopic }: UniV3Config): FetchV2 => {
   const blacklistedAddressesSet = blacklistedAddresses ? new Set(blacklistedAddresses.map(i => i.toLowerCase())) : null
