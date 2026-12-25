@@ -1,13 +1,18 @@
-import { Balances } from "@defillama/sdk";
+import { Balances, ChainApi } from "@defillama/sdk";
+import { encodeBytes32String } from "ethers";
 import { FetchOptions, FetchResultV2, SimpleAdapter } from "../../adapters/types";
+import ADDRESSES from "../../helpers/coreAssets.json";
 import { METRIC } from "../../helpers/metrics";
 import { GearboxAbis, GearboxConfigs, IGearboxService } from "./configs";
 
 const ONE_ETHER_IN_WEI = 1e18
 const ONE_RAY_IN_WEI = 1e27
 const PERCENTAGE_FACTOR = 1e4
-const INTEREST_FEE = 0.0025 // 0.25%
+const SECONDS_PER_YEAR = 365 * 24 * 60 * 60
 const REPAY_PROFIT = 'Performance Profit'
+const REPAY_PROFIT_TO_CURATORS = 'Performance Profit To Curators'
+// same address on every chain: https://github.com/Gearbox-protocol/sdk/blob/master/src/onchain/constants/address-provider.ts
+const ADDRESS_PROVIDER = '0xF7f0a609BfAb9a0A98786951ef10e5FE26cC1E38'
 
 interface GearboxBalances {
   dailyFees: Balances;
@@ -18,11 +23,44 @@ interface GearboxBalances {
 
 interface GearboxPool extends IGearboxService {
   token: string;
+  daoShare: number;
 }
 
 async function getDeployedPools(options: FetchOptions, services: Array<IGearboxService>, tokenAbi: string): Promise<Array<GearboxPool>> {
   const tokens = await options.fromApi.multiCall({ abi: tokenAbi, calls: services.map(service => service.pool), permitFailure: true })
-  return services.map((service, i) => ({ ...service, token: tokens[i] })).filter(pool => pool.token)
+  return services.map((service, i) => ({ ...service, token: tokens[i], daoShare: 1 })).filter(pool => pool.token)
+}
+
+async function getProviderAddress(api: ChainApi, key: string): Promise<string> {
+  const address = await api.call({ target: ADDRESS_PROVIDER, abi: GearboxAbis.ProviderAddress, params: [encodeBytes32String(key), 0], permitFailure: true })
+  return address ?? ADDRESSES.null
+}
+
+async function getDaoShares(api: ChainApi, pools: Array<string>): Promise<Array<number>> {
+  const daoTreasury = await getProviderAddress(api, 'TREASURY')
+  const splitters = await api.multiCall({ abi: 'address:treasury', calls: pools })
+  const poolSplits = await api.multiCall({ abi: GearboxAbis.PoolSplit, calls: pools.map((pool, i) => ({ target: splitters[i], params: [pool] })) })
+  const defaultSplits = await api.multiCall({ abi: GearboxAbis.DefaultSplit, calls: splitters })
+  return poolSplits.map((poolSplit, i) => {
+    const { receivers, proportions } = poolSplit.initialized ? poolSplit : defaultSplits[i]
+    const daoIndex = receivers.findIndex((receiver: string) => receiver.toLowerCase() === daoTreasury.toLowerCase())
+    return daoIndex === -1 ? 0 : Number(proportions[daoIndex]) / PERCENTAGE_FACTOR
+  })
+}
+
+async function getV31Pools({ api, fromApi }: FetchOptions): Promise<Array<GearboxPool>> {
+  const factory = await getProviderAddress(fromApi, 'MARKET_CONFIGURATOR_FACTORY')
+  if (factory === ADDRESSES.null) return []
+  const configurators = await fromApi.call({ target: factory, abi: 'address[]:getMarketConfigurators' })
+  const shutdownConfigurators = await fromApi.call({ target: factory, abi: 'address[]:getShutdownMarketConfigurators' })
+  const registers = await fromApi.multiCall({ abi: 'address:contractsRegister', calls: [...configurators, ...shutdownConfigurators] })
+  const activePools = await fromApi.multiCall({ abi: 'address[]:getPools', calls: registers })
+  const shutdownPools = await fromApi.multiCall({ abi: 'address[]:getShutdownPools', calls: registers })
+  const pools: Array<string> = [...activePools, ...shutdownPools].flat()
+
+  const tokens = await api.multiCall({ abi: 'address:asset', calls: pools })
+  const daoShares = await getDaoShares(api, pools)
+  return pools.map((pool, i) => ({ version: 3, pool, token: tokens[i], daoShare: daoShares[i] }))
 }
 
 function addBorrowInterest(balances: GearboxBalances, token: string, interest: number, interestFeeRate: number) {
@@ -34,19 +72,27 @@ function addBorrowInterest(balances: GearboxBalances, token: string, interest: n
 }
 
 async function addRepayProfit(options: FetchOptions, balances: GearboxBalances, pools: Array<GearboxPool>, uncoveredLossAbi: string) {
-  const targets = pools.map(pool => pool.pool)
-  const [repayEvents, uncoveredLossEvents] = await Promise.all([
-    options.getLogs({ eventAbi: GearboxAbis.PoolRepay, targets, flatten: false }),
-    options.getLogs({ eventAbi: uncoveredLossAbi, targets, flatten: false }),
+  const { maxBlockRange } = GearboxConfigs[options.chain]
+  const logOptions = { targets: pools.map(pool => pool.pool), entireLog: true, parseLog: true, maxBlockRange }
+  const [repayLogs, uncoveredLossLogs] = await Promise.all([
+    options.getLogs({ eventAbi: GearboxAbis.PoolRepay, ...logOptions }),
+    options.getLogs({ eventAbi: uncoveredLossAbi, ...logOptions }),
   ])
-  pools.forEach(({ token }, i) => {
-    let treasuryProfit = 0
-    for (const event of repayEvents[i]) treasuryProfit += Number(event.profit) - Number(event.loss)
-    for (const event of uncoveredLossEvents[i]) treasuryProfit += Number(event.loss)
-    balances.dailyFees.add(token, treasuryProfit, REPAY_PROFIT)
-    balances.dailyRevenue.add(token, treasuryProfit, REPAY_PROFIT)
-    balances.dailyProtocolRevenue.add(token, treasuryProfit, REPAY_PROFIT)
-  })
+  const poolByAddress = Object.fromEntries(pools.map(pool => [pool.pool.toLowerCase(), pool]))
+  const addTreasuryProfit = (poolAddress: string, profit: number) => {
+    const { token, daoShare } = poolByAddress[poolAddress.toLowerCase()]
+    balances.dailyFees.add(token, profit, REPAY_PROFIT)
+    balances.dailyRevenue.add(token, profit * daoShare, REPAY_PROFIT)
+    balances.dailyProtocolRevenue.add(token, profit * daoShare, REPAY_PROFIT)
+    balances.dailySupplySideRevenue.add(token, profit * (1 - daoShare), REPAY_PROFIT_TO_CURATORS)
+  }
+  for (const { address, args } of repayLogs) addTreasuryProfit(address, Number(args.profit) - Number(args.loss))
+  for (const { address, args } of uncoveredLossLogs) {
+    const { token } = poolByAddress[address.toLowerCase()]
+    addTreasuryProfit(address, Number(args.loss))
+    balances.dailyFees.add(token, -Number(args.loss), METRIC.BORROW_INTEREST)
+    balances.dailySupplySideRevenue.add(token, -Number(args.loss), METRIC.BORROW_INTEREST)
+  }
 }
 
 async function processV2Services(options: FetchOptions, balances: GearboxBalances, services: Array<IGearboxService>) {
@@ -74,19 +120,20 @@ async function processV2Services(options: FetchOptions, balances: GearboxBalance
 }
 
 async function processV3Services(options: FetchOptions, balances: GearboxBalances, services: Array<IGearboxService>) {
-  const pools = await getDeployedPools(options, services, 'address:asset')
+  const pools = [...await getDeployedPools(options, services, 'address:asset'), ...await getV31Pools(options)]
   if (!pools.length) return
   const targets = pools.map(pool => pool.pool)
 
-  const totalAssets = await options.api.multiCall({ abi: 'uint256:totalAssets', calls: targets })
-  const decimals = await options.api.multiCall({ abi: 'uint8:decimals', calls: targets })
-  const oneShareCalls = targets.map((target, i) => ({ target, params: [String(10 ** Number(decimals[i]))] }))
-  const indexBefore = await options.fromApi.multiCall({ abi: 'function convertToAssets(uint256) view returns (uint256)', calls: oneShareCalls })
-  const indexAfter = await options.toApi.multiCall({ abi: 'function convertToAssets(uint256) view returns (uint256)', calls: oneShareCalls })
+  const borrowed = await options.api.multiCall({ abi: 'uint256:totalBorrowed', calls: targets })
+  const borrowRates = await options.api.multiCall({ abi: 'uint256:baseInterestRate', calls: targets })
+  const yearlyQuotaInterest = await options.api.multiCall({ abi: 'uint256:quotaRevenue', calls: targets })
+  const yearFraction = (options.toTimestamp - options.fromTimestamp) / SECONDS_PER_YEAR
 
   pools.forEach(({ token }, i) => {
-    const interest = (Number(indexAfter[i]) - Number(indexBefore[i])) * Number(totalAssets[i]) / 10 ** Number(decimals[i])
-    addBorrowInterest(balances, token, interest, INTEREST_FEE)
+    const yearlyBaseInterest = Number(borrowed[i]) * Number(borrowRates[i]) / ONE_RAY_IN_WEI
+    const lenderInterest = (yearlyBaseInterest + Number(yearlyQuotaInterest[i])) * yearFraction
+    balances.dailyFees.add(token, lenderInterest, METRIC.BORROW_INTEREST)
+    balances.dailySupplySideRevenue.add(token, lenderInterest, METRIC.BORROW_INTEREST)
   })
 
   await addRepayProfit(options, balances, pools, GearboxAbis.PoolUncoveredLossV3)
@@ -108,29 +155,29 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
 }
 
 const methodology = {
-  Fees: 'Borrow interest paid by borrowers, plus the profit the Gearbox treasury takes when credit accounts repay or are liquidated, net of the bad-debt losses the treasury covers.',
-  Revenue: 'Share of borrow interest and repayment profit that goes to the Gearbox treasury, net of the bad-debt losses it covers.',
-  SupplySideRevenue: 'Borrow interest paid to passive lenders, minus bad-debt losses the treasury could not cover.',
-  ProtocolRevenue: 'Share of borrow interest and repayment profit that goes to the Gearbox treasury, net of the bad-debt losses it covers.',
+  Fees: 'Borrow interest paid by borrowers, plus the interest cut and liquidation fees Gearbox takes when credit accounts repay or are liquidated, net of the bad-debt losses it covers.',
+  Revenue: 'Interest cut and liquidation fees that go to the Gearbox DAO treasury when credit accounts repay or are liquidated, net of the bad-debt losses it covers. Excludes the share of V3.1 market curators.',
+  SupplySideRevenue: 'Borrow interest paid to passive lenders, minus bad-debt losses not covered by Gearbox, plus the share of the interest cut and liquidation fees that goes to V3.1 market curators.',
+  ProtocolRevenue: 'Interest cut and liquidation fees that go to the Gearbox DAO treasury when credit accounts repay or are liquidated, net of the bad-debt losses it covers. Excludes the share of V3.1 market curators.',
   HoldersRevenue: 'No revenue share to GEAR token holders.',
+}
+
+const revenueBreakdown = {
+  [METRIC.BORROW_INTEREST]: 'Share of V2 borrow interest collected by the Gearbox treasury.',
+  [REPAY_PROFIT]: 'Interest cut and liquidation fees paid to the Gearbox DAO treasury, net of the bad-debt losses it covers.',
 }
 
 const breakdownMethodology = {
   Fees: {
-    [METRIC.BORROW_INTEREST]: 'Interest paid by borrowers on all credit accounts, minus bad-debt losses passed to lenders when the treasury cannot cover them.',
-    [REPAY_PROFIT]: 'Profit the Gearbox treasury takes when credit accounts repay or are liquidated, net of the bad-debt losses it covers.',
+    [METRIC.BORROW_INTEREST]: 'Interest paid by borrowers on all credit accounts, minus bad-debt losses passed to lenders.',
+    [REPAY_PROFIT]: 'Interest cut and liquidation fees taken when credit accounts repay or are liquidated, net of the bad-debt losses covered from them.',
   },
   SupplySideRevenue: {
-    [METRIC.BORROW_INTEREST]: 'Interest paid by credit accounts to passive lenders, minus bad-debt losses the treasury could not cover.',
+    [METRIC.BORROW_INTEREST]: 'Interest paid by credit accounts to passive lenders, minus bad-debt losses passed to them.',
+    [REPAY_PROFIT_TO_CURATORS]: 'Share of the interest cut and liquidation fees that V3.1 markets pay to their curators, net of bad-debt losses.',
   },
-  Revenue: {
-    [METRIC.BORROW_INTEREST]: 'Share of borrow interest collected by the Gearbox treasury.',
-    [REPAY_PROFIT]: 'Profit the Gearbox treasury takes when credit accounts repay or are liquidated, net of the bad-debt losses it covers.',
-  },
-  ProtocolRevenue: {
-    [METRIC.BORROW_INTEREST]: 'Share of borrow interest collected by the Gearbox treasury.',
-    [REPAY_PROFIT]: 'Profit the Gearbox treasury takes when credit accounts repay or are liquidated, net of the bad-debt losses it covers.',
-  },
+  Revenue: revenueBreakdown,
+  ProtocolRevenue: revenueBreakdown,
 }
 
 const adapter: SimpleAdapter = {
