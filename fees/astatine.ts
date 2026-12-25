@@ -37,11 +37,19 @@ const MAX_SEARCH_STEPS = 32;
 const MAX_STATE_BLOCK_ATTEMPTS = 3;
 const MAX_UINT256 = (1n << 256n) - 1n;
 const UINT256_WORD_RE = /^0x[0-9a-fA-F]{64}$/;
+// Astatine mainnet deployment begins at block 195421043 (public manifest:
+// https://github.com/Jecta-ai/astatine-miner/blob/main/deployments/mainnet.toml).
+// Block 196000000 is a conservative deployment-era RPC lower bound that predates the adapter start
+// (2026-12-16T00:00:00Z) and is available from the keyless Injective RPC. Only its live header is
+// used to estimate a fallback candidate; canonical header verification still decides the boundary.
+const FALLBACK_LOWER_BOUND_BLOCK = 196_000_000;
 
 const FEE_LABEL = "Submission Fees";
 const REVENUE_LABEL = "Submission Fees To Protocol";
+const PROTOCOL_REVENUE_LABEL = "Submission Fees Retained By Protocol";
 
 type Header = { number: number; timestamp: number };
+class BlockNotFoundError extends Error {}
 class StateBlockMismatchError extends Error {}
 type CacheEntry<T> = { promise: Promise<T>; expiresAt: number };
 
@@ -95,11 +103,31 @@ function parseHeader(block: unknown, context: string): Header {
   return { number, timestamp };
 }
 
+function errorText(error: unknown): string {
+  if (typeof error === "string") return error;
+  if (error instanceof Error) return error.message;
+  try {
+    return JSON.stringify(error);
+  } catch {
+    return String(error);
+  }
+}
+
 async function getHeader(blockNumber: number): Promise<Header> {
   if (!Number.isInteger(blockNumber) || blockNumber < 0) throw new Error(`Astatine: invalid block number ${blockNumber}`);
   return cached(headerCache, blockNumber, async () => {
-    const block = await injectiveProvider().getBlock(blockNumber);
-    if (!block) throw new Error(`Astatine: block header ${blockNumber} not found`);
+    let block: unknown;
+    try {
+      block = await injectiveProvider().getBlock(blockNumber);
+    } catch (error) {
+      // ethers/LlamaProvider throws for heights above the current head ("block 0x... not found").
+      // Normalize only that missing-block case; transport/parse errors must still propagate.
+      if (/\bblock (?:0x[0-9a-f]+|\d+) not found\b/i.test(errorText(error))) {
+        throw new BlockNotFoundError(`Astatine: block header ${blockNumber} not found`);
+      }
+      throw error;
+    }
+    if (!block) throw new BlockNotFoundError(`Astatine: block header ${blockNumber} not found`);
     const header = parseHeader(block, `block ${blockNumber}`);
     if (header.number !== blockNumber) {
       throw new Error(`Astatine: invalid header for block ${blockNumber}`);
@@ -133,10 +161,59 @@ async function getBlockHint(timestamp: number): Promise<number> {
   return height;
 }
 
+async function getFallbackBlockHint(target: number): Promise<number> {
+  // coins.llama.fi is only a search hint. If it is unavailable, estimate a candidate from verified
+  // Injective RPC headers; resolveBoundary below still brackets/binary-searches and verifies the
+  // canonical boundary against adjacent headers (repeated/missing timestamp rules remain intact).
+  const latest = await getLatestHeader();
+  if (latest.timestamp < target) {
+    throw new Error(`Astatine: timestamp ${target} is after chain head ${latest.number}`);
+  }
+  if (latest.number <= FALLBACK_LOWER_BOUND_BLOCK) {
+    throw new Error(`Astatine: RPC block hint fallback unavailable at chain head ${latest.number}`);
+  }
+  const lower = await getHeader(FALLBACK_LOWER_BOUND_BLOCK);
+  if (lower.timestamp >= target) {
+    throw new Error(`Astatine: timestamp ${target} predates RPC block hint fallback lower bound`);
+  }
+  if (latest.timestamp <= lower.timestamp) {
+    throw new Error(`Astatine: RPC block hint fallback requires monotonic head headers`);
+  }
+  const blocksPerSecond = (latest.number - lower.number) / (latest.timestamp - lower.timestamp);
+  const estimated = latest.number - Math.round((latest.timestamp - target) * blocksPerSecond);
+  if (!Number.isSafeInteger(estimated)) {
+    throw new Error(`Astatine: invalid RPC block hint estimate for timestamp ${target}`);
+  }
+  return Math.min(latest.number, Math.max(lower.number + 1, estimated));
+}
+
+async function getHintCandidate(target: number): Promise<{ height: number; fallback: boolean }> {
+  try {
+    return { height: await getBlockHint(target), fallback: false };
+  } catch {
+    return { height: await getFallbackBlockHint(target), fallback: true };
+  }
+}
+
 async function resolveBoundary(target: number): Promise<number> {
   // The block hint is untrusted: bracket with headers until ts(lo) < target <= ts(hi), then binary search.
-  const hint = await getBlockHint(target);
-  const hintHeader = await getHeader(hint);
+  const candidate = await getHintCandidate(target);
+  let hint = candidate.height;
+  let hintHeader: Header;
+  try {
+    hintHeader = await getHeader(hint);
+  } catch (error) {
+    if (candidate.fallback || !(error instanceof BlockNotFoundError)) throw error;
+    // A syntactic hint can still be beyond the RPC head; retry once with the RPC-derived
+    // candidate. Malformed headers and provider errors still propagate unchanged.
+    try {
+      hint = await getFallbackBlockHint(target);
+      hintHeader = await getHeader(hint);
+    } catch (fallbackError) {
+      if (fallbackError instanceof Error && /after chain head/.test(fallbackError.message)) throw fallbackError;
+      throw error;
+    }
+  }
   let lo = -1;
   let hi = -1;
 
@@ -300,7 +377,19 @@ async function fetch(options: FetchOptions) {
     throw new Error(`Astatine: invalid interval [${options.startTimestamp}, ${options.endTimestamp})`);
   }
   const startBlock = await firstBlockAtOrAfter(options.startTimestamp);
-  const endBlock = (await firstBlockAtOrAfter(options.endTimestamp)) - 1;
+  const endBoundaryBlock = await firstBlockAtOrAfter(options.endTimestamp);
+  const dailyFees = options.createBalances();
+  const dailyRevenue = options.createBalances();
+  const dailyProtocolRevenue = options.createBalances();
+  if (startBlock === endBoundaryBlock) {
+    // Both independently verified boundaries resolve to the same block, proving there is no block
+    // with timestamp in [startTimestamp, endTimestamp). No miner-state reads are needed.
+    dailyFees.addGasToken(0n, FEE_LABEL);
+    dailyRevenue.addGasToken(0n, REVENUE_LABEL);
+    dailyProtocolRevenue.addGasToken(0n, PROTOCOL_REVENUE_LABEL);
+    return { dailyFees, dailyRevenue, dailyProtocolRevenue };
+  }
+  const endBlock = endBoundaryBlock - 1;
   const baselineBlock = startBlock - 1;
   if (baselineBlock < 0 || endBlock < startBlock) {
     throw new Error(`Astatine: invalid block range [${startBlock}, ${endBlock}]`);
@@ -316,11 +405,10 @@ async function fetch(options: FetchOptions) {
     feeDelta += after[i] - before[i];
   }
 
-  const dailyFees = options.createBalances();
-  const dailyRevenue = options.createBalances();
   dailyFees.addGasToken(feeDelta, FEE_LABEL);
   dailyRevenue.addGasToken(feeDelta, REVENUE_LABEL);
-  return { dailyFees, dailyRevenue };
+  dailyProtocolRevenue.addGasToken(feeDelta, PROTOCOL_REVENUE_LABEL);
+  return { dailyFees, dailyRevenue, dailyProtocolRevenue };
 }
 
 const adapter: SimpleAdapter = {
@@ -334,6 +422,8 @@ const adapter: SimpleAdapter = {
       "Native INJ fees paid by miners submitting computational proofs across nine Astatine mining contracts. Includes paid submissions rejected as invalid or not better. Excludes reverted transactions and network gas fees.",
     Revenue:
       "All mining submission fees accrued by Astatine. Mining rewards are distributed separately from prefunded AST reserves.",
+    ProtocolRevenue:
+      "Submission fees accrued by Astatine are currently retained by the protocol in the nine miner contracts; no fee split to stakers, treasury payouts, or buybacks is active yet.",
   },
   breakdownMethodology: {
     Fees: {
@@ -343,6 +433,10 @@ const adapter: SimpleAdapter = {
     Revenue: {
       [REVENUE_LABEL]:
         "All mining submission fees accrued by Astatine; mining rewards are distributed separately from prefunded AST reserves.",
+    },
+    ProtocolRevenue: {
+      [PROTOCOL_REVENUE_LABEL]:
+        "Submission fees accrued by Astatine are currently retained by the protocol in the nine miner contracts; no fee split to stakers, treasury payouts, or buybacks is active yet.",
     },
   },
 };
