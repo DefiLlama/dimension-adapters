@@ -45,8 +45,11 @@ const fetch = async (options: FetchOptions) => {
 
     -- 3. Cross-chain sells: USDC paid by Relay solvers to FastSwap user wallets.
     --    Solvers approximated as wallets that withdrew USDC from the Relay vault in the window (as in dexs/fomo).
+    --    Users are wallets paying the sponsor (network cost) or the Relay vault; other senders are AMM pools.
     users AS (
-      SELECT DISTINCT from_address AS wallet FROM sponsored WHERE from_address NOT IN ('${SPONSOR}', '${RELAY_VAULT}')
+      SELECT DISTINCT from_address AS wallet FROM sponsored
+      WHERE to_address IN ('${SPONSOR}', '${RELAY_VAULT}')
+        AND from_address NOT IN ('${SPONSOR}', '${RELAY_VAULT}')
     ),
     solvers AS (
       SELECT DISTINCT to_address AS wallet
@@ -99,7 +102,8 @@ const adapter: SimpleAdapter = {
       "USD volume of spot trades made through the FastSwap app, measured on Solana where user balances are held. " +
       "Includes Solana swaps (routed via Jupiter, counted once per swap at the USDC side) and trades of coins on other chains executed via Relay " +
       "(buys as sponsored USDC deposits into the Relay depository, sells as USDC fills from Relay solvers to FastSwap user wallets). " +
-      "Each trade is counted once regardless of the coin's chain. USDT deposit conversions are excluded.",
+      "Each trade is counted once regardless of the coin's chain. Also includes deposits from and withdrawals to other chains made through Relay, " +
+      "which look the same as trades on Solana. Excludes USDT deposit conversions.",
   },
 };
 
