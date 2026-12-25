@@ -2,7 +2,11 @@ import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { addOneToken } from "../../helpers/prices";
 
-const BYZANLINK_SOURCE = "dhgh7VRLtcqZXySwtUwRU5CeFopHsZc7";
+// KyberSwap client ids of Byzanlink, lowercase: past swaps carry the old id on-chain, new swaps the new one
+const BYZANLINK_SOURCES = new Set([
+  "dhgh7VRLtcqZXySwtUwRU5CeFopHsZc7", // old id
+  "byzanlink-aggregator", // new id
+].map((source) => source.toLowerCase()));
 const BYZANLINK_INTEGRATOR = "0x5bf9e1af9eaFe63344FBB3D227503f9EB80D2B17".toLowerCase();
 
 const KYBER_ROUTER = "0x6131B5fae19EA4f9D964eAc0408E4408b66337b5";
@@ -24,7 +28,7 @@ const chainConfig: Record<string, { start: string; kyberRouter?: string; dzapRou
 const isByzanlink = (clientData: string) => {
   try {
     const { Source } = JSON.parse(Buffer.from(clientData.slice(2), "hex").toString());
-    return typeof Source === "string" && Source.toLowerCase() === BYZANLINK_SOURCE.toLowerCase();
+    return typeof Source === "string" && BYZANLINK_SOURCES.has(Source.toLowerCase());
   } catch {
     return false;
   }
@@ -172,7 +176,7 @@ const adapter: SimpleAdapter = {
   },
   breakdownMethodology: {
     Volume: {
-      KyberSwap: "Swaps routed through the KyberSwap MetaAggregationRouterV2 with the Byzanlink source, excluding wash trades (a wallet buying a token and selling the same amount back).",
+      KyberSwap: "Swaps routed through the KyberSwap MetaAggregationRouterV2 with a Byzanlink source, excluding wash trades (a wallet buying a token and selling the same amount back).",
       DZap: "Swaps routed through the DZap router with the Byzanlink integrator.",
     },
   },
