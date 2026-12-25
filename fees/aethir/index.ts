@@ -11,6 +11,15 @@ const SERVICE_FEE_BURNER = "0xf8ec8e8ecdbfbba4d073090152dfc6559c7ef531";
 const BURN_ADDRESS = "0x000000000000000000000000000000000000dEaD";
 const SERVICE_FEE_BURNS = "Service Fee Burns";
 
+// Deposits funded by wallets that had just claimed the same ATH as host rewards
+const RECYCLED_FEE_DEPOSITORS = new Set([
+    "0x2ebcc4575ba6c2bdc7724d2fae0da3d5532e3f50",
+    "0xd758f2f30e5ea44f4f4d2fe978586399e5c19a8e",
+    "0xcc2f974629eed52827c3aab042b775b40cddedba",
+    "0x1a09ff972d20b991bf98ac4ed153ac7522cdc74a",
+]);
+const isCustomer = (log: any) => !RECYCLED_FEE_DEPOSITORS.has(log.developer.toLowerCase());
+
 const DEPOSIT_SERVICE_FEE_EVENT = "event DepositServiceFee (address indexed developer, uint64 nonce, uint256 amount)";
 
 const WITHDRAW_SERVICE_FEE_EVENT = "event WithdrawServiceFee (address indexed developer, uint64 nonce, uint256 amount)";
@@ -28,9 +37,9 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
         target: AETHIR_CORE
     });
 
-    serviceFeeDepositLogs.forEach((deposit: any) => dailyFees.add(AETHIR_TOKEN, deposit.amount, METRIC.SERVICE_FEES));
+    serviceFeeDepositLogs.filter(isCustomer).forEach((deposit: any) => dailyFees.add(AETHIR_TOKEN, deposit.amount, METRIC.SERVICE_FEES));
 
-    serviceFeeWithdrawalLogs.forEach((withdraw: any) => dailyFees.subtractToken(AETHIR_TOKEN, withdraw.amount, METRIC.SERVICE_FEES));
+    serviceFeeWithdrawalLogs.filter(isCustomer).forEach((withdraw: any) => dailyFees.subtractToken(AETHIR_TOKEN, withdraw.amount, METRIC.SERVICE_FEES));
 
     const burns = await addTokensReceived({ options, token: AETHIR_TOKEN, fromAddressFilter: SERVICE_FEE_BURNER, target: BURN_ADDRESS });
     const dailyHoldersRevenue = options.createBalances();
@@ -50,7 +59,7 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
 }
 
 const methodology = {
-    Fees: "Service fees paid by developers to use aethir GPU services",
+    Fees: "Service fees paid by developers to use aethir GPU services, excluding deposits funded with recycled host rewards",
     Revenue: "20% protocol fees charged by aethir, including the share burned",
     ProtocolRevenue: "20% protocol fees charged by aethir, minus the ATH burned from service fees",
     HoldersRevenue: "ATH claimed from the service fee pool by Aethir's burn contract and sent to the burn address",

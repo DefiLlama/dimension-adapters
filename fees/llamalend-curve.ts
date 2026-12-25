@@ -153,11 +153,13 @@ const fetch: FetchV2 = async (options: FetchOptions) => {
     const events = swapEvents[i];
 
     const pricePerShareBefore = vaultPricePerShareBefore[i] ? vaultPricePerShareBefore[i] : 1e18;
-    const pricePerShareAfter = vaultPricePerShareAfter[i] ? vaultPricePerShareAfter[i]  : 1e18;
+    const pricePerShareAfter = vaultPricePerShareAfter[i];
     const totalAssets = vaultTotalAssets[i] ? vaultTotalAssets[i]  : 0;
 
+    if (pricePerShareAfter == null) throw new Error(`Missing closing pricePerShare for ${llamaVault.vault}`);
+
     if (pricePerShareBefore && pricePerShareAfter && totalAssets) {
-      const interestPaid = (Number(pricePerShareAfter) - Number(pricePerShareBefore)) * Number(totalAssets) / 1e18
+      const interestPaid = (Number(pricePerShareAfter) - Number(pricePerShareBefore)) * Number(totalAssets) / Number(pricePerShareBefore)
       dailyFees.add(llamaVault.borrowed_token, interestPaid, 'LlamaLend Borrow Interest')
     }
 

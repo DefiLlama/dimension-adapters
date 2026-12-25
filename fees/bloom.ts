@@ -241,6 +241,9 @@ async function fetchSolana(options: FetchOptions) {
   const solMintsSql = solMints.map((mint) => `'${mint}'`).join(', ');
   const stableMintsSql = SOLANA_STABLE_FEE_MINTS.map((mint) => `'${mint}'`).join(', ');
 
+  // The fee wallet also trades for itself: on 2024-12-19 it bought 767.92 SOL with USDC through Jupiter
+  // (5NGDh62rZZTy2s2q69yK5BbJhfDkKx3CJ73u5FJYTLxC7LprGrrmD9CeVZHbvP3JsVCaSt78ePkawKBH9EqjYm5v), and that SOL does not
+  // come from a trader. So an inflow in a transaction that the fee wallet signs is not a fee.
   // Stablecoin inflows count only in transactions that ran Bloom's program: the fee wallet also receives stablecoins from
   // its own Jupiter swaps (5,000 SOL into 1.16M USDC on 2025-01-29) and from deposits. Payouts are SOL only: the fee
   // wallet moves its stablecoins to the internal sweep wallet 3YtdHj6f.., not to traders.
@@ -253,7 +256,8 @@ async function fetchSolana(options: FetchOptions) {
         to_owner,
         token_mint_address,
         amount,
-        outer_executing_account
+        outer_executing_account,
+        tx_signer
       FROM
         tokens_solana.transfers
       WHERE
@@ -279,6 +283,7 @@ async function fetchSolana(options: FetchOptions) {
       SUM(CASE
         WHEN
           to_owner = '${feesWallet}'
+          AND (tx_signer IS NULL OR tx_signer <> '${feesWallet}')
           AND (
             from_owner IS NULL
             OR (

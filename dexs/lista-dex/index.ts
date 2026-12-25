@@ -51,6 +51,10 @@ async function prefetch(_options: FetchOptions): Promise<any> {
         const nextPage: MarketResponse = await getConfig(`lsita-dex-marketList-${page}`, marketListUrl(page));
         list.push(...(nextPage.data?.list ?? []));
     }
+    // An empty or short list would silently zero the smart-lending pools' volume and fees; fail instead so the run is retried.
+    const total = firstPage.data?.total ?? 0;
+    if (!total || list.length < total)
+        throw new Error(`lista-dex: market list returned ${list.length} of ${total} markets`);
 
     return { ...firstPage, data: { ...firstPage.data, list } };
 }

@@ -1,11 +1,13 @@
 import { FetchOptions, SimpleAdapter } from '../../adapters/types'
 import { getCache, setCache } from '../../helpers/cache'
 import { CHAIN } from '../../helpers/chains'
+import { getDateString } from '../../helpers/utils'
 import { httpGet } from '../../utils/fetchURL'
 
 const FEE_STATE_URL = 'https://mainnet-api1.bulk.trade/api/v1/feeState'
-const CACHE_SCHEMA = 1
+const CACHE_SCHEMA = 2
 const ACCOUNTING_TOLERANCE = 1e-6
+const DAY_SECONDS = 24 * 60 * 60
 
 type FeeCounters = {
   slot: number
@@ -25,15 +27,26 @@ type FeeScope = {
 }
 
 type FeeState = FeeCounters & {
+  stamp: number
   globalPolicyActive: boolean
   scopes: FeeScope[]
+}
+
+type FeeSnapshot = {
+  capturedAt: number
+  counters: FeeCounters
 }
 
 type FeeCache = {
   schema: number
   day: string
-  baseline: FeeCounters
-  latest: FeeCounters
+  baseline: FeeSnapshot
+  latest: FeeSnapshot
+}
+
+type FeeWindow = {
+  metrics: { fees: number; supplySideRevenue: number; revenue: number }
+  cache: FeeCache
 }
 
 function counters(state: FeeCounters): FeeCounters {
@@ -82,26 +95,41 @@ function validateProgress(previous: FeeCounters, current: FeeCounters) {
     throw new Error('BULK feeState counters regressed')
 }
 
-function deriveFeeWindow(current: FeeState, cached: FeeCache | undefined, day: string) {
-  validateCounters(current)
-  validatePolicy(current)
-  const latest = counters(current)
-  if (!cached)
-    return {
-      metrics: { fees: 0, supplySideRevenue: 0, revenue: 0 },
-      cache: { schema: CACHE_SCHEMA, day, baseline: latest, latest },
-    }
-  if (cached.schema !== CACHE_SCHEMA || typeof cached.day !== 'string' || day < cached.day)
+function snapshotTime(state: FeeState) {
+  if (!Number.isFinite(state.stamp) || state.stamp <= 0)
+    throw new Error('BULK feeState stamp is missing')
+  return Math.floor(state.stamp / 1e9) // stamp is in nanoseconds
+}
+
+// Linear estimate of the counters at 00:00 UTC, so fees from missed runs are not booked to the next day
+function snapshotAtMidnight(before: FeeSnapshot, after: FeeSnapshot): FeeSnapshot {
+  const midnight = Math.floor(after.capturedAt / DAY_SECONDS) * DAY_SECONDS
+  const share = (midnight - before.capturedAt) / (after.capturedAt - before.capturedAt)
+  const estimate = (key: keyof FeeCounters) => before.counters[key] + (after.counters[key] - before.counters[key]) * share
+  return {
+    capturedAt: midnight,
+    counters: {
+      slot: Math.floor(estimate('slot')),
+      settledFills: Math.floor(estimate('settledFills')),
+      totalMakerFees: estimate('totalMakerFees'),
+      totalTakerFees: estimate('totalTakerFees'),
+      totalProtocolSettlement: estimate('totalProtocolSettlement'),
+    },
+  }
+}
+
+function deriveFeeWindow(latest: FeeSnapshot, day: string, cached: FeeCache): FeeWindow {
+  if (typeof cached.day !== 'string' || day < cached.day)
     throw new Error('BULK fee cache day regressed')
-  validateCounters(cached.baseline)
-  validateCounters(cached.latest)
-  validateProgress(cached.baseline, cached.latest)
-  validateProgress(cached.latest, latest)
-  const baseline = day === cached.day ? cached.baseline : cached.latest
+  validateCounters(cached.baseline.counters)
+  validateCounters(cached.latest.counters)
+  validateProgress(cached.baseline.counters, cached.latest.counters)
+  validateProgress(cached.latest.counters, latest.counters)
+  const baseline = day === cached.day ? cached.baseline : snapshotAtMidnight(cached.latest, latest)
   const metrics = {
-    fees: -(latest.totalTakerFees - baseline.totalTakerFees),
-    supplySideRevenue: latest.totalMakerFees - baseline.totalMakerFees,
-    revenue: latest.totalProtocolSettlement - baseline.totalProtocolSettlement,
+    fees: -(latest.counters.totalTakerFees - baseline.counters.totalTakerFees),
+    supplySideRevenue: latest.counters.totalMakerFees - baseline.counters.totalMakerFees,
+    revenue: latest.counters.totalProtocolSettlement - baseline.counters.totalProtocolSettlement,
   }
   if (Math.abs(metrics.fees - metrics.supplySideRevenue - metrics.revenue) > ACCOUNTING_TOLERANCE)
     throw new Error('BULK daily fee accounting identity failed')
@@ -113,8 +141,18 @@ function deriveFeeWindow(current: FeeState, cached: FeeCache | undefined, day: s
 
 async function fetch(options: FetchOptions) {
   const state: FeeState = await httpGet(FEE_STATE_URL)
+  validateCounters(state)
+  validatePolicy(state)
+  const latest: FeeSnapshot = { capturedAt: snapshotTime(state), counters: counters(state) }
+  // day from the snapshot time: options.dateString is still the previous day in the 00:00 UTC run
+  const day = getDateString(latest.capturedAt)
+
   const cached = await getCache('bulk-trade', 'fee-state-v1')
-  const { metrics, cache } = deriveFeeWindow(state, Object.keys(cached).length ? cached as FeeCache : undefined, options.dateString)
+  if (cached.schema !== CACHE_SCHEMA) {
+    await setCache('bulk-trade', 'fee-state-v1', { schema: CACHE_SCHEMA, day, baseline: latest, latest })
+    throw new Error('BULK fee cache is empty; baseline seeded for the next run')
+  }
+  const { metrics, cache } = deriveFeeWindow(latest, day, cached as FeeCache)
   await setCache('bulk-trade', 'fee-state-v1', cache)
 
   const dailyFees = options.createBalances()

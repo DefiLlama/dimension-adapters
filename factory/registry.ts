@@ -72,6 +72,7 @@ const factoriesByAdapterType: { [adapterType: string]: string[] } = {
     'subscan',
     'polymarket:fees',
     'papertrade:fees',
+    'layerzero-atlas',
   ],
   'dexs': [
     'injectiveBigQuery',
@@ -95,6 +96,7 @@ const factoriesByAdapterType: { [adapterType: string]: string[] } = {
     'duneSolanaDex',
     'joeLiquidityBook',
     'curve',
+    'layerzero-atlas',
     // 'papertrade', // builder volume is not listed yet, see factory/papertrade.ts
   ],
   'aggregators': [],
@@ -126,6 +128,10 @@ const factoriesByAdapterType: { [adapterType: string]: string[] } = {
     'evmBridges',
     'opStackBridges',
     'arbitrumBridges',
+  ],
+  'incentives': [
+    'tokenTransferIncentives',
+    'evmEventIncentives',
   ],
 };
 

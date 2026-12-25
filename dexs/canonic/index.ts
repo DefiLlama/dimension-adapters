@@ -61,6 +61,7 @@ const methodology = {
 
 const adapter: SimpleAdapter = {
     version: 2,
+    deadFrom: '2026-12-20',
     pullHourly: true,
     fetch,
     methodology,

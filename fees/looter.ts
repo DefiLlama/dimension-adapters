@@ -20,7 +20,8 @@ const contract: any = {
 const fetch = async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
   if (options.chain === CHAIN.SOLANA) {
-    await getSolanaReceived({ options, target: contract[options.chain], balances: dailyFees })
+    // skip txs where the fee wallet also sends: its own SOL sales, not fees
+    await getSolanaReceived({ options, target: contract[options.chain], balances: dailyFees, blacklist_tx_senders: [contract[options.chain]] })
   } else {
     await getETHReceived({ options, target: contract[options.chain], balances: dailyFees })
   }

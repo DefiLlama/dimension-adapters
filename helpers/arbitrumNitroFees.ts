@@ -3,7 +3,7 @@ import { Interface } from "ethers";
 import { FetchOptions } from "../adapters/types";
 import ADDRESSES from "./coreAssets.json";
 
-// Gas fees of an Arbitrum Nitro (Orbit) chain, from balances instead of receipts (used by fees/elysium.ts and fees/edu-chain.ts).
+// Gas fees of an Arbitrum Nitro (Orbit) chain, from balances instead of receipts (used by fees/elysium.ts, fees/edu-chain.ts and fees/world-mobile.ts).
 // ArbOS credits every fee straight to a few fixed accounts, so the fees of a window are the balance growth of those accounts
 // from the state before the window's first block to the state after its last block. That is ~30 RPC reads per hourly window,
 // where receipts need one eth_getBlockReceipts per block, more than the keyless Conduit nodes these chains run on (~7 req/s) can serve.
@@ -134,9 +134,19 @@ async function getBlocksWithNonceChange(chain: string, account: string, stateBlo
   return blocks;
 }
 
+async function getBlockReceipts(chain: string, block: number): Promise<any[]> {
+  try {
+    const receipts = await rpcCall(chain, "eth_getBlockReceipts", [toHex(block)]);
+    if (Array.isArray(receipts)) return receipts;
+  } catch { } // not every node serves eth_getBlockReceipts (e.g. Alchemy's public World Mobile endpoint)
+  const { transactions } = await rpcCall(chain, "eth_getBlockByNumber", [toHex(block), false]);
+  const receipts: any[] = [];
+  for (const hash of transactions) receipts.push(await rpcCall(chain, "eth_getTransactionReceipt", [hash]));
+  return receipts;
+}
+
 async function getBlockFeesFromReceipts(chain: string, block: number, sinks: Set<string>): Promise<bigint> {
-  const receipts = await rpcCall(chain, "eth_getBlockReceipts", [toHex(block)]);
-  if (!Array.isArray(receipts)) throw new Error(`${chain}: eth_getBlockReceipts returned no receipts for block ${block}`);
+  const receipts = await getBlockReceipts(chain, block);
   return receipts.reduce((total: bigint, receipt: any) => {
     if (receipt.type === SUBMIT_RETRYABLE_TX_TYPE || sinks.has(receipt.from.toLowerCase())) return total;
     return total + BigInt(receipt.gasUsed) * BigInt(receipt.effectiveGasPrice);

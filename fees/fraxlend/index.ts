@@ -85,11 +85,12 @@ const fetch = async (options: FetchOptions) => {
       const interestOccuralLogs = interestOccuralLogs1.concat(interestOccuralLogs2);
 
       interestOccuralLogs.forEach((interest: any) => {
-        dailyFees.add(asset, interest.interestEarned, LABELS.BorrowInterest);
-        dailySupplySideRevenue.add(asset, interest.interestEarned, LABELS.LenderInterest);
-        
-        dailyFees.add(asset, interest.feesAmount, LABELS.BorrowInterest);
-        dailyRevenue.add(asset, interest.feesAmount, LABELS.InterestFee);
+        // feesAmount is minted to the protocol out of interestEarned
+        const interestEarned = BigInt(interest.interestEarned);
+        const feesAmount = BigInt(interest.feesAmount);
+        dailyFees.add(asset, interestEarned, LABELS.BorrowInterest);
+        dailyRevenue.add(asset, feesAmount, LABELS.InterestFee);
+        dailySupplySideRevenue.add(asset, interestEarned - feesAmount, LABELS.LenderInterest);
       });
 
       liquidationLogs.forEach((liquidation: any) => {
@@ -114,27 +115,26 @@ const adapter: SimpleAdapter = {
   fetch,
   adapter: configs,
   methodology: {
-    Fees: 'Includes Lenders interest, liquidation fee and 10% interest fee',
-    Revenue: '10% interest fee is considered as revenue',
-    ProtocolRevenue: 'All the interest earned by lenders',
-    SupplySideRevenue: 'All the interest earned by lenders',
+    Fees: 'Interest paid by borrowers, plus liquidation fees. The protocol fee is taken out of borrow interest.',
+    Revenue: 'Protocol fee taken out of borrow interest, plus liquidation fees.',
+    ProtocolRevenue: 'Protocol fee taken out of borrow interest, plus liquidation fees.',
+    SupplySideRevenue: 'Borrow interest left for lenders after the protocol fee.',
   },
   breakdownMethodology: {
     Fees: {
-      [LABELS.LenderInterest]: 'Interest earned by lenders.',
-      [LABELS.InterestFee]: '10% interest fee collected by the protocol.',
+      [LABELS.BorrowInterest]: 'Interest paid by borrowers, including the protocol fee.',
       [LABELS.LiquidationFee]: 'Liquidation fees paid in the collateral asset.',
     },
     Revenue: {
-      [LABELS.InterestFee]: '10% interest fee collected by the protocol.',
+      [LABELS.InterestFee]: 'Protocol fee taken out of borrow interest.',
       [LABELS.LiquidationFee]: 'Liquidation fees collected by protocol.',
     },
     ProtocolRevenue: {
-      [LABELS.InterestFee]: '10% interest fee collected by the protocol.',
+      [LABELS.InterestFee]: 'Protocol fee taken out of borrow interest.',
       [LABELS.LiquidationFee]: 'Liquidation fees collected by protocol.',
     },
     SupplySideRevenue: {
-      [LABELS.LenderInterest]: 'Interest earned by lenders.',
+      [LABELS.LenderInterest]: 'Borrow interest left for lenders after the protocol fee.',
     },
   },
 };

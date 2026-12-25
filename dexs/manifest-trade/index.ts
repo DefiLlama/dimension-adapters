@@ -4,9 +4,9 @@ import { httpGet } from '../../utils/fetchURL';
 import { getMultipleAccounts } from '../../helpers/solana';
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 
-const volumeEndpoint = "https://mfx-stats-mainnet.fly.dev/volume";
+const volumeEndpoint = "https://mfx-stats-mainnet-bonasa.fly.dev/volume";
 // per-market 24h volume from the same stats server; target_volume is the quote side in quote mint units
-const tickersEndpoint = "https://mfx-stats-mainnet.fly.dev/tickers";
+const tickersEndpoint = "https://mfx-stats-mainnet-bonasa.fly.dev/tickers";
 
 async function fetch(options: FetchOptions) {
   const response = await httpGet(volumeEndpoint);

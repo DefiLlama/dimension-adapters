@@ -30,6 +30,7 @@ const chainConfig: Record<string, { id: number, start: string, deadFrom?: string
   [CHAIN.ROBINHOOD]: { id: 4663, start: '2026-07-09' },
   [CHAIN.ARC]: { id: 5042, start: '2026-09-14' },
   [CHAIN.ELYSIUM]: { id: 99901, start: '2026-11-04' },
+  [CHAIN.RONIN]: { id: 2020, start: '2026-09-23' },
 };
 
 const fetch = async (options: FetchOptions) => {

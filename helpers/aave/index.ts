@@ -17,6 +17,9 @@ export interface AaveLendingPoolConfig {
   ignoreLiquidation?: boolean;
   ignoreFlashloan?: boolean;
 
+  // read getReserveNormalizedIncome instead of the stored liquidityIndex, which freezes while a reserve is paused or idle
+  useNormalizedIncome?: boolean;
+
   // Events from these transactions are not fees. Only for an incident whose logs are not
   // fees someone paid (AGENTS.md: exploit fees are excluded, not whitelisted). A fixed list
   // of past transaction hashes, so any day replays the same way. Drops LiquidationCall and
@@ -45,6 +48,15 @@ export interface AaveLendingPoolConfig {
   daoSupplierAssets?: {
     // reserve address => symbol used in the label, the reserve's aToken and the DAO-owned supplier addresses
     [key: string]: { symbol: string, aToken: string, suppliers: Array<string>, wrapper?: string, start?: number };
+  },
+
+  // Reserves partly supplied by accounts whose interest another listing of the same parent already books as
+  // its own fees. Their share of the supplier interest (same formula as daoSupplierAssets) is left out of
+  // Fees and SupplySideRevenue; the reserve factor is booked as usual. `start` (unix seconds) is the first
+  // window to leave out.
+  excludedSupplierAssets?: {
+    // reserve address => the reserve's aToken and the supplier addresses
+    [key: string]: { aToken: string, suppliers: Array<string>, start?: number };
   },
 }
 
@@ -75,6 +87,7 @@ const SECONDS_PER_YEAR = 365 * 24 * 60 * 60;
 const MAX_REASONABLE_SUPPLY_APR = 10; // 1000% APR
 const HIGH_RESERVE_FACTOR = 0.99;
 const FULL_UTILIZATION = 0.99;
+const MAX_READ_BLOCK_DRIFT_SECONDS = 60 * 60; // a block lookup can land a few minutes late, more on chains with sparse blocks; a read at the chain head is hours or more later
 
 export { parseStuckReserveSymbols };
 
@@ -139,6 +152,33 @@ export async function getPoolFees(pool: AaveLendingPoolConfig, options: FetchOpt
       }
     })
     if (matched.size !== wanted.size) {
+      // The cache names reserves as they are now. On a past day a named reserve may not be listed
+      // on the pool yet, or may have had another symbol, so look the unmatched symbols up on the
+      // pool as it is now and go by address: a reserve that is in this window's list is dropped,
+      // one that is not in it yet has nothing to drop. A symbol the pool does not have now
+      // either still skips the whole pool.
+      const unmatched = new Set([...wanted].filter(symbol => !matched.has(symbol)))
+      const currentApi = new sdk.ChainApi({ chain: options.chain })
+      const currentReservesList: Array<string> = await currentApi.call({
+        target: pool.lendingPoolProxy,
+        abi: pool.version === 1 ? AaveAbis.getReserves : AaveAbis.getReservesList,
+        permitFailure: true,
+      }) ?? []
+      const currentSymbols: Array<string | null> = await currentApi.multiCall({
+        abi: 'string:symbol',
+        calls: currentReservesList,
+        permitFailure: true,
+      })
+      const reserveIndexes = new Map(reservesList.map((reserve, index) => [reserve.toLowerCase(), index]))
+      currentSymbols.forEach((symbol, index) => {
+        const normalised = typeof symbol === 'string' ? symbol.trim().toLowerCase() : ''
+        if (!normalised || !unmatched.has(normalised)) return
+        matched.add(normalised)
+        const reserveIndex = reserveIndexes.get(currentReservesList[index].toLowerCase())
+        if (reserveIndex !== undefined) skipReserveIndexes.add(reserveIndex)
+      })
+    }
+    if (matched.size !== wanted.size) {
       const unmatched = [...wanted].filter(symbol => !matched.has(symbol))
       sdk.log(`aave: ${options.chain} ${pool.lendingPoolProxy} could not match stuck reserve symbol(s) ${unmatched.join(', ')}, skipping the whole pool`)
       return
@@ -171,6 +211,22 @@ export async function getPoolFees(pool: AaveLendingPoolConfig, options: FetchOpt
     calls: reservesList,
     permitFailure: true,
   })
+
+  // a reserve updated after the block it was read at means the rpc answered at the chain head (defillama-sdk#306)
+  const throwIfReadAtHead = (reserveData: Array<any>, readTimestamp: number) => {
+    const lastUpdate = Math.max(...reserveData.map(data => Number(data?.lastUpdateTimestamp ?? 0)))
+    if (lastUpdate > readTimestamp + MAX_READ_BLOCK_DRIFT_SECONDS)
+      throw new Error(`aave: reserve data of ${pool.lendingPoolProxy} on ${options.chain} read for ${readTimestamp} was updated at ${lastUpdate}`)
+  }
+  throwIfReadAtHead(reserveDataBefore, options.fromTimestamp)
+  throwIfReadAtHead(reserveDataAfter, options.toTimestamp)
+
+  const normalizedIncomeBefore: Array<string> | null = pool.useNormalizedIncome
+    ? await options.fromApi.multiCall({ abi: AaveAbis.getReserveNormalizedIncome, target: pool.lendingPoolProxy, calls: reservesList })
+    : null
+  const normalizedIncomeAfter: Array<string> | null = pool.useNormalizedIncome
+    ? await options.toApi.multiCall({ abi: AaveAbis.getReserveNormalizedIncome, target: pool.lendingPoolProxy, calls: reservesList })
+    : null
 
   const highReserveFactorIndexes = pool.version === 1 ? [] : reserveFactors
     .map((reserveFactor, reserveIndex) => ({ reserveFactor: reserveFactor / PercentageMathDecimals, reserveIndex }))
@@ -297,8 +353,8 @@ export async function getPoolFees(pool: AaveLendingPoolConfig, options: FetchOpt
       balances.dailyProtocolRevenue.add(token, revenueAccrued, METRIC.BORROW_INTEREST)
     } else {
       // normal reserves
-      const reserveLiquidityIndexBefore = BigInt(reserveDataBefore[reserveIndex].liquidityIndex)
-      const reserveLiquidityIndexAfter = BigInt(reserveDataAfter[reserveIndex].liquidityIndex)
+      const reserveLiquidityIndexBefore = BigInt(normalizedIncomeBefore?.[reserveIndex] ?? reserveDataBefore[reserveIndex].liquidityIndex)
+      const reserveLiquidityIndexAfter = BigInt(normalizedIncomeAfter?.[reserveIndex] ?? reserveDataAfter[reserveIndex].liquidityIndex)
       const growthLiquidityIndex = reserveLiquidityIndexAfter - reserveLiquidityIndexBefore - (excludedLiquidityIndexGrowth.get(token) ?? 0n)
       if (excludedLiquidityIndexGrowth.has(token) && growthLiquidityIndex < 0n) throw new Error(`aave: excluded index growth exceeds window growth for ${token}`)
 
@@ -308,7 +364,9 @@ export async function getPoolFees(pool: AaveLendingPoolConfig, options: FetchOpt
       // time between the two lastUpdateTimestamps, not the run window. Annualize over that span, otherwise
       // an hourly window in which an idle reserve catches up on days of interest looks like a 1000%+ APR
       // and the sanity guard below drops real interest (hourly runs undercounted lendle by ~40%).
-      const accrualSeconds = Number(reserveDataAfter[reserveIndex].lastUpdateTimestamp ?? 0) - Number(reserveDataBefore[reserveIndex].lastUpdateTimestamp ?? 0)
+      const accrualSeconds = normalizedIncomeBefore
+        ? windowSeconds
+        : Number(reserveDataAfter[reserveIndex].lastUpdateTimestamp ?? 0) - Number(reserveDataBefore[reserveIndex].lastUpdateTimestamp ?? 0)
       const annualizeSeconds = accrualSeconds > 0 ? accrualSeconds : windowSeconds
 
       const periodSupplyRate = Number(growthLiquidityIndex) / Number(reserveLiquidityIndexBefore)
@@ -324,8 +382,12 @@ export async function getPoolFees(pool: AaveLendingPoolConfig, options: FetchOpt
       const daoSupplier = configuredDaoSupplier && options.fromTimestamp >= (configuredDaoSupplier.start ?? 0) ? configuredDaoSupplier : undefined
       const daoInterestAccrued = daoSupplier ? await getDaoSupplierInterest(options, daoSupplier.aToken, daoSupplier.suppliers, supplySideInterestAccrued, daoSupplier.wrapper) : 0n
 
-      balances.dailyFees.add(token, interestAccrued - Number(daoInterestAccrued), METRIC.BORROW_INTEREST)
-      balances.dailySupplySideRevenue.add(token, supplySideInterestAccrued - daoInterestAccrued, METRIC.BORROW_INTEREST)
+      // interest earned by suppliers that another listing already books as its fees is not counted here
+      const excludedSupplier = pool.excludedSupplierAssets?.[token]
+      const excludedInterestAccrued = excludedSupplier && options.fromTimestamp >= (excludedSupplier.start ?? 0) ? await getDaoSupplierInterest(options, excludedSupplier.aToken, excludedSupplier.suppliers, supplySideInterestAccrued) : 0n
+
+      balances.dailyFees.add(token, interestAccrued - Number(daoInterestAccrued) - Number(excludedInterestAccrued), METRIC.BORROW_INTEREST)
+      balances.dailySupplySideRevenue.add(token, supplySideInterestAccrued - daoInterestAccrued - excludedInterestAccrued, METRIC.BORROW_INTEREST)
       balances.dailyProtocolRevenue.add(token, revenueAccrued, METRIC.BORROW_INTEREST)
       if (daoSupplier) {
         balances.dailyFees.add(token, daoInterestAccrued, `${METRIC.BORROW_INTEREST} ${daoSupplier.symbol}`)
@@ -403,22 +465,21 @@ export async function getPoolFees(pool: AaveLendingPoolConfig, options: FetchOpt
            * The math calculation for liquidation fees
            * 
            * where:
-           * e - collateral amount emitted from the event
+           * e - collateral amount emitted from the event (net of the protocol fee)
            * x - liquidation bonus rate
            * y - liquidation protocol fee rate
-           * a - liquidated collateral amount
+           * c - gross collateral seized from the borrower
            * b - liquidation bonus
            * b2 - liquidation bonus fees for protocol
            * 
-           * 1. b2 = yb
+           * 1. b = c - c / x
            * 
-           * 2. e = a + b
+           * 2. b2 = yb
            * 
-           * 3. b = xa
+           * 3. e = c - b2
            * 
            * from 1, 2, 3:
-           * b = (e - e / x)
-           * b2 = b * y
+           * c = e / (1 - y + y / x)
            * 
            */
     
@@ -427,7 +488,8 @@ export async function getPoolFees(pool: AaveLendingPoolConfig, options: FetchOpt
           const y = reserveLiquidationConfigs[sdk.util.normalizeAddress(event.collateralAsset)].protocolFee / PercentageMathDecimals
 
           // protocol fees from liquidation bonus, if no bonus (x = 0), expect b = b2
-          const b = x > 0 ? (e - e / x) : 0
+          const c = x > 0 ? e / (1 - y + y / x) : e
+          const b = x > 0 ? (c - c / x) : 0
           const b2 = x > 0 ? b * y : b
           
           // count liquidation bonus as fees
@@ -456,13 +518,22 @@ export function aaveExport(exportConfig: {[key: string]: AaveAdapterExportConfig
         const aaveInsolventMarketsCacheKey = `tvl-adapter-cache/cache/insolvent-markets/aave.json`;
         const insolventMarketsDetails = await cache.readCache(aaveInsolventMarketsCacheKey, { readFromR2Cache: true });
         // Keyed by lowercased pool address, value is the cache's reason string.
+        // The cache records when it first saw a pool in each list. Days before that keep their
+        // fees, as helpers/curators does with the same field; with no date recorded the entry
+        // applies to every day, as before.
+        const appliesOnThisDay = (section: string, poolAddress: string) => {
+          const firstSeen = insolventMarketsDetails.firstSeen?.[section]?.[options.chain] ?? {};
+          const key = Object.keys(firstSeen).find(item => item.toLowerCase() === poolAddress.toLowerCase());
+          const firstSeenTs = key === undefined ? undefined : firstSeen[key];
+          return !firstSeenTs || options.dateString >= new Date(firstSeenTs * 1000).toISOString().split('T')[0];
+        };
         const stuckReasons: Record<string, unknown> = {};
         for (const [poolAddress, reason] of Object.entries((insolventMarketsDetails.stuck ?? {})?.[options.chain] ?? {})) {
-          stuckReasons[poolAddress.toLowerCase()] = reason;
+          if (appliesOnThisDay('stuck', poolAddress)) stuckReasons[poolAddress.toLowerCase()] = reason;
         }
         const insolventReasons: Record<string, unknown> = {};
         for (const [poolAddress, reason] of Object.entries((insolventMarketsDetails.insolvent ?? {})?.[options.chain] ?? {})) {
-          insolventReasons[poolAddress.toLowerCase()] = reason;
+          if (appliesOnThisDay('insolvent', poolAddress)) insolventReasons[poolAddress.toLowerCase()] = reason;
         }
 
         for (const pool of config.pools) {
@@ -812,6 +883,7 @@ export const aaveProtocolConfigs: Record<string, { config: {[key: string]: AaveA
             version: 3,
             lendingPoolProxy: '0x2816cf15F6d2A220E789aA011D5EE4eB6c47FEbA',
             dataProvider: '0x96086C25d13943C80Ff9a19791a40Df6aFC08328',
+            useNormalizedIncome: true,
           },
         ],
       },
@@ -1320,6 +1392,8 @@ export const aaveProtocolConfigs: Record<string, { config: {[key: string]: AaveA
     config: {
       [CHAIN.ARBITRUM]: {
         start: '2024-04-02',
+        // drained on 2024-10-02 by a single 6.63M USDC borrow that was never repaid; later index growth is unpaid bad debt
+        deadFrom: '2024-10-02',
         pools: [
           {
             version: 2,
@@ -1532,6 +1606,7 @@ export const aaveProtocolConfigs: Record<string, { config: {[key: string]: AaveA
             version: 3,
             lendingPoolProxy: '0xfb7908150b738e7dB9862007c66C9eb7850706F5',
             dataProvider: '0x0FC811fE6bD0Be53717f9ca722E30a7bc4B90C31',
+            useNormalizedIncome: true,
           },
         ],
       },

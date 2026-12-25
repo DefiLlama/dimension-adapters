@@ -5,11 +5,24 @@ import { METRIC } from "../helpers/metrics";
 import { getStarknetBlockRange, getStarknetEvents } from "../helpers/starknet";
 import ADDRESSES from "../helpers/coreAssets.json";
 
-// Two instances of the same non-upgradeable launcher contract: STRK/ETH/USDC/strkBTC/ZEC pairs, and QBYT pairs.
-// Source: https://github.com/Qubytfun/qubyt-contracts (src/launcher.cairo)
-const LAUNCHERS = [
-  "0x7a8463abb62b8dbd2c9852ec82c9711122897eaf2b55800e22a63db03c81c06",
-  "0x15ad1a0a686ec1d86706be04c615f4abfe31d8f926052b6909a911006977be3",
+// Non-upgradeable Ekubo launchers (src/launcher.cairo, src/pair_launcher.cairo; same views and events).
+// Source: https://github.com/Qubytfun/qubyt-contracts
+// Paused launchers make no new launches but their pools keep trading, so they stay in the list.
+// v3: after graduation grad_lp_bps() (an owner setting for every v3 coin) of the creator side goes to locked
+// liquidity, Qubyt's share untouched. Earlier launchers: half of every bucket.
+const LAUNCHERS: { address: string; v3: boolean }[] = [
+  { address: "0x7a8463abb62b8dbd2c9852ec82c9711122897eaf2b55800e22a63db03c81c06", v3: false }, // main (STRK/ETH/USDC/strkBTC/ZEC)
+  { address: "0x15ad1a0a686ec1d86706be04c615f4abfe31d8f926052b6909a911006977be3", v3: false }, // QBYT pairs
+  { address: "0x5c2617dd49979aaaa1d308d59a3dec6a6c33876b183910c37bd77da8fd6c27b", v3: false }, // any Qubyt token pairs
+  { address: "0x4c3bd457c318607d28a05b4422e792d5307d1ccdeb6dd039d247311e9726950", v3: true }, // main v3 (STRK/ETH/USDC/strkBTC/SLAY/QBYT)
+  { address: "0x3350bbdfccf03f101257e6d9d9b4906b0a6f8923e5acd91cfdcf262f751d701", v3: true }, // any Qubyt token pairs v3
+];
+// Qubyt DEX launchers v1, v2, v3: same Launched tail (creation_fee, dev_buy_amount, dev_buy_tokens), their pools are
+// under Qubyt DEX
+const DEX_LAUNCHERS = [
+  "0x254a3b61e824c8493275cf7d6520a9e6d0e87efb698cb484e33bef0ed3e3264",
+  "0x5210ce26c6e33ec183d94eff53358f797d1e743ced8d7cedfecf311e229cefd",
+  "0x7ed4e7b071683adf6695688983450f0406663ed975065daf6a613eb56332011",
 ];
 const EKUBO_CORE = "0x5dd3d2f4429af886cd1a3b08289dbcea99a294197e9eb43b0e0325b4b";
 const STRK = ADDRESSES.starknet.STRK;
@@ -47,18 +60,20 @@ const ABIS = {
     "seenAt", "graduatedAt", "lpPositionId", "pendingTokenLow", "pendingTokenHigh", "pendingQuoteLow", "pendingQuoteHigh",
     "lpTokenLow", "lpTokenHigh", "lpQuoteLow", "lpQuoteHigh", "lpLiquidity",
   ]),
+  gradLpBps: abi("grad_lp_bps", [], ["bps"]),
 };
 
 const hex = (value: string | bigint) => `0x${BigInt(value).toString(16)}`;
 const ceilDiv = (a: bigint, b: bigint) => (a + b - 1n) / b;
 
-type Launch = { quote: string; feeBps: bigint; protocolBps: bigint; graduatedAt: number };
+// gradLpBps: null = earlier launcher (half of every bucket), else the v3 share of the creator side
+type Launch = { quote: string; feeBps: bigint; protocolBps: bigint; graduatedAt: number; gradLpBps: bigint | null };
 
 /** Every token launched on Qubyt, keyed by address. Fee rate and split are frozen in the launcher at launch. */
-async function getLaunches() {
+async function getLaunches(toBlock: number) {
   const { call, multiCall } = sdk.chains.starknet;
   const launches = new Map<string, Launch>();
-  for (const launcher of LAUNCHERS) {
+  for (const { address: launcher, v3 } of LAUNCHERS) {
     const count = Number(await call({ target: launcher, abi: ABIS.launchCount }));
     if (!count) continue;
     const tokens = (await multiCall({
@@ -67,11 +82,14 @@ async function getLaunches() {
     const calls = tokens.map((token: string) => ({ params: [token] }));
     const infos: any[] = await multiCall({ target: launcher, abi: ABIS.getLaunch, calls });
     const grads: any[] = await multiCall({ target: launcher, abi: ABIS.graduation, calls });
+    // v3: the owner can change grad_lp_bps for every coin, so read it at the window end
+    const gradLpBps = v3 ? BigInt(await call({ target: launcher, abi: ABIS.gradLpBps, block: toBlock })) : null;
     tokens.forEach((token: string, i: number) => launches.set(token, {
       quote: hex(infos[i].quote),
       feeBps: BigInt(infos[i].feeBps),
       protocolBps: BigInt(infos[i].protocolBps),
       graduatedAt: Number(grads[i].graduatedAt),
+      gradLpBps,
     }));
   }
   return launches;
@@ -80,7 +98,7 @@ async function getLaunches() {
 /** Swap fees of Qubyt-launched Ekubo pools. Exported separately because Ekubo already counts these swaps. */
 export const fetchPoolFees = async (options: FetchOptions) => {
   const { fromBlock, toBlock } = await getStarknetBlockRange(options);
-  const launches = await getLaunches();
+  const launches = await getLaunches(toBlock);
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
   const dailyProtocolRevenue = options.createBalances();
@@ -115,10 +133,13 @@ export const fetchPoolFees = async (options: FetchOptions) => {
     const collected = fee - ekubo;
     const platformGross = collected * launch.protocolBps / BPS;
     const creatorGross = collected - platformGross;
-    // after graduation half of every bucket is added to the pool's permanently locked liquidity
+    // after graduation, part of the fees is added to the pool's permanently locked liquidity:
+    // earlier launchers half of every bucket, v3 grad_lp_bps of the creator side (Qubyt's share untouched)
     const graduated = launch.graduatedAt > 0 && options.fromTimestamp >= launch.graduatedAt;
-    const platform = graduated ? platformGross - platformGross / 2n : platformGross;
-    const creator = graduated ? creatorGross - creatorGross / 2n : creatorGross;
+    const platform = !graduated || launch.gradLpBps !== null ? platformGross : platformGross - platformGross / 2n;
+    const creator = !graduated ? creatorGross
+      : launch.gradLpBps === null ? creatorGross - creatorGross / 2n
+      : creatorGross - creatorGross * launch.gradLpBps / BPS;
     const locked = collected - platform - creator;
     // QubytFeeRouter.distribute: 50% treasury, 50% buyback and burn of QBYT
     const treasury = platform / 2n;
@@ -146,7 +167,7 @@ const fetch = async (options: FetchOptions) => {
   const dailyProtocolRevenue = options.createBalances();
   const dailyHoldersRevenue = options.createBalances();
 
-  for (const launcher of LAUNCHERS) {
+  for (const launcher of [...LAUNCHERS.map((l) => l.address), ...DEX_LAUNCHERS]) {
     const events = await getStarknetEvents({ fromBlock, toBlock, keys: [[LAUNCHED]], address: launcher });
     for (const { data } of events) {
       // Launched ends with three u256: creation_fee, dev_buy_amount, dev_buy_tokens

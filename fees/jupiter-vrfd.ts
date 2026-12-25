@@ -10,29 +10,29 @@ const JUP_MINT = 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN'
 const LABEL = "Token Verification Fees"
 const BURN_LABEL = "Retail Verification Fees Burned"
 
-// Jupiter's stats API for the total. Retail verifications are paid in JUP to the account above, owned by the JUP burn
+// Jupiter's stats API for the total (product "VRFD", subproduct "other"; the subproduct was "vrfd" until late November
+// 2026). Retail verifications are paid in JUP to the account above, owned by the JUP burn
 // multisig, in transactions paid for by the VRFD service wallet; that JUP is burned in batches (the account held 323.5k JUP
 // on 2026-11-07), so it is holders revenue. Enterprise verifications are not paid in JUP and stay with Jupiter: in October
 // 2026 retail was 105,150 JUP ($33.1k) of the API's $42.2k, enterprise the other ~$9.1k.
 const fetch = async (options: FetchOptions) => {
-  const [{ dailyFees, dailyRevenue }, [row]] = await Promise.all([
-    getJupiterStatsRevenue(options, { vrfd: LABEL }),
-    queryAllium(`
-      SELECT
-        (SELECT COALESCE(SUM(raw_amount), 0)
-          FROM solana.assets.transfers
-          WHERE to_address IN ('${JUP_BURN_MULTISIG}', '${VRFD_JUP_ACCOUNT}')
-            AND signer = '${VRFD_SERVICE_WALLET}'
-            AND mint = '${JUP_MINT}'
-            AND type IN ('transfer', 'transferChecked')
-            AND block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp})
-            AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})) AS amount,
-        (SELECT MIN(block_timestamp)
-          FROM solana.assets.transfers
-          WHERE block_timestamp >= TO_TIMESTAMP_NTZ(${options.endTimestamp})
-            AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp + 900})) AS indexed_past_end
-    `),
-  ])
+  // stats API first: an unpublished day throws before the Allium query runs
+  const { dailyFees, dailyRevenue } = await getJupiterStatsRevenue(options, { 'VRFD/other': LABEL })
+  const [row] = await queryAllium(`
+    SELECT
+      (SELECT COALESCE(SUM(raw_amount), 0)
+        FROM solana.assets.transfers
+        WHERE to_address IN ('${JUP_BURN_MULTISIG}', '${VRFD_JUP_ACCOUNT}')
+          AND signer = '${VRFD_SERVICE_WALLET}'
+          AND mint = '${JUP_MINT}'
+          AND type IN ('transfer', 'transferChecked')
+          AND block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp})
+          AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})) AS amount,
+      (SELECT MIN(block_timestamp)
+        FROM solana.assets.transfers
+        WHERE block_timestamp >= TO_TIMESTAMP_NTZ(${options.endTimestamp})
+          AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp + 900})) AS indexed_past_end
+  `)
   if (!row) throw new Error(`VRFD: no Allium result for ${options.dateString}`)
   if (!row.indexed_past_end) throw new Error(`VRFD: Allium is not indexed through ${options.dateString} yet`)
 

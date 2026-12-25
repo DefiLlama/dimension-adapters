@@ -108,6 +108,8 @@ function getGraphDimensions2({
 
     const endBlock = await (getCustomBlock ? getCustomBlock(endTimestamp) : getEndBlock());
     const startBlock = await (getCustomBlock ? getCustomBlock(startTimestamp) :getStartBlock());
+    // a failed block lookup comes back as null, and the subgraph then answers with an unreadable "Invalid value provided for argument block"
+    if (!startBlock || !endBlock) throw new Error(`${chain}: no block for ${!startBlock ? startTimestamp : endTimestamp}, the chain's block lookup failed`)
     let endpoint = graphUrls[chain]
     endpoint = sdk.graph.modifyEndpoint(endpoint)
 

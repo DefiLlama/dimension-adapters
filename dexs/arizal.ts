@@ -3,7 +3,10 @@ import { CHAIN } from "../helpers/chains";
 import ADDRESSES from "../helpers/coreAssets.json";
 import { METRIC } from "../helpers/metrics";
 
-const ARIZAL_EXCHANGE = "0xdAafA03dE2D4aC854AbB7Ec7b3D05060F3f6cb3d";
+const ARIZAL_EXCHANGES = [
+  "0xdAafA03dE2D4aC854AbB7Ec7b3D05060F3f6cb3d", // v2.4
+  "0x2f8858F82e72E11E340d469adeaEB197f3bF6638", // v2.5
+];
 const USDC = ADDRESSES.arbitrum.USDC_CIRCLE;
 const PRICE_SCALE = 1000n;
 const TAKER_SIDE_YES = 0;
@@ -23,8 +26,8 @@ async function fetch(options: FetchOptions) {
   const dailyRevenue = options.createBalances();
 
   const [fillLogs, closeLogs] = await Promise.all([
-    options.getLogs({ target: ARIZAL_EXCHANGE, eventAbi: ABI.FILL_SETTLED }),
-    options.getLogs({ target: ARIZAL_EXCHANGE, eventAbi: ABI.CLOSE_SETTLED }),
+    options.getLogs({ targets: ARIZAL_EXCHANGES, eventAbi: ABI.FILL_SETTLED }),
+    options.getLogs({ targets: ARIZAL_EXCHANGES, eventAbi: ABI.CLOSE_SETTLED }),
   ]);
 
   const addTakerFee = (takerFee: bigint) => {

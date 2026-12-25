@@ -5,9 +5,13 @@ import { CHAIN } from "../../helpers/chains";
 // opens on CloakV4Hook. Every pool pairs native HYPE (currency0) with the launch token, so volume is the HYPE side of
 // each swap. Private trades (router and batch rounds) swap through these same pools, so they are included once.
 // The pools sit in the shared Uniswap v4 PoolManager, which dexs/uniswap-v4 also tracks: hence doublecounted.
-const HOOK = "0x0df8E5771Cad0DEb29b7544b3bDe5A993D342a80";
+const HOOKS = [
+  "0x0df8E5771Cad0DEb29b7544b3bDe5A993D342a80", // launches before Dec 12, 2026
+  "0xef1a6351886fc97635442afa271f574c51f72a80", // since Dec 12, 2026
+  "0x7E763b81C51fdA6F68FF0AF18151404a451EAA80", // since Dec 23, 2026
+];
 const HOOK_BLOCK = 6033579;
-const POOL_MANAGER = "0xe2e105d3f7209a9da11f83ccf3e7398a753823f1"; // Uniswap v4 PoolManager on Elysium; Cloak's addresses: https://github.com/cloakonelysium-beep/Cloak/blob/main/deployments/elysium-mainnet-v2-factory.json
+const POOL_MANAGER = "0xe2e105d3f7209a9da11f83ccf3e7398a753823f1"; // Uniswap v4 PoolManager on Elysium; Cloak's addresses: https://github.com/cloakonelysium-beep/Cloak/blob/main/docs/MAINNET-CONTRACTS.md
 const SWAP_TOPIC = "0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f";
 const NATIVE = "0x0000000000000000000000000000000000000000";
 const POOLS_PER_CALL = 100;
@@ -19,7 +23,7 @@ const SWAP = "event Swap(bytes32 indexed id, address indexed sender, int128 amou
 const fetch = async (options: FetchOptions) => {
   const dailyVolume = options.createBalances();
   const toBlock = await options.getToBlock();
-  const listed = await options.getLogs({ target: HOOK, eventAbi: LISTED, fromBlock: HOOK_BLOCK, toBlock, cacheInCloud: true });
+  const listed = await options.getLogs({ targets: HOOKS, eventAbi: LISTED, fromBlock: HOOK_BLOCK, toBlock, cacheInCloud: true });
   const pools = [...new Set(listed.map((l: any) => String(l.id).toLowerCase()))];
   // PoolManager swaps of the Cloak pool ids only (topic1), a batch of ids per call
   for (let i = 0; i < pools.length; i += POOLS_PER_CALL) {

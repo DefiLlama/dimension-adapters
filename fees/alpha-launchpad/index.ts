@@ -156,20 +156,22 @@ const fetch = async (options: FetchOptions) => {
   for (const log of presetLogs) presets[log.market.toLowerCase()] = Number(log.preset);
 
   if (launches.length) {
-    const markets = launches.map((launch: any) => launch.market);
-    const tradeLogs = await options.getLogs({ targets: markets, eventAbi: TRADE, flatten: false });
+    const quoteByMarket = new Map<string, string>(
+      launches.map((launch: any) => [String(launch.market).toLowerCase(), launch.quote])
+    );
+    const tradeLogs = await options.getLogs({ noTarget: true, eventAbi: TRADE, onlyArgs: false });
 
-    tradeLogs.forEach((trades: any[], i: number) => {
-      const market = markets[i].toLowerCase();
+    for (const log of tradeLogs) {
+      const market = String(log.address).toLowerCase();
+      const quote = quoteByMarket.get(market);
+      if (!quote) continue;
       const creatorBps = CREATOR_FEE_BPS[presets[market]];
       if (creatorBps === undefined) throw new Error(`alpha-launchpad: unknown fee preset ${presets[market]} for market ${market} on ${options.chain}`);
-      for (const trade of trades) {
-        // Trade.fee is the total fee in the market's quote asset.
-        const fee = BigInt(trade.fee);
-        const protocolFee = (fee * PROTOCOL_FEE_BPS) / (PROTOCOL_FEE_BPS + creatorBps);
-        addFee(launches[i].quote, protocolFee, fee - protocolFee, [CURVE_FEES, CURVE_FEES_TO_PROTOCOL, CURVE_FEES_TO_CREATORS]);
-      }
-    });
+      // Trade.fee is the total fee in the market's quote asset.
+      const fee = BigInt(log.args.fee);
+      const protocolFee = (fee * PROTOCOL_FEE_BPS) / (PROTOCOL_FEE_BPS + creatorBps);
+      addFee(quote, protocolFee, fee - protocolFee, [CURVE_FEES, CURVE_FEES_TO_PROTOCOL, CURVE_FEES_TO_CREATORS]);
+    }
   }
 
   for (const log of poolFeeLogs) {

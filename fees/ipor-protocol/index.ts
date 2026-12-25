@@ -49,6 +49,7 @@ const methodology = {
 const ACCOUNTING_PRICE_STEPS: Record<string, { vault: string, timestamp: number }[]> = {
     [CHAIN.BASE]: [
         { vault: '0xD46a3C2D958d0a2cB098d48C48dC19FE3A710F37', timestamp: 1796574582 }, // tx 0x9e71fe75: rebalance after cbLTC/cbDOGE Morpho markets were de-granted with $206k still supplied
+        { vault: '0xD46a3C2D958d0a2cB098d48C48dC19FE3A710F37', timestamp: 1796759223 }, // tx 0xf3292a3b: market balance refresh restores the previously omitted assets
     ],
 }
 

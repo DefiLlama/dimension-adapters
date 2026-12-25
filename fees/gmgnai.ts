@@ -6,6 +6,7 @@ import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { queryDuneResult, queryDuneSql } from "../helpers/dune";
 import { METRIC } from '../helpers/metrics';
+import { SOLANA_FLAT_TRANSFER_LAMPORTS } from '../helpers/solana';
 
 const feeCollectors = ['0xb8159ba378904F803639D274cEc79F788931c9C8', '0xe3ed4c49c9807367784ab0d0d087d8a6815e7427']
 
@@ -45,6 +46,9 @@ const chainConfig: Record<string, { start: string }> = {
   },
   [CHAIN.ELYSIUM]: {
     start: '2026-11-09'
+  },
+  [CHAIN.AVAX]: {
+    start: '2026-10-16'
   }
 }
 
@@ -84,6 +88,7 @@ const EVM_CHAINS: Record<string, { dune: string; usdc?: string }> = {
   // arbitrum.USDC in coreAssets is bridged USDC.e; GMGN's collector is on native USDC
   [CHAIN.ARBITRUM]: { dune: 'arbitrum', usdc: ADDRESSES.arbitrum.USDC_CIRCLE },
   [CHAIN.ARC]: { dune: 'arc', usdc: ADDRESSES.arc.USDC },
+  [CHAIN.AVAX]: { dune: 'avalanche_c', usdc: ADDRESSES.avax.USDC },
 };
 
 // Solana referral-distribution wallets: GMGN funds these (mainly from BCNsHAH28…)
@@ -141,7 +146,7 @@ const liveQuery = () => {
       SELECT CAST(date(block_time) AS varchar) AS day,
              CAST(balance_change AS double) AS sol_raw, 0e0 AS usdc_raw, 0e0 AS ref_sol_raw, 0e0 AS ref_stable_raw
       FROM solana.account_activity
-      WHERE TIME_RANGE AND address IN (${wallets}) AND tx_success AND balance_change > 0
+      WHERE TIME_RANGE AND address IN (${wallets}) AND tx_success AND balance_change > 0 AND balance_change NOT IN (${SOLANA_FLAT_TRANSFER_LAMPORTS})
       UNION ALL
       -- USDC fees (SPL inflow to fee wallets). Kept as its own scan: a single
       -- AND-predicate pushes down and reads far less than an OR-combined scan.

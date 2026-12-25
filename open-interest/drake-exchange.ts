@@ -33,7 +33,7 @@ const ABI = {
  *
  * @param options DefiLlama fetch options for the period.
  * @returns `openInterestAtEnd`, `longOpenInterestAtEnd`, `shortOpenInterestAtEnd` as Balances.
- * @throws If any view reverts (e.g. stale oracle price at the end block) or the RPC fails.
+ * An instrument whose view reverts (stale oracle price at the end block) is skipped.
  */
 const fetch = async (options: FetchOptions) => {
     const nextInstId = Number(
@@ -44,16 +44,25 @@ const fetch = async (options: FetchOptions) => {
         target: PLATFORM_MANAGER,
         params: [i + 1],
     }));
-    const [longs, shorts] = await Promise.all([
-        options.api.multiCall({ abi: ABI.openInterestLong, calls }),
-        options.api.multiCall({ abi: ABI.openInterestShort, calls }),
-    ]);
+    // A view reverts for an instrument whose oracle price is stale at the end block; that instrument is skipped
+    // (both sides, so long and short stay comparable) instead of failing the whole reading.
+    const longs = await options.api.multiCall({ abi: ABI.openInterestLong, calls, permitFailure: true });
+    const shorts = await options.api.multiCall({ abi: ABI.openInterestShort, calls, permitFailure: true });
 
     const longOpenInterestAtEnd = options.createBalances();
     const shortOpenInterestAtEnd = options.createBalances();
+    let read = 0;
     // Values are already in AUSD base units (6 decimals): size * oracle price / 1e4
-    longs.forEach((oi: any) => longOpenInterestAtEnd.add(AUSD, oi));
-    shorts.forEach((oi: any) => shortOpenInterestAtEnd.add(AUSD, oi));
+    calls.forEach((_, i) => {
+        if (longs[i] == null || shorts[i] == null) return;
+        read++;
+        longOpenInterestAtEnd.add(AUSD, longs[i]);
+        shortOpenInterestAtEnd.add(AUSD, shorts[i]);
+    });
+    // The views price positions with a pull oracle (Pyth) and revert with StalePrice() (0x19abf40e) once nobody has
+    // traded for a while: every instrument has reverted since trading stopped on 2026-11-25. A notional that cannot be
+    // priced is not zero, so no value is reported for the period; readings resume with the next trade.
+    if (calls.length && !read) return {};
 
     const openInterestAtEnd = longOpenInterestAtEnd.clone();
     openInterestAtEnd.addBalances(shortOpenInterestAtEnd);

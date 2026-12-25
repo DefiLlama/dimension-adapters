@@ -22,6 +22,7 @@ const adapter: SimpleAdapter = {
     fetch,
     chains: [CHAIN.ORDERLY],
     start: "2026-02-21", // Perptools/Orderly launch
+    deadFrom: "2026-12-19", // PERPTools stopped offering Orderly perps (moved to LayerZero ATLAS); its API has no Orderly open interest after 2026-12-18
 };
 
 export default adapter;

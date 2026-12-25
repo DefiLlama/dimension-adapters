@@ -24,12 +24,12 @@ const adapter: SimpleAdapter = {
   allowNegativeValue: true,
   methodology: {
     ...methodology,
-    ProtocolRevenue: "Trading fees minus maker rebates, minus the fees spent on DRV buybacks (negative on buyback days).",
+    ProtocolRevenue: "Exchange trading fees, excluding builder fees, minus maker rebates, minus the fees spent on DRV buybacks (negative on buyback days).",
     ...deriveBuybacksMethodology.methodology,
   },
   breakdownMethodology: {
     ...breakdownMethodology,
-    ProtocolRevenue: { [REVENUE_LABEL]: "Trading fees minus maker rebates, minus the fees spent on DRV buybacks." },
+    ProtocolRevenue: { [REVENUE_LABEL]: "Exchange trading fees, excluding builder fees, minus maker rebates, minus the fees spent on DRV buybacks." },
     ...deriveBuybacksMethodology.breakdownMethodology,
   },
 };

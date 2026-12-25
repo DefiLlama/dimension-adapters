@@ -32,7 +32,11 @@ const REFERRAL_STAKING_DISTRIBUTORS = [
   'BBZ2yjFEePF6fxtwX2qwLmqS7FodZHjR5WScrWgLh9p9',
   'DY2K1s9pWNzmBk6mCyn7EZhCMFSLyP6PASpQJYatKPZd',
 ];
-// USDC paid out by an unlisted distributor above this is either a new cycle (add it) or another project's drop
+// other projects' drops on the shared program: their admin and clawback receiver are not Meteora's
+const OTHER_PROJECT_DISTRIBUTORS = [
+  '3mY6MEx84wxWWbR1c7PViCSGdGc6x6wLw9XQ21KtZnBd',
+];
+// USDC paid out by an unlisted distributor above this is either a new cycle or another project's drop: add it to the matching list
 const UNLISTED_DISTRIBUTOR_ALERT_USDC = 1_000;
 const USDC_MINT = ADDRESSES.solana.USDC;
 const REFERRAL_STAKING_CLAIMS_START = '2026-09-10'; // first cycle became claimable
@@ -249,7 +253,7 @@ const fetch = async (options: FetchOptions) => {
   const dailyHoldersRevenue = options.createBalances();
   if (options.dateString >= REFERRAL_STAKING_CLAIMS_START) {
     const claims: { distributor: string; usdc_raw: string }[] = await queryDuneSql(options, getReferralStakingClaimsQuery(options), { extraUIDKey: 'referral-staking-claims' });
-    const unlisted = claims.filter((c) => !REFERRAL_STAKING_DISTRIBUTORS.includes(c.distributor));
+    const unlisted = claims.filter((c) => !REFERRAL_STAKING_DISTRIBUTORS.includes(c.distributor) && !OTHER_PROJECT_DISTRIBUTORS.includes(c.distributor));
     const unlistedUsdc = unlisted.reduce((sum, c) => sum + Number(c.usdc_raw) / 1e6, 0);
     if (unlistedUsdc > UNLISTED_DISTRIBUTOR_ALERT_USDC)
       throw new Error(`meteora-dlmm: ${unlistedUsdc.toFixed(0)} USDC claimed from unlisted distributor(s) ${unlisted.map((c) => c.distributor).join(', ')}`);

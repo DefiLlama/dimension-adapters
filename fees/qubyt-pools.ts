@@ -32,7 +32,7 @@ const adapter: SimpleAdapter = {
     SupplySideRevenue: {
       "Creator Side Share": "Split at launch between the creator, holders of the launched token and burning the launched token.",
       "Ekubo Fee Share": "Ekubo's 20% cut of collected swap fees.",
-      "Fees To Locked Liquidity": "After a token graduates, half of Qubyt's and the creator side's fees, added to liquidity that can never be withdrawn.",
+      "Fees To Locked Liquidity": "After a token graduates, part of its fees added to liquidity that can never be withdrawn: half of Qubyt's and the creator side's fees on the earlier launchers, grad_lp_bps (read on-chain, 10% by default) of the creator side on the v3 launchers.",
     },
   },
 };

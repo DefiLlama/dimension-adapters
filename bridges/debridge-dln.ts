@@ -15,10 +15,40 @@ const FULFILLED = `event FulfilledOrder(${ORDER} order, bytes32 orderId, uint256
 // earlier DlnDestination versions, without actualFulfillAmount; filled exactly takeAmount
 const FULFILLED_LEGACY = `event FulfilledOrder(${ORDER} order, bytes32 orderId, address sender, address unlockAuthority)`;
 
-const EVM_CHAINS = [
-  CHAIN.ETHEREUM, CHAIN.BSC, CHAIN.POLYGON, CHAIN.ARBITRUM, CHAIN.AVAX, CHAIN.FANTOM, CHAIN.LINEA, CHAIN.OPTIMISM, CHAIN.BASE,
-  CHAIN.SONIC, CHAIN.PLASMA, CHAIN.PLUME, CHAIN.MONAD, CHAIN.ROBINHOOD, CHAIN.ARC,
-];
+// start dates match fees/dln (per-chain DLN launch dates)
+const chainConfig: Record<string, { start: string }> = {
+  [CHAIN.ETHEREUM]: { start: '2023-03-31' },
+  [CHAIN.BSC]: { start: '2023-03-31' },
+  [CHAIN.POLYGON]: { start: '2023-03-31' },
+  [CHAIN.ARBITRUM]: { start: '2023-03-31' },
+  [CHAIN.AVAX]: { start: '2023-03-31' },
+  [CHAIN.FANTOM]: { start: '2023-03-31' },
+  [CHAIN.LINEA]: { start: '2023-03-31' },
+  [CHAIN.OPTIMISM]: { start: '2023-03-31' },
+  [CHAIN.BASE]: { start: '2023-03-31' },
+  [CHAIN.SOLANA]: { start: '2023-03-31' },
+  [CHAIN.XDAI]: { start: '2023-03-31' },
+  [CHAIN.METIS]: { start: '2024-06-05' },
+  [CHAIN.SONIC]: { start: '2024-12-26' },
+  [CHAIN.BERACHAIN]: { start: '2025-02-06' },
+  [CHAIN.STORY]: { start: '2025-02-13' },
+  [CHAIN.HYPERLIQUID]: { start: '2025-02-20' },
+  [CHAIN.ZIRCUIT]: { start: '2025-03-07' },
+  [CHAIN.FLOW]: { start: '2025-03-26' },
+  [CHAIN.BOB]: { start: '2025-04-03' },
+  [CHAIN.MANTLE]: { start: '2025-04-17' },
+  [CHAIN.PLUME]: { start: '2025-06-05' },
+  [CHAIN.TRON]: { start: '2025-08-26' },
+  [CHAIN.PLASMA]: { start: '2025-09-25' },
+  [CHAIN.MONAD]: { start: '2025-11-24' },
+  [CHAIN.CRONOS]: { start: '2025-12-17' },
+  [CHAIN.ROBINHOOD]: { start: '2026-07-13' },
+  [CHAIN.MEGAETH]: { start: '2026-02-09' },
+  [CHAIN.ARC]: { start: '2026-09-16' },
+  [CHAIN.TEMPO]: { start: '2026-11-25' },
+  // not tracked: zkSync-based chains (Abstract, Cronos zkEVM, Sophon) deploy DLN at different addresses, Neon has no RPC,
+  // the SDK disables getLogs on Sei, and Injective EVM block lookups fail
+};
 
 const fetchEvm = async (options: FetchOptions) => {
   const dailyOutgoingVolume = options.createBalances();
@@ -109,7 +139,7 @@ const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
   fetch,
-  chains: [...EVM_CHAINS, CHAIN.TRON, CHAIN.SOLANA],
+  adapter: chainConfig,
   dependencies: [Dependencies.ALLIUM],
   methodology: {
     OutgoingVolume: "Value of tokens committed to deBridge DLN orders created on each chain.",

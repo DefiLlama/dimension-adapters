@@ -1,61 +1,63 @@
 import { Dependencies, SimpleAdapter, FetchOptions } from "../adapters/types";
+import { queryAllium } from "../helpers/allium";
 import { CHAIN } from "../helpers/chains";
-import { queryDuneSql } from "../helpers/dune";
+import { POLYMARKET_EXCHANGE_V3, POLYMARKET_FILLS_FILTER } from "../helpers/polymarket";
 
-// CTF / NegRisk contracts (tx + gas are measured against direct interactions with these)
+// tx + gas are measured against direct interactions with these contracts
 const contractAddresses = [
     '0x4D97DCd97eC945f40cF65F87097ACe5EA0476045', // Ctf
     '0xd91E80cF2E7be2e162c6513ceD06f1dD0dA35296', // NegRiskCtf
     '0xE111180000d2663C0091e4f400237545B87B996B', // CtfV2
     '0xe2222d279d744050d28e00520010520000310F59', // NegRiskCtfV2
+    POLYMARKET_EXCHANGE_V3,
+    '0x006F54F7f9A22e0000CC2AB60031000000ae9fEF', // PositionManager
+    '0x12121212006e4CD160D18e3f00711DA5c3372600', // Router
 ]
 
 const fetch = async (options: FetchOptions) => {
-    const contractAddressList = contractAddresses.map(a => a.toLowerCase()).join(', ')
-    const window = `evt_block_time >= from_unixtime(${options.startTimestamp}) AND evt_block_time < from_unixtime(${options.endTimestamp})`
-    const query = `
-    WITH fills AS (
-        SELECT maker, taker FROM polymarket_v2_polygon.ctfexchange_evt_orderfilled WHERE ${window}
-        UNION ALL
-        SELECT maker, taker FROM polymarket_polygon.NegRiskCtfExchange_evt_OrderFilled WHERE ${window}
-        UNION ALL
-        SELECT maker, taker FROM polymarket_polygon.CTFExchange_evt_OrderFilled WHERE ${window}
+    const window = `block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp}) AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})`
+    const [row] = await queryAllium(`
+    WITH traders AS (
+        SELECT topic2 AS trader FROM polygon.raw.logs WHERE ${POLYMARKET_FILLS_FILTER} AND ${window}
+        UNION
+        SELECT topic3 AS trader FROM polygon.raw.logs WHERE ${POLYMARKET_FILLS_FILTER} AND ${window}
     ),
-    trades_data AS (
-        SELECT COUNT(DISTINCT trader) AS active_users
-        FROM fills CROSS JOIN UNNEST(ARRAY[maker, taker]) AS t(trader)
-    ),
-    blockchain_data AS (
+    contract_txs AS (
         SELECT
-            SUM(CAST(gas_used AS double) * CAST(gas_price AS double)) / 1e18 AS total_gas,
+            SUM(receipt_gas_used * gas_price) / 1e18 AS total_gas,
             COUNT(*) AS total_transactions
-        FROM polygon.transactions
-        WHERE "to" IN (${contractAddressList})
-          AND block_time >= from_unixtime(${options.startTimestamp})
-          AND block_time < from_unixtime(${options.endTimestamp})
+        FROM polygon.raw.transactions
+        WHERE to_address IN (${contractAddresses.map(a => `'${a.toLowerCase()}'`).join(', ')})
+          AND ${window}
     )
     SELECT
-        trades_data.active_users,
-        blockchain_data.total_gas,
-        blockchain_data.total_transactions
-    FROM trades_data
-    CROSS JOIN blockchain_data
-    `;
+        (SELECT COUNT(*) FROM traders) AS active_users,
+        total_gas,
+        total_transactions,
+        EXISTS (
+            SELECT 1 FROM polygon.raw.logs
+            WHERE block_timestamp >= TO_TIMESTAMP_NTZ(${options.endTimestamp})
+              AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp + 3600})
+        ) AS is_indexed
+    FROM contract_txs
+    `);
 
-    const result = await queryDuneSql(options, query);
+    if (!row?.is_indexed || !row.active_users)
+        throw new Error(`polymarket: Allium has no complete Polygon data for ${options.dateString}`)
 
     return {
-        dailyActiveUsers: result[0].active_users,
-        dailyTransactionsCount: result[0].total_transactions,
-        dailyGasUsed: result[0].total_gas,
+        dailyActiveUsers: row.active_users,
+        dailyTransactionsCount: row.total_transactions,
+        dailyGasUsed: row.total_gas,
     }
 }
 
 const adapter: SimpleAdapter = {
+    // daily: distinct users can't be summed across hourly runs
     version: 1,
     fetch,
     chains: [CHAIN.POLYGON],
-    dependencies: [Dependencies.DUNE],
+    dependencies: [Dependencies.ALLIUM],
     isExpensiveAdapter: true,
     start: "2020-09-30",
 };

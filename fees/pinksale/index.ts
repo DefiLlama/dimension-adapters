@@ -22,7 +22,8 @@ const FEE_WALLETS: any = {
 
 
 const fetchSolanaFees: any = async (options: FetchOptions) => {
-  const dailyFees = await getSolanaReceived({ options, targets: FEE_WALLETS[CHAIN.SOLANA] })
+  // skip txs where the fee wallet also sends: its own SOL sales, not fees
+  const dailyFees = await getSolanaReceived({ options, targets: FEE_WALLETS[CHAIN.SOLANA], blacklist_tx_senders: FEE_WALLETS[CHAIN.SOLANA] })
   return { dailyFees, dailyRevenue: dailyFees, dailyProtocolRevenue: dailyFees, dailyHoldersRevenue: 0, }
 }
 

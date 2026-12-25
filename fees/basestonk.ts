@@ -34,6 +34,11 @@ type ChainConfig = {
   start: string;
   poolManager: string;
   hooks: string[];
+  // hooks whose pools are not opened at the 3000 LP fee
+  poolFee?: Record<string, number>;
+  // hooks whose launch token can sit on either side of the pool; the hook's
+  // configOf(id).tokenIsCurrency0 says which
+  tokenEitherSide?: string[];
   // the pairs every day's fees are certain to include, so a pool whose other
   // side never paid a fee in the window can still be placed
   knownPairs: string[];
@@ -65,7 +70,13 @@ const chainConfig: Record<string, ChainConfig> = {
       "0x7c672f3850afadcb8f83478e0a2a90d109fa6044", // v6
       "0x805975d27518e3e23c4838802d9dda7302dca044", // B20 v1
       "0xaa4025e5667719db2ceaa0c1ed8801ce7bdfa044", // B20 v6
+      "0x3e6b46810b1fd5085086fd1417e8adb02f34a044", // B20 v6B, first fee block 51699487 (2026-09-23)
+      "0x5c999109609f9f857f4d58240ccb12bf219ee044", // v7, first fee block 52134484 (2026-10-03)
     ],
+    // V7 pools charge no LP fee
+    poolFee: { "0x5c999109609f9f857f4d58240ccb12bf219ee044": 0 },
+    // B20 V6B: a B20 against WETH or USDC is currency1
+    tokenEitherSide: ["0x3e6b46810b1fd5085086fd1417e8adb02f34a044"],
     holderRecipients: {
       // https://basescan.org/token/0x0F61Edbfe6Cd86024C0f210c0695B08df55fdfc9
       bstonk: "0x0f61edbfe6cd86024c0f210c0695b08df55fdfc9",
@@ -91,15 +102,18 @@ const chainConfig: Record<string, ChainConfig> = {
   },
 };
 
-// Every launcher opens its pool with the same fee and spacing, so a pool id is
-// keccak256(abi.encode(currency0, currency1, 3000, 60, hook)) and a guess at
-// the second currency can be checked without asking the chain.
+// Every launcher before V7 opens its pool with the same fee and spacing, so a
+// pool id is keccak256(abi.encode(currency0, currency1, 3000, 60, hook)) (fee 0
+// on V7) and a guess at the second currency can be checked without asking the
+// chain.
 const POOL_FEE = 3000;
 const TICK_SPACING = 60;
 
 const feeTakenAbi = "event FeeTaken(bytes32 indexed id, address currency, uint256 platform, uint256 creator)";
 const remainderSweptAbi = "event RemainderSwept(bytes32 indexed id, address currency, uint256 amount)";
 const creatorShareSplitAbi = "event CreatorShareSplit(bytes32 indexed id, uint256 burnt, uint256 toLiquidity, uint256 paid)";
+const configOfAbi =
+  "function configOf(bytes32) view returns (uint16 buyTaxBps, uint16 sellTaxBps, uint16 burnBps, uint16 liquidityBps, bool tokenIsCurrency0, bool set, uint64 sniperEndsAt, uint32 sniperWindow, uint16 sniperStartBps)";
 const boughtBackAbi = "event BoughtBackAndBurnt(bytes32 indexed id, uint256 spent, uint256 burnt)";
 const swapAbi =
   "event Swap(bytes32 indexed id, address indexed sender, int128 amount0, int128 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick, uint24 fee)";
@@ -145,12 +159,12 @@ const fetch = async (options: FetchOptions) => {
 
   const poolIdOf = (a: string, b: string, hook: string) => {
     const [c0, c1] = a < b ? [a, b] : [b, a];
-    return keccak256(AbiCoder.defaultAbiCoder().encode(["address", "address", "uint24", "int24", "address"], [c0, c1, POOL_FEE, TICK_SPACING, hook]));
+    return keccak256(AbiCoder.defaultAbiCoder().encode(["address", "address", "uint24", "int24", "address"], [c0, c1, config.poolFee?.[hook] ?? POOL_FEE, TICK_SPACING, hook]));
   };
   const launches = new Map<string, Launch>();
-  // every launcher mines the token's CREATE2 salt so it sorts below its pair
-  // (a launch that would not reverts with TokenMustSortBelowPair), so the
-  // token is always currency0
+  // every launcher but B20 V6B mines the token's CREATE2 salt so it sorts below
+  // its pair (a launch that would not reverts with TokenMustSortBelowPair), so
+  // the token is currency0; B20 V6B pools are corrected below
   const place = (id: string, a: string, b: string) => {
     const [token, pair] = a < b ? [a, b] : [b, a];
     launches.set(id, { token, pair, tokenIs0: true });
@@ -162,7 +176,7 @@ const fetch = async (options: FetchOptions) => {
     row.currencies.add(low(log.args.currency));
     seenOn.set(id, row);
   }
-  const candidates = new Set<string>(config.knownPairs);
+  const candidates = new Set<string>(config.knownPairs.map(low));
   for (const row of seenOn.values()) for (const c of row.currencies) candidates.add(c);
   const unplaced: string[] = [];
   for (const [id, row] of seenOn) {
@@ -208,6 +222,17 @@ const fetch = async (options: FetchOptions) => {
       }
       const other = [...moved].find((x) => x !== known && poolIdOf(known, x, hook) === id);
       if (other) place(id, known, other);
+    });
+  }
+
+  const eitherSide = [...launches.keys()].filter((id) => config.tokenEitherSide?.includes(seenOn.get(id)!.hook));
+  if (eitherSide.length) {
+    const configs = await options.api.multiCall({ abi: configOfAbi, calls: eitherSide.map((id) => ({ target: seenOn.get(id)!.hook, params: [id] })) });
+    eitherSide.forEach((id, i) => {
+      if (!configs[i].set) throw new Error(`basestonk: ${chain} pool ${id} has no config on its hook`);
+      if (configs[i].tokenIsCurrency0) return;
+      const { token, pair } = launches.get(id)!;
+      launches.set(id, { token: pair, pair: token, tokenIs0: false });
     });
   }
 

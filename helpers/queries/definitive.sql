@@ -15,6 +15,13 @@ usdc_by_chain AS (
       ('arbitrum',    0xaf88d065e77c8cC2239327C5EDb3A432268e5831),
       ('base',        0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913),
       ('ethereum',    0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48),
+      ('ethereum',    0xdAC17F958D2ee523a2206206994597C13D831ec7), -- USDT
+      ('ethereum',    0x6B175474E89094C44Da98b954EedeAC495271d0F), -- DAI
+      ('ethereum',    0xdC035D45d973E3EC169d2276DDab16f1e407384F), -- USDS
+      ('ethereum',    0x4c9EDD5852cd905f086C759E8383e09bff1E68B3), -- USDe
+      ('ethereum',    0x40D16FC0246aD3160Ccc09B8D0D3A2cD28aE6C2f), -- GHO
+      ('ethereum',    0x6c3ea9036406852006290770BEdFcAbA0e23A0e8), -- PYUSD
+      ('ethereum',    0x8d0D000Ee44948FC98c9B98A4FA4921476f08B0d), -- USD1
       ('polygon',     0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174),
       ('avalanche_c', 0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E),
       ('optimism',    0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85), 
@@ -22,7 +29,9 @@ usdc_by_chain AS (
       ('bnb',         0x55d398326f99059fF775485246999027B3197955),
       ('robinhood',   0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168), -- USDG
       ('ink',         0x2D270e6886d130D724215A266106e6832161EAEd),
-      ('arc',         0x3600000000000000000000000000000000000000) -- USDC (native gas token)
+      ('arc',         0x3600000000000000000000000000000000000000), -- USDC (native gas token)
+      ('hyperevm',    0xb88339CB7199b77E23DB6e890353E22632Ba630f), -- USDC
+      ('hyperevm',    0xB8CE59FC3717ada4C02eaDF9682A9e934F625ebb)  -- USDT0
   ) AS t(blockchain, contract_address)
 ),
 
@@ -40,7 +49,7 @@ filtered_transfers AS (
   CROSS JOIN params p
   WHERE t.block_time >= p.t0
     AND t.block_time < p.t1
-    AND t.blockchain IN ('base','ethereum','polygon','arbitrum','avalanche_c','optimism','bnb','robinhood','ink','arc')
+    AND t.blockchain IN ('base','ethereum','polygon','arbitrum','avalanche_c','optimism','bnb','robinhood','ink','arc','hyperevm')
     AND t."to" = p.collector
     AND t."tx_to" <> p.collector
     AND t."tx_from" <> p.zero_address    -- Early address filtering
@@ -55,13 +64,13 @@ xfers AS (
     t.block_time,
     t.blockchain,
     t.amount,
-    t.amount_usd
+    COALESCE(t.amount_usd, t.amount) AS amount_usd -- all tokens above are USD stablecoins, and Dune leaves some unpriced (ink, hyperevm USDC)
   FROM filtered_transfers t
   JOIN usdc_by_chain u
     ON t.blockchain = u.blockchain
    AND t.contract_address = u.contract_address
   CROSS JOIN params p
-  WHERE t.amount_usd <= 3000             -- Stablecoin-specific USD amount filter
+  WHERE COALESCE(t.amount_usd, t.amount) <= 3000 -- Stablecoin-specific USD amount filter
 )
 
 SELECT

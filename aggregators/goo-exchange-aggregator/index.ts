@@ -8,7 +8,12 @@ import { addOneToken } from "../../helpers/prices";
 // integrate it settle every routed swap through one contract, the GooExecutor, which trades straight against the chain's
 // pools. It charges no fee: the recipient gets up to the quoted amount, and whatever a fill delivers above the quote is
 // sent to the router's treasury in the same transaction. Each swap logs one Swapped event with both amounts.
-const EXECUTOR = '0xB0e23527aABD3ae5DFAF7550E80A80aADE4CF136' // GooExecutor on Robinhood Chain, deployed at block 122202956
+// The contract is not upgradeable: a second one took over from the first on 2 December 2026. Both log the same Swapped
+// event and pay the same treasury, and each swap settles in only one of them, so both are counted for every window.
+const EXECUTORS = [
+  '0xB0e23527aABD3ae5DFAF7550E80A80aADE4CF136', // GooExecutor on Robinhood Chain, deployed at block 122202956 (24 November 2026)
+  '0xa2eE20878D0B52758AaC302efBE3Be341d2C6cF1', // second GooExecutor, deployed at block 126849024 (30 November 2026)
+]
 const ROUTER_LIVE = 1795525189 // 2026-11-24 12:59:49 UTC: the app switched from outside aggregators to its own router
 const SWAPPED = 'event Swapped(address indexed payer, address indexed recipient, address indexed partner, address tokenIn, address tokenOut, uint256 amountIn, uint256 amountOut, uint256 received, uint256 toTreasury, bytes32 orderDigest)'
 
@@ -41,7 +46,7 @@ const fetch = async (options: FetchOptions) => {
   const dailyRevenue = options.createBalances()
 
   // the router: every swap it settles, and what it kept of each
-  const swaps = await options.getLogs({ target: EXECUTOR, eventAbi: SWAPPED })
+  const swaps = await options.getLogs({ targets: EXECUTORS, eventAbi: SWAPPED })
   for (const swap of swaps) {
     const tokenIn = swap.tokenIn.toLowerCase(), tokenOut = swap.tokenOut.toLowerCase()
     // amountOut is everything the swap produced: what the recipient received plus what the router kept
@@ -102,7 +107,7 @@ async function addNordsternFees(options: FetchOptions, { dailyFees, dailyUserFee
 }
 
 const methodology = {
-  Volume: "Swaps settled by Goo Exchange's router on Robinhood Chain: every Swapped event of its executor contract, from the app and from the front ends that integrate the router. Nothing is counted before the router went live on 24 November 2026: until then the app routed through Nordstern, which counts those swaps in its own listing.",
+  Volume: "Swaps settled by Goo Exchange's router on Robinhood Chain: every Swapped event of its two executor contracts, from the app and from the front ends that integrate the router. Nothing is counted before the router went live on 24 November 2026: until then the app routed through Nordstern, which counts those swaps in its own listing.",
   Fees: "The router charges no fee. When a swap fills above its quote, the recipient gets the quoted amount and the router keeps the difference, in the output token. Before 24 November 2026: the app's 0.1% interface fee on its Nordstern routes.",
   UserFees: "None on the router: a swap never delivers less than its quote allows. Before 24 November 2026: the app's 0.1% interface fee on its Nordstern routes, paid by the trader.",
   Revenue: "What the router keeps of a fill above its quote is sent to the Goo Exchange treasury in the same transaction. Before 24 November 2026: all interface fees went to the treasury.",

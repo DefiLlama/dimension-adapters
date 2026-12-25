@@ -70,10 +70,21 @@ const eventsQuery = (options: FetchOptions) => `
     FROM hops
     GROUP BY 1
   ),
+  -- Buying and selling the same pool (same vault pair) in one transaction only moves the pool's spread, not user volume
+  same_pool_round_trips AS (
+    SELECT DISTINCT tx_id
+    FROM dex_solana.trades
+    WHERE TIME_RANGE
+      AND trade_source = '${JUP6}'
+      AND token_sold_vault IS NOT NULL AND token_bought_vault IS NOT NULL
+    GROUP BY tx_id, least(token_sold_vault, token_bought_vault), greatest(token_sold_vault, token_bought_vault)
+    HAVING count(DISTINCT token_sold_mint_address) > 1
+  ),
   entry_hops AS (
     SELECT DISTINCT h.*
     FROM hops h
     JOIN entry e ON e.tx_id = h.tx_id AND e.entry_mint = h.imint
+    WHERE h.tx_id NOT IN (SELECT tx_id FROM same_pool_round_trips)
   ),
   px AS (
     SELECT contract_address_varchar AS mint, timestamp AS ts, price, decimals
@@ -133,7 +144,7 @@ const adapter: any = {
   start: '2023-04-16',
   methodology: {
     Volume:
-      "Volume of swaps routed through the Jupiter v6 aggregator program on Solana, each transaction counted once at the amount the user put in, with split routes counted in full and intermediate hops left out. From 2025-09 read from the program's own swap events; earlier dates use jupiter_solana.aggregator_swaps, whose coverage is incomplete from that point.",
+      "Volume of swaps routed through the Jupiter v6 aggregator program on Solana, each transaction counted once at the amount the user put in, with split routes counted in full and intermediate hops left out. From 2025-09 read from the program's own swap events, leaving out transactions that buy a token from a pool and sell it straight back to the same pool; earlier dates use jupiter_solana.aggregator_swaps, whose coverage is incomplete from that point.",
   },
   chains: [CHAIN.SOLANA],
 };

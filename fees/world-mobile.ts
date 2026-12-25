@@ -1,6 +1,6 @@
 import { Dependencies, FetchOptions, ProtocolType, SimpleAdapter } from "../adapters/types";
 import { queryAllium } from "../helpers/allium";
-import { blockscoutFeeAdapter2 } from "../helpers/blockscoutFees";
+import { getArbitrumNitroFeesWei } from "../helpers/arbitrumNitroFees";
 import { CHAIN } from "../helpers/chains";
 import { METRIC } from "../helpers/metrics";
 
@@ -13,8 +13,6 @@ const VALIDATOR = '0xf2d5bbbe92ad85209f9211f354f125df865c99b1';
 const BATCH_POSTING_COSTS = 'Base Batch Posting Costs';
 const ASSERTION_COSTS = 'Base State Assertion Costs';
 const NET_GAS_FEES = 'Gas Fees Net Of Settlement Costs';
-
-const blockscoutFetch = (blockscoutFeeAdapter2(CHAIN.WORLD_MOBILE).adapter as any)[CHAIN.WORLD_MOBILE].fetch;
 
 const getSettlementCosts = async (options: FetchOptions) => {
   const rows = await queryAllium(`
@@ -37,10 +35,13 @@ const getSettlementCosts = async (options: FetchOptions) => {
 };
 
 const fetch = async (options: FetchOptions) => {
-  const [{ dailyFees: gasFees }, costs] = await Promise.all([
-    blockscoutFetch(options),
+  // the explorer's totalfees stat is daily only, so read the window's fees from the Nitro fee accounts
+  const [feesWei, costs] = await Promise.all([
+    getArbitrumNitroFeesWei(options),
     getSettlementCosts(options),
   ]);
+  const gasFees = options.createBalances();
+  gasFees.addCGToken('world-mobile-token', Number(feesWei) / 1e18);
 
   const dailyFees = options.createBalances();
   dailyFees.addBalances(gasFees, METRIC.TRANSACTION_GAS_FEES);

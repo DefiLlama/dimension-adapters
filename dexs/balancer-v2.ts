@@ -1,5 +1,7 @@
 import { FetchOptions } from '../adapters/types'
+import { isExploitSwap } from '../helpers/balancer'
 import { CHAIN } from '../helpers/chains'
+import { getDefaultDexTokensBlacklisted } from '../helpers/lists'
 import { addOneToken } from '../helpers/prices'
 
 const ESTIMATED_NON_CORE_SHARE = 0.7;
@@ -38,7 +40,11 @@ async function getFees(options: FetchOptions) {
   const dailyRevenue = createBalances()
   const dailySupplySideRevenue = createBalances()
 
-  const logs_swap = await getLogs({ target: VAULT, eventAbi: event_swap, })
+  const blacklistedTokens = new Set(getDefaultDexTokensBlacklisted(options.chain))
+  const logs_swap = (await getLogs({ target: VAULT, eventAbi: event_swap, onlyArgs: false }))
+    .filter((log: any) => !isExploitSwap(options.chain, log))
+    .filter((log: any) => !blacklistedTokens.has(log.args.tokenIn.toLowerCase()) && !blacklistedTokens.has(log.args.tokenOut.toLowerCase()))
+    .map((log: any) => log.args)
   const logs_flash_bot = await getLogs({ target: VAULT, eventAbi: event_flash_bot, })
   // flash loan fees are paid to the ProtocolFeesCollector
   logs_flash_bot.forEach((log: any) => {

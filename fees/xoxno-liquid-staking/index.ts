@@ -1,102 +1,68 @@
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
+import { getMultiversxEvents } from "../../helpers/multiversx";
 
-const API_BASE = "https://api.xoxno.com";
-const HEADERS = { "User-Agent": "dune-analytics" };
-const REQUEST_TIMEOUT_MS = 10_000;
-const REVENUE_EXPORT_PATH = "/integrations/liquid-staking/multiversx/revenue";
+// https://explorer.multiversx.com/accounts/erd1qqqqqqqqqqqqqpgq6uzdzy54wnesfnlaycxwymrn9texlnmyah0ssrfvk6
+const LIQUID_STAKING = "erd1qqqqqqqqqqqqqpgq6uzdzy54wnesfnlaycxwymrn9texlnmyah0ssrfvk6";
 
-type RevenuePoint = {
-  dailyFeesUsd?: number;
-  dailyRevenueUsd?: number;
-  dailyProtocolRevenueUsd?: number;
-  dailySupplySideRevenueUsd?: number;
-};
+const hexToText = (hex: string) => Buffer.from(hex, "hex").toString();
 
-type RevenueExport = { points?: RevenuePoint[] };
+const fetch = async (options: FetchOptions) => {
+  const dailyFees = options.createBalances();
+  const dailyRevenue = options.createBalances();
+  const dailySupplySideRevenue = options.createBalances();
 
-function dayRange(timestamp: number) {
-  const day = new Date(timestamp * 1000);
-  day.setUTCHours(0, 0, 0, 0);
-  const next = new Date(day);
-  next.setUTCDate(next.getUTCDate() + 1);
+  const events = await getMultiversxEvents(LIQUID_STAKING, "claim_rewards_callback", options);
+  for (const { topics } of events) {
+    const eventName = hexToText(topics[0]);
+    const amount = BigInt(`0x${topics[1] || "0"}`);
+    if (eventName === "claim_rewards") {
+      dailyFees.addGasToken(amount, METRIC.ASSETS_YIELDS);
+      dailySupplySideRevenue.addGasToken(amount, METRIC.ASSETS_YIELDS);
+    }
+    if (eventName === "protocol_revenue") {
+      dailyRevenue.addGasToken(amount, METRIC.ASSETS_YIELDS);
+      dailySupplySideRevenue.addGasToken(-amount, METRIC.ASSETS_YIELDS);
+    }
+  }
+
   return {
-    startTime: day.toISOString().slice(0, 10),
-    endTime: next.toISOString().slice(0, 10),
+    dailyFees,
+    dailyRevenue,
+    dailyProtocolRevenue: dailyRevenue,
+    dailySupplySideRevenue,
   };
-}
-
-function sumField(points: RevenuePoint[], field: keyof RevenuePoint): number {
-  return points.reduce((sum, point) => sum + Number(point[field] ?? 0), 0);
-}
-
-const fetch_ = async (options: FetchOptions) => {
-  const { startTime, endTime } = dayRange(options.startTimestamp);
-  const url = `${API_BASE}${REVENUE_EXPORT_PATH}?startTime=${startTime}&endTime=${endTime}`;
-
-  const response = await fetch(url, {
-    headers: HEADERS,
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  });
-  if (!response.ok) {
-    throw new Error(
-      `XOXNO liquid staking revenue export failed: ${response.status}`,
-    );
-  }
-
-  const data = (await response.json()) as RevenueExport;
-  const points = Array.isArray(data.points) ? data.points : [];
-
-  // Both sides are emitted on chain: claimRewards carries the gross staking
-  // reward and protocolRevenue carries the protocol's cut, so nothing here is
-  // derived from an assumed fee rate.
-  const out: Record<string, ReturnType<typeof options.createBalances>> = {};
-  for (const [key, field] of [
-    ["dailyFees", "dailyFeesUsd"],
-    ["dailyRevenue", "dailyRevenueUsd"],
-    ["dailyProtocolRevenue", "dailyProtocolRevenueUsd"],
-    ["dailySupplySideRevenue", "dailySupplySideRevenueUsd"],
-  ] as const) {
-    out[key] = options.createBalances();
-    out[key].addUSDValue(sumField(points, field), METRIC.ASSETS_YIELDS);
-  }
-  return out;
 };
 
 const methodology = {
-  Fees: "Staking rewards earned by the EGLD delegated through XOXNO Liquid Staking.",
-  Revenue: "The 7% commission XOXNO takes on those staking rewards.",
-  ProtocolRevenue: "Same as Revenue; the commission accrues to the treasury.",
-  SupplySideRevenue:
-    "Staking rewards retained by xEGLD holders, realised through the exchange rate rather than distributed.",
+  Fees: "Staking rewards earned by the EGLD staked through XOXNO Liquid Staking.",
+  Revenue: "The 7% commission XOXNO takes on staking rewards.",
+  ProtocolRevenue: "The 7% commission XOXNO takes on staking rewards.",
+  SupplySideRevenue: "Staking rewards left for xEGLD holders after the commission, paid through a rising xEGLD exchange rate.",
 };
 
 const breakdownMethodology = {
   Fees: {
-    [METRIC.ASSETS_YIELDS]:
-      "Gross EGLD staking rewards accruing to the pool, before the protocol commission.",
+    [METRIC.ASSETS_YIELDS]: "EGLD staking rewards before the XOXNO commission.",
   },
   Revenue: {
-    [METRIC.ASSETS_YIELDS]:
-      "The protocol commission on staking rewards, emitted on chain as its own event rather than derived from a rate.",
+    [METRIC.ASSETS_YIELDS]: "The 7% commission on staking rewards.",
   },
   ProtocolRevenue: {
-    [METRIC.ASSETS_YIELDS]: "The protocol commission on staking rewards.",
+    [METRIC.ASSETS_YIELDS]: "The 7% commission on staking rewards.",
   },
   SupplySideRevenue: {
-    [METRIC.ASSETS_YIELDS]:
-      "Staking rewards net of commission, accruing to xEGLD holders through the exchange rate.",
+    [METRIC.ASSETS_YIELDS]: "Staking rewards left for xEGLD holders after the commission.",
   },
 };
 
 const adapter: SimpleAdapter = {
-  // External API returning daily aggregates only.
-  version: 1,
-  fetch: fetch_,
-  // Protocol genesis. The first reward events land the next day, so this
-  // backfills one zero day rather than starting mid-history.
-  adapter: { [CHAIN.ELROND]: { start: "2025-01-03" } },
+  version: 2,
+  pullHourly: true,
+  fetch,
+  chains: [CHAIN.ELROND],
+  start: "2025-01-04",
   methodology,
   breakdownMethodology,
 };

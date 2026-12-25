@@ -24,8 +24,12 @@ async function getDay(day: string) {
     .catch((e: any) => { delete dayCache[day]; throw e })
   const res = await dayCache[day]
   if (!res?.asOf || !Array.isArray(res.data)) throw new Error(`Jupiter stats API: no response for ${day}`)
-  // Released with a two-day lag; a day after asOf is not published yet.
-  if (day > res.asOf) throw new Error(`Jupiter stats API: ${day} is not published yet (asOf ${res.asOf})`)
+  // Released with a two-day lag. The asOf day itself is still being filled: on 2026-12-10 the asOf day 2026-12-07 had
+  // no Perps, Lend or JupUSD rows and a fifth of the Aggregator's usual fees, so only days before asOf are published.
+  if (day >= res.asOf) throw new Error(`Jupiter stats API: ${day} is not published yet (asOf ${res.asOf})`)
+  // Perps and Lend have a row on every day since 2026-01-01: a day without one is not fully published.
+  for (const anchor of ['Perps/perps', 'Lend/lend'])
+    if (!res.data.some((row) => `${row.product}/${row.subproduct}` === anchor)) throw new Error(`Jupiter stats API: ${day} has no ${anchor} row, the day is incomplete`)
   return res.data
 }
 
@@ -37,6 +41,7 @@ export async function assertJupiterStatsPublished(options: FetchOptions) {
 type Labels = string | { fees: string, revenue: string, supplySide: string }
 
 // Gross and net per subproduct for the day. A subproduct with no row on a published day had no revenue.
+// Keys are a subproduct ("dca") or, for the "other" subproduct that several products share, "Product/subproduct" ("VRFD/other").
 // A plain label is used for fees, revenue and supply side; an object gives each its own destination label.
 export async function getJupiterStatsRevenue(options: FetchOptions, labels: Record<string, Labels>) {
   // an undefined label would silently skip the subproduct and store a zero day
@@ -47,7 +52,7 @@ export async function getJupiterStatsRevenue(options: FetchOptions, labels: Reco
   const dailySupplySideRevenue = options.createBalances()
 
   for (const row of rows) {
-    const label = labels[row.subproduct]
+    const label = labels[`${row.product}/${row.subproduct}`] ?? labels[row.subproduct]
     if (!label) continue
     if (row.grossRevenueUsd === null || row.netRevenueUsd === null) throw new Error(`Jupiter stats API: null value for ${row.subproduct} on ${options.dateString}`)
     const l = typeof label === 'string' ? { fees: label, revenue: label, supplySide: label } : label

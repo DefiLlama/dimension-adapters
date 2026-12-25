@@ -12,6 +12,12 @@ const configs: Record<string, any> = {
   [CHAIN.ETHEREUM]: {
     start: "2026-05-05",
   },
+  [CHAIN.ROBINHOOD]: {
+    start: "2026-09-17",
+  },
+  [CHAIN.ARBITRUM]: {
+    start: "2026-10-13",
+  },
 };
 
 const fetch = async (options: FetchOptions) => {

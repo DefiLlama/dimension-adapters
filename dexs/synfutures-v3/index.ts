@@ -1,5 +1,6 @@
 import { CHAIN } from "../../helpers/chains";
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
+import { EXPLOIT_TXS } from "../../helpers/synfutures";
 
 const GATE = "0x208B443983D8BcC8578e9D86Db23FbA547071270";
 const OBSERVER = "0xDb166a6E454d2a273Cd50CCD6420703564B2a830";
@@ -16,12 +17,15 @@ const fetch = async (options: FetchOptions) => {
 
   const instruments: string[] = await options.api.call({ target: GATE, abi: abis.getAllInstruments });
   const settings = await options.api.multiCall({ target: OBSERVER, abi: abis.getSetting, calls: instruments });
-  const trades = await options.getLogs({ targets: instruments, eventAbi: abis.Trade, flatten: false });
-  const sweeps = await options.getLogs({ targets: instruments, eventAbi: abis.Sweep, flatten: false });
+  const trades = await options.getLogs({ targets: instruments, eventAbi: abis.Trade, flatten: false, onlyArgs: false });
+  const sweeps = await options.getLogs({ targets: instruments, eventAbi: abis.Sweep, flatten: false, onlyArgs: false });
 
   instruments.forEach((_, i) => {
     let notionalWad = 0n;
-    for (const fill of [...trades[i], ...sweeps[i]]) notionalWad += BigInt(fill.entryNotional);
+    for (const { transactionHash, args } of [...trades[i], ...sweeps[i]]) {
+      if (EXPLOIT_TXS.has(transactionHash)) continue;
+      notionalWad += BigInt(args.entryNotional);
+    }
     if (notionalWad === 0n) return;
 
     const { quote, decimals } = settings[i];

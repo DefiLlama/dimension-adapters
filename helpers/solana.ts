@@ -6,6 +6,10 @@ import "./env"; // copies the repo's default endpoints (SOLANA_RPC, ...) into pr
 
 const svm = sdk.chains.svm
 
+// Flat SOL transfers (lamports) that swaps made outside trading bots send to bot fee wallets whatever the trade size, e.g. tx
+// 4Uf8f5szgbVoRTKv4QsrpziyGXwDMbXEvy3mgUeDt8TKVdUYSYqAJFntWNsNp12K7Vd3XoacuS143X5VhNR8hY8d: a fee-wallet receipt of only these is no bot trade or fee.
+export const SOLANA_FLAT_TRANSFER_LAMPORTS = '1, 1000, 101000'
+
 // UI amount (already divided by decimals) of an SPL mint's total supply.
 export async function getTokenSupply(token: string): Promise<number> {
   const { uiAmount } = await svm.getTokenSupply({ token })
@@ -21,6 +25,32 @@ export async function getTokenBalance(token: string, account: string): Promise<n
 // Raw JSON-RPC call against the configured Solana endpoint; returns `result`.
 export async function solanaRpc(method: string, params: any[] = []): Promise<any> {
   return svm.call({ method, params })
+}
+
+async function getSlotTime(slot: number): Promise<number> {
+  for (let s = slot; s < slot + 50; s++) {
+    const time = await solanaRpc("getBlockTime", [s]);
+    if (time != null) return time; // skipped slots have no block time, use the next produced one
+  }
+  throw new Error(`no Solana block time around slot ${slot}`);
+}
+
+// Slot whose block time is within 30s of `timestamp`. Secant search from the latest finalized slot, measuring the
+// slot rate between the last two points (it drifts from the nominal 400ms).
+export async function getSlotAtTimestamp(timestamp: number): Promise<number> {
+  const latest: number = await solanaRpc("getSlot", [{ commitment: "finalized" }]);
+  let prev = { slot: latest - 100_000, time: await getSlotTime(latest - 100_000) };
+  let curr = { slot: latest, time: await getSlotTime(latest) };
+  if (timestamp >= curr.time) return latest;
+  for (let i = 0; i < 10; i++) {
+    const diff = timestamp - curr.time;
+    if (Math.abs(diff) <= 30) return curr.slot;
+    const secondsPerSlot = (curr.time - prev.time) / (curr.slot - prev.slot) || 0.4;
+    const slot = Math.min(latest, curr.slot + Math.round(diff / secondsPerSlot));
+    prev = curr;
+    curr = { slot, time: await getSlotTime(slot) };
+  }
+  throw new Error(`could not resolve a Solana slot for ${timestamp}`);
 }
 
 // rpc

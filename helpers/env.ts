@@ -19,6 +19,7 @@ const DEFAULTS: any = {
   // eth_getLogs: sentry is the only endpoint with complete logs; polkachu and thirdweb answer [] for ranges that hold logs.
   INJECTIVE_ARCHIVAL_RPC: 'https://sentry.evm-rpc.injective.network',
   INJECTIVE_RPC: 'https://1776.rpc.thirdweb.com',
+  JASPERVAULT_RPC: 'https://rpc.jaspervault.io',
   TEMPO_RPC: 'https://rpc.mainnet.tempo.xyz',
   TEMPO_ARCHIVAL_RPC: 'https://rpc.mainnet.tempo.xyz', // dRPC rejects even a 1,000-block fee-log window
   ETLK_RPC: 'https://node.mainnet.etherlink.com',
@@ -40,6 +41,13 @@ const DEFAULTS: any = {
   '0G_ARCHIVAL_RPC': "https://0g.drpc.org,https://16661.rpc.thirdweb.com",
   '0G_RPC': "https://0g.drpc.org,https://16661.rpc.thirdweb.com",
   BITLAYER_RPC: "https://rpc.bitlayer.org,https://rpc.ankr.com/bitlayer,https://rpc.bitlayer-rpc.com,https://rpc-bitlayer.rockx.com",
+  // eth_call at a past block: rpc.coredao.org, zan and the other SDK defaults prune state ("missing trie node"), and drpc/thirdweb
+  // 429 under load. rpcar.coredao.org is Core's own archive node, so it leads (the sdk sends past-block calls to the first RPC first).
+  CORE_RPC: 'https://rpcar.coredao.org',
+  // merlin has no multicall contract in the sdk, so every call is its own request (avalon: ~120 per hourly run) and rpc.merlinchain.io
+  // and drpc answer 429 under the sdk's default 100 parallel requests. The explorer proxy serves past-block state as a second endpoint.
+  MERLIN_RPC: 'https://rpc.merlinchain.io,https://scan.merlinchain.io/api/eth-rpc',
+  MERLIN_RPC_MAX_PARALLEL: '10',
   PLANQ_RPC: "https://planq-rpc.nodies.app,https://jsonrpc.planq.nodestake.top",
   VELAS_RPC: 'https://evmexplorer.velas.com/rpc', // the /api/eth-rpc proxy stopped serving eth_getBlockByNumber ("Action not found")
   HARMONY_RPC: 'https://explorer.harmony.one/api/eth-rpc',
@@ -48,12 +56,18 @@ const DEFAULTS: any = {
   FUSE_RPC: 'https://explorer-node.fuse.io',
   SWELLCHAIN_ARCHIVAL_RPC: 'https://explorer.swellnetwork.io/api/eth-rpc',
   PULSECHAIN_ARCHIVAL_RPC: 'https://api.scan.pulsechain.com/api/eth-rpc',
+  // nodes with full log history: rpc.degenprotocol.io in the sdk list answers older ranges with 0 logs and no error
+  PULSE_RPC: 'https://rpc.pulsechain.com,https://369.rpc.thirdweb.com,https://rpc.pulseheartbeat.com',
   XRPL_EVM_RPC: 'https://explorer.xrplevm.org/api/eth-rpc',
   MANTLE_ARCHIVAL_RPC: 'https://explorer.mantle.xyz/api/eth-rpc',
   GATELAYER_RPC: 'https://www.gatescan.org/gatelayer/api/eth-rpc',
-  BITKUB_WHITELISTED_RPC: 'https://dataseed.bitkubchain.org,https://dataseed.bitkubchain.io,https://rpc.kubchain.io,https://www.kubscan.com/api/eth-rpc',
+  // the dataseed hosts, rpc.kubchain.io and kubscan all answer 403 to the production runner, so rpc.bitkubchain.io
+  // (5,000-block getLogs) leads
+  BITKUB_WHITELISTED_RPC: 'https://rpc.bitkubchain.io,https://dataseed.bitkubchain.org,https://dataseed.bitkubchain.io,https://rpc.kubchain.io,https://www.kubscan.com/api/eth-rpc',
   BITKUB_RPC_MAX_PARALLEL: '10',
   BITKUB_RPC_GET_LOGS_CONCURRENCY_LIMIT: '10',
+  // the SDK only knows 8822.rpc.thirdweb.com for IOTA EVM, which 429s under hourly load; the chain's own RPC is an archive node
+  IOTAEVM_RPC: 'https://json-rpc.evm.iotaledger.net',
   XDC_RPC: 'https://rpc.xdc.network,https://rpc.ankr.com/xdc', // xinfin.network endpoints 403, rpc.xdc.org stale ~2 months, xdcrpc.com load-balances onto stale/rate-limited backends
   XDC_ARCHIVAL_RPC: 'https://rpc.xdc.network', // archival + answers eth_getLogs over 5000 blocks
   // blockscout proxy first: it is the only public endpoint still serving historical state (eth_call at a past block).
@@ -86,6 +100,7 @@ const DEFAULTS: any = {
   // as the SDK default of 50 on drpc, rpc.mainnet.arc.io and blockdaemon, with 6x fewer requests (uniswap-v3 alone sent ~900 per run on arc)
   ARC_MULTICALL_CHUNK_SIZE: '300',
   ARC_ARCHIVAL_RPC: 'https://rpc.arc-scan.org,https://rpc.blockdaemon.mainnet.arc.io,https://rpc.nodeflare.app/arc/public', // public archive fallbacks; use <=100k-block log ranges
+  WORLD_MOBILE_RPC: 'https://worldmobilechain-mainnet.g.alchemy.com/public', // the sdk has no world_mobile provider; serves archive state
   ELYSIUM_RPC: 'https://rpc.elysium.kinetiq.xyz',
   ELYSIUM_RPC_CHAIN_ID: '99901',
   ELYSIUM_RPC_MAX_PARALLEL: '5',
@@ -99,10 +114,11 @@ const DEFAULTS: any = {
   RONIN_RPC: 'https://ronin.gateway.tenderly.co,https://gateway.tenderly.co/public/ronin',
   RSK_RPC: 'https://rootstock.blockscout.com/api/eth-rpc', // the rsk hosts in providers.json have no eth_getLogs, this blockscout proxy does
   GENSYN_RPC: 'https://gensyn-mainnet.explorer.alchemy.com/api/eth-rpc', // blockscout eth-rpc proxy
-  SHIDO_RPC: 'https://shidoscan.net/api/eth-rpc',
+  SHIDO_RPC: 'https://shidoscan.net/api/eth-rpc,https://evm.shidoscan.net', // second host added: shido block lookups fail intermittently in production with only the first
   BITCICHAIN_RPC: 'https://rpc.bitci.com', // chainId 1907; the sdk only knows this chain as "bitci"
   SAGA_RPC: "https://sagaevm.jsonrpc.sagarpc.io",
   SAGA_WHITELISTED_RPC: 'https://sagaevm-archive.jsonrpc.sagarpc.io',
+  MERLIN_RPC_MULTICALL_V3: '0x46063722c010AF39E465d286B84936A12aFb81F0',
   CANTO_RPC: 'https://canto.gravitychain.io', // tuber.build/api/eth-rpc now 403s; chain halted 2026-08-10 (no blocks since)
   APTOS_RPC: 'https://fullnode.mainnet.aptoslabs.com', // aptos-mainnet.pontem.network no longer resolves (2026-11)
   // Viction: canonical Multicall3 is deployed (since block 87169904) but missing from the SDK deployment map, so every call
@@ -174,8 +190,8 @@ export const ENV_KEYS = new Set([
   'TRONSCAN_API_KEY',
   'ROBINHOOD_RPC',
   'INTERNAL_API_KEY',
-  'MARKETS_API',
   'DE1_API_KEY',
+  'MERKL_API_KEY',
 ])
 
 // This is done to support both ZEROx_API_KEY and ZEROX_API_KEY

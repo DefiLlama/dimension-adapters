@@ -37,10 +37,12 @@ const fetch = async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
-  const { range, launches, byCurve, buys, sells } = await getCurveTrades(options);
+  const { range, launches, byCurve, byToken, buys, sells } = await getCurveTrades(options);
   if (range.fromBlock > range.toBlock) return { dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue.clone(), dailySupplySideRevenue };
   const curves = [...new Set([...buys, ...sells].map(log => lower(log.address)))];
-  const curvePolicies = await getCurvePolicies(options, curves);
+  // 5.2 curves emit the platform and creator shares directly; only 4.x curves expose foundationFeePolicy().
+  const legacyCurves = curves.filter(curve => !byCurve.get(curve)!.configurable);
+  const curvePolicies = await getCurvePolicies(options, legacyCurves);
 
   const addTradingFee = (token: string, source: 'Curve' | 'Hook', parts: ReturnType<typeof quoteFeeParts>, toFoundation: boolean) => {
     dailyFees.add(token, parts.total, `${source} Trading Fees`);
@@ -54,18 +56,31 @@ const fetch = async (options: FetchOptions) => {
     dailySupplySideRevenue.add(token, parts.buyback, `${source} Fees For Meme Buybacks`);
   };
 
+  const addConfigurableTradingFee = (token: string, source: 'Curve' | 'Hook', platform: bigint, supplySide: bigint) => {
+    dailyFees.add(token, platform + supplySide, `${source} Trading Fees`);
+    dailyRevenue.add(token, platform, `${source} Fees To Genius`);
+    dailySupplySideRevenue.add(token, supplySide, `${source} Fees To Creators`);
+  };
+
   for (const log of [...buys, ...sells]) {
+    const launch = byCurve.get(lower(log.address))!;
+    if (launch.configurable) {
+      // 5.2 CurveBuy/CurveSell emit the platform fee as `fee` and the creator allocation as `tax`.
+      addConfigurableTradingFee(launch.args.pairToken, 'Curve', BigInt(log.args.fee), BigInt(log.args.tax));
+      continue;
+    }
     const { policy, toFoundation } = curvePolicies.get(lower(log.address))!;
-    addTradingFee(byCurve.get(lower(log.address))!.args.pairToken, 'Curve', quoteFeeParts(BigInt(log.args.fee), BigInt(log.args.tax), policy), toFoundation);
+    addTradingFee(launch.args.pairToken, 'Curve', quoteFeeParts(BigInt(log.args.fee), BigInt(log.args.tax), policy), toFoundation);
   }
 
-  const factoriesWithLaunches = deployments.filter(deployment => launches.some(log => lower(log.address) === lower(deployment.factory) && log.blockNumber >= range.fromBlock));
-  const launchFeeUpdates: EventLog[] = factoriesWithLaunches.length
-    ? await options.getLogs({ targets: factoriesWithLaunches.map(deployment => deployment.factory), eventAbi: events.launchFee, ...range, entireLog: true, parseLog: true })
-    : [];
-  for (const deployment of factoriesWithLaunches) {
+  const deploymentsWithLaunches = deployments.filter(deployment => launches.some(log => lower(log.address) === lower(deployment.factory) && log.blockNumber >= range.fromBlock));
+  for (const deployment of deploymentsWithLaunches) {
     const periodLaunches = launches.filter(log => lower(log.address) === lower(deployment.factory) && log.blockNumber >= range.fromBlock);
-    const updates = launchFeeUpdates.filter(log => lower(log.address) === lower(deployment.factory));
+    const updates: EventLog[] = await options.getLogs({
+      target: deployment.factory,
+      eventAbi: deployment.configurable ? events.platformPolicy : events.launchFee,
+      ...range, entireLog: true, parseLog: true,
+    });
     const feeBlock = Math.max(deployment.fromBlock, range.fromBlock - 1);
     const initialFee = BigInt(await options.api.call({ target: deployment.factory, abi: 'uint256:launchFee', block: feeBlock }));
     const fees = launchFeesInRange(initialFee, updates, periodLaunches);
@@ -73,7 +88,7 @@ const fetch = async (options: FetchOptions) => {
     dailyRevenue.add(nativeToken, fees, 'Token Creation Fees To Genius');
   }
 
-  const hooks = deployments.filter(deployment => deployment.fromBlock <= range.toBlock).map(deployment => deployment.hook);
+  const hooks = deployments.filter(deployment => !deployment.configurable && deployment.fromBlock <= range.toBlock).map(deployment => deployment.hook);
   const hookFees: EventLog[] = hooks.length ? await options.getLogs({ targets: hooks, eventAbi: events.hookFee, ...range, entireLog: true, parseLog: true }) : [];
   const poolKeys = [...new Map(hookFees.map(log => {
     const key = `${lower(log.address)}:${lower(log.args.poolId)}`;
@@ -129,6 +144,16 @@ const fetch = async (options: FetchOptions) => {
     addTradingFee(info.quoteToken, 'Hook', quoteFeeParts(BigInt(log.args.feeAmount), BigInt(log.args.taxAmount), policy, quoteAmount, feeCurrencyAmount), toFoundation);
   }
 
+  const configurableHooks = deployments.filter(deployment => deployment.configurable && deployment.fromBlock <= range.toBlock).map(deployment => deployment.hook);
+  const configurableHookFees: EventLog[] = configurableHooks.length ? await options.getLogs({ targets: configurableHooks, eventAbi: events.configurableHookFee, ...range, entireLog: true, parseLog: true }) : [];
+  for (const log of configurableHookFees.sort(logOrder)) {
+    const launch = byToken.get(lower(log.args.token));
+    if (!launch) throw new Error(`Genius.fun: unknown 5.2 launch for hook fee token ${log.args.token}`);
+    // 5.2 hook fees are emitted in the quote asset; the platform share is grossQuote * platformBps.
+    const platform = BigInt(log.args.grossQuote) * BigInt(launch.args.policy.platform.platformBps) / 10000n;
+    addConfigurableTradingFee(log.args.asset, 'Hook', platform, BigInt(log.args.amount) - platform);
+  }
+
   if (range.toBlock >= alphaFromBlock) {
     const promotions = await options.getLogs({ target: alphaRegistry, eventAbi: events.alpha, ...range, fromBlock: Math.max(range.fromBlock, alphaFromBlock) });
     for (const log of promotions) {
@@ -143,9 +168,9 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const revenueBreakdown = {
-  'Curve Fees To Genius': 'The platform share of bonding-curve fees under each launch’s immutable fee policy.',
-  'Hook Fees To Genius': 'The platform share of accrued Genius hook fees; meme-denominated fees are valued at the originating swap’s execution price.',
-  'Token Creation Fees To Genius': 'Token creation fees retained by Genius, using the historical factory fee and intraperiod LaunchFeeUpdated events.',
+  'Curve Fees To Genius': 'The platform share of bonding-curve fees under each launch’s immutable fee policy (4.x splitFee platform share; 5.2 CurveBuy/CurveSell fee field).',
+  'Hook Fees To Genius': 'The platform share of accrued Genius hook fees; 4.x meme-denominated fees are valued at the originating swap’s execution price, and 5.2 fees are split at the pool’s registered platform bps.',
+  'Token Creation Fees To Genius': 'Token creation fees retained by Genius, using the historical factory fee and intraperiod LaunchFeeUpdated (4.x) or PlatformPolicyUpdated (5.2) events.',
   'Alpha Promotion Fees To Genius': 'Actual paidWei in AlphaPromoted events; free grants contribute zero.',
 };
 
@@ -157,16 +182,16 @@ const adapter: SimpleAdapter = {
   start,
   fetch,
   methodology: {
-    Fees: 'Token creation, bonding-curve trading (including any launch-window surcharge), Genius hook trading and paid Alpha promotion fees. Fees accrue at launch/trade/promotion; settlements are excluded. Meme-denominated hook fees use the same swap’s quote/meme execution-price ratio, rounded down to quote base units.',
+    Fees: 'Token creation, bonding-curve trading (including any launch-window surcharge), Genius hook trading and paid Alpha promotion fees. Fees accrue at launch/trade/promotion; settlements are excluded. On the 4.x stack, meme-denominated hook fees use the same swap’s quote/meme execution-price ratio, rounded down to quote base units; the 5.2 configurable stack emits its fees directly in the quote asset.',
     Revenue: 'The Genius platform share of trading fees under each launch’s immutable policy, plus separately labeled creation and Alpha promotion fees. The creator-selected destination allocation (Foundation or creator), creator share and launched-meme buyback allocations are excluded.',
     ProtocolRevenue: 'The same protocol-retained portion as Revenue. Genius.fun has no protocol token receiving these fees.',
-    SupplySideRevenue: 'Creator-selected destination allocations (Foundation or creator), creator shares and accrued funding for buybacks of individual launched meme tokens, calculated from immutable per-launch policies with contract integer rounding.',
+    SupplySideRevenue: 'Creator-selected destination allocations (Foundation or creator), creator shares, 5.2 creator-allocated shares (integrator, recipients, burn, rewards and liquidity), and accrued funding for buybacks of individual launched meme tokens, calculated from immutable per-launch policies with contract integer rounding.',
   },
   breakdownMethodology: {
     Fees: {
-      'Curve Trading Fees': 'CurveBuy and CurveSell fee + tax; CurveBuy.fee already contains any snipe surcharge.',
-      'Hook Trading Fees': 'HookFeeCollected feeAmount + taxAmount, valued in the pool’s paired quote asset at the originating trade’s execution price when needed.',
-      'Token Creation Fees': 'One historical factory launchFee per TokenLaunched, replaying same-period fee changes in log order.',
+      'Curve Trading Fees': '4.x CurveBuy/CurveSell fee + tax (CurveBuy.fee already contains any snipe surcharge); 5.2 CurveBuy/CurveSell platform fee + creator allocation.',
+      'Hook Trading Fees': '4.x HookFeeCollected feeAmount + taxAmount, valued in the pool’s paired quote asset at the originating trade’s execution price when needed; 5.2 ConfigurablePoolFeesCollected amount, emitted in the quote asset.',
+      'Token Creation Fees': 'One historical factory launchFee per TokenLaunched (4.x) or ConfigurableLaunchCreated (5.2), replaying same-period fee changes in log order.',
       'Alpha Promotion Fees': 'Actual BNB paid in AlphaPromoted events, including zero-cost grants.',
     },
     Revenue: revenueBreakdown,
@@ -174,9 +199,9 @@ const adapter: SimpleAdapter = {
     SupplySideRevenue: {
       'Curve Fees To Foundation': 'Creator-selected destination allocation from curve fees routed to the shared Foundation vault; excluded from Genius platform revenue.',
       'Hook Fees To Foundation': 'Creator-selected destination allocation from hook fees routed to the shared Foundation vault; excluded from Genius platform revenue.',
-      'Curve Fees To Creators': 'Creator share, any destination share selected for the creator, and separate creator tax on curve trades.',
+      'Curve Fees To Creators': '4.x creator share, any destination share selected for the creator, and separate creator tax on curve trades; 5.2 creator-gross fee allocated by the launch policy (integrator, recipients, burn, rewards and liquidity).',
       'Curve Fees For Meme Buybacks': 'Accrued curve-fee allocation reserved to buy back and burn that launch’s meme token.',
-      'Hook Fees To Creators': 'Creator share, any destination share selected for the creator, and separate creator tax on hook trades.',
+      'Hook Fees To Creators': '4.x creator share, any destination share selected for the creator, and separate creator tax on hook trades; 5.2 creator-gross portion of ConfigurablePoolFeesCollected.',
       'Hook Fees For Meme Buybacks': 'Accrued hook-fee allocation reserved to buy back and burn that launch’s meme token.',
     },
   },

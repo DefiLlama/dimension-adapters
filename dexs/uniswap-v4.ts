@@ -57,6 +57,7 @@
 
 import * as sdk from "@defillama/sdk";
 import { BaseAdapter, FetchOptions, SimpleAdapter } from "../adapters/types";
+import { getCache, setCache } from "../helpers/cache";
 import { CHAIN } from "../helpers/chains";
 import ADDRESSES from '../helpers/coreAssets.json';
 import { queryDune } from "../helpers/dune";
@@ -75,6 +76,7 @@ interface IUniswapConfig {
   source: 'LOGS';
   start: string;
   blacklistPoolIds?: Array<string>;
+  blacklistSenders?: Array<string>;
 }
 
 interface IPool {
@@ -86,6 +88,7 @@ interface IPool {
 
 const SwapEvent = 'event Swap(bytes32 indexed id, address indexed sender, int128 amount0, int128 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick, uint24 fee)';
 const ModifyLiquidityEvent = 'event ModifyLiquidity(bytes32 indexed id, address indexed sender, int24 tickLower, int24 tickUpper, int256 liquidityDelta, bytes32 salt)';
+const InitializeEvent = 'event Initialize(bytes32 indexed id, address indexed currency0, address indexed currency1, uint24 fee, int24 tickSpacing, address hooks, uint160 sqrtPriceX96, int24 tick)';
 const FunctionPoolKeys = 'function poolKeys(bytes25) view returns(address currency0, address currency1, uint24 fee, int24 tickSpacing, address hooks)';
 
 const Configs: Record<string, IUniswapConfig> = {
@@ -172,6 +175,14 @@ const Configs: Record<string, IUniswapConfig> = {
     source: 'LOGS',
     positionManager: '0x7a4a5c919ae2541aed11041a1aeee68f1287f95b',
     start: '2025-01-24',
+    // Router contracts that only carry paired-EOA round trips through the BSC USDT/USDC pools
+    // 0x628e…/0xf8c7…/0x8321…: $192.1M of the $212.7M 2026-12-20 volume and $48.6M-$108.2M/day
+    // on 2026-12-13..2026-12-19. Other users of those pools are organic, so skip these callers only.
+    blacklistSenders: [
+      '0x80a4db534975a6e9c1f03541ded2d04341dbb818',
+      '0x87cfd82fe78b79d2294f6af6f11d9f5484fde6c5',
+      '0x3a026235ed092619f22aba8d22b4a28cee0aa024',
+    ],
   },
   [CHAIN.MONAD]: {
     poolManager: '0x188d586ddcf52439676ca21a244753fa19f9ea8e',
@@ -271,6 +282,46 @@ function getPoolKey(poolId: string): string {
   return poolId.slice(0, 52);
 }
 
+// No indexer coverage and RPCs capped at 100,000 blocks or less per getLogs, so full-history lookups can't finish.
+const CHAINS_WITHOUT_POOL_LOOKUP = new Set<string>([CHAIN.ZORA, CHAIN.WC, CHAIN.INK, CHAIN.CELO, CHAIN.TEMPO, CHAIN.ARC]);
+
+// Pools created outside Uniswap's PositionManager (mostly launchpad hooks) have no poolKeys entry there,
+// so their currencies come from the PoolManager's one-time Initialize event.
+async function getUnregisteredPoolCurrencies(options: FetchOptions, poolManager: string, poolIds: string[]): Promise<Record<string, [string, string]>> {
+  const { chain } = options;
+  if (!poolIds.length || CHAINS_WITHOUT_POOL_LOOKUP.has(chain)) return {};
+
+  const cacheKey = 'uniswap-v4-unregistered-pools';
+  const currencies = await getCache(cacheKey, chain);
+  const getMissingIds = () => poolIds.filter(id => !currencies[id]);
+  const getRequested = () => Object.fromEntries(poolIds.map(id => [id, currencies[id]]));
+  if (!getMissingIds().length) return getRequested();
+
+  const lookupPool = async (id: string) => {
+    const [pool] = await sdk.getEventLogs({
+      chain,
+      target: poolManager,
+      eventAbi: InitializeEvent,
+      extraTopics: [id],
+      fromBlock: 1,
+      toBlock: Number(options.toApi.block),
+      onlyArgs: true,
+      skipCache: true,
+      onlyIndexer: sdk.indexer.isIndexerEnabled(chain),
+    });
+    if (pool) currencies[id] = [pool.currency0, pool.currency1];
+  };
+  const maxAttempts = 3;
+  for (let attempt = 0; attempt < maxAttempts && getMissingIds().length; attempt++) {
+    await sdk.util.runInPromisePool({ items: getMissingIds(), concurrency: 10, permitFailure: true, processor: lookupPool });
+  }
+  await setCache(cacheKey, chain, currencies);
+
+  const unresolved = getMissingIds().length;
+  if (unresolved) throw new Error(`Uniswap v4: ${unresolved} pools without currencies on ${chain}`);
+  return getRequested();
+}
+
 // Wash-trading filter. The scam here is a fake-ticker token (several unrelated
 // contracts all called "OpenAI"/"Claude") paired against real USDC, churned by a
 // handful of bots for a day or two, then rugged. The core-asset pricing from
@@ -287,6 +338,11 @@ function getPoolKey(poolId: string): string {
 //
 // Live, a pool only trips once it clears the daily floor, so its first hours can
 // still land; refilling the day drops them.
+
+// Pools outside the PositionManager also attract washing by a few wallets making large trades in a new 0%-fee pool,
+// too few trades for the shared thresholds, so they count only once this many wallets traded them that day.
+// Wallet counts come from raw swaps, which reach Dune within minutes; dex.trades USD lags about an hour.
+const UNREGISTERED_POOL_MIN_WALLETS = 20;
 
 // uniswap_v4_multichain's own chain slugs. Chains absent from Dune (zora,
 // blast, soneium, megaeth) simply get no filter.
@@ -335,10 +391,7 @@ const prefetch: any = async (options: FetchOptions) => {
         AND block_time < from_unixtime(${dayStart + 86400})
       GROUP BY blockchain, maker
     )
-    SELECT ev.chain, CAST(ev.id AS VARCHAR) AS id
-    FROM ev
-    LEFT JOIN usd u ON u.blockchain = ev.chain AND u.maker = ev.id
-    WHERE ((
+    SELECT ev.chain, CAST(ev.id AS VARCHAR) AS id, ev.eoas, ((
       ev.trades >= ${WASH_MIN_TRADES}
       AND ev.trades / CAST(ev.eoas AS DOUBLE) >= ${WASH_TRADES_PER_EOA}
     ) OR (
@@ -347,15 +400,21 @@ const prefetch: any = async (options: FetchOptions) => {
       AND ev.trades / CAST(ev.eoas AS DOUBLE) >= ${WASH_USD_MIN_TRADES_PER_EOA}
     ))
     -- priced-but-dust pools are noise either way; NULL usd (unpriced by Dune) stays flagged
-    AND NOT (u.usd IS NOT NULL AND u.usd < ${WASH_DUST_USD})`;
+    AND NOT (u.usd IS NOT NULL AND u.usd < ${WASH_DUST_USD}) AS is_wash
+    FROM ev
+    LEFT JOIN usd u ON u.blockchain = ev.chain AND u.maker = ev.id
+    WHERE ev.eoas >= ${UNREGISTERED_POOL_MIN_WALLETS} OR ev.trades >= ${WASH_USD_MIN_TRADES_PER_EOA}`;
 
   const rows: any[] = await queryDune('3996608', { fullQuery }, options);
   const washPools: Record<string, Set<string>> = {};
+  const broadPools: Record<string, Set<string>> = {};
   for (const row of rows) {
     if (!row.chain || !row.id) continue;
-    (washPools[row.chain] ??= new Set()).add(String(row.id).toLowerCase());
+    const id = String(row.id).toLowerCase();
+    if (row.is_wash) (washPools[row.chain] ??= new Set()).add(id);
+    if (Number(row.eoas) >= UNREGISTERED_POOL_MIN_WALLETS) (broadPools[row.chain] ??= new Set()).add(id);
   }
-  return { washPools };
+  return { washPools, broadPools };
 }
 
 async function fetch(options: FetchOptions) {
@@ -380,7 +439,11 @@ async function fetch(options: FetchOptions) {
     const liquidityLogs = await sdk.getEventLogs({ ...logParams, eventAbi: ModifyLiquidityEvent });
     // swaps the singleton settled with no tokens changing hands - see getPhantomSwapKeys
     const phantom = getPhantomSwapKeys(swapLogs, liquidityLogs);
-    const events = swapLogs.filter(log => !phantom.has(phantomSwapKey(log))).map(log => log.args);
+    const skipSenders = new Set((config.blacklistSenders ?? []).map(i => i.toLowerCase()));
+    const events = swapLogs
+      .filter(log => !phantom.has(phantomSwapKey(log)))
+      .filter(log => !skipSenders.has(String(log.args.sender).toLowerCase()))
+      .map(log => log.args);
 
     if (events.length > 0) {
       const skipPools = new Set((config.blacklistPoolIds ?? []).map(i => i.toLowerCase()))
@@ -407,25 +470,23 @@ async function fetch(options: FetchOptions) {
         permitFailure: true,
       })
 
-      for (let i = 0; i < poolIds.length; i++) {
-        if (poolKeys[i]) {
-          // uniswap v4 supports hooks execute before and after swap
-          // so poolManager may be emit Swap event without the liquidity pool was even existed
-          // these logics are likely can be ignored because it didn't work as LP or swap from users
-          // to check a valid liquidity pool, we need atleast one token is not null address
-          if (poolKeys[i].currency0 !== ADDRESSES.null || poolKeys[i].currency1 !== ADDRESSES.null) {
-            pools[poolIds[i]] = {
-              poolId: poolIds[i],
-              poolKey: getPoolKey(poolIds[i]),
-              currency0: String(poolKeys[i].currency0),
-              currency1: String(poolKeys[i].currency1),
-            }
-          }
-        }
-      }
+      const isRegistered = (key: any) => key && (key.currency0 !== ADDRESSES.null || key.currency1 !== ADDRESSES.null)
+      const duneChain = DUNE_CHAIN[options.chain]
+      const broadPools = options.preFetchedResults?.broadPools?.[duneChain]
+      const isBroad = (id: string) => !duneChain || broadPools?.has(id.toLowerCase())
+      const unregisteredIds = poolIds.filter((id, i) => !isRegistered(poolKeys[i]) && isBroad(id))
+      const unregisteredCurrencies = await getUnregisteredPoolCurrencies(options, config.poolManager, unregisteredIds)
+
+      poolIds.forEach((poolId, i) => {
+        const [currency0, currency1] = isRegistered(poolKeys[i])
+          ? [poolKeys[i].currency0, poolKeys[i].currency1]
+          : unregisteredCurrencies[poolId] ?? []
+        if (!currency0) return
+        pools[poolId] = { poolId, poolKey: getPoolKey(poolId), currency0: String(currency0), currency1: String(currency1) }
+      })
 
       const blacklistTokens = new Set(await getDexTokensBlacklisted(options))
-      const washPools = options.preFetchedResults?.washPools?.[DUNE_CHAIN[options.chain]]
+      const washPools = options.preFetchedResults?.washPools?.[duneChain]
       // flagged pools whose sides are all established (core or CG-listed) are
       // spared - one batched price lookup, see getEstablishedTokens
       let establishedTokens = new Set<string>()
