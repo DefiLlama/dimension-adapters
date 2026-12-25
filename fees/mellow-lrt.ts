@@ -7,7 +7,7 @@ import { METRIC } from "../helpers/metrics";
 const chainConfig: Record<string, Record<string, string | number>> = {
   [CHAIN.ETHEREUM]: { chainId: 1, start: '2024-09-01' },
   [CHAIN.BSC]: { chainId: 56, start: '2025-07-27' },
-  [CHAIN.MONAD]: { chainId: 143, start: '2025-11-21' },
+  // [CHAIN.MONAD]: { chainId: 143, start: '2025-11-21' }, // only a Core vault on Monad, counted in fees/mellow-core.ts
   [CHAIN.FRAXTAL]: { chainId: 252, start: '2025-07-18' },
   [CHAIN.LISK]: { chainId: 1135, start: '2025-05-13' },
 }
