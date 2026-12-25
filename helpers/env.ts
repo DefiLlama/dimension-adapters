@@ -59,7 +59,7 @@ const DEFAULTS: any = {
   // nodes with full log history: rpc.degenprotocol.io in the sdk list answers older ranges with 0 logs and no error
   PULSE_RPC: 'https://rpc.pulsechain.com,https://369.rpc.thirdweb.com,https://rpc.pulseheartbeat.com',
   XRPL_EVM_RPC: 'https://explorer.xrplevm.org/api/eth-rpc',
-  MANTLE_ARCHIVAL_RPC: 'https://explorer.mantle.xyz/api/eth-rpc',
+  MANTLE_ARCHIVAL_RPC: 'https://rpc.mantle.xyz,https://mantle.api.pocket.network', // full log history; most public Mantle RPCs reject eth_getLogs without an address
   GATELAYER_RPC: 'https://www.gatescan.org/gatelayer/api/eth-rpc',
   // the dataseed hosts, rpc.kubchain.io and kubscan all answer 403 to the production runner, so rpc.bitkubchain.io
   // (5,000-block getLogs) leads
