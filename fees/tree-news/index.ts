@@ -56,10 +56,10 @@ const fetchSolana = async (options: FetchOptions) => {
     WHERE TIME_RANGE
       AND token_mint_address = '${SOLANA_TREE_MINT}'
       AND (
-        (action = 'burn' AND outer_executing_account = '${SPL_TOKEN_PROGRAM}' AND from_token_account <> '${INCINERATOR_TREE_ACCOUNT}'
-          AND CAST(amount AS DOUBLE) <= 100000 * POWER(10, 8))  -- 100k cap to remove treasury burns
-        OR (action = 'transfer' AND to_token_account = '${INCINERATOR_TREE_ACCOUNT}')  -- no cap: a single subscription buy & burn can be larger
+        (action = 'burn' AND outer_executing_account = '${SPL_TOKEN_PROGRAM}' AND from_token_account <> '${INCINERATOR_TREE_ACCOUNT}')
+        OR (action = 'transfer' AND to_token_account = '${INCINERATOR_TREE_ACCOUNT}')
       )
+      AND CAST(amount AS DOUBLE) <= 100000 * POWER(10, 8)  -- 100k cap to remove treasury burns
   `);
 
   const dailyFees = options.createBalances();
