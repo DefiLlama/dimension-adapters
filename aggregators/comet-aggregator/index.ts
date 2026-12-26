@@ -170,15 +170,6 @@ const addRouteVolume = async (
 
   if (!transfers.length) return;
 
-  // Exclude same-pool round-trips: if the same pair of token accounts moves funds in both
-  // directions inside one transaction (buying from a pool vault and immediately selling back
-  // into the same vault), that only cycles the pool's spread rather than genuine user volume.
-  const directedEdges = new Set<string>();
-  for (const t of transfers) {
-    if (directedEdges.has(`${t.destination}:${t.source}`)) return;
-    directedEdges.add(`${t.source}:${t.destination}`);
-  }
-
   // Value each routed transaction once on the entry mint (first outgoing signer-authorized
   // transfer). Summing outgoing transfers of that mint before any return of the same mint
   // counts parallel split legs in full while skipping intermediate multi-hop legs.
@@ -217,7 +208,7 @@ const adapter: SimpleAdapter = {
   start: "2026-12-24",
   methodology: {
     Volume:
-      "USD volume of swaps routed through the Comet Aggregator on-chain router program (CMTnaDZdQPigs71reh9p8CuD1vjCPi7VtXQnBVbUHm6J) on Solana. Each routed transaction is counted once on its entry token (summing parallel split legs while excluding intermediate multi-hop legs and same-pool round-trips).",
+      "USD volume of swaps routed through the Comet Aggregator on-chain router program (CMTnaDZdQPigs71reh9p8CuD1vjCPi7VtXQnBVbUHm6J) on Solana, counted once per routed swap on its entry token (summing parallel split legs while skipping intermediate multi-hop legs).",
   },
 };
 
