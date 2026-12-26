@@ -49,7 +49,7 @@ export async function volumeBetween(start: number, end: number, get: Get) {
         throw new Error('Trade pagination is not strictly descending')
       previous = order
       const timestamp = Number(trade.block_time)
-      if (!Number.isSafeInteger(timestamp)) throw new Error('Invalid trade timestamp')
+      if (!Number.isSafeInteger(timestamp) || timestamp <= 0) throw new Error('Invalid trade timestamp')
       // 按链上确认时间归属 [start, end)，与前台按成交创建时间统计可能不同。
       if (timestamp < start) return { amount: format(amount), count }
       if (timestamp >= end) continue
@@ -61,8 +61,8 @@ export async function volumeBetween(start: number, end: number, get: Get) {
       count++
     }
     const next = page.next_cursor
-    if (!next) return { amount: format(amount), count }
-    if (!page.trades.length || cursors.has(next)) throw new Error('Invalid pagination cursor')
+    if (next == null || next === '') return { amount: format(amount), count }
+    if (typeof next !== 'string' || !next.trim() || !page.trades.length || cursors.has(next)) throw new Error('Invalid pagination cursor')
     cursors.add(next)
     cursor = next
   }

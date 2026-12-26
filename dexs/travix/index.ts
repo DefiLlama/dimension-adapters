@@ -4,7 +4,8 @@ import { httpGet } from '../../utils/fetchURL'
 import { volumeBetween } from './volume'
 
 const fetch = async (options: FetchOptions) => {
-  const result = await volumeBetween(options.startTimestamp, options.endTimestamp, httpGet)
+  // Match the per-request timeout in dexs/uxuy-perps-v2.ts for blocks and every fills page.
+  const result = await volumeBetween(options.startTimestamp, options.endTimestamp, url => httpGet(url, { timeout: 30_000 }))
   const dailyVolume = options.createBalances()
   dailyVolume.addUSDValue(Number(result.amount))
   return { dailyVolume }
