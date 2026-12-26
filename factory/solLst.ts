@@ -25,6 +25,7 @@
 import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { getSqlFromFile, queryDuneSql } from "../helpers/dune";
+import { assertDuneSolanaIndexed } from "../helpers/duneSolanaDex";
 import { METRIC } from "../helpers/metrics";
 import ADDRESSES from "../helpers/coreAssets.json";
 import { createFactoryExports } from "./registry";
@@ -233,6 +234,8 @@ WHERE account_from IN (${senders})
 
 function createSolLstAdapter(config: SolLstConfig): SimpleAdapter {
   const fetch = async (options: FetchOptions) => {
+    assertDuneSolanaIndexed(options);
+
     const lstFeeTokenAccount = config.lstFeeTokenAccountSwitcher
       ? config.lstFeeTokenAccountSwitcher(options.startOfDay)
       : config.lstFeeTokenAccount;
