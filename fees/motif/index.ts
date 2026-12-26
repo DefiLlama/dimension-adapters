@@ -1,7 +1,7 @@
 import { ZeroHash } from "ethers";
-import { FetchOptions, SimpleAdapter } from "../adapters/types";
-import { CHAIN } from "../helpers/chains";
-import { METRIC } from "../helpers/metrics";
+import { FetchOptions, SimpleAdapter } from "../../adapters/types";
+import { CHAIN } from "../../helpers/chains";
+import { METRIC } from "../../helpers/metrics";
 
 // Verified source: https://sourcify.dev/#/lookup/0x80F05591DF9040b600E4D91D48801cEE54F1AaCC
 const HOOK = "0x80F05591DF9040b600E4D91D48801cEE54F1AaCC";
