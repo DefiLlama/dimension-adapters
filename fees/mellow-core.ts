@@ -76,6 +76,19 @@ async function getLastAppliedPrice(options: FetchOptions, vault: string, asset: 
   return last ? BigInt(last.args.priceD18) : 0n
 }
 
+// priceD18 is shares per unit of the base asset, and a vault's oracle can change that unit: Mellow's Mezo
+// oracle re-quoted the 6-decimal mUSDC/mUSDT prices from 1e24 to ~1e30 at block 7718505 (10^6 = 10^(18-6)),
+// while the 18-decimal MUSD stayed in scale. A report within 1% of a whole power of ten of the previous
+// price is that re-quote, not a move in the share value: move the previous price onto the report's scale.
+function alignPriceScale(lastPrice: bigint, price: bigint): bigint {
+  if (lastPrice <= 0n || price <= 0n) return lastPrice
+  const ratio = Number(price) / Number(lastPrice)
+  const exponent = Math.round(Math.log10(ratio))
+  if (!Number.isFinite(exponent) || exponent === 0) return lastPrice
+  if (Math.abs(ratio / 10 ** exponent - 1) >= 0.01) return lastPrice
+  return exponent > 0 ? lastPrice * (10n ** BigInt(exponent)) : lastPrice / (10n ** BigInt(-exponent))
+}
+
 // ReportHandled gives only the total fee shares. Both parts of it are linear in the vault's shares, so the performance
 // part is fees * a / (a + b), from the fee manager state before the report; updateState stores the report's block time.
 async function getPerformanceShares(options: FetchOptions, log: any, feeManager: string): Promise<bigint> {
@@ -141,6 +154,7 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
     const ownShares = BigInt(totalShares[i]) - nested[i]
     for (const log of applied) {
       const price = BigInt(log.args.priceD18)
+      lastPrice = alignPriceScale(lastPrice, price)
       // no earlier price on the vault's first report. A higher price (more shares per unit of asset) is a loss and
       // is booked as negative yield, so a later recovery is not counted as new yield.
       if (lastPrice > 0n && price > 0n && ownShares > 0n) {
