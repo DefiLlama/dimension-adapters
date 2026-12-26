@@ -1,6 +1,8 @@
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
+import ADDRESSES from "../../helpers/coreAssets.json";
 import { getDefaultDexTokensBlacklisted } from "../../helpers/lists";
+import { isCoreAsset } from "../../helpers/prices";
 import { formatAddress } from "../../utils/utils";
 
 // https://api.dodoex.io/dodo-contract/list
@@ -128,6 +130,9 @@ const abis = {
     "event OrderHistory (address fromToken, address toToken, address sender, uint256 fromAmount, uint256 returnAmount)",
 };
 
+const isNativeOrCore = (chain: string, asset: string) =>
+  asset === ADDRESSES.null || asset.toLowerCase() === ADDRESSES.GAS_TOKEN_2 || isCoreAsset(chain, asset);
+
 const fetch = async (
   { createBalances, getLogs, chain }: FetchOptions
 ) => {
@@ -139,7 +144,9 @@ const fetch = async (
   }))
     .filter(log => !blacklistTokens.includes(formatAddress(log.fromToken)) && !blacklistTokens.includes(formatAddress(log.toToken)))
   logs.forEach((log: any) => {
-    dailyVolume.add(log.fromToken, log.fromAmount);
+    // book the native/core side, so a mispriced thin token can't inflate the day
+    if (isNativeOrCore(chain, log.fromToken)) dailyVolume.add(log.fromToken, log.fromAmount);
+    else if (isNativeOrCore(chain, log.toToken)) dailyVolume.add(log.toToken, log.returnAmount);
   });
   return { dailyVolume };
 };
@@ -152,10 +159,15 @@ Object.keys(config).forEach(
   (chain) => ((adapter_agg.adapter as any)[chain] = { fetch, start: "2024-08-01", deadFrom: config[chain].deadFrom })
 );
 
+const methodology = {
+  Volume: "Volume is counted from OrderHistory events of DODO's fee route proxies, on the native or core-asset side of each swap. Swaps where neither side is native or a core asset are not counted.",
+};
+
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
   adapter: adapter_agg.adapter,
+  methodology,
 };
 
 export default adapter;
