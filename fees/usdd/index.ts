@@ -122,7 +122,7 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "Stability fees, PSM fees, and liquidation penalties. Smart Allocator yield is excluded because the public API is a current snapshot, not date-based historical data.",
+  Fees: "Stability fees, PSM fees, and liquidation penalties. Excludes the yield of the reserve invested by the Smart Allocator; its Ethereum and Plasma part has its own listing (USDD Smart Allocator).",
   Revenue: "All counted fees accrue to protocol surplus in Vow.",
   ProtocolRevenue: "All counted fees accrue to protocol surplus in Vow.",
 };
