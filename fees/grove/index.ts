@@ -2,6 +2,7 @@ import { FetchGetLogsOptions, FetchOptions, SimpleAdapter } from "../../adapters
 import { Balances, ChainApi } from "@defillama/sdk";
 import { CHAIN } from "../../helpers/chains";
 import ADDRESSES from "../../helpers/coreAssets.json";
+import { addTokensReceived } from "../../helpers/token";
 
 type ChainConfig = {
     start: string;
@@ -11,7 +12,7 @@ type ChainConfig = {
     securitizeVaults?: { token: string; priceFeed: string; feedType: string; name: string; tokenDecimals: number }[];
     morphoVaults?: { vault: string; name: string; vaultDecimals: number; assetDecimals: number }[];
     uniswapV3?: { start: string; nfpm: string; owners: string[] };
-    usdgRewards?: { token: string; payoutGroupId: number };
+    usdgRewards?: { token: string; payoutGroupId: number; distributor: string; paidByTransferFrom: number };
 };
 
 const chainConfig: Record<string, ChainConfig> = {
@@ -158,6 +159,9 @@ const chainConfig: Record<string, ChainConfig> = {
         usdgRewards: {
             token: ADDRESSES.robinhood.USDG,
             payoutGroupId: 20, // the proxy is the only account in the group
+            // rewards paid as plain transfers from this distributor since 2026-12-17 (getter removed 12-16), e.g. 0x63f4dd5c0614a730121a746b3e69028d6df5c2f1fe3f4e802af7ee9c0e67e29c
+            distributor: "0x264bd8291fae1d75db2c5f573b07faa6715997b5",
+            paidByTransferFrom: 1797465600, // 2026-12-17, keyed on startOfDay so the 23:59:59 hourly window takes the transfer path
         },
         morphoVaults: [
             {
@@ -331,14 +335,21 @@ async function addMorphoYields(options: FetchOptions, dailyFees: Balances) {
 
 }
 
-// USDG credits rewards once a day, at 00:00 UTC, on the balance held at that moment. Read half an hour either side of
-// midnight, in the first hourly run of the day, so the credit lands on its own day wherever the midnight block resolves.
-// Hourly runs end at HH:59:59 or HH+1:00:00, so the first one starts at 23:59:59 or 00:00:00: the window is anchored on
-// startOfDay, which is the same midnight for both, and every later run returns here without a request.
+// Before paidByTransferFrom, USDG credits rewards once a day, at 00:00 UTC, on the balance held at that moment. Read
+// half an hour either side of midnight, in the first hourly run of the day, so the credit lands on its own day wherever
+// the midnight block resolves. Hourly runs end at HH:59:59 or HH+1:00:00, so the first one starts at 23:59:59 or
+// 00:00:00: the window is anchored on startOfDay, which is the same midnight for both, and every later run returns here
+// without a request.
 // Rewards accrued = change in what is still unclaimed + what was claimed in between.
 async function addUsdgRewards(options: FetchOptions, dailyFees: Balances) {
     const { address, usdgRewards } = chainConfig[options.chain];
-    if (!usdgRewards || Math.abs(options.fromTimestamp - options.startOfDay) > 60) return;
+    if (!usdgRewards) return;
+    if (options.startOfDay >= usdgRewards.paidByTransferFrom) {
+        const rewards = await addTokensReceived({ options, token: usdgRewards.token, target: address, fromAddressFilter: usdgRewards.distributor });
+        dailyFees.addBalances(rewards, 'Assets Yields - USDG Rewards');
+        return;
+    }
+    if (Math.abs(options.fromTimestamp - options.startOfDay) > 60) return;
 
     const [blockBefore, blockAfter] = await Promise.all([-1800, 1800].map(s => options.getBlock(options.startOfDay + s, options.chain, {})));
     if (!blockBefore || !blockAfter) throw new Error(`No block around ${options.dateString} 00:00 UTC on ${options.chain}`);
