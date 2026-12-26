@@ -33,7 +33,7 @@ export async function volumeBetween(start: number, end: number, get: Get) {
   let previous: [bigint, number, number] | undefined
   const cursors = new Set<string>()
   const identities = new Set<string>()
-  // 当前生产历史共 14 页，设置上限避免接口异常导致无界请求。
+  // Bound pagination in case the explorer keeps returning new cursors.
   for (let pageNumber = 0; pageNumber < 1000; pageNumber++) {
     const page: Page = await get(API + '/trades?limit=100&cursor=' + encodeURIComponent(cursor))
     if (page.error !== 1 || !Array.isArray(page.trades)) throw new Error('Explorer trade query failed')
@@ -50,7 +50,7 @@ export async function volumeBetween(start: number, end: number, get: Get) {
       previous = order
       const timestamp = Number(trade.block_time)
       if (!Number.isSafeInteger(timestamp) || timestamp <= 0) throw new Error('Invalid trade timestamp')
-      // 按链上确认时间归属 [start, end)，与前台按成交创建时间统计可能不同。
+      // Use block confirmation time for [start, end). The UI may use fill creation time.
       if (timestamp < start) return { amount: format(amount), count }
       if (timestamp >= end) continue
       const product = units(trade.price) * units(trade.quantity)

@@ -16,7 +16,7 @@ const fetch = async () => {
         !Number.isFinite(Number(gross)) || !Number.isFinite(age) || age < -60000 || age > 900000)
       throw new Error('Invalid, duplicate or stale Travix OI snapshot')
     seen.add(market.id)
-    openInterestAtEnd += Number(gross) / 2
+    openInterestAtEnd += Number(gross)
   }
   return { openInterestAtEnd }
 }
