@@ -3,8 +3,9 @@ import { CHAIN } from "../helpers/chains";
 
 // Blot (https://blot.wtf/perps, https://blot.wtf/docs/fees): trading app for Nado on Ink. Its orders carry Nado builder code 300,
 // and Nado charges Blot's fee (0.05% today) on top of its own on every fill.
-const NADO_OFFCHAIN_EXCHANGE = "0x8373C3Aa04153aBc0cfD28901c3c971a946994ab";
-const NADO_PERP_ENGINE = "0xF8599D58d1137fC56EcDd9C16ee139C8BDf96da1"; // Nado clearinghouse getEngineByType(1)
+// Nado contracts: https://docs.nado.xyz/more/contracts
+const NADO_OFFCHAIN_EXCHANGE = "0x8373C3Aa04153aBc0cfD28901c3c971a946994ab"; // OffchainExchange, settles every fill
+const NADO_PERP_ENGINE = "0xF8599D58d1137fC56EcDd9C16ee139C8BDf96da1"; // PerpEngine, getEngineByType(1) on the clearinghouse
 const BUILDER_ID = 300; // getBuilder(300) on the exchange
 
 const LABELS = { PERP: "Nado Perp Builder Fees", SPOT: "Nado Spot Builder Fees" };

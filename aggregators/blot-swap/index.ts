@@ -12,6 +12,8 @@ const ROUTERS = [
 const ROUTED = "event Routed(address indexed trader, address indexed tokenIn, address indexed tokenOut, uint256 amountIn, uint256 fee, uint256 amountOut)";
 
 // Terminal: trades of other launchpads' coins. They go through these contracts, which pay Blot's fee in ETH to its Safe.
+// Uniswap trade: https://explorer.inkonchain.com/tx/0xa8a977b42fb374ad4527281395b2e066b801433a7090fac6e8f5cb94362fe5db
+// v4 PoolManager trade: https://explorer.inkonchain.com/tx/0x6069d46b8450336ac73bec8d120b60f7eaab627cb8389b0f986d65a61ffaf670
 const BLOT_SAFE = "0x1c4c243e15F712219c60E529b613eFfe5305d18F";
 const SAFE_RECEIVED = "event SafeReceived(address indexed sender, uint256 value)";
 const TERMINAL_PAYERS = [
@@ -22,7 +24,7 @@ const TERMINAL_PAYERS = [
 ].map((address) => address.toLowerCase());
 // one-tap trades are sent by a person's own TapAccount, which pays the fee itself
 const TAP_BANK = "0xA160B8a144f54202d4b1d4604BBEAf86BDCd49ee";
-const TAP_BANK_BLOCK = 64756983;
+const TAP_BANK_BLOCK = 64756983; // deployed in https://explorer.inkonchain.com/tx/0x88ef7c7d618d3b39ff8ab042d6baba846dcb77daff26bc9b0e90700cda0a12e0
 const TAP_OPENED = "event Opened(address indexed owner, address account)";
 
 const LABELS = {

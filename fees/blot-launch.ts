@@ -7,7 +7,7 @@ import { CHAIN } from "../helpers/chains";
 // Contracts: https://blot.wtf/docs/integrations#contracts (live from Ink block 64679000, 2026-12-25)
 const LAUNCHPAD = "0x951e1e67bd02ea59a75146A5B35Dca3dfA8dC197";
 const LOCKER = "0x4c3C7aA0a14Cd0a4A12e628Ac4C11c09DbF105C2"; // holds every coin's positions and pays out what they earned
-const BLOT_SAFE = "0x1c4c243e15F712219c60E529b613eFfe5305d18F"; // house().team on the launchpad, receives the launch fee
+const BLOT_SAFE = "0x1c4c243e15F712219c60E529b613eFfe5305d18F"; // house().team on the launchpad, receives the launch fee, e.g. https://explorer.inkonchain.com/tx/0xcca025b7105900d181c4d7d62bb022ab73d16d0687833fee153101987f56b2be
 
 // One per payout of a coin's pool fees, amounts in the token the coin trades against. `burned` is the coin side (the 1% of
 // sales): it is destroyed and not counted.
