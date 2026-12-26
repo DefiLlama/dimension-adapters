@@ -4,28 +4,30 @@ import fetchURL from "../../utils/fetchURL";
 
 // YeNo's Polymarket Perps builder profile address (public on Polymarket builder-stats).
 // Max builder fee rate configured by YeNo: 0.1% (10 bps).
-// https://api.perpetuals.polymarket.com/v1/info/builder-stats?address=0xB299BB58Be204DD53A080cE4798523f8771DaE27&period=1d
 const YENO_PERPS_BUILDER = "0xB299BB58Be204DD53A080cE4798523f8771DaE27";
-const BUILDER_STATS = `https://api.perpetuals.polymarket.com/v1/info/builder-stats?address=${YENO_PERPS_BUILDER}&period=1d`;
+
+// Calendar-day aggregates from YeNo's public API (backed by attributed builder fills).
+// Half-open [start_timestamp, end_timestamp) in unix seconds — same shape as telegram-wallet-perps.
+const BUILDER_STATS = (startSec: number, endSec: number) =>
+  `https://api.yeno.trade/api/perps/builder-stats?start_timestamp=${startSec}&end_timestamp=${endSec}`;
 
 const BUILDER_FEES = "Polymarket Perps Builder Fees";
 
-// Rolling 24h snapshot only — no historical day buckets from this endpoint.
 export const fetch = async (options: FetchOptions) => {
-  const stats = await fetchURL(BUILDER_STATS);
-  const rows: any[] = Array.isArray(stats?.data) ? stats.data : [];
+  const stats = await fetchURL(
+    BUILDER_STATS(options.startTimestamp, options.endTimestamp),
+  );
 
-  let volume = 0;
-  let builderFee = 0;
-  for (const row of rows) {
-    volume += Number(row.volume || 0);
-    builderFee += Number(row.builder_fee || 0);
-  }
+  const volume = Number(stats?.volume ?? 0);
+  const builderFee = Number(stats?.builder_fee ?? 0);
+
   if (!Number.isFinite(volume) || volume < 0) {
     throw new Error(`yeno-perps: invalid volume from builder-stats (${volume})`);
   }
   if (!Number.isFinite(builderFee) || builderFee < 0) {
-    throw new Error(`yeno-perps: invalid builder_fee from builder-stats (${builderFee})`);
+    throw new Error(
+      `yeno-perps: invalid builder_fee from builder-stats (${builderFee})`,
+    );
   }
 
   const dailyVolume = options.createBalances();
@@ -44,9 +46,9 @@ export const fetch = async (options: FetchOptions) => {
 
 const methodology = {
   Volume:
-    "Rolling 24h USD notional of Polymarket Perps fills attributed to YeNo's builder address, from the public builder-stats API (period=1d). Each attributed fill is counted once (maker or taker for that builder order), including zero-builder-fee fills.",
+    "USD notional of Polymarket Perps fills attributed to YeNo's builder address for the calendar day (UTC), from YeNo's public builder-stats API. Each attributed fill is counted once (maker or taker for that builder order), including zero-builder-fee fills.",
   Fees:
-    "Builder fees earned by YeNo on attributed Polymarket Perps fills (builder_fee), from the public builder-stats API. Excludes Polymarket exchange fees.",
+    "Builder fees earned by YeNo on attributed Polymarket Perps fills (builder_fee) for the calendar day (UTC). Excludes Polymarket exchange fees.",
   Revenue:
     "All Polymarket Perps builder fees attributed to YeNo are kept by YeNo.",
   ProtocolRevenue:
@@ -70,15 +72,13 @@ const breakdownMethodology = {
 
 const adapter: SimpleAdapter = {
   version: 2,
-  // builder-stats only exposes rolling windows (1d/1w/1m/…), not arbitrary hourly ranges
   pullHourly: false,
   fetch,
-  runAtCurrTime: true,
   // Matching and fee accrual are off-chain; Polygon only sees deposits/withdrawals/state roots
   // (same venue model as dexs/polymarket-perps).
   chains: [CHAIN.OFF_CHAIN],
-  // Approx. when YeNo Perps builder volume began; API has no day history so earlier days are not backfilled.
-  start: "2026-10-01",
+  // First YeNo-attributed Polymarket Perps builder fill (UTC).
+  start: "2026-11-12",
   doublecounted: true, // already counted in polymarket-perps venue volume
   methodology,
   breakdownMethodology,
