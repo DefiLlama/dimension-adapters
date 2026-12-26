@@ -42,11 +42,12 @@ type Tx = {
   "asset-transfer-transaction"?: { receiver: string; amount: number | string; "asset-id": number; sender?: string; "close-to"?: string };
 };
 
-async function* transactions(coverage: { round: number }, params: Record<string, string | number>) {
+async function* transactions(coverage: { round: number; pagesLeft: number }, params: Record<string, string | number>) {
   let next: string | undefined;
   const cursors = new Set<string>();
   const seen = new Set<string>();
   do {
+    if (coverage.pagesLeft-- <= 0) throw new Error("Algorand scan budget exhausted; retry a smaller window");
     const page = await sdk.chains.algorand.lookupTransactions({ params: { ...params, limit: pageSize, next } });
     const head = page["current-round"];
     if (!Number.isSafeInteger(head) || head <= 0) throw new Error("Missing Algorand indexer height");
@@ -77,9 +78,12 @@ function leg(tx: Tx) {
 async function fetch(options: FetchOptions) {
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
-  const coverage = { round: Infinity };
+  // Shared across pagination and all workers. Never publish a truncated total.
+  const hours = Math.max(1, Math.ceil((options.endTimestamp - options.startTimestamp) / 3600));
+  const coverage = { round: Infinity, pagesLeft: 128 * hours };
   const iso = (sec: number) => new Date(sec * 1000).toISOString();
-  const groups = new Map<string, Set<string>>();
+  // At most 12 range scans per hour, independent of the number of receipts.
+  const ranges = new Map<number, Map<string, Tx[]>>();
   for await (const tx of transactions(coverage, {
     address: treasury, "address-role": "receiver",
     "after-time": iso(options.startTimestamp - 1), "before-time": iso(options.endTimestamp),
@@ -87,21 +91,41 @@ async function fetch(options: FetchOptions) {
     const t = tx["round-time"];
     const payment = leg(tx);
     if (!tx.group || t < options.startTimestamp || t >= options.endTimestamp || payment?.to !== treasury) continue;
-    if (payment.from === treasury && payment.note) continue;
-    if (payment.note && !/^ALGORANGLE (games|portfolio) fee /.test(payment.note)) continue;
-    if (!groups.has(tx.group)) groups.set(tx.group, new Set());
-    groups.get(tx.group)!.add(tx.id);
+    if (payment.note) {
+      if (payment.asset || payment.from === treasury || !/^ALGORANGLE (games|portfolio) fee [a-f0-9-]{36}$/.test(payment.note)) continue;
+    } else if (tx.fee !== p2pNetworkFee) continue;
+    const bucket = Math.floor((t - options.startTimestamp) / 300);
+    if (!ranges.has(bucket)) ranges.set(bucket, new Map());
+    const candidates = ranges.get(bucket)!;
+    if (!candidates.has(tx.group)) candidates.set(tx.group, []);
+    candidates.get(tx.group)!.push(tx);
   }
 
-  // Fetch only candidate atomic groups. An incomplete lookup must fail the window.
-  const { errors } = await PromisePool.withConcurrency(3).for([...groups]).process(async ([id, receipts]) => {
-    const group: Tx[] = [];
-    for await (const tx of transactions(coverage, { "group-id": id })) {
-      if (tx.group !== id) continue;
-      receipts.delete(tx.id);
-      group.push(tx);
+  // A note-free P2P group always pays two different assets. Ignore isolated deposits.
+  const { errors } = await PromisePool.withConcurrency(3).for([...ranges.values()]).process(async candidates => {
+    const groups = new Map<string, Tx[]>();
+    let first = Infinity, last = 0;
+    for (const [id, receipts] of candidates) {
+      if (!receipts.some(tx => tx.note) && new Set(receipts.map(tx => leg(tx)!.asset)).size < 2) continue;
+      const round = receipts[0]["confirmed-round"];
+      if (!Number.isSafeInteger(round) || round <= 0) throw new Error("Missing Algorand receipt round");
+      first = Math.min(first, round);
+      last = Math.max(last, round);
+      groups.set(id, []);
     }
-    if (receipts.size) throw new Error("Missing Algorand group receipts");
+    if (!groups.size) return;
+    for await (const tx of transactions(coverage, { "min-round": first, "max-round": last })) {
+      if (tx.group) groups.get(tx.group)?.push(tx);
+    }
+    for (const [id, group] of groups) {
+      if (!candidates.get(id)!.every(receipt => group.some(tx => tx.id === receipt.id)))
+        throw new Error("Missing Algorand group receipts");
+      countGroup(group);
+    }
+  });
+  if (errors.length) throw errors[0];
+
+  function countGroup(group: Tx[]) {
     group.sort((a, b) => a["intra-round-offset"] - b["intra-round-offset"]);
     const [a, b, c, d] = group.map(leg);
     if (!a || !b || a.from === a.to) return;
@@ -128,8 +152,7 @@ async function fetch(options: FetchOptions) {
       addAsset(dailyFees, fee.asset, fee.amount, "P2P settlement");
       addAsset(dailyRevenue, fee.asset, fee.amount, "P2P Settlement Fees To Protocol");
     }
-  });
-  if (errors.length) throw errors[0];
+  }
   // Check the lowest reported indexer watermark, even for empty windows.
   const head = await sdk.chains.algorand.getBlock({ round: coverage.round });
   if (!Number.isSafeInteger(head.timestamp) || head.timestamp < options.endTimestamp)
