@@ -42,7 +42,11 @@ async function fromHistory(slug: string, startOfDay: number) {
   };
 
   const dailyNormalizedVolume = sumSegments('normalized_volume');
-  if (dailyNormalizedVolume === null) return { day: null, coverage };
+  if (dailyNormalizedVolume === null) {
+    // A settled day with zero reported volume has no normalized_volume, so it is a real zero, not missing data.
+    if (sumSegments('volume') === 0) return { day: { dailyNormalizedVolume: 0, dailyActiveLiquidity: 0 }, coverage };
+    return { day: null, coverage };
+  }
   return {
     day: { dailyNormalizedVolume, dailyActiveLiquidity: sumSegments('active_liquidity') ?? 0 },
     coverage,
