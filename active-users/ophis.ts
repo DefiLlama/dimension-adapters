@@ -1,10 +1,10 @@
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
-import { fetchOphisChainDay, fetchOphisProtocolDay, OPHIS_START, ophisChainConfig } from "../helpers/ophis";
+import { OPHIS_COVERAGE, fetchOphisChainDay, fetchOphisProtocolDay, OPHIS_START, getOphisChainConfig } from "../helpers/ophis";
 
 const fetch = async (options: FetchOptions) => {
   if (options.chain === CHAIN.CHAIN_GLOBAL) {
-    const totals = await fetchOphisProtocolDay(options);
+    const totals = options.preFetchedResults ?? await fetchOphisProtocolDay(options);
     return {
       dailyActiveUsers: totals.users,
       dailyTransactionsCount: totals.transactions,
@@ -12,6 +12,7 @@ const fetch = async (options: FetchOptions) => {
   }
 
   const row = await fetchOphisChainDay(options);
+  if (row === null) return {};
   return {
     dailyActiveUsers: row?.users ?? 0,
     dailyTransactionsCount: row?.transactions ?? 0,
@@ -21,15 +22,16 @@ const fetch = async (options: FetchOptions) => {
 const adapter: SimpleAdapter = {
   version: 1,
   fetch,
-  // Per-chain user counts are not additive when one wallet uses multiple chains.
-  // chain_global supplies DefiLlama's aggregate while retaining chain breakdowns.
+  // The runner prefetches the first selected chain before allowing partial failures.
+  // Keep global first so a missing deduplicated total stops publication. Single-chain refills skip it.
+  prefetch: async options => options.chain === CHAIN.CHAIN_GLOBAL ? fetchOphisProtocolDay(options) : {},
   adapter: {
-    ...ophisChainConfig,
     [CHAIN.CHAIN_GLOBAL]: { start: OPHIS_START },
+    ...getOphisChainConfig(),
   },
   methodology: {
-    ActiveUsers: "Unique Ophis-attributed user wallets with at least one successfully settled fill during the UTC day, deduplicated across configured reporting chains and sourced from Ophis' validated settlement-fill ledger. Unichain, OP Mainnet and Robinhood Chain are temporarily excluded while their reporting sources are unavailable.",
-    Transactions: "Distinct onchain settlement transaction hashes containing successfully settled Ophis-attributed fills during the UTC day. Unichain, OP Mainnet and Robinhood Chain are temporarily excluded while their reporting sources are unavailable.",
+    ActiveUsers: "Unique Ophis-attributed user wallets with at least one successfully settled fill during the UTC day, deduplicated across configured reporting chains using EVM settlement attribution and the owners of finalized native Solana orders. " + OPHIS_COVERAGE,
+    Transactions: "Distinct EVM settlement transaction hashes and finalized Solana settlement signatures containing successfully settled Ophis-attributed fills during the UTC day. " + OPHIS_COVERAGE,
   },
   breakdownMethodology: {
     ActiveUsers: {
