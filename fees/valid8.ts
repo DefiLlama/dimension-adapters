@@ -80,7 +80,7 @@ async function fetch(options: FetchOptions) {
     ),
   ];
 
-  const authorizedTxs = new Set<string>();
+  const authorizedPayerTxs = new Set<string>();
   for (const payer of payers) {
     const auths = await options.getLogs({
       targets: [USDC],
@@ -91,13 +91,13 @@ async function fetch(options: FetchOptions) {
       ],
       entireLog: true,
     });
-    auths.forEach((log: any) => authorizedTxs.add(String(log.transactionHash).toLowerCase()));
+    auths.forEach((log: any) => authorizedPayerTxs.add(`${String(log.transactionHash).toLowerCase()}:${payer}`));
   }
 
   for (const log of transfers) {
     const payer = topicToAddress(log.topics[1]);
     if (OWN_WALLETS.has(payer)) continue;
-    if (!authorizedTxs.has(String(log.transactionHash).toLowerCase())) continue;
+    if (!authorizedPayerTxs.has(`${String(log.transactionHash).toLowerCase()}:${payer}`)) continue;
     dailyFees.add(USDC, BigInt(log.data).toString(), LABEL);
   }
 
