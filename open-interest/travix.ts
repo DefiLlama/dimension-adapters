@@ -3,7 +3,8 @@ import type { SimpleAdapter } from '../adapters/types'
 import { httpGet } from '../utils/fetchURL'
 
 const fetch = async () => {
-  const { contracts } = await httpGet('https://beta.perp.travix.finance/api/v1/contract/pairs')
+  // Match the 30-second market snapshot timeout in open-interest/hypernova.ts.
+  const { contracts } = await httpGet('https://beta.perp.travix.finance/api/v1/contract/pairs', { timeout: 30_000 })
   if (!Array.isArray(contracts) || !contracts.length) throw new Error('Missing Travix markets')
   const seen = new Set<number>()
   let openInterestAtEnd = 0
