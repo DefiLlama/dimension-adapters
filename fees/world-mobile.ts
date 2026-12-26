@@ -34,6 +34,21 @@ const getSettlementCosts = async (options: FetchOptions) => {
   return { batchPostingEth: Number(costs.batch_posting_wei) / 1e18, assertionEth: Number(costs.assertion_wei) / 1e18 };
 };
 
+// Same deployment on Base and BNB Smart Chain, both live from 2026-11-11.
+// https://basescan.org/address/0xdfb707d783d31c8e91114de7af55552e20335beb#code
+// https://bscscan.com/address/0xdfb707d783d31c8e91114de7af55552e20335beb#code
+const fetchBuybacks = async (options: FetchOptions) => {
+  const dailyHoldersRevenue = options.createBalances();
+  const logs = await options.getLogs({
+    target: '0xdfb707d783d31c8e91114de7af55552e20335beb',
+    eventAbi: 'event BuybackExecuted(bytes32 indexed dexId, address tokenIn, uint256 tokenInAmount, uint256 wmtxAmount, uint256 minAmountOut, address indexed routerUsed)',
+  });
+  for (const { tokenIn, tokenInAmount } of logs) {
+    dailyHoldersRevenue.add(tokenIn, tokenInAmount, METRIC.TOKEN_BUY_BACK);
+  }
+  return { dailyHoldersRevenue };
+};
+
 const fetch = async (options: FetchOptions) => {
   // the explorer's totalfees stat is daily only, so read the window's fees from the Nitro fee accounts
   const [feesWei, costs] = await Promise.all([
@@ -74,19 +89,25 @@ const revenueLabels = {
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
-  fetch,
-  chains: [CHAIN.WORLD_MOBILE],
-  start: '2025-06-01',
+  adapter: {
+    [CHAIN.WORLD_MOBILE]: { fetch, start: '2025-06-01' },
+    [CHAIN.BASE]: { fetch: fetchBuybacks, start: '2026-11-11' },
+    [CHAIN.BSC]: { fetch: fetchBuybacks, start: '2026-11-11' },
+  },
   protocolType: ProtocolType.CHAIN,
   dependencies: [Dependencies.ALLIUM],
   allowNegativeValue: true, // revenue goes negative on idle days where the Base gas for heartbeat batches and assertions exceeds the WMTX fees collected
   methodology: {
+    HoldersRevenue: 'Value spent on executed WMTX buybacks on Base and BNB Smart Chain, measured in the input token at execution. Subsequent WMTX distributions are excluded.',
     Fees: 'Gas fees paid in WMTX by users for transactions on World Mobile Chain.',
     Revenue: 'Gas fees minus the ETH World Mobile Chain pays on Base to post batches and state assertions; the AnyTrust data availability committee is run off-chain and its costs are not deducted.',
     SupplySideRevenue: 'ETH paid on Base by the World Mobile Chain batch poster and validator to settle the chain.',
     ProtocolRevenue: 'Gas fees minus the ETH paid on Base by the batch poster and validator to post batches and state assertions.',
   },
   breakdownMethodology: {
+    HoldersRevenue: {
+      [METRIC.TOKEN_BUY_BACK]: 'Input tokens spent by the World Mobile buyback contract in BuybackExecuted events on Base and BNB Smart Chain.',
+    },
     Fees: feeLabels,
     Revenue: revenueLabels,
     ProtocolRevenue: revenueLabels,
