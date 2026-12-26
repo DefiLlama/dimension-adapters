@@ -43,7 +43,7 @@ const config: Record<string, { start: string; endpoint: string; weth: string; va
     bundleCollector: '0x45ab85ba218a6aa2e9dc488b71f46766297d59da',
   },
   ink: {
-    start: '2026-03-13', endpoint: prefix + 'sentry-ink/1.6.0/gn', weth: ADDRESSES.ink.WETH,
+    start: '2026-03-13', endpoint: prefix + 'sentry-ink/1.8.0/gn', weth: ADDRESSES.ink.WETH,
     vault: '0x86585D4474C78c1C0fA1f8771682E9aD020787eC',
     factories: [
       { address: '0xDc37e11B68052d1539fa23386eE58Ac444bf5BE1', block: 39943151, version: 3 },
@@ -74,6 +74,7 @@ const events = {
   bundle: 'event BundleFeePaid(address indexed payer,uint256 amount,uint256 timestamp)',
 };
 const lower = (x: string) => x.toLowerCase();
+const launchAbi = 'function launches(address) view returns (address baseToken,address creator,address hook,int24 tickLower,int24 tickUpper)';
 async function graph(endpoint: string, query: string): Promise<any> {
   for (let attempt = 0; ; attempt++) {
     try { return await request(endpoint, query); }
@@ -130,18 +131,40 @@ const fetch = async (options: FetchOptions) => {
     const data: any = await graph(c.endpoint, `{ pools(first:1000,where:{id_in:${JSON.stringify(poolIds.slice(i, i + 100))}},block:{number:${toBlock}}) { id token { id baseToken } } }`);
     data.pools.forEach((p: any) => compoundPools.set(p.id, p.token));
   }
-  const tokens: string[] = [...new Set<string>([...apps, ...reflections, ...stocks, ...weths].map(a => lower(a.token)).concat([...compoundPools.values()].map(p => p.id)))];
+  // Ink's discovery catalog excludes some launches. Their historical fees
+  // still count. PoolManager Initialize records retain both currencies.
+  const missing = options.chain === 'ink' ? poolIds.filter(id => !compoundPools.has(id)) : [];
+  const candidates = new Map<string, { id: string; baseToken: string; hook: string }[]>();
+  for (let i = 0; i < missing.length; i += 100) {
+    const data = await graph(c.endpoint, `{ poolInfos(first:100,where:{id_in:${JSON.stringify(missing.slice(i, i + 100))}},block:{number:${toBlock}}) { id currency0 currency1 hooks } }`);
+    for (const p of data.poolInfos) {
+      for (const [token, base] of [[p.currency0, p.currency1], [p.currency1, p.currency0]]) {
+        const rows = candidates.get(lower(token)) ?? [];
+        rows.push({ id: p.id, baseToken: lower(base), hook: lower(p.hooks) });
+        candidates.set(lower(token), rows);
+      }
+    }
+  }
+  const tokens = [...new Set<string>([
+    ...[...apps, ...reflections, ...stocks, ...weths].map(a => lower(a.token)),
+    ...[...compoundPools.values()].map(p => p.id), ...candidates.keys(),
+  ])];
   const launched = new Set<string>();
   const liveFactories = c.factories.filter(f => f.version === 4 && f.block <= toBlock);
   for (const f of liveFactories) {
     const info = await options.api.multiCall({
       target: f.address,
-      abi: 'function launches(address) view returns (address baseToken,address creator,address hook,int24 tickLower,int24 tickUpper)',
+      abi: launchAbi,
       calls: tokens.map(token => ({ params: [token] })),
     });
     info.forEach((p: any, i: number) => {
       if (p.creator === ADDRESSES.null) return;
+      if (options.chain === 'ink' && !tokenBase.has(tokens[i])) tokenBase.set(tokens[i], lower(p.baseToken));
       if (lower(p.baseToken) !== baseOf(tokens[i])) throw new Error('Indexed base asset differs from factory registry');
+      for (const pool of candidates.get(tokens[i]) ?? []) {
+        if (lower(p.hook) === pool.hook && lower(p.baseToken) === pool.baseToken)
+          compoundPools.set(pool.id, { id: tokens[i], baseToken: pool.baseToken });
+      }
       launched.add(tokens[i]);
     });
   }
@@ -180,7 +203,18 @@ const fetch = async (options: FetchOptions) => {
       dailySupplySideRevenue.add(a.asset, referral, 'Referral Fees');
     }
   }
-  for (const row of await collections(options, c.factories, c.vault, baseOf))
+  // A collection can occur hours after the last swap, with no hook event
+  // in this window. Resolve its currency from the same Ink factory.
+  const collectionBase = async (token: string) => {
+    if (options.chain === 'ink' && !tokenBase.has(lower(token))) {
+      for (const factory of liveFactories) {
+        const launch = await options.api.call({ target: factory.address, abi: launchAbi, params: [token] });
+        if (launch.creator !== ADDRESSES.null) tokenBase.set(lower(token), lower(launch.baseToken));
+      }
+    }
+    return baseOf(token);
+  };
+  for (const row of await collections(options, c.factories, c.vault, collectionBase))
     allocate(row.asset, row.creator, row.gross - row.creator, 0n, 0n, 'Collected LP Fees');
   // BundleFeeCollector forwards the full native payment to the treasury.
   for (const a of await logs([c.bundleCollector], events.bundle)) {
