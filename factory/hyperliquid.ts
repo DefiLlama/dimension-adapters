@@ -1741,15 +1741,15 @@ const builderConfigs: Record<string, BuilderConfig> = {
     breakdownFees: true,
   },
   "sendai-perps": {
-    // Sendai, matched by name only to SendAI (https://www.sendai.fun); address labelled Sendai on https://www.flowscan.xyz/builders
+    // Suzi by SendAI (https://www.suzi.trade/). Keep the existing keys and builder history.
     addresses: ["0xd58ee5dc9cb03df60843c6234644aa535b08a8b9"],
     start: "2026-02-11",
     methodology: {
-      Volume: "Notional volume of Hyperliquid perps trades (including HIP-3 markets) placed through Sendai.",
-      Fees: "Builder code fees paid by users on Hyperliquid perps trades placed through Sendai.",
-      Revenue: "Builder code fees collected by Sendai from Hyperliquid perps trades.",
-      ProtocolRevenue: "Builder code fees collected by Sendai from Hyperliquid perps trades.",
+      Volume: "Notional volume of Hyperliquid perpetual trades tagged with the SendAI builder code used by Suzi, including HIP-3 markets and zero-fee fills.",
+      Fees: "Gross builder fees on Suzi's Hyperliquid perpetual trades before referral rewards, excluding exchange fees, spot and outcome markets.",
     },
+    // Suzi shares some fees with referrers. Public builder fills do not show how much is retained.
+    extraReturnFields: { dailyRevenue: undefined, dailyProtocolRevenue: undefined },
     breakdownFees: true,
   },
   "limits-perps": {
@@ -2148,6 +2148,14 @@ for (const [name, listing] of Object.entries(builderMarketListings)) {
     revenueToHolders: builder.revenueToHolders,
   });
   if (listing.note) dexsProtocols[name].note = listing.note;
+}
+// Keep the existing fee breakdown, but omit the factory's retained-revenue assumptions for this builder.
+for (const name of ["sendai-perps", "sendai-spot", "sendai-outcome"]) {
+  const adapter = dexsProtocols[name];
+  adapter.skipBreakdownValidation = true;
+  delete adapter.methodology.Revenue;
+  delete adapter.methodology.ProtocolRevenue;
+  adapter.breakdownMethodology = { Fees: adapter.breakdownMethodology.Fees };
 }
 for (const [name, config] of Object.entries(hip3DexConfigs)) {
   dexsProtocols[name] = exportHIP3DeployerAdapter(config.dexId, {
