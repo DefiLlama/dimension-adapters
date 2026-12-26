@@ -111,8 +111,8 @@ const addRouteVolume = async (
     encoding: "jsonParsed",
     maxSupportedTransactionVersion: 1,
   });
-  if (!tx?.meta) {
-    throw new Error(`comet-aggregator: no Solana transaction ${signature}`);
+  if (!tx?.meta || !Array.isArray(tx.meta.innerInstructions)) {
+    throw new Error(`comet-aggregator: incomplete Solana transaction metadata for ${signature}`);
   }
   if (tx.meta.err) return;
 
@@ -135,7 +135,7 @@ const addRouteVolume = async (
   }
 
   const transfers: RouterTransfer[] = [];
-  const innerList = tx.meta.innerInstructions ?? [];
+  const innerList = tx.meta.innerInstructions;
 
   instructions.forEach((ix: any, index: number) => {
     if (ix.programId !== COMET_ROUTER_PROGRAM) return;
@@ -190,8 +190,8 @@ const addRouteVolume = async (
 const fetch = async (options: FetchOptions) => {
   const dailyVolume = options.createBalances();
   const signatures = await routerSignatures(
-    options.fromTimestamp,
-    options.toTimestamp,
+    options.startTimestamp,
+    options.endTimestamp,
   );
   const { errors } = await PromisePool.withConcurrency(2)
     .for(signatures)
