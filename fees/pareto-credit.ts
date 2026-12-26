@@ -21,13 +21,12 @@ const abis = {
 const PARETO_FEES = 'Performance And Management Fees';
 const FULL_ALLOC = 100000n; // 100% in feeSplit units, constant of the vault contract
 
-const config: Record<string, { start: string; factories?: { targets: string[]; fromBlock: number; eventAbi: string }[]; credits?: string[] }> = {
+const config: Record<string, { start: string; fromBlock?: number; factories?: string[]; factoriesV3?: string[]; credits?: string[] }> = {
   [CHAIN.ETHEREUM]: {
     start: '2024-10-14',
-    factories: [
-      { targets: ['0x59aabdad8fdabd227cc71543b128765f93906626', '0xa8da4580dc0f1bb5b6761677184b58e611736cd5'], fromBlock: 22938055, eventAbi: abis.creditVaultDeployed },
-      { targets: ['0xd6c6f31091bf6e4a6a48c91cfa4c341f1bab44ff'], fromBlock: 25144298, eventAbi: abis.creditVaultDeployedV3 },
-    ],
+    fromBlock: 22938055,
+    factories: ['0x59aabdad8fdabd227cc71543b128765f93906626', '0xa8da4580dc0f1bb5b6761677184b58e611736cd5'],
+    factoriesV3: ['0xd6c6f31091bf6e4a6a48c91cfa4c341f1bab44ff'],
     // deployed before the first factory
     credits: [
       '0xf6223C567F21E33e859ED7A045773526E9E3c2D5', // Fasanara Yield
@@ -46,16 +45,14 @@ const config: Record<string, { start: string; factories?: { targets: string[]; f
   },
   [CHAIN.ARBITRUM]: {
     start: '2024-12-31',
-    factories: [
-      { targets: ['0xbe73a30e9b9ae208dfe615889bb4eff32a0e9208'], fromBlock: 522666203, eventAbi: abis.creditVaultDeployedV3 },
-    ],
+    fromBlock: 522666203,
+    factoriesV3: ['0xbe73a30e9b9ae208dfe615889bb4eff32a0e9208'],
     credits: ['0x3919396Cd445b03E6Bb62995A7a4CB2AC544245D'], // Bastion
   },
   [CHAIN.BASE]: {
     start: '2026-11-02',
-    factories: [
-      { targets: ['0x4220714a44eaf70810ab8742a8875facee2de004'], fromBlock: 49481557, eventAbi: abis.creditVaultDeployedV3 },
-    ],
+    fromBlock: 49481557,
+    factoriesV3: ['0x4220714a44eaf70810ab8742a8875facee2de004'],
   },
 };
 
@@ -66,14 +63,15 @@ const fetch = async (options: FetchOptions) => {
   const dailyProtocolRevenue = createBalances();
   const dailySupplySideRevenue = createBalances();
 
-  const { factories = [], credits = [] } = config[chain];
-  const vaults = [...credits];
-
+  const { fromBlock = 0, factories = [], factoriesV3 = [], credits = [] } = config[chain];
   const toBlock = await getToBlock();
-  for (const factory of factories.filter(({ fromBlock }) => fromBlock <= toBlock)) {
-    const deployments = await getLogs({ ...factory, cacheInCloud: true });
-    vaults.push(...deployments.map(({ vault }: any) => vault));
-  }
+
+  const getDeployments = async (targets: string[], eventAbi: string) =>
+    targets.length && fromBlock <= toBlock ? getLogs({ targets, eventAbi, fromBlock, cacheInCloud: true }) : [];
+
+  const deployments = await getDeployments(factories, abis.creditVaultDeployed);
+  const deploymentsV3 = await getDeployments(factoriesV3, abis.creditVaultDeployedV3);
+  const vaults: string[] = [...credits, ...[...deployments, ...deploymentsV3].map(({ vault }: any) => vault)];
 
   // flatten: false keeps one log array per vault, aligned with vaults[i]
   const logsPerVault = await getLogs({ targets: vaults, eventAbi: abis.accrueInterest, flatten: false });
