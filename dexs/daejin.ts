@@ -151,45 +151,102 @@ const fetchEvm = async (options: FetchOptions) => {
 // Data = 8-byte discriminator + Borsh args. An order is 74 bytes with its outcome at byte 41.
 // Sizes are in collateral units (no share unit). The collateral is USDC, the payment_mint of
 // all 54 order-book markets created so far.
+//
+// settle_fill_v2, which the settlement bridge now sends, no longer carries the two orders as
+// arguments. It names the two wallets and reads each one's order from the Ed25519Program
+// instruction of the same transaction that proves the wallet signed it. The signed message is
+// the order as text:
+//   tokenplay-clob-order-v1|<user>|<market>|<buy|sell>|<yes|no>|<price>|<size>|<salt>|<expiry>
+// so the outcome of each side is field 5 of the message its wallet signed.
 const SOLANA_AMM = "GgMXNkJR4Vmfd8ievZRBp8Uf8NJX5bdBX96u9FfYComC";
 const SOLANA_CLOB = "EJMhw3BibsxMj8az8DsE1D8qUpUDyPSssX2tKpWQ3jeM";
+const ED25519_PROGRAM = "Ed25519SigVerify111111111111111111111111111";
+const ORDER_DOMAIN = "tokenplay-clob-order-v1";
 const PLACE_BET = "de3e43dc3fa67e21"; // (is_yes, amount) u64: amount @9
 const SETTLE_FILL = "c5518732bf03ab4b"; // (order_a, order_b, hash_a, hash_b, exec_price, size) u8: outcomes @49 @123; u64: exec_price @220, size @228
+const SETTLE_FILL_V2 = "f40e449f2b5b5b97"; // (user_a, user_b, sig_ix_a, sig_ix_b, exec_price, size) pubkeys @8 @40; u64: exec_price @74, size @82
 const AMM_FILL = "0576f116c5d5d16e"; // (order, hash, exec_price, size) u8: outcome @49; u64: exec_price @114, size @122
 const PROGRAM_FILL = "f93fc68acd1d9076"; // leveraged trades (outcome, action, exec_price, size) u8: outcome @8; u64: exec_price @10, size @18
 
-const legCashSql = (outcomeAt: number, priceAt: number, sizeAt: number) => {
+// the 32-byte key at a 0-based offset of a hex column, and the little-endian u16 starting there
+// (NULL where the data is too short to hold one)
+const pubkey = (column: string, offset: number) => `SUBSTR(${column}, ${2 * offset + 1}, 64)`;
+const u16 = (column: string, offset: number) => `TRY_TO_NUMBER(${u8(column, offset + 1)} || ${u8(column, offset)}, 'XXXX')`;
+
+const legSql = (isYes: string, priceAt: number, sizeAt: number) => {
   const price = u64("data_hex", priceAt);
-  return `FLOOR(IFF(${u8("data_hex", outcomeAt)} = '00', ${price}, ${PRICE_TICKS} - ${price}) * ${u64("data_hex", sizeAt)} / ${PRICE_TICKS})`;
+  return `FLOOR(IFF(${isYes}, ${price}, ${PRICE_TICKS} - ${price}) * ${u64("data_hex", sizeAt)} / ${PRICE_TICKS})`;
 };
+const legCashSql = (outcomeAt: number, priceAt: number, sizeAt: number) =>
+  legSql(`${u8("data_hex", outcomeAt)} = '00'`, priceAt, sizeAt);
 
 const fetchSolana = async (options: FetchOptions) => {
   const programs = `'${SOLANA_AMM}', '${SOLANA_CLOB}'`;
   const [row] = await queryAllium(`
     WITH calls AS (
-      SELECT program_id, LEFT(data_hex, 16) AS ix, data_hex FROM solana.raw.instructions
+      SELECT txn_id, program_id, LEFT(data_hex, 16) AS ix, data_hex FROM solana.raw.instructions
       WHERE ${timeFilter(options)} AND program_id IN (${programs}) AND parent_tx_success
       UNION ALL
-      SELECT program_id, LEFT(data_hex, 16), data_hex FROM solana.raw.inner_instructions
+      SELECT txn_id, program_id, LEFT(data_hex, 16), data_hex FROM solana.raw.inner_instructions
       WHERE ${timeFilter(options)} AND program_id IN (${programs}) AND parent_tx_success
+    ),
+    signatures AS (
+      -- Ed25519Program data: count (u8), padding (u8), then one 14-byte entry per signature, of
+      -- which public_key_offset is the u16 at 6, message_data_offset at 10 and message_data_size
+      -- at 12. The settlement bridge sends one signature per instruction, so the first entry is
+      -- the one read; an order signed any other way is left unread and fails the checks below.
+      SELECT txn_id,
+        SUBSTR(data_hex, 2 * ${u16("data_hex", 6)} + 1, 64) AS signer,
+        TRY_HEX_DECODE_STRING(SUBSTR(data_hex, 2 * ${u16("data_hex", 10)} + 1, 2 * ${u16("data_hex", 12)})) AS message
+      FROM solana.raw.instructions
+      WHERE ${timeFilter(options)} AND program_id = '${ED25519_PROGRAM}' AND parent_tx_success
+        AND txn_id IN (SELECT txn_id FROM calls WHERE program_id = '${SOLANA_CLOB}' AND ix = '${SETTLE_FILL_V2}')
+    ),
+    signed_outcomes AS (
+      -- The outcome a wallet signed for in a transaction. The program picks each order by the
+      -- index of its signature instruction; here it is found by its signer, which gives the
+      -- same answer unless one wallet signed for both outcomes in one transaction. Those are
+      -- dropped here, so the fill is left unread.
+      SELECT txn_id, signer, MIN(SPLIT_PART(message, '|', 5)) AS outcome
+      FROM signatures
+      WHERE SPLIT_PART(message, '|', 1) = '${ORDER_DOMAIN}' AND SPLIT_PART(message, '|', 5) IN ('yes', 'no')
+      GROUP BY txn_id, signer
+      HAVING COUNT(DISTINCT SPLIT_PART(message, '|', 5)) = 1
+    ),
+    fills_v2 AS (
+      SELECT c.txn_id, c.data_hex, a.outcome AS outcome_a, b.outcome AS outcome_b
+      FROM calls c
+      LEFT JOIN signed_outcomes a ON a.txn_id = c.txn_id AND a.signer = ${pubkey("c.data_hex", 8)}
+      LEFT JOIN signed_outcomes b ON b.txn_id = c.txn_id AND b.signer = ${pubkey("c.data_hex", 40)}
+      WHERE c.program_id = '${SOLANA_CLOB}' AND c.ix = '${SETTLE_FILL_V2}'
     ),
     legs AS (
       SELECT ${u64("data_hex", 9)} AS cash FROM calls WHERE program_id = '${SOLANA_AMM}' AND ix = '${PLACE_BET}'
       UNION ALL
       SELECT FLOOR((${legCashSql(49, 220, 228)} + ${legCashSql(123, 220, 228)}) / 2) FROM calls WHERE program_id = '${SOLANA_CLOB}' AND ix = '${SETTLE_FILL}'
       UNION ALL
+      SELECT FLOOR((${legSql("outcome_a = 'yes'", 74, 82)} + ${legSql("outcome_b = 'yes'", 74, 82)}) / 2) FROM fills_v2
+      WHERE outcome_a IS NOT NULL AND outcome_b IS NOT NULL
+      UNION ALL
       SELECT ${legCashSql(49, 114, 122)} FROM calls WHERE program_id = '${SOLANA_CLOB}' AND ix = '${AMM_FILL}'
       UNION ALL
       SELECT ${legCashSql(8, 10, 18)} FROM calls WHERE program_id = '${SOLANA_CLOB}' AND ix = '${PROGRAM_FILL}'
     ),
     checks AS (
-      SELECT EXISTS (SELECT 1 FROM solana.assets.transfers
-        WHERE block_timestamp >= TO_TIMESTAMP_NTZ(${options.endTimestamp})
-          AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp + 15 * 60})) AS indexed
+      SELECT
+        EXISTS (SELECT 1 FROM solana.assets.transfers
+          WHERE block_timestamp >= TO_TIMESTAMP_NTZ(${options.endTimestamp})
+            AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp + 15 * 60})) AS indexed,
+        (SELECT COUNT(*) FROM fills_v2 WHERE outcome_a IS NULL OR outcome_b IS NULL) AS unread_fills,
+        (SELECT MIN(txn_id) FROM fills_v2 WHERE outcome_a IS NULL OR outcome_b IS NULL) AS unread_fill
     )
-    SELECT k.indexed, v.cash FROM checks k, (SELECT COALESCE(SUM(cash), 0) AS cash FROM legs) v
+    SELECT k.indexed, k.unread_fills, k.unread_fill, v.cash FROM checks k, (SELECT COALESCE(SUM(cash), 0) AS cash FROM legs) v
   `);
   if (!row?.indexed) throw new Error(`daejin: Allium has not indexed Solana past ${new Date(options.endTimestamp * 1e3).toISOString()} yet`);
+  // A fill whose signed orders cannot be read has no known price per side. Booking the rest
+  // would store a day that is short, so the window fails and is retried instead.
+  if (Number(row.unread_fills) > 0)
+    throw new Error(`daejin: the signed orders of ${row.unread_fills} settle_fill_v2 calls could not be read, first ${row.unread_fill}`);
   const dailyVolume = options.createBalances();
   dailyVolume.add(ADDRESSES.solana.USDC, row.cash);
   return { dailyVolume };
@@ -206,7 +263,7 @@ const adapter: SimpleAdapter = {
   dependencies: [Dependencies.ALLIUM],
   methodology: {
     Volume:
-      "AMM markets: collateral paid per bet (BetPlaced cashAmount on EVM, place_bet amount on Solana), gross of fees, in the bet token. Order-book markets: collateral exchanged per settled fill (settleFill/ammFill on EVM; settle_fill, amm_fill and leveraged program_fill on Solana), one side counted (average of both legs at the execution price), gross of fees, in USDC. LP deposits, claims and refunds are not counted.",
+      "AMM markets: collateral paid per bet (BetPlaced cashAmount on EVM, place_bet amount on Solana), gross of fees, in the bet token. Order-book markets: collateral exchanged per settled fill (settleFill/ammFill on EVM; settle_fill, settle_fill_v2, amm_fill and leveraged program_fill on Solana), one side counted (average of both legs at the execution price), gross of fees, in USDC. LP deposits, claims and refunds are not counted.",
   },
 };
 
