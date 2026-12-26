@@ -26,7 +26,7 @@ const adapter: SimpleAdapter = {
   runAtCurrTime: true,
   fetch,
   methodology: {
-    OpenInterest: 'Current USD open interest across Travix perpetual markets. Divide the combined long and short notional by two to count each matched position once.',
+    OpenInterest: 'Current USD open interest across Travix perpetual markets.',
   },
 }
 export default adapter
