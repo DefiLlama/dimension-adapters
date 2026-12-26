@@ -3,6 +3,7 @@ import { CHAIN } from '../helpers/chains';
 import ADDRESSES from '../helpers/coreAssets.json';
 import { queryDuneSql } from '../helpers/dune';
 import { SOLANA_FLAT_TRANSFER_LAMPORTS } from '../helpers/solana';
+import { coins } from '@defillama/sdk';
 
 const feeWallets = [
   '7LCZckF6XXGQ1hDY6HFXBKWAtiUgL9QY5vj1C4Bn1Qjj',
@@ -82,9 +83,19 @@ const assertIndexed = (options: FetchOptions) => {
   }
 };
 
+// SOL price at the start of the day, used to value the SOL leg of Solana swaps.
+const getSolPrice = async (options: FetchOptions): Promise<number> => {
+  const key = `solana:${ADDRESSES.solana.SOL}`;
+  const prices = await coins.getPrices([key], options.startTimestamp);
+  const price = prices[key]?.price;
+  if (!price) throw new Error(`Axiom: no SOL price for ${options.dateString}`);
+  return price;
+};
+
 const prefetch = async (options: FetchOptions) => {
   assertIndexed(options);
   const formattedFeeWallets = formatAddresses(feeWallets);
+  const solPrice = await getSolPrice(options);
 
   return queryDuneSql(options, `
     WITH axiom_txs AS (
@@ -96,7 +107,7 @@ const prefetch = async (options: FetchOptions) => {
         AND balance_change > 0
         AND balance_change NOT IN (${SOLANA_FLAT_TRANSFER_LAMPORTS})
     ),
-    botTrades AS (
+    solTrades AS (
       SELECT
         t.tx_id,
         t.trader_id,
@@ -113,10 +124,48 @@ const prefetch = async (options: FetchOptions) => {
       JOIN axiom_txs a ON t.tx_id = a.tx_id
       WHERE TIME_RANGE
         AND t.trader_id NOT IN (${formattedFeeWallets})
+    ),
+    -- Dune's dex_solana.trades can attach a swap's amounts to the wrong mints or price them off a bad token
+    -- price: on 2026-12-25 a 3.97 SOL swap in a multi-swap Meteora DBC transaction was valued at $4.7B
+    -- (77.9M WSOL). The trader's own WSOL movement in the transaction is the swap's SOL leg, so value that
+    -- at SOL's price and keep Dune's amount_usd only for swaps without a SOL leg.
+    solTransfers AS (
+      SELECT f.tx_id, f.to_owner, f.from_owner, CAST(f.amount AS DECIMAL(38, 0)) AS amount_raw
+      FROM tokens_solana.transfers f
+      JOIN (SELECT DISTINCT tx_id FROM solTrades) x ON x.tx_id = f.tx_id
+      WHERE TIME_RANGE
+        AND f.token_mint_address = '${ADDRESSES.solana.SOL}'
+        AND f.action = 'transfer'
+        AND f.token_version <> 'native'
+    ),
+    solLegs AS (
+      SELECT
+        s.tx_id,
+        s.trader_id,
+        SUM(CASE WHEN f.to_owner = s.trader_id THEN f.amount_raw ELSE 0 END)
+          - SUM(CASE WHEN f.from_owner = s.trader_id THEN f.amount_raw ELSE 0 END) AS net_raw
+      FROM (SELECT DISTINCT tx_id, trader_id FROM solTrades) s
+      JOIN solTransfers f ON f.tx_id = s.tx_id
+      WHERE f.to_owner = s.trader_id OR f.from_owner = s.trader_id
+      GROUP BY 1, 2
+    ),
+    -- on a sell Axiom takes its fee out of the trader's SOL output, so add it back to get the gross swap size
+    solFees AS (
+      SELECT f.tx_id, SUM(f.amount_raw) AS fee_raw
+      FROM solTransfers f
+      WHERE f.to_owner IN (${formattedFeeWallets})
+      GROUP BY 1
     )
-    SELECT 'solana' AS chain, COALESCE(SUM(amount_usd), 0) AS total_volume
-    FROM botTrades
-    WHERE row_num = 1
+    SELECT 'solana' AS chain,
+      COALESCE(SUM(
+        CASE WHEN COALESCE(l.net_raw, 0) <> 0 THEN
+          (ABS(l.net_raw) + CASE WHEN l.net_raw > 0 THEN COALESCE(f.fee_raw, 0) ELSE 0 END) / 1e9 * ${solPrice}
+        ELSE t.amount_usd END
+      ), 0) AS total_volume
+    FROM solTrades t
+    LEFT JOIN solLegs l ON l.tx_id = t.tx_id AND l.trader_id = t.trader_id
+    LEFT JOIN solFees f ON f.tx_id = t.tx_id
+    WHERE t.row_num = 1
     ${Object.values(chainConfig).filter((config) => config.tradeContracts).map(({ duneChain, tradeContracts }) => `
     UNION ALL
     SELECT '${duneChain}' AS chain, COALESCE(SUM(swap_usd), 0) AS total_volume
