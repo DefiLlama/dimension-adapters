@@ -1,0 +1,254 @@
+import PromisePool from "@supercharge/promise-pool";
+import { FetchOptions, SimpleAdapter } from "../../adapters/types";
+import { CHAIN } from "../../helpers/chains";
+import {
+  getSignaturesForAddress,
+  getSlotAtTimestamp,
+  getTransaction,
+  solanaRpc,
+} from "../../helpers/solana";
+
+// Comet Aggregator on-chain Pinocchio CPI router on Solana mainnet-beta (deployed 2026-12-24)
+const COMET_ROUTER_PROGRAM = "CMTnaDZdQPigs71reh9p8CuD1vjCPi7VtXQnBVbUHm6J";
+
+// Comet Aggregator on-chain Pinocchio metrics program attached to Comet-routed swaps (deployed 2026-11-18)
+const COMET_METRICS_PROGRAM = "EqMyHzicoEJkH7UhYpfbZd6Y1xJ2ESeYp1ieghCMo9BQ";
+
+// Non-DEX utility / lending programs excluded when scanning top-level instructions of
+// unwrapped swaps tagged by COMET_METRICS_PROGRAM so flashloan borrow/repay and account
+// setup transfers are never mistaken for swap legs.
+const NON_DEX_PROGRAMS = new Set<string>([
+  "11111111111111111111111111111111", // System Program
+  "ComputeBudget111111111111111111111111111111", // Compute Budget
+  "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL", // Associated Token Program
+  "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", // SPL Token
+  "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb", // Token-2022
+  "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr", // Memo v2
+  "Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo", // Memo v1
+  "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD", // Kamino Lending (flash borrow/repay)
+  COMET_METRICS_PROGRAM,
+]);
+
+// Short-lived per-address cache of the newest signature page so running 24 consecutive hourly
+// slices in `testAdapter` doesn't hit Solana RPC rate limits with identical calls.
+const latestPageCache = new Map<string, { fetchedAt: number; promise: Promise<any[]> }>();
+
+const getLatestPage = (address: string): Promise<any[]> => {
+  const now = Date.now();
+  const cached = latestPageCache.get(address);
+  if (cached && now - cached.fetchedAt <= 60_000) {
+    return cached.promise;
+  }
+  const promise = getSignaturesForAddress({ address, limit: 1000 });
+  latestPageCache.set(address, { fetchedAt: now, promise });
+  return promise;
+};
+
+// Fetch finalized non-errored signatures for `address` in [fromTimestamp, endTimestamp).
+// Checks the newest page first (1 RPC call for live hourly runs), and only uses
+// `getSlotAtTimestamp` to jump back when >1000 txs have occurred since `endTimestamp`.
+const addressSignatures = async (
+  address: string,
+  fromTimestamp: number,
+  endTimestamp: number,
+): Promise<string[]> => {
+  const signatures: string[] = [];
+  const collectPage = (page: any[]): boolean => {
+    for (const s of page) {
+      if (
+        !s.err &&
+        s.blockTime != null &&
+        s.blockTime >= fromTimestamp &&
+        s.blockTime < endTimestamp
+      ) {
+        signatures.push(s.signature);
+      }
+    }
+    const oldest = page[page.length - 1];
+    return (
+      page.length < 1000 ||
+      (oldest?.blockTime != null && oldest.blockTime < fromTimestamp)
+    );
+  };
+
+  const firstPage = await getLatestPage(address);
+  if (!firstPage.length || collectPage(firstPage)) {
+    return signatures;
+  }
+
+  let before: string | undefined = firstPage[firstPage.length - 1].signature;
+  const oldestFirst = firstPage[firstPage.length - 1];
+  if (oldestFirst.blockTime != null && oldestFirst.blockTime > endTimestamp) {
+    const anchorSlot = await getSlotAtTimestamp(endTimestamp + 60);
+    const blocks: number[] = await solanaRpc("getBlocks", [
+      anchorSlot,
+      anchorSlot + 100,
+    ]);
+    if (blocks.length > 0) {
+      const block = await solanaRpc("getBlock", [
+        blocks[0],
+        {
+          transactionDetails: "signatures",
+          rewards: false,
+          maxSupportedTransactionVersion: 1,
+        },
+      ]);
+      if (block?.signatures?.[0]) before = block.signatures[0];
+    }
+  }
+
+  while (true) {
+    const page = await getSignaturesForAddress({
+      address,
+      limit: 1000,
+      before,
+    });
+    if (!page.length || collectPage(page)) break;
+    before = page[page.length - 1].signature;
+  }
+  return signatures;
+};
+
+interface SwapTransfer {
+  mint: string;
+  amount: string;
+  isUserOut: boolean;
+}
+
+const addSwapVolume = async (
+  signature: string,
+  dailyVolume: FetchOptions["createBalances"] extends () => infer B ? B : any,
+): Promise<void> => {
+  const tx = await getTransaction({
+    signature,
+    encoding: "jsonParsed",
+    maxSupportedTransactionVersion: 1,
+  });
+  if (!tx?.meta || !Array.isArray(tx.meta.innerInstructions)) {
+    throw new Error(
+      `comet-aggregator: incomplete Solana transaction metadata for ${signature}`,
+    );
+  }
+  if (tx.meta.err) return;
+
+  const { accountKeys, instructions } = tx.transaction.message;
+  const signers = new Set<string>();
+  const keyAt = (idx: number): string => {
+    const k = accountKeys[idx];
+    return typeof k === "string" ? k : k.pubkey;
+  };
+  for (const k of accountKeys) {
+    if (typeof k !== "string" && k.signer) signers.add(k.pubkey);
+  }
+
+  const mints: Record<string, string> = {};
+  for (const bal of [
+    ...(tx.meta.preTokenBalances ?? []),
+    ...(tx.meta.postTokenBalances ?? []),
+  ]) {
+    if (bal.mint) mints[keyAt(bal.accountIndex)] = bal.mint;
+  }
+
+  // Prefer CPI transfers inside COMET_ROUTER_PROGRAM when present; for unwrapped swaps
+  // tagged by COMET_METRICS_PROGRAM, derive volume from the actual inner SPL Token /
+  // Token-2022 transfers of the swap instructions (never from unverified metrics args).
+  const usesRouter = instructions.some(
+    (ix: any) => ix.programId === COMET_ROUTER_PROGRAM,
+  );
+  const transfers: SwapTransfer[] = [];
+  const innerList = tx.meta.innerInstructions;
+
+  instructions.forEach((ix: any, index: number) => {
+    if (usesRouter) {
+      if (ix.programId !== COMET_ROUTER_PROGRAM) return;
+    } else if (!ix.programId || NON_DEX_PROGRAMS.has(ix.programId)) {
+      return;
+    }
+    const inner = innerList.find((i: any) => i.index === index)?.instructions ?? [];
+    for (const call of inner) {
+      if (call.program !== "spl-token" && call.program !== "spl-token-2022") {
+        continue;
+      }
+      const parsed = call.parsed;
+      if (
+        !parsed ||
+        (parsed.type !== "transfer" && parsed.type !== "transferChecked")
+      ) {
+        continue;
+      }
+      const info = parsed.info;
+      const source: string | undefined = info?.source;
+      const destination: string | undefined = info?.destination;
+      const authority: string | undefined =
+        info?.authority ?? info?.multisigAuthority;
+      const amount: string | undefined =
+        parsed.type === "transferChecked"
+          ? info?.tokenAmount?.amount
+          : info?.amount;
+      const mint: string | undefined =
+        info?.mint ??
+        (source ? mints[source] : undefined) ??
+        (destination ? mints[destination] : undefined);
+
+      if (!source || !destination || !amount || !mint) continue;
+      transfers.push({
+        mint,
+        amount,
+        isUserOut: Boolean(authority && signers.has(authority)),
+      });
+    }
+  });
+
+  if (!transfers.length) return;
+
+  // Value each routed transaction once on the entry mint (first outgoing signer-authorized
+  // transfer). Summing outgoing transfers of that mint before any return of the same mint
+  // counts parallel split legs in full while skipping intermediate multi-hop legs.
+  let entryMint: string | undefined;
+  for (const t of transfers) {
+    if (!entryMint) {
+      if (!t.isUserOut) continue;
+      entryMint = t.mint;
+      dailyVolume.add(entryMint, t.amount);
+    } else if (t.isUserOut && t.mint === entryMint) {
+      dailyVolume.add(entryMint, t.amount);
+    } else if (!t.isUserOut && t.mint === entryMint) {
+      break;
+    }
+  }
+};
+
+const fetch = async (options: FetchOptions) => {
+  const dailyVolume = options.createBalances();
+  const routerSigs = await addressSignatures(
+    COMET_ROUTER_PROGRAM,
+    options.startTimestamp,
+    options.endTimestamp,
+  );
+  const metricsSigs = await addressSignatures(
+    COMET_METRICS_PROGRAM,
+    options.startTimestamp,
+    options.endTimestamp,
+  );
+
+  const uniqueSignatures = Array.from(new Set([...routerSigs, ...metricsSigs]));
+  const { errors } = await PromisePool.withConcurrency(2)
+    .for(uniqueSignatures)
+    .process((signature) => addSwapVolume(signature, dailyVolume));
+  if (errors.length) throw errors[0];
+  return { dailyVolume };
+};
+
+const adapter: SimpleAdapter = {
+  version: 2,
+  pullHourly: true,
+  fetch,
+  chains: [CHAIN.SOLANA],
+  start: "2026-11-18",
+  methodology: {
+    Volume:
+      "USD volume of swaps routed by Comet Aggregator on Solana via its on-chain CPI router (CMTnaDZdQPigs71reh9p8CuD1vjCPi7VtXQnBVbUHm6J) and metrics program (EqMyHzicoEJkH7UhYpfbZd6Y1xJ2ESeYp1ieghCMo9BQ). Volume is derived from verified on-chain SPL Token / Token-2022 inner transfers of each swap, deduplicated by transaction signature and counted once on the entry token (summing parallel split legs while skipping intermediate multi-hop legs).",
+  },
+};
+
+export default adapter;
