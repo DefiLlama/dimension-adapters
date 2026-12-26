@@ -14,6 +14,7 @@ const gameDivisor = 100n; // 1%
 const transferDivisor = 200n; // 0.5%, also used on each P2P leg
 const p2pNetworkFee = 1000;
 const pageSize = 1000; // Bound the size of each indexer response; follow continuation tokens.
+const feeNote = /^ALGORANGLE (games|portfolio) fee ([a-fA-F0-9-]{36})$/;
 const roundedFee = (amount: bigint, divisor: bigint) => (amount + divisor / 2n) / divisor;
 
 const fees = {
@@ -92,7 +93,7 @@ async function fetch(options: FetchOptions) {
     const payment = leg(tx);
     if (!tx.group || t < options.startTimestamp || t >= options.endTimestamp || payment?.to !== treasury) continue;
     if (payment.note) {
-      if (payment.asset || payment.from === treasury || !/^ALGORANGLE (games|portfolio) fee [a-f0-9-]{36}$/.test(payment.note)) continue;
+      if (payment.asset || payment.from === treasury || !feeNote.test(payment.note)) continue;
     } else if (tx.fee !== p2pNetworkFee) continue;
     const bucket = Math.floor((t - options.startTimestamp) / 300);
     if (!ranges.has(bucket)) ranges.set(bucket, new Map());
@@ -130,7 +131,7 @@ async function fetch(options: FetchOptions) {
     const [a, b, c, d] = group.map(leg);
     if (!a || !b || a.from === a.to) return;
     if (group.length === 2 && !a.asset && !b.asset && a.from === b.from && b.to === treasury) {
-      const match = /^ALGORANGLE (games|portfolio) fee ([a-f0-9-]{36})$/i.exec(b.note);
+      const match = feeNote.exec(b.note);
       if (!match) return;
       const games = match[1] === "games";
       if (a.note !== "ALGORANGLE " + (games ? "games" : "portfolio transfer") + " " + match[2]) return;
