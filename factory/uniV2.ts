@@ -50,6 +50,12 @@ const gt3CustomLogic = async ({ dailyVolume, filteredPairs, fetchOptions }: any)
 }
 
 const configs: Record<string, Record<string, any>> = {
+  "blotswap-v2": {
+    // Uniswap V2 fork (https://blot.wtf), factory listed on https://blot.wtf/docs/contracts, deployed at Ink block 37931158 (2026-02-18)
+    // 0.3% swap fee: 0.25% to LPs and 0.05% to the protocol through feeTo, see https://blot.wtf/docs/fees
+    // minUSDValue 0: the pools are new and small, the default $200 floor would hide them
+    [CHAIN.INK]: { factory: '0x3644DeFa41A60a8DC4DeE8e317138E2446A54cCd', start: '2026-02-18', fees: 0.003, userFeesRatio: 1, revenueRatio: 1 / 6, protocolRevenueRatio: 1 / 6, holdersRevenueRatio: 0, allowReadPairs: true, noStablePairs: true, minUSDValue: 0 },
+  },
   'gerbami-v2': {
     [CHAIN.HYPERLIQUID]: { factory: '0xdf26F34f6908d534fBFD5933167adf538Db5087B', start: '2026-11-25', allowReadPairs: true, noStablePairs: true, minUSDValue: 0, customLogic: volumeOnly },
   },
@@ -1424,6 +1430,15 @@ const optionsMap: Record<string, any> = {
 }
 
 const methodologyMap: Record<string, any> = {
+  "blotswap-v2": {
+    Volume: "Swap volume on BlotSwap V2 pairs on Ink.",
+    Fees: "Traders pay a 0.3% fee on every swap.",
+    UserFees: "Traders pay a 0.3% fee on every swap.",
+    Revenue: "One sixth of the 0.3% swap fee (0.05% of volume), minted as LP tokens to the BlotSwap feeTo address.",
+    ProtocolRevenue: "One sixth of the 0.3% swap fee (0.05% of volume), minted as LP tokens to the BlotSwap feeTo address.",
+    SupplySideRevenue: "Five sixths of the 0.3% swap fee (0.25% of volume), kept by liquidity providers.",
+    HoldersRevenue: "No share of the swap fee goes to BLOT holders.",
+  },
   "gerbami-v2": {
     Volume: "Swap volume on Gerbami V2 pairs on HyperEVM.",
   },
@@ -2845,6 +2860,16 @@ protocols['bitblocks-finance-v2'].adapter[CHAIN.BSC].fetch = async (options: Fet
   const revenueRatio = feeTo && feeTo.toLowerCase() !== ADDRESSES.null ? config.revenueRatio : 0
   return getUniV2LogAdapter({ ...config, revenueRatio, protocolRevenueRatio: revenueRatio })(options)
 }
+
+protocols['blotswap-v2'].breakdownMethodology = {
+  Fees: { 'Token Swap Fees': methodologyMap['blotswap-v2'].Fees },
+  UserFees: { 'Trading fees': methodologyMap['blotswap-v2'].UserFees },
+  Revenue: { 'Protocol fees': methodologyMap['blotswap-v2'].Revenue },
+  ProtocolRevenue: { 'Protocol fees': methodologyMap['blotswap-v2'].ProtocolRevenue },
+  SupplySideRevenue: { 'LP fees': methodologyMap['blotswap-v2'].SupplySideRevenue },
+  HoldersRevenue: { 'Tokenholder fees': methodologyMap['blotswap-v2'].HoldersRevenue },
+}
+protocols['blotswap-v2'].skipBreakdownValidation = false
 
 export const { protocolList, getAdapter } = createFactoryExports(protocols)
 export const fees = createFactoryExports(feesProtocols)
