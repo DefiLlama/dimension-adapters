@@ -3,21 +3,25 @@ import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
 
-// ArgusPad (arguspad.io) - tax-token launchpad on Arc. A launch mints its whole supply into a
-// single-sided Uniswap v4 position held by a locker clone with no withdrawal path, so the position
-// is permanently locked and there is no bonding curve: every trade is a plain v4 pool swap from
-// block one. Each launch deploys its own tax hook, fee splitter and locker, announced by the
+// Argus (argus.world) - tax-token launchpad on Arc. A launch mints its whole supply into a
+// single-sided Uniswap position held by a locker clone with no withdrawal path, so the position
+// is permanently locked and there is no bonding curve: every trade is a plain pool swap from
+// block one. Three lines of Portals have carried launches:
+//   - the retired Uniswap v3 line (V3_PORTALS below), whose launches include the ARGUS token itself;
+//   - the Uniswap v4 Portals P3..P7 and Portal 8 (PORTALS, PORTAL_8);
+//   - the newest Portal (PORTAL_9), where new launches go.
+// Each v4 launch on P3..P7 deploys its own tax hook, fee splitter and locker, announced by the
 // Portal that created it:
 //   ArgusV4TaxHook          charges the buy/sell tax on each swap        -> TaxTaken, SnipeTaxApplied
 //   ArgusV4HookedLocker     harvests the locked position's LP fees       -> Forwarded
 //   ArgusV4HookedSplitter   splits the pot between treasury/creator/...  -> Netted, PrincipalParked
 // Portal 8 is a different generation with none of those events - see PORTAL_8 below.
 
-// Every Portal ArgusPad has launched a Uniswap v4 tax token from, in generation order P3..P7.
+// Every Portal Argus has launched a Uniswap v4 tax token from, in generation order P3..P7.
 // Enumerated from the deployer's complete CREATE history rather than from logs, so this is the
-// whole set; two further hooked Portals exist and have never carried a launch, and the retired
-// Uniswap v3 line (three Portals, 59 launches between them) predates this fee machinery and emits
-// none of these events. Portal 8 is the one Portal after P7 in that history (below).
+// whole set; two further hooked Portals exist and have never carried a launch. The retired Uniswap
+// v3 line predates this fee machinery and has its own (V3_PORTALS); Portal 8 and the newest Portal
+// are the Portals after P7 in that history (below).
 const PORTALS = [
   "0xb021be536808f551b31789422fd28a6c9c6e97da", // P7, 139675 launches
   "0xa5628a11c412596e1f63b75a2c0284f843c549d6", // P6, 323
@@ -38,7 +42,7 @@ const LAUNCH_ABI: Record<string, string> = {
   "0x7a17ab0106c46c0be30623f3eb7f299cc0058338": "function launches(address) view returns (address creator, int24 tickStart, bool tokenIsToken0, address locker, address hook, address splitter, uint16 buyTaxBps, uint16 sellTaxBps, uint256 positionId)",
 };
 
-// Portal 8 (ArgusV5Portal), live since block 22251798 and where every new launch goes. It shares
+// Portal 8 (ArgusV5Portal), live since block 22251798 and still taking launches. It shares
 // nothing with P3..P7 but the PoolManager: launches(token) is a different 7-field record, and its
 // per-launch contracts emit none of the events below. The fee is ONE event, taken entirely in the
 // launch's quote asset - the pool is a dynamic-fee pool overridden to zero on every swap, so there
@@ -57,6 +61,79 @@ const QUOTE_FEE_TAKEN = "event QuoteFeeTaken(uint256 bucketFee, uint256 surcharg
 const QUOTE_ACCRUED = "event QuoteAccrued(uint256 quoteAmount, uint256 reclassifiedRaw)";
 // The 1% base the hook adds to each leg's tax (ArgusV5TaxHook.BASE_FEE_BPS, a constant).
 const PORTAL_8_BASE_FEE_BPS = 100n;
+
+// The newest Portal (ArgusV6Portal), live since block 30794299 (2026-11-12) and where new launches
+// go. One hook, escrow and locker per launch, like Portal 8, but there is no base fee: the pool's
+// fee is overridden to zero on every swap and the only fee is the launch's own tax, plus the
+// opening anti-snipe surcharge. The hook books both in one event (ArgusV6TaxHook._book):
+//   FeeBooked(poolId, isBuy, exactInput, fee, toEscrow, toRouter, reclassified, surcharge)
+//   with toEscrow = fee - reclassified and toRouter = surcharge + reclassified, where
+//   fee           is the leg's tax in the launch's quote asset. The escrow counts all of it as
+//                 receipts (the reclassified part as an already-drawn term of the dividend lane),
+//                 gives treasuryBps of receipts to the protocol and splits the rest over four lanes
+//                 by alloc(), ordered [creator, burn, dividends, liquidity];
+//   reclassified  is the holders' slice no eligible holder could take, sent to the fee router
+//                 instead, so it leaves the dividend lane and becomes revenue;
+//   surcharge     is the opening surcharge, sent straight to the fee router.
+// A pool that holds a launched token can later be marked as one (PoolMarked, emitted by the token),
+// which forfeits its unpaid dividends to the fee router. Those dividends were booked in the windows
+// their fees were charged in and stay there: moving them in the window of the mark would take more
+// out of the dividend line than that window put in. No pool had been marked by block 38415894. A launch
+// fee, when LineControl sets one (0 since launch), is paid in USDC straight to the fee router and
+// is reported in the Portal's own Launched event. The fee router
+// (0x333647667416C70bBA4b251D015124a0582000f9) is the protocol's: it splits what it receives
+// between a buyback wallet and the team. Identity rests on the registry exactly as for Portal 8.
+const PORTAL_9 = "0x4b3e00d773bf865804acdb956afb5993285d50eb";
+const PORTAL_9_LAUNCH_ABI = "function launches(address token) view returns (address hook, address escrow, address locker, address quote, bytes32 poolId, uint256 positionId, int24 tickStart, int24 tickBond, bool tokenIsToken0)";
+const FEE_BOOKED = "event FeeBooked(bytes32 indexed poolId, bool isBuy, bool exactInput, uint256 fee, uint256 toEscrow, uint256 toRouter, uint256 reclassified, uint256 surcharge)";
+const PORTAL_9_LAUNCHED = "event Launched(address indexed token, address indexed creator, address indexed quote, bytes32 poolId, address hook, address escrow, address locker, uint256 positionId, uint8 payoutMode, bytes32 payoutHash, bytes32 identityKey, uint16 buyTax, uint16 sellTax, uint16[4] alloc, uint16 treasuryBps, int24 tickStart, int24 tickBond, uint256 quotePriceUsd, uint256 launchFee, address launcher)";
+const ALLOC = "function alloc() view returns (uint16[4])";
+
+// The retired Uniswap v3 line: two Portals and 59 launches from block 18819901 (2026-09-02), among
+// them the ARGUS token itself and ARCASH, the only two that bonded and so the only two with a locked
+// position and a live pool. Retired for new launches, but both pools still trade and pay fees. The
+// Portal keeps a token list (tokenCount, getTokens) and a 10-field launches(token) naming each
+// launch's tax processor and fee locker. Two fee streams, both in USDC:
+//   ArgusTaxProcessor  receives the token's buy/sell tax as native USDC (18 decimals) -> TaxReceived
+//                      It keeps argusFeeBps (1%) of each amount for the treasury, plus the rounding
+//                      dust, and splits the rest by the token's own config(): creator, burn and
+//                      dividends. Measured to block 35689589: every TaxReceived came from the token
+//                      itself, never from a locker, and the processor paid out exactly what each one
+//                      reported, in all 6344 transactions.
+//   ArgusFeeLocker     collects the locked position's 1% Uniswap v3 pool fee -> FeesCollected
+//                      It pays treasuryBps (1000) of the USDC side to the treasury and the rest to
+//                      the creator, and burns the whole launched-token side to 0x...dEaD.
+// Bonding on this line is a flag, not a migration: there is no separate curve and no curve fee.
+const V3_PORTALS = [
+  "0xbed9880a0ba12722ba4b8791c0b6f8c74338246c", // 57 launches, ARCASH among them
+  "0x0f1c7cb26d6cd36bd4189e41947658b39437587a", // 2 launches, ARGUS among them
+];
+// Their deploy blocks: a window before one of them must not call it, or the read fails to decode.
+const V3_DEPLOY_BLOCKS: Record<string, number> = {
+  "0xbed9880a0ba12722ba4b8791c0b6f8c74338246c": 19056397,
+  "0x0f1c7cb26d6cd36bd4189e41947658b39437587a": 18817867,
+};
+const V3_LAUNCH_ABI = "function launches(address) view returns (address creator, int24 tickStart, int24 tickBond, bool tokenIsToken0, bool bonded, address pool, address processor, address tracker, address locker, uint256 positionId)";
+const V3_TAX_CONFIG = "function config() view returns (uint16 buyTaxBps, uint16 sellTaxBps, uint16 creatorBps, uint16 burnBps, uint16 dividendBps, address creatorWallet, uint32 taxDuration, uint96 minimumShareBalance)";
+const TAX_RECEIVED = "event TaxReceived(address indexed from, uint256 amountNative18, uint256 feeNative18)";
+const FEES_COLLECTED = "event FeesCollected(address indexed caller, uint256 amount0, uint256 amount1)";
+// Emitted by the token when it sells its collected tax: proceedsNative18 is the gross sale, of which
+// bounty goes to whoever called the swap-back and the rest arrives at the processor as TaxReceived.
+const SWAPPED_BACK = "event SwappedBack(uint256 soldTokens, uint256 proceedsNative18, address indexed caller, uint256 bounty)";
+// Arc's native USDC has 18 decimals; the ERC-20 view of it at the USDC address has 6.
+const NATIVE_TO_USDC = 10n ** 12n;
+const USDC = ADDRESSES.arc.USDC.toLowerCase();
+// The protocol's own token, itself a v3-line launch. A fee taken in ARGUS and burned, or paid to ARGUS
+// holders, is holders revenue; the same on any other launched token is that launch's supply side.
+const ARGUS = "0xece5ca8bf9220718e5727754026757512212cb3c";
+// The protocol's own wallet: it deployed the v3 Portals and is the fee router's buybackWallet(). It is
+// also the ARGUS token's creator, so ARGUS's creator share is protocol revenue. The payee is read from
+// ARGUS's own contracts in every window (config().creatorWallet for the tax, creator() on the fee
+// locker), and the share goes back to creator fees if it is ever paid to anyone else. It is not
+// compared with buybackWallet() itself, because the fee router did not exist before block 30793896
+// (2026-11-12) and most of these fees are older.
+const PROTOCOL_WALLET = "0x7d613c6316ede9d257f3bf512777cb4ea4a6bee4";
+const LOCKER_CREATOR = "address:creator";
 
 const TAX_TAKEN = "event TaxTaken(address indexed currency, uint256 amount, bool exactInput, bool zeroForOne)";
 const SNIPE_TAX_APPLIED = "event SnipeTaxApplied(uint256 snipeBps, uint256 secondsElapsed, uint256 amount)";
@@ -96,10 +173,14 @@ const BASE_SWAP_FEE = METRIC.SWAP_FEES;
 const SNIPE_TAX = "Snipe Tax";
 const TAX_TO_TREASURY = "Swap Fees to Treasury";
 const FEES_TO_CREATORS = METRIC.CREATOR_FEES;
+const ARGUS_CREATOR_TO_PROTOCOL = "ARGUS Creator Fees to Protocol";
 const FEES_TO_HOLDERS = "Launched Token Holder Dividends";
 const FEES_TO_LOCKED_LIQUIDITY = "Fees Compounded Into Locked Liquidity";
 const FEES_TO_LAUNCHED_TOKEN_BURN = "Launched Token Buy and Burn";
 const FEES_TO_LAUNCHED_TOKEN_LOCK = "Launched Token Buy and Lock";
+const LAUNCH_FEES = "Launch Fees";
+const ARGUS_BURNED = "ARGUS Burned From Fees";
+const SWAPBACK_BOUNTY = "Swap-Back Bounties";
 
 type Tally = Record<string, bigint>;
 const bump = (t: Tally, asset: string, amount: bigint) => { t[asset] = (t[asset] ?? 0n) + amount };
@@ -135,7 +216,7 @@ async function getTopology(options: FetchOptions, emitters: string[]): Promise<T
   if (!emitters.length) return topology;
 
   // Ten foreign launchpads on Arc run forks of this codebase under four other treasuries and emit
-  // byte-identical events, so an emitter is only ArgusPad's if an ArgusPad Portal says so. Its own
+  // byte-identical events, so an emitter is only Argus's if an Argus Portal says so. Its own
   // portal() is taken as a claim and checked against that Portal's registry below; a fork that
   // names one of these Portals is caught there, because the Portal will not have the launch.
   const claimedPortal = await options.api.multiCall({ abi: PORTAL_OF, calls: emitters, permitFailure: true });
@@ -280,6 +361,87 @@ async function getPortal8Topology(options: FetchOptions, emitters: string[]) {
   return { hooks, tokens };
 }
 
+type Portal9Launch = {
+  token: string,
+  quote: string,
+  treasuryBps: bigint,
+  // [creator, burn, dividends, liquidity], bps of what is left after treasuryBps
+  alloc: bigint[],
+}
+
+// The newest Portal's hooks that emitted a fee in this window, keyed by hook. A hook counts only if
+// the Portal's own launches(token) names that exact address as the launch's hook. Reads on
+// authenticated launches are not allowed to fail: a gap there would drop real fees, so the run fails
+// and is retried instead.
+async function getPortal9Hooks(options: FetchOptions, hookEmitters: string[]) {
+  const hooks = new Map<string, Portal9Launch>();
+
+  const claimedPortal = hookEmitters.length ? await options.api.multiCall({ abi: PORTAL_OF, calls: hookEmitters, permitFailure: true }) : [];
+  const candidates = hookEmitters.filter((_, i) => claimedPortal[i] && lower(claimedPortal[i]) === PORTAL_9);
+  const claimedToken = candidates.length ? await options.api.multiCall({ abi: TOKEN_OF, calls: candidates, permitFailure: true }) : [];
+  const claims = candidates.map((hook, i) => ({ hook, token: claimedToken[i] ? lower(claimedToken[i]) : null }))
+    .filter((c): c is { hook: string, token: string } => c.token !== null);
+
+  if (!claims.length) return hooks;
+  const records = await options.api.multiCall({ abi: PORTAL_9_LAUNCH_ABI, target: PORTAL_9, calls: claims.map(c => c.token), permitFailure: true });
+  const registered = claims.map((claim, i) => ({ ...claim, record: records[i] }))
+    .filter(({ hook, record }) => record && lower(record.hook) === hook);
+  if (!registered.length) return hooks;
+
+  const escrows = registered.map(({ record }) => lower(record.escrow));
+  const [treasuryBps, alloc] = await Promise.all([
+    options.api.multiCall({ abi: TREASURY_BPS, calls: escrows }),
+    options.api.multiCall({ abi: ALLOC, calls: escrows }),
+  ]);
+  registered.forEach(({ hook, token, record }, i) => hooks.set(hook, {
+    token,
+    quote: lower(record.quote),
+    treasuryBps: BigInt(treasuryBps[i]),
+    alloc: alloc[i].map((bps: any) => BigInt(bps)),
+  }));
+  return hooks;
+}
+
+type V3Launch = { token: string, portal: string, tokenIsToken0: boolean };
+
+// The v3 line's tokens, processors and lockers, from its Portals' own registries. The line is
+// retired, so the set is fixed at 59 launches; it is read only on a window that has a candidate log,
+// and a Portal is skipped in a window that ends before it was deployed.
+async function getV3Topology(options: FetchOptions) {
+  const tokens = new Map<string, V3Launch>();
+  const processors = new Map<string, V3Launch>();
+  const lockers = new Map<string, V3Launch>();
+  const toBlock = await options.getToBlock();
+  const live = V3_PORTALS.filter(portal => V3_DEPLOY_BLOCKS[portal] <= toBlock);
+  if (!live.length) return { tokens, processors, lockers };
+  const counts = await options.api.multiCall({ abi: "uint256:tokenCount", calls: live });
+  for (const [i, portal] of live.entries()) {
+    const count = Number(counts[i]);
+    if (!count) continue;
+    const launched: string[] = (await options.api.call({ target: portal, abi: "function getTokens(uint256 offset, uint256 limit) view returns (address[])", params: [0, count] })).map(lower);
+    const records = await options.api.multiCall({ target: portal, abi: V3_LAUNCH_ABI, calls: launched });
+    launched.forEach((token, j) => {
+      const launch = { token, portal, tokenIsToken0: Boolean(records[j].tokenIsToken0) };
+      tokens.set(token, launch);
+      if (lower(records[j].processor) !== ZERO) processors.set(lower(records[j].processor), launch);
+      if (lower(records[j].locker) !== ZERO) lockers.set(lower(records[j].locker), launch);
+    });
+  }
+  return { tokens, processors, lockers };
+}
+
+// The events added with the newest Portal and the v3 line use generic signatures that unrelated
+// contracts on Arc may also emit with different indexing. Those logs come back without args instead
+// of failing the run; every log is read only after its emitter is authenticated.
+const getTolerantLogs = (options: FetchOptions, eventAbi: string) => options.getLogs({
+  noTarget: true,
+  eventAbi,
+  onlyArgs: false,
+  entireLog: true,
+  parseLog: true,
+  allowParseFailure: true,
+});
+
 // One hook, locker and splitter per launch, far too many to pass as targets. noTarget plus the
 // event, then keep a log only when its emitter is in the Portal registry.
 const getFeeLogs = (options: FetchOptions, eventAbi: string) => options.getLogs({
@@ -295,6 +457,7 @@ const fetch = async (options: FetchOptions) => {
   const dailyRevenue = options.createBalances();
   const dailyProtocolRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
+  const dailyHoldersRevenue = options.createBalances();
 
   const taxTakenLogs = await getFeeLogs(options, TAX_TAKEN);
   const snipeLogs = await getFeeLogs(options, SNIPE_TAX_APPLIED);
@@ -321,6 +484,12 @@ const fetch = async (options: FetchOptions) => {
   // Portal 8 only: its 1% base fee and its fifth, buy-and-lock, bucket.
   const baseSwapFees: Tally = {};
   const toLockAccrued: Tally = {};
+  // Launch fees (newest Portal), and the part of a fee that reaches ARGUS holders (v3 line).
+  const launchFees: Tally = {};
+  const toArgusHolders: Tally = {};
+  const argusCreatorToProtocol: Tally = {};
+  // v3 swap-back bounties, paid out of the tax to whoever triggers the sale.
+  const toOperators: Tally = {};
 
   // Fees charged in the launched token itself, keyed by that token rather than by a quote asset.
   // They are split exactly like the quote side - the splitter holds and divides both - so they get
@@ -333,6 +502,7 @@ const fetch = async (options: FetchOptions) => {
   const launchedToBurn: Tally = {};
   const launchedToDividends: Tally = {};
   const launchedToLiquidity: Tally = {};
+  const launchedToArgusHolders: Tally = {};
 
   const accrueInto = (treasuryT: Tally, burnT: Tally, dividendT: Tally, liquidityT: Tally) =>
     (launch: Launch, asset: string, amount: bigint) => {
@@ -459,6 +629,119 @@ const fetch = async (options: FetchOptions) => {
     bump(toLockAccrued, launch.quote, (supply * launch.lockBps) / BPS);
   }
 
+  // THE NEWEST PORTAL. Every fee is in the launch's quote asset, as on Portal 8. The split is the
+  // escrow's: treasuryBps of the fee to the protocol and the rest over the four lanes by alloc(); the
+  // reclassified slice leaves the dividend lane for the fee router. Accrued per launch and window, so
+  // an hourly and a daily pull of the same blocks agree to the rounding of one launch.
+  const [feeBookedLogs, portal9LaunchedLogs] = await Promise.all([
+    getTolerantLogs(options, FEE_BOOKED),
+    options.getLogs({ target: PORTAL_9, eventAbi: PORTAL_9_LAUNCHED }),
+  ]);
+  const portal9Hooks = await getPortal9Hooks(options, [...new Set(feeBookedLogs.map(emitter))]);
+  const portal9Fees = new Map<string, { launch: Portal9Launch, fee: bigint, reclassified: bigint }>();
+  for (const log of feeBookedLogs) {
+    const launch = portal9Hooks.get(emitter(log));
+    if (!launch) continue;
+    const t = portal9Fees.get(launch.token) ?? { launch, fee: 0n, reclassified: 0n };
+    t.fee += BigInt(log.args.fee);
+    t.reclassified += BigInt(log.args.reclassified);
+    portal9Fees.set(launch.token, t);
+    bump(swapTax, launch.quote, BigInt(log.args.fee));
+    bump(snipeTax, launch.quote, BigInt(log.args.surcharge));
+  }
+  for (const { launch, fee, reclassified } of portal9Fees.values()) {
+    const treasury = (fee * launch.treasuryBps) / BPS;
+    const remainder = fee - treasury;
+    const [, burn, dividends, liquidity] = launch.alloc.map(bps => (remainder * bps) / BPS);
+    // reclassified can carry rounding dust left over from earlier windows, so it is capped at the
+    // dividends booked here and the dividend line never goes below zero
+    const undeliverable = reclassified < dividends ? reclassified : dividends;
+    bump(toTreasuryAccrued, launch.quote, treasury + undeliverable);
+    bump(toBurnAccrued, launch.quote, burn);
+    bump(toDividendsAccrued, launch.quote, dividends - undeliverable);
+    bump(toLiquidityAccrued, launch.quote, liquidity);
+  }
+  for (const log of portal9LaunchedLogs) bump(launchFees, USDC, BigInt(log.launchFee));
+
+  // THE RETIRED v3 LINE. Both streams are in USDC; the tax arrives as native USDC and is converted
+  // to the 6-decimal ERC-20 units once per launch and window.
+  const [taxReceivedLogs, feesCollectedLogs, swappedBackLogs] = await Promise.all([
+    getTolerantLogs(options, TAX_RECEIVED), getTolerantLogs(options, FEES_COLLECTED), getTolerantLogs(options, SWAPPED_BACK)]);
+  if (taxReceivedLogs.length || feesCollectedLogs.length || swappedBackLogs.length) {
+    const v3 = await getV3Topology(options);
+    const taxIn = new Map<string, { launch: V3Launch, amount18: bigint, fee18: bigint }>();
+    for (const log of taxReceivedLogs) {
+      const launch = v3.processors.get(emitter(log));
+      if (!launch) continue;
+      // processTax is open to anyone; only the token's own swap-back and its Portal pay tax in.
+      const from = lower(log.args.from);
+      if (from !== launch.token && from !== launch.portal) continue;
+      const t = taxIn.get(launch.token) ?? { launch, amount18: 0n, fee18: 0n };
+      t.amount18 += BigInt(log.args.amountNative18);
+      t.fee18 += BigInt(log.args.feeNative18);
+      taxIn.set(launch.token, t);
+    }
+    // The tax traders paid is what the token's swap-back sold its collected tax for. The token then
+    // forwards its whole native balance to the processor, so any USDC sent straight to the token
+    // arrives with it (2,485.40 USDC on ARGUS in five transactions to block 35689589). Only the sale
+    // proceeds are counted, and the processor's 1% is scaled to them. The swap-back bounty is part of
+    // the proceeds, paid to the operator that triggered the sale.
+    const sold18 = new Map<string, bigint>();
+    let bounty18 = 0n;
+    for (const log of swappedBackLogs) {
+      const token = emitter(log);
+      if (!v3.tokens.has(token)) continue;
+      sold18.set(token, (sold18.get(token) ?? 0n) + BigInt(log.args.proceedsNative18) - BigInt(log.args.bounty));
+      bounty18 += BigInt(log.args.bounty);
+    }
+    const bounty = bounty18 / NATIVE_TO_USDC;
+    bump(swapTax, USDC, bounty);
+    bump(toOperators, USDC, bounty);
+
+    const taxed = [...taxIn.keys()];
+    const configs = taxed.length ? await options.api.multiCall({ abi: V3_TAX_CONFIG, calls: taxed }) : [];
+    taxed.forEach((token, i) => {
+      const { amount18: received18, fee18: receivedFee18 } = taxIn.get(token)!;
+      const sold = sold18.get(token) ?? 0n;
+      const amount18 = sold < received18 ? sold : received18;
+      const fee18 = received18 > 0n ? (receivedFee18 * amount18) / received18 : 0n;
+      const amount = amount18 / NATIVE_TO_USDC;
+      const fee = fee18 / NATIVE_TO_USDC;
+      const rest = amount - fee;
+      const burn = (rest * BigInt(configs[i].burnBps)) / BPS;
+      const dividends = (rest * BigInt(configs[i].dividendBps)) / BPS;
+      bump(swapTax, USDC, amount);
+      bump(toTreasuryAccrued, USDC, fee);
+      // the creator takes the remainder in the loop below, unless the creator is the protocol
+      if (token === ARGUS && lower(configs[i].creatorWallet) === PROTOCOL_WALLET) bump(argusCreatorToProtocol, USDC, rest - burn - dividends);
+      if (token === ARGUS) bump(toArgusHolders, USDC, burn + dividends);
+      else { bump(toBurnAccrued, USDC, burn); bump(toDividendsAccrued, USDC, dividends); }
+    });
+
+
+    const collected = feesCollectedLogs.map(log => ({ log, locker: emitter(log), launch: v3.lockers.get(emitter(log)) }))
+      .filter((c): c is { log: any, locker: string, launch: V3Launch } => c.launch !== undefined);
+    const lockerList = [...new Set(collected.map(c => c.locker))];
+    const lockerBps = lockerList.length ? await options.api.multiCall({ abi: TREASURY_BPS, calls: lockerList }) : [];
+    const lockerBpsOf = new Map(lockerList.map((locker, i) => [locker, BigInt(lockerBps[i])]));
+    const argusLocker = collected.find(c => c.launch.token === ARGUS)?.locker;
+    const argusLockerPaysProtocol = argusLocker !== undefined && lower(await options.api.call({ target: argusLocker, abi: LOCKER_CREATOR })) === PROTOCOL_WALLET;
+    for (const { log, locker, launch } of collected) {
+      const amount0 = BigInt(log.args.amount0);
+      const amount1 = BigInt(log.args.amount1);
+      const quote = launch.tokenIsToken0 ? amount1 : amount0;
+      const tokenSide = launch.tokenIsToken0 ? amount0 : amount1;
+      const treasury = (quote * lockerBpsOf.get(locker)!) / BPS;
+      bump(lpFees, USDC, quote);
+      bump(toTreasuryAccrued, USDC, treasury);
+      if (launch.token === ARGUS && argusLockerPaysProtocol) bump(argusCreatorToProtocol, USDC, quote - treasury);
+      // the launched-token side is burned whole by the locker
+      bump(launchedTokenLpFees, launch.token, tokenSide);
+      if (launch.token === ARGUS) bump(launchedToArgusHolders, launch.token, tokenSide);
+      else bump(launchedToBurn, launch.token, tokenSide);
+    }
+  }
+
   for (const asset of new Set([...Object.keys(swapTax), ...Object.keys(lpFees), ...Object.keys(snipeTax), ...Object.keys(baseSwapFees)])) {
     const userTax = (swapTax[asset] ?? 0n) - (selfTax[asset] ?? 0n);
     const lp = (lpFees[asset] ?? 0n) - (principalResidue[asset] ?? 0n);
@@ -481,7 +764,10 @@ const fetch = async (options: FetchOptions) => {
     // of what is left. The creator takes the remainder rather than its own floor-divided share, so
     // fees = revenue + supply-side revenue exactly.
     const treasuryCut = snipe + (toTreasuryAccrued[asset] ?? 0n);
-    const supply = fees - treasuryCut;
+    const holdersCut = toArgusHolders[asset] ?? 0n;
+    const bountyCut = toOperators[asset] ?? 0n;
+    const argusCreatorCut = argusCreatorToProtocol[asset] ?? 0n;
+    const supply = fees - treasuryCut - holdersCut - bountyCut - argusCreatorCut;
     const burnCut = toBurnAccrued[asset] ?? 0n;
     const dividendCut = toDividendsAccrued[asset] ?? 0n;
     const liquidityCut = toLiquidityAccrued[asset] ?? 0n;
@@ -490,11 +776,23 @@ const fetch = async (options: FetchOptions) => {
 
     dailyRevenue.add(asset, treasuryCut, TAX_TO_TREASURY);
     dailyProtocolRevenue.add(asset, treasuryCut, TAX_TO_TREASURY);
+    dailyRevenue.add(asset, argusCreatorCut, ARGUS_CREATOR_TO_PROTOCOL);
+    dailyProtocolRevenue.add(asset, argusCreatorCut, ARGUS_CREATOR_TO_PROTOCOL);
+    dailyRevenue.add(asset, holdersCut, ARGUS_BURNED);
+    dailyHoldersRevenue.add(asset, holdersCut, ARGUS_BURNED);
     dailySupplySideRevenue.add(asset, creatorCut, FEES_TO_CREATORS);
     dailySupplySideRevenue.add(asset, dividendCut, FEES_TO_HOLDERS);
     dailySupplySideRevenue.add(asset, liquidityCut, FEES_TO_LOCKED_LIQUIDITY);
     dailySupplySideRevenue.add(asset, burnCut, FEES_TO_LAUNCHED_TOKEN_BURN);
     dailySupplySideRevenue.add(asset, lockCut, FEES_TO_LAUNCHED_TOKEN_LOCK);
+    dailySupplySideRevenue.add(asset, bountyCut, SWAPBACK_BOUNTY);
+  }
+
+  for (const [asset, amount] of Object.entries(launchFees)) {
+    if (amount <= 0n) continue;
+    dailyFees.add(asset, amount, LAUNCH_FEES);
+    dailyRevenue.add(asset, amount, LAUNCH_FEES);
+    dailyProtocolRevenue.add(asset, amount, LAUNCH_FEES);
   }
 
   // The part of every fee charged in the launched token itself. It is added in that token's own raw
@@ -511,7 +809,8 @@ const fetch = async (options: FetchOptions) => {
     const fees = tax + lp;
     if (fees <= 0n) continue;
     const treasuryCut = launchedToTreasury[token] ?? 0n;
-    const supply = fees - treasuryCut;
+    const holdersCut = launchedToArgusHolders[token] ?? 0n;
+    const supply = fees - treasuryCut - holdersCut;
     const burnCut = launchedToBurn[token] ?? 0n;
     const dividendCut = launchedToDividends[token] ?? 0n;
     const liquidityCut = launchedToLiquidity[token] ?? 0n;
@@ -521,41 +820,54 @@ const fetch = async (options: FetchOptions) => {
     dailyFees.add(token, lp, METRIC.LP_FEES);
     dailyRevenue.add(token, treasuryCut, TAX_TO_TREASURY);
     dailyProtocolRevenue.add(token, treasuryCut, TAX_TO_TREASURY);
+    dailyRevenue.add(token, holdersCut, ARGUS_BURNED);
+    dailyHoldersRevenue.add(token, holdersCut, ARGUS_BURNED);
     dailySupplySideRevenue.add(token, creatorCut, FEES_TO_CREATORS);
     dailySupplySideRevenue.add(token, dividendCut, FEES_TO_HOLDERS);
     dailySupplySideRevenue.add(token, liquidityCut, FEES_TO_LOCKED_LIQUIDITY);
     dailySupplySideRevenue.add(token, burnCut, FEES_TO_LAUNCHED_TOKEN_BURN);
   }
 
-  return { dailyFees, dailyRevenue, dailyProtocolRevenue, dailySupplySideRevenue };
+  return { dailyFees, dailyRevenue, dailyProtocolRevenue, dailySupplySideRevenue, dailyHoldersRevenue };
 };
 
 const methodology = {
-  Fees: "The tax ArgusPad's per-launch hook charges on every buy and sell, the trading fee each launch's pool charges (on Portals 3-7 the 1% pool fee earned by the permanently locked launch position; on Portal 8 a 1% base fee the hook charges in the quote asset in its place), and the extra tax charged on buys in a launch's first seconds. Counted in the asset the fee is charged in, at the moment it is charged, so the protocol's later sale of the launched tokens it was paid is not counted a second time. Fees charged in the launched token itself (Portals 3-7 only; Portal 8 takes every fee in the quote asset) are reported in that token's own units and are priced only if DefiLlama has a price for it; it has none for these tokens today, because a launched token's only market is the pool ArgusPad seeded, and pricing it there overstates by about 40% against what ArgusPad's own sales of them actually realise.",
-  Revenue: "The share of fees reaching the ArgusPad treasury at the rate each launch fixes at creation - 10% of every fee on Portals 3-7 and 30% on Portal 8 - plus the whole of the early-buy snipe tax, which is paid straight to the treasury.",
-  ProtocolRevenue: "The share of fees reaching the ArgusPad treasury at the rate each launch fixes at creation - 10% of every fee on Portals 3-7 and 30% on Portal 8 - plus the whole of the early-buy snipe tax, which is paid straight to the treasury.",
-  SupplySideRevenue: "The rest of the fees, which leave the protocol divided at the weights each launch fixed at creation: the token creator's share, the dividends paid to holders of that launched token, the share added back into the launch's permanently locked liquidity, the share used to buy and burn the launched token, and on Portal 8 the share used to buy the launched token and lock it permanently.",
+  Fees: "Every fee traders pay on Argus launches, counted in the asset it is charged in, when it is charged: the launch's own buy and sell tax (chosen per launch, up to 10%), the trading fee on launches that carry one (the 1% pool fee earned by the launch's permanently locked liquidity, or on some launches a 1% fee the launch's hook charges in its place), the extra tax on buys in a launch's first seconds, and the launch fee when one is charged. Includes the ARGUS token's own tax and trading fees, as ARGUS was itself launched on Argus. Fees charged in a launched token are reported in that token's own units and count only where DefiLlama has a price for it.",
+  Revenue: "The protocol's share of fees, at the rate each launch fixes at creation (1% of the tax and 10% of the trading fee on the earliest Uniswap v3 launches, and 10% or 30% of every fee on the Uniswap v4 launches, as each launch's contracts fix it), plus the whole early-buy tax, holder dividends that no eligible holder can receive, launch fees, and the ARGUS paid in fees on the ARGUS token's own pool, which is burned. Also includes the creator's share of the ARGUS token's own tax and trading fees, because ARGUS's creator is the protocol: it is paid to the wallet the protocol uses for ARGUS buybacks.",
+  ProtocolRevenue: "The share of fees paid to the Argus treasury and fee router, at the rate each launch fixes at creation (1% of the tax and 10% of the trading fee on the earliest Uniswap v3 launches, and 10% or 30% of every fee on the Uniswap v4 launches, as each launch's contracts fix it), plus the whole early-buy tax, holder dividends that no eligible holder can receive, and launch fees. Also includes the creator's share of the ARGUS token's own tax and trading fees, because ARGUS's creator is the protocol: it is paid to the wallet the protocol uses for ARGUS buybacks.",
+  HoldersRevenue: "The ARGUS side of the trading fees earned by the ARGUS token's own permanently locked liquidity, which the fee contract burns in full on every collection.",
+  SupplySideRevenue: "The rest of the fees, divided at the weights each launch fixes at creation: the creator's share, dividends paid to holders of that launched token, the share added back into the launch's locked liquidity, and the shares used to buy and burn or buy and lock the launched token, and on the earliest launches the fee paid to whoever triggers the sale of collected tax. The creator's share of the ARGUS token's own fees is not included, because it is paid to the protocol and counted as revenue.",
 };
 
 const breakdownMethodology = {
   Fees: {
-    [SWAP_TAX]: "The launch's own buy and sell tax, chosen per launch (1-10%), taken by its hook on each swap: on Portals 3-7 read from that swap's TaxTaken, net of the tax the splitter pays itself when it sells launched tokens through the launch's own pool, which is not paid by any user; on Portal 8 the tax part of QuoteFeeTaken's bucketFee. The hook charges it outside the pool fee, so it is not inside Uniswap's fee reporting for Arc.",
-    [METRIC.LP_FEES]: "Portals 3-7: the 1% Uniswap v4 pool fee earned by the launch's permanently locked position, read as what the locker forwarded to the splitter, net of the position principal that comes back through the same call. These fees are also inside Uniswap's fee reporting for Arc.",
-    [BASE_SWAP_FEE]: "Portal 8: the 1% base fee the hook adds to every buy and sell and takes in the quote asset. Portal 8 pools are dynamic-fee pools whose pool fee is set to zero on every swap, so this replaces the LP fee and goes to the same split; it is not inside Uniswap's fee reporting for Arc. It is the base's proportional part of QuoteFeeTaken's bucketFee, which prices tax and base as one rate.",
-    [SNIPE_TAX]: "An extra, time-decaying tax on buys in the seconds after a launch opens, charged by the same hook and paid directly to the treasury (Portal 8: QuoteFeeTaken's surcharge).",
+    [SWAP_TAX]: "The launch's own buy and sell tax, chosen per launch, taken by its hook or token on each trade. Net of the tax a launch's fee contract pays itself when it sells launched tokens through the launch's own pool, which no user pays. Charged outside the pool fee, so it is not inside Uniswap's fee reporting for Arc.",
+    [METRIC.LP_FEES]: "The 1% Uniswap pool fee earned by a launch's permanently locked position, on the launches whose pools charge one (the Uniswap v3 launches, including the ARGUS token's own pool, and the earlier Uniswap v4 launches), read as what the launch's locker collected, net of any position principal returned in the same call. These fees are also inside Uniswap's fee reporting for Arc.",
+    [BASE_SWAP_FEE]: "On launches whose pools charge no pool fee: a 1% base fee the hook adds to every buy and sell, taken in the quote asset. It replaces the LP fee and goes to the same split; it is not inside Uniswap's fee reporting for Arc.",
+    [SNIPE_TAX]: "An extra, time-decaying tax on buys in the seconds after a launch opens, charged by the same hook and paid straight to the protocol.",
+    [LAUNCH_FEES]: "The fee paid in USDC to create a launch, paid straight to the protocol's fee router. Zero since it was introduced.",
   },
   Revenue: {
-    [TAX_TO_TREASURY]: "treasuryBps of each launch's accrued fee, read from that launch's own splitter or escrow (1000 on every Portal 3-7 launch, 3000 on every Portal 8 launch), plus the whole snipe tax, which the hook pays straight to the treasury without passing through a splitter, plus on Portal 8 any holders' share accrued while no holder was eligible, which the hook also pays straight to the treasury.",
+    [TAX_TO_TREASURY]: "The protocol's share of each launch's fees, at the rate read from that launch's own contracts (1% of the tax and 10% of the trading fee on the Uniswap v3 launches, and 10% or 30% of every fee on the Uniswap v4 launches), plus the whole early-buy tax and any holder dividends that no eligible holder could receive, which go straight to the protocol.",
+    [ARGUS_CREATOR_TO_PROTOCOL]: "The creator's share of the ARGUS token's own tax and trading fees. ARGUS's creator is the protocol, so this is paid to the protocol's wallet, the same one the fee router pays its buyback share to.",
+    [LAUNCH_FEES]: "The fee paid in USDC to create a launch.",
+    [ARGUS_BURNED]: "The ARGUS side of the trading fees earned by the ARGUS token's own locked liquidity, burned in full on every collection.",
   },
   ProtocolRevenue: {
-    [TAX_TO_TREASURY]: "treasuryBps of each launch's accrued fee, read from that launch's own splitter or escrow (1000 on every Portal 3-7 launch, 3000 on every Portal 8 launch), plus the whole snipe tax, which the hook pays straight to the treasury without passing through a splitter, plus on Portal 8 any holders' share accrued while no holder was eligible, which the hook also pays straight to the treasury.",
+    [TAX_TO_TREASURY]: "The protocol's share of each launch's fees, at the rate read from that launch's own contracts (1% of the tax and 10% of the trading fee on the Uniswap v3 launches, and 10% or 30% of every fee on the Uniswap v4 launches), plus the whole early-buy tax and any holder dividends that no eligible holder could receive, which go straight to the protocol.",
+    [ARGUS_CREATOR_TO_PROTOCOL]: "The creator's share of the ARGUS token's own tax and trading fees. ARGUS's creator is the protocol, so this is paid to the protocol's wallet, the same one the fee router pays its buyback share to.",
+    [LAUNCH_FEES]: "The fee paid in USDC to create a launch.",
+  },
+  HoldersRevenue: {
+    [ARGUS_BURNED]: "The ARGUS side of the trading fees earned by the ARGUS token's own locked liquidity, burned in full on every collection.",
   },
   SupplySideRevenue: {
-    [FEES_TO_CREATORS]: "The token creator's share, at that launch's configured creatorBps, credited to the creator to claim. Takes the remainder of the supply side, so fees equal revenue plus supply-side revenue exactly.",
-    [FEES_TO_HOLDERS]: "Dividends paid out to holders of the launched token, at that launch's configured dividendBps. These are not ARGUS holders, so they are a supply-side cost rather than holders revenue.",
-    [FEES_TO_LOCKED_LIQUIDITY]: "The share added straight back into the launch's permanently locked position instead of being paid to anyone, at that launch's configured liquidityBps.",
-    [FEES_TO_LAUNCHED_TOKEN_BURN]: "The share used to buy and burn the launched token, at that launch's configured burnBps. It buys the launched token, not ARGUS, so it is a cost carried by that launch's supply side rather than a protocol buyback or a payment to holders.",
-    [FEES_TO_LAUNCHED_TOKEN_LOCK]: "Portal 8: the share used to buy the launched token and lock it permanently in the line's lock vault, at that launch's configured lockBps. Like the burn it buys the launched token, not ARGUS, so it is supply side.",
+    [FEES_TO_CREATORS]: "The token creator's share, at that launch's configured weight, paid or credited to the creator. Excludes the ARGUS token's creator share, which goes to the protocol. Takes the remainder of the supply side, so fees equal revenue plus supply-side revenue exactly.",
+    [FEES_TO_HOLDERS]: "Dividends paid to holders of the launched token, at that launch's configured weight, less any share no eligible holder could receive. Counted when the fee is charged, so if a liquidity pool is later barred from dividends, what it had not yet been paid stays in this line although it goes to the protocol. These are holders of each launched token, not ARGUS holders.",
+    [FEES_TO_LOCKED_LIQUIDITY]: "The share added straight back into the launch's permanently locked position instead of being paid to anyone, at that launch's configured weight.",
+    [FEES_TO_LAUNCHED_TOKEN_BURN]: "The share used to buy and burn the launched token, at that launch's configured weight, and on the earliest launches the launched-token side of the pool fee, which is burned. It burns the launched token, not ARGUS.",
+    [SWAPBACK_BOUNTY]: "On the Uniswap v3 launches: 0.5% of each sale of collected tax, paid to whoever triggers the sale.",
+    [FEES_TO_LAUNCHED_TOKEN_LOCK]: "On launches that carry one: the share used to buy the launched token and lock it permanently, at that launch's configured weight.",
   },
 };
 
@@ -568,15 +880,14 @@ const adapter: SimpleAdapter = {
   breakdownMethodology,
   // Every Portal 3-7 pool is a plain Uniswap v4 pool on Arc carrying a static 1% fee that
   // dexs/uniswap-v4.ts reads straight off the Swap event, and Arc is in its Configs map. Measured
-  // over 24h to block 21516182: ArgusPad pools are 326722 of the 640639 Uniswap v4 swaps on Arc
+  // over 24h to block 21516182: Argus pools are 326722 of the 640639 Uniswap v4 swaps on Arc
   // and $208k of its $447k fee figure. Portal 8 pools report fee 0 on every Swap (119 of 119 to
-  // block 22391750), so its fees are not inside that figure; they are a fraction of a percent of
-  // the total today, which does not change the flag.
+  // block 22391750), and so do the newest Portal's, so their fees are not inside that figure. The
+  // v3 line's pool fee is inside Uniswap v3's fee figure for Arc.
   doublecounted: true,
-  // P3's only launch, block 19674581, 2026-09-07 18:46:13 UTC, and the first fee charged on it 33
-  // seconds later at block 19674645. The first launch on the retired Uniswap v3 line is older
-  // (block 18819901, 2026-09-02) but that line has none of this fee machinery and returns nothing.
-  start: "2026-09-07",
+  // The first day with a fee, on the retired Uniswap v3 line, whose first launch was at block 18819901,
+  // 2026-09-02 18:32:08 UTC. The first Uniswap v4 launch (P3) followed at block 19674581, 2026-09-07.
+  start: "2026-09-03",
 };
 
 export default adapter;
