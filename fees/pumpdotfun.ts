@@ -34,13 +34,14 @@ import { queryAllium } from '../helpers/allium';
 //   * HoldersRevenue is the full buyback as-is. It won't sum exactly with ProtocolRevenue
 //     to give Revenue, and that's intentional: child adapters don't report HoldersRevenue.
 //
-// Mayhem-mode trades name the Mayhem program fee wallet
-// (GesfTA3X2arioaHp8bbKdjG9vJtskViWACZoYvxp4twS) as fee_recipient on TradeEvent. On the
-// TradeEvent path their fee is taken from the event itself, under the Mayhem label, and the
-// wallet inflow is not read: buys pay the wallet with a system transfer, but sells credit it
-// as a direct lamport change that transfer tables don't see, and the WSOL the wallet receives
-// is PumpSwap protocol fee already counted by fees/pump-swap. The pre-2025-11-05 fallback path
-// still reads SOL/WSOL inflows to the wallet (getSolanaReceived).
+// Mayhem-mode trades are booked as 100% protocol revenue. On the TradeEvent path they are the rows
+// with mayhem_mode = true or with one of the eight reserved Mayhem recipients as fee_recipient.
+// Their fee is taken from the event itself, under the Mayhem label, and the inflow to the Mayhem
+// program fee wallet (GesfTA3X2arioaHp8bbKdjG9vJtskViWACZoYvxp4twS) is not read: buys pay the
+// wallet with a system transfer, but sells credit it as a direct lamport change that transfer
+// tables don't see, and the WSOL the wallet receives is PumpSwap protocol fee already counted by
+// fees/pump-swap. The pre-2025-11-05 fallback path still reads SOL/WSOL inflows to the wallet
+// (getSolanaReceived).
 //
 // Validation (2025-07-14 → 2026-05-15, 305 days):
 //   * Pre-cutoff wallet-inflow path matches fees.pump.fun pumpFeesSol to within +0.76%.
@@ -78,6 +79,19 @@ function getProtocolRevenueRatio(timestamp: number): number {
 
 // Mayhem-mode program fee wallet (receives both native SOL and WSOL).
 const MAYHEM_FEE_WALLET = 'GesfTA3X2arioaHp8bbKdjG9vJtskViWACZoYvxp4twS'
+// All fee recipients reserved for Mayhem coins: reserved_fee_recipient (the wallet above) and the seven
+// reserved_fee_recipients in pump.fun's Global account, announced 2025-11-15.
+// https://github.com/pump-fun/pump-public-docs/blob/main/docs/FEE_RECIPIENTS.md#reserved-fee-recipients
+const MAYHEM_FEE_RECIPIENTS = [
+  MAYHEM_FEE_WALLET,
+  '4budycTjhs9fD6xw62VBducVTNgMgJJ5BgtKq7mAZwn6',
+  '8SBKzEQU4nLSzcwF4a74F2iaUDQyTfjGndn6qUWBnrpR',
+  '4UQeTP1T39KZ9Sfxzo3WR5skgsaP6NZa87BAkuazLEKH',
+  '8sNeir4QsLsJdYpc9RZacohhK1Y5FLU3nC5LXgYB4aa6',
+  'Fh9HmeLNUMVCvejxCtCL2DbYaRyBFVJ5xrWkLnMH6fdk',
+  '463MEnMeGyJekNZFQSTUABBEbLnvMTALbT6ZmsxAbAdq',
+  '6AUH3WEHucYZyC61hqpqYUWVto5qA5hjHuNQ32GNnNxA',
+]
 // Pump.fun migrator wallet: moves graduated bonding-curve liquidity to Raydium.
 const PUMP_FUN_MIGRATOR = '39azUYFWPz3VHgKCf3VChUwbpURdCHRxjWVowf5jUJjg'
 
@@ -260,13 +274,18 @@ const fetchPumpBoughtAllium = async (options: FetchOptions) => {
 // Primary path (>= 2025-11-05): per-trade fee columns straight from the decoded event.
 // Grouped by quote_mint so USDC-quoted pairs (introduced ~2026-05) are attributed in the
 // correct token. quote_mint may be NULL on older rows / pre-IDL-update data → treat as SOL.
+//
+// Mayhem trades need both conditions: mayhem_mode is NULL on older rows, and Mayhem trades on the v3 path
+// (first one 2026-10-03) have the zero key as fee_recipient because their fee stays on the curve until it is swept.
 async function fetchFromTradeEvents(options: FetchOptions) {
+  const mayhemRecipients = MAYHEM_FEE_RECIPIENTS.map(a => `'${a}'`).join(', ')
+  const isMayhem = `COALESCE(mayhem_mode, false) OR fee_recipient IN (${mayhemRecipients})`
   const [rows, pumpBought] = await Promise.all([
     queryDuneSql(options, `
       SELECT
         quote_mint,
-        SUM(IF(fee_recipient = '${MAYHEM_FEE_WALLET}', 0, fee)) AS pump_fee,
-        SUM(IF(fee_recipient = '${MAYHEM_FEE_WALLET}', fee, 0)) AS mayhem_fee,
+        SUM(IF(${isMayhem}, 0, fee)) AS pump_fee,
+        SUM(IF(${isMayhem}, fee, 0)) AS mayhem_fee,
         SUM(creator_fee) AS creator_fee,
         SUM(cashback)    AS cashback
       FROM pumpdotfun_solana.pump_evt_tradeevent
@@ -420,7 +439,7 @@ const breakdownMethodology = {
     [LABEL.PumpFunProtocolFee]: "Pump's slice of the bonding-curve trade fee (1% pre-2025-05-13, 0.95% after).",
     [LABEL.PumpFunCreatorFee]: 'Creator slice of the bonding-curve trade fee (0.05% from 2025-05-13, 0.30% from Project Ascend / Sept 2025).',
     [LABEL.PumpFunCashback]: 'Cashback Coins slice — paid by traders; same 0.30% slot as the creator fee, mutually exclusive per coin (Cashback Coins from Feb 2026).',
-    [LABEL.PumpFunMayhemFee]: 'Mayhem-mode trade fees paid to the Mayhem program fee wallet (TradeEvent fee with that wallet as fee_recipient; wallet inflows before 2025-11-05).',
+    [LABEL.PumpFunMayhemFee]: 'Mayhem-mode trade fees (TradeEvent fee on trades flagged mayhem_mode or paid to a reserved Mayhem fee recipient; Mayhem program fee wallet inflows before 2025-11-05).',
     [LABEL.PumpFunGraduationFee]: "SOL pump.fun keeps from each graduated coin's bonding curve after seeding its Raydium pool, net of pool-creation costs, counted on the graduation day.",
     [LABEL.PumpFunAppFee]: '0.45% app fee on pump.fun website trades, since 16 October 2026.',
   },
