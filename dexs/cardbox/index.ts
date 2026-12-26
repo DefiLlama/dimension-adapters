@@ -1,3 +1,4 @@
+import { httpGet } from '../../utils/fetchURL'
 import ADDRESSES from '../../helpers/coreAssets.json'
 import { FetchOptions, SimpleAdapter } from '../../adapters/types'
 import { CHAIN } from '../../helpers/chains'
@@ -26,10 +27,35 @@ const PACK_SALES = 'Pack Sales'
 const PACK_BUYBACKS = 'Pack Buyback Spends'
 const MARKETPLACE_FEES = 'Marketplace Fees'
 
+const FIAT_SALES_URL = 'https://api.cardbox.io/public/defillama/fiat-pack-sales'
+const BATCH_SIZE = 50
+
+// Fiat settles off-chain. Only include successful orders matching both the emitted ID and transaction.
+async function getFiatSales(requests: Map<string, string>, toBlock: number) {
+  const ids = [...requests.keys()]
+  let total = 0n
+  for (let i = 0; i < ids.length; i += BATCH_SIZE) {
+    const batch = ids.slice(i, i + BATCH_SIZE)
+    const result = await httpGet(FIAT_SALES_URL, { params: { chainId: 56, toBlock, requestIds: batch.join(',') } })
+    if (result.chainId !== 56 || result.toBlock !== toBlock || result.complete !== true || !(result.lastSyncedBlock >= toBlock))
+      throw new Error(`CardBox fiat sales not synced through block ${toBlock}`)
+
+    const pending = new Set(batch)
+    for (const sale of result.fiatSales) {
+      const id = sale.requestId.toLowerCase()
+      if (!pending.delete(id) || requests.get(id) !== sale.transactionHash.toLowerCase() || !/^[1-9]\d*$/.test(sale.recognizedAmount))
+        throw new Error(`Invalid CardBox fiat evidence for ${id}`)
+      total += BigInt(sale.recognizedAmount)
+    }
+  }
+  // CardBox reports USD principal at 18 decimals on BSC, excluding payment surcharges.
+  return Number(total) / 1e18
+}
+
 const fetch = async (options: FetchOptions) => {
   const [purchaseLogs, purchaseV2Logs, cardRepurchaseLogs, cardBoxRepurchaseLogs, soldLogs, offerAcceptedLogs] = await Promise.all([
-    options.getLogs({ target: CARD_POOL, eventAbi: PURCHASE_PACK_COMPLETED }),
-    options.getLogs({ target: CARD_POOL, eventAbi: PURCHASE_PACK_COMPLETED_V2 }),
+    options.getLogs({ target: CARD_POOL, eventAbi: PURCHASE_PACK_COMPLETED, onlyArgs: false }),
+    options.getLogs({ target: CARD_POOL, eventAbi: PURCHASE_PACK_COMPLETED_V2, onlyArgs: false }),
     options.getLogs({ target: CARD_POOL, eventAbi: CARD_REPURCHASED }),
     options.getLogs({ target: CARD_POOL, eventAbi: CARD_BOX_REPURCHASED }),
     options.getLogs({ target: CARD_MARKETPLACE, eventAbi: SOLD }),
@@ -39,9 +65,25 @@ const fetch = async (options: FetchOptions) => {
   const dailyVolume = options.createBalances()
   const dailyFees = options.createBalances()
 
-  for (const log of [...purchaseLogs, ...purchaseV2Logs]) {
-    dailyVolume.add(USDT, log.usdtAmount)
-    dailyFees.add(USDT, log.usdtAmount, PACK_SALES)
+  const requests = new Map<string, string>()
+  for (const { args, transactionHash } of [...purchaseLogs, ...purchaseV2Logs]) {
+    if (BigInt(args.usdtAmount) === 0n) {
+      const id = args.requestId.toLowerCase()
+      const hash = transactionHash.toLowerCase()
+      if (requests.has(id) && requests.get(id) !== hash) throw new Error(`Conflicting CardBox transactions for ${id}`)
+      requests.set(id, hash)
+      continue
+    }
+    dailyVolume.add(USDT, args.usdtAmount)
+    dailyFees.add(USDT, args.usdtAmount, PACK_SALES)
+  }
+
+  if (requests.size) {
+    const fiat = await getFiatSales(requests, await options.getToBlock())
+    if (fiat > 0) {
+      dailyVolume.addUSDValue(fiat)
+      dailyFees.addUSDValue(fiat, PACK_SALES)
+    }
   }
 
   for (const log of [...cardRepurchaseLogs, ...cardBoxRepurchaseLogs]) {
@@ -62,17 +104,17 @@ const fetch = async (options: FetchOptions) => {
   }
 }
 
-const FEES_METHODOLOGY = 'USDT users pay for card packs, minus the USDT CardBox pays users who sell cards or card boxes back to it, plus the 2.5% fee CardBox takes on marketplace sales; the part of a pack paid with vouchers, points or offchain fiat is not counted.'
+const FEES_METHODOLOGY = 'USDT and verified fiat payments for packs, minus the USDT CardBox pays users who sell cards or card boxes back to it, plus the 2.5% fee CardBox takes on marketplace sales; the part of a pack paid with vouchers or points is not counted.'
 
 const methodology = {
-  Volume: 'USDT paid for CardBox card packs plus card sales and accepted offers on the CardBox marketplace, excluding the part of a pack paid with vouchers, points or offchain fiat, and cards sold back to CardBox.',
+  Volume: 'Fiat sales count at the on-chain pack opening before subsequent refunds or disputes. USDT and verified fiat payments for CardBox card packs plus card sales and accepted offers on the CardBox marketplace, excluding the part of a pack paid with vouchers or points, and cards sold back to CardBox.',
   Fees: FEES_METHODOLOGY,
   UserFees: FEES_METHODOLOGY,
-  Revenue: 'USDT pack sales minus card buybacks, plus the 2.5% marketplace fee, all kept by CardBox; the offchain cost of buying, grading and vaulting the physical cards is not deducted.',
-  ProtocolRevenue: 'USDT pack sales minus card buybacks, plus the 2.5% marketplace fee, all sent to the CardBox treasury.',
+  Revenue: 'USDT and verified fiat pack sales minus card buybacks, plus the 2.5% marketplace fee, all kept by CardBox; the offchain cost of buying, grading and vaulting the physical cards is not deducted.',
+  ProtocolRevenue: 'USDT and verified fiat pack sales minus card buybacks, plus the 2.5% marketplace fee, all sent to the CardBox treasury.',
 }
 
-const PACK_SALES_METHODOLOGY = 'USDT users pay for card packs; the part paid with vouchers, points or offchain fiat is not counted.'
+const PACK_SALES_METHODOLOGY = 'USDT and verified fiat payments for packs at opening, before subsequent refunds or disputes; the part paid with vouchers or points is not counted.'
 const PACK_BUYBACKS_METHODOLOGY = 'USDT CardBox pays users who sell cards or card boxes back to it, subtracted.'
 const MARKETPLACE_FEES_METHODOLOGY = '2.5% fee CardBox takes on marketplace sales and accepted offers.'
 
@@ -88,12 +130,12 @@ const breakdownMethodology = {
     [MARKETPLACE_FEES]: MARKETPLACE_FEES_METHODOLOGY,
   },
   Revenue: {
-    [PACK_SALES]: 'USDT users pay for card packs, kept by CardBox.',
+    [PACK_SALES]: 'USDT and verified fiat payments for packs, kept by CardBox.',
     [PACK_BUYBACKS]: 'USDT CardBox pays users who sell cards or card boxes back to it, subtracted.',
     [MARKETPLACE_FEES]: '2.5% fee on marketplace sales and accepted offers, kept by CardBox.',
   },
   ProtocolRevenue: {
-    [PACK_SALES]: 'USDT users pay for card packs, sent to the CardBox treasury.',
+    [PACK_SALES]: 'USDT and verified fiat payments for packs, sent to the CardBox treasury.',
     [PACK_BUYBACKS]: 'USDT CardBox pays users who sell cards or card boxes back to it, subtracted.',
     [MARKETPLACE_FEES]: '2.5% fee on marketplace sales and accepted offers, sent to the CardBox treasury.',
   },
@@ -102,7 +144,7 @@ const breakdownMethodology = {
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
-  allowNegativeValue: true, // USDT buybacks can exceed USDT pack sales, since packs are also bought with vouchers and points
+  allowNegativeValue: true, // USDT buybacks can exceed pack sales, since packs are also bought with vouchers and points
   fetch,
   chains: [CHAIN.BSC],
   start: '2026-03-14',
