@@ -6,15 +6,14 @@ import { ZeroAddress } from 'ethers'
 
 // BSC deployments from https://ours.meme. ProjectRegistry locks policy version 1.
 // https://github.com/oursmemeg-dev/ours-contracts/tree/main/contracts/memeperp
-const registry = '0xdE71Ad47D23821bAD0c610557E5E680b4443C9C4'
-const markets = '0x663C59bEdD90228c21040b4E981e92689657074F'
-const referrals = '0x3400F68F2620F8a7B4456af4E621CCAcf2c71379'
+const registry = '0xb72Ff2B666C066C71BB899AD8b34F399841b35c9'
+const markets = '0x304F87f7b870342F73167DcC7eDe22FA1b527F4a'
+const referrals = '0x2A436D3ebAFD68C123b02FAb1f24eF57F64a023c'
 const { USDC, WBNB } = ADDRESSES.bsc
 const position = 'Position fees'
 const liquidation = 'Liquidation fees'
 const profit = 'Profit contributions'
 const curve = 'Curve fees'
-const tax = 'Swap taxes'
 const platform = 'Platform allocation'
 const project = 'Project allocation'
 const referral = 'Referral rebates'
@@ -90,39 +89,23 @@ async function fetch(options: FetchOptions) {
     })
   }
 
-  // Only launches registered with a curve. Imported tokens are excluded.
+  // Start just before the first curve registration (XFID, block 141815925). Imported tokens are excluded.
   const launches = await options.getLogs({
-    target: registry, fromBlock: 141007065, cacheInCloud: true,
+    target: registry, fromBlock: 141815924, cacheInCloud: true,
     eventAbi: 'event ProjectRegistered(address indexed project,address indexed curve,address indexed controller)',
   })
   const curves = launches.map(l => lower(l.curve))
   const tokens = launches.map(l => lower(l.project))
   if (curves.length) {
     const quotes = await options.api.multiCall({ abi: 'address:pairToken', calls: curves.map(target => ({ target })) })
-    const pairs = await options.api.multiCall({ abi: 'address:pair', calls: tokens.map(target => ({ target })) })
     const quote = new Map<string, string>()
-    const pair = new Map<string, string>()
     curves.forEach((pool, i) => {
       projects.set(pool, tokens[i])
-      projects.set(tokens[i], tokens[i])
       quote.set(pool, quotes[i] === ZeroAddress ? WBNB : quotes[i])
-      pair.set(tokens[i], lower(pairs[i]))
     })
     for (const name of ['CurveBuy', 'CurveSell']) {
       const trades = await logs(curves, `event ${name}(address indexed trader,address indexed recipient,uint256,uint256,uint256 fee)`)
       for (const l of trades) addCharge(l, l.address, quote.get(lower(l.address))!, BigInt(l.args.fee), curve)
-    }
-
-    // Require both the official pair leg and a Swap in the same transaction.
-    // Consume rebates for excluded transfers as well so they cannot leak into a swap.
-    const taxes = await logs(tokens, 'event TaxCollected(address indexed from,address indexed to,uint256 amount)')
-    const touched = unique(taxes.map(l => pair.get(lower(l.address))!).filter(p => p !== ZeroAddress))
-    const swaps = await logs(touched, 'event Swap(address indexed sender,uint256,uint256,uint256,uint256,address indexed to)')
-    const swapTx = new Set(swaps.map(l => l.transactionHash + lower(l.address)))
-    for (const l of taxes) {
-      const pool = pair.get(lower(l.address))!
-      const traded = swapTx.has(l.transactionHash + pool) && [lower(l.args.from), lower(l.args.to)].includes(pool)
-      addCharge(l, l.address, l.address, BigInt(l.args.amount), traded ? tax : '')
     }
   }
 
@@ -152,12 +135,9 @@ async function fetch(options: FetchOptions) {
     ids.forEach((token, i) => rates.set(token, BigInt(policies[i].platformBps ?? policies[i][3])))
   }
   for (const c of charges.sort((a, b) => a.index - b.index)) {
-    // Token and curve rebates precede the corresponding charge. A later
-    // swap rebate must not be consumed by an earlier wallet transfer.
     const queue = rebates.get(key(c.tx, c.source, c.gross))
     const match = queue?.findIndex(r => c.label === position || r.index < c.index) ?? -1
     const rebate = queue && match >= 0 ? queue.splice(match, 1)[0].value : 0n
-    if (!c.label) continue
     const bps = isolated.get(c.source) ?? rates.get(projects.get(c.source)!)
     if (bps === undefined || bps > 10000n || rebate > c.gross) throw new Error('Invalid Ours fee split')
     const net = c.gross - rebate
@@ -175,17 +155,16 @@ const feeDetails = {
   [liquidation]: 'Collateral actually collected at liquidation.',
   [profit]: 'Actual profitable-close contribution to the risk reserve.',
   [curve]: 'CurveBuy and CurveSell fees in the quote asset.',
-  [tax]: 'TaxCollected on official pair swaps only, in the launched token.',
 }
 const revenueDetails = { [platform]: 'Platform rate on the post-rebate fee at execution, rounded down per charge. Later distribution rounding and conversion may differ.' }
 const adapter: SimpleAdapter = {
   version: 2,
   chains: [CHAIN.BSC],
-  start: '2026-12-23',
+  start: '2026-12-27',
   pullHourly: true,
   fetch,
   methodology: {
-    Fees: 'Gross trading fees and contributions on execution. FeePool credits, distributions, claims and ordinary transfer taxes are excluded.',
+    Fees: 'Gross trading fees and contributions on execution. FeePool credits, distributions, claims and all token taxes are excluded.',
     UserFees: 'Trading charges paid by users.',
     Revenue: revenueDetails[platform],
     ProtocolRevenue: revenueDetails[platform],

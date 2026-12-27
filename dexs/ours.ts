@@ -31,7 +31,7 @@ async function fetch(options: FetchOptions) {
 const adapter: SimpleAdapter = {
   version: 2,
   chains: [CHAIN.BSC],
-  start: '2026-12-23',
+  start: '2026-12-27',
   pullHourly: true,
   fetch,
   methodology: { Volume: 'Executed increases and decreases of perpetual positions, counting each trader-side USD size change once and excluding liquidations.' },
