@@ -1,6 +1,5 @@
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
-import { isExploitSwap } from "../helpers/e3";
 import { METRIC } from "../helpers/metrics";
 
 const event_swap = 'event Swap(address indexed sender,address indexed to,uint24 id,bytes32 amountsIn,bytes32 amountsOut,uint24 volatilityAccumulator,bytes32 totalFees,bytes32 protocolFees)';
@@ -15,7 +14,7 @@ const ABIs: TABI = {
 	"getLBPairAtIndex": "function getLBPairAtIndex(uint256 index) view returns (address lbPair)"
 }
 
-const fetch = async ({ createBalances, api, chain, getLogs }: FetchOptions) => {
+const fetch = async ({ createBalances, api, getLogs }: FetchOptions) => {
 	const lpTokens = await api.fetchList({ lengthAbi: ABIs.getNumberOfLBPairs, itemAbi: ABIs.getLBPairAtIndex, target: FACTORY_ADDRESS })
 	const dailyFees = createBalances();
 	const dailyRevenue = createBalances();
@@ -34,13 +33,11 @@ const fetch = async ({ createBalances, api, chain, getLogs }: FetchOptions) => {
 		targets: lpTokens,
 		eventAbi: event_swap,
 		flatten: false,
-		onlyArgs: false,
 	})
 
 	lpTokens.map((_: string, index: number) => {
 		logs[index]
-			.map(({ args: p, blockNumber }: any) => {
-				if (isExploitSwap(chain, lpTokens[index], blockNumber)) return;
+			.map((p: any) => {
 				const token0 = tokenXs[index];
 				const token1 = tokenYs[index];
 				const protocolFeesY = Number('0x' + p.protocolFees.replace('0x', '').slice(0, 32));

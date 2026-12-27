@@ -1,9 +1,15 @@
 import { ChainBlocks, FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
-import { isExploitSwap } from "../../helpers/e3";
 
 const event_swap = 'event Swap(address indexed sender,address indexed to,uint24 id,bytes32 amountsIn,bytes32 amountsOut,uint24 volatilityAccumulator,bytes32 totalFees,bytes32 protocolFees)';
 const FACTORY_ADDRESS = '0x8597db3ba8de6baadeda8cba4dac653e24a0e57b';
+
+const EXPLOIT_SWAPS = [
+	{ chain: CHAIN.BASE, pair: '0x14ec8e1c2e57b2540841fd2c1d987cf611bc165d', fromBlock: 75085409, toBlock: 75264121, reason: '2026-12-25 swap loops drained the USDbC/USDC pair by triggering its LP rebalances mid-tx, $13.7M through ~$6k reserves' },
+]
+
+const isExploitSwap = (chain: string, pair: string, block: number) => EXPLOIT_SWAPS.some((exploit) =>
+	exploit.chain === chain && exploit.pair === pair.toLowerCase() && block >= exploit.fromBlock && block <= exploit.toBlock)
 
 type TABI = {
 	[k: string]: string;
