@@ -3,14 +3,36 @@ import { Balances, ChainApi } from "@defillama/sdk";
 import { CHAIN } from "../../helpers/chains";
 import ADDRESSES from "../../helpers/coreAssets.json";
 import { addTokensReceived } from "../../helpers/token";
+import { DAY } from "../../utils/date";
+import fetchURL from "../../utils/fetchURL";
+import { encodeBytes32String } from "ethers";
+
+const YEAR = 365 * DAY;
+const RLUSD = "0x8292Bb45bf1Ee4d140127049757C2E0fF06317eD";
+const JTRSY = { token: "0x8c213ee79581ff4984583c6a801e5263418c4b86", vault: "0xfe6920eb6c421f1179ca8c8d4170530cdbdfd77a" };
+const BUIDL_I = "0x6a9DA2D710BB9B700acde7Cb81F10F1fF8C89041";
+const AAVE_HORIZON_POOL = "0xAe05Cd22df81871bc7cC2a04BeCfb516bFe332C8";
+const AAVE_CORE_POOL = "0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2";
+
+const GALAXY_YIELD = 'Assets Yields - Galaxy';
+const AAVE_REWARDS = 'Assets Yields - Aave Rewards';
+const YIELD_TO_GROVE = 'Assets Yields To Grove';
+const TREASURY_YIELD_TO_SKY = 'Treasury Bill Yields To Sky';
+const INTEREST_TO_SKY = 'Borrow Interest To Sky';
+const SETTLEMENT_TO_SKY = 'Monthly Settlement To Sky';
+
+type Erc4626Vault = { vault: string; name: string; vaultDecimals: number; assetDecimals: number };
 
 type ChainConfig = {
     start: string;
     address: string;
-    centrifugeVaults?: { token: string; vault: string; name: string; tokenDecimals: number; assetDecimals: number; badDataDays?: string[] }[];
-    aaveHorizonVaults?: { aToken: string; underlying: string; name: string; badDataDays?: string[] }[];
-    securitizeVaults?: { token: string; priceFeed: string; feedType: string; name: string; tokenDecimals: number }[];
-    morphoVaults?: { vault: string; name: string; vaultDecimals: number; assetDecimals: number }[];
+    centrifugeVaults?: { token: string; vault: string; name: string; tokenDecimals: number; assetDecimals: number; badDataDays?: string[]; yieldToSky?: boolean }[];
+    aaveVaults?: { aToken: string; underlying: string; pool: string; label: string }[];
+    aaveRewards?: { distributor: string; tokens: string[]; paidAs: string };
+    securitizeVaults?: { token: string; priceFeed: string; feedType: string; name: string; tokenDecimals: number; yieldToSky?: boolean }[];
+    morphoVaults?: Erc4626Vault[];
+    mapleVaults?: Erc4626Vault[];
+    galaxy?: { couponPayer: string; warehouseStart: string };
     uniswapV3?: { start: string; nfpm: string; owners: string[] };
     usdgRewards?: { token: string; payoutGroupId: number; distributor: string; transfersStart: string; maxReward: number };
 };
@@ -21,11 +43,11 @@ const chainConfig: Record<string, ChainConfig> = {
         address: "0x491EDFB0B8b608044e227225C715981a30F3A44E",
         centrifugeVaults: [
             {
-                token: "0x8c213ee79581ff4984583c6a801e5263418c4b86",
-                vault: "0xfe6920eb6c421f1179ca8c8d4170530cdbdfd77a",
-                name: "JSTRY",
+                ...JTRSY,
+                name: "JTRSY",
                 tokenDecimals: 6,
-                assetDecimals: 6
+                assetDecimals: 6,
+                yieldToSky: true,
             },
             {
                 token: "0x5a0f93d040de44e78f251b03c43be9cf317dcf64",
@@ -36,21 +58,30 @@ const chainConfig: Record<string, ChainConfig> = {
                 badDataDays: ["2025-07-28"]
             },
         ],
-        aaveHorizonVaults: [
-            {
-                aToken: "0xE3190143Eb552456F88464662f0c0C4aC67A77eB",
-                underlying: "0x8292Bb45bf1Ee4d140127049757C2E0fF06317eD",
-                name: "Aave Horizon RLUSD",
-                badDataDays: ["2025-11-04"]
-            }
+        // aTokens in Grove's address registry: https://github.com/grove-labs/grove-address-registry/blob/master/src/Ethereum.sol
+        aaveVaults: [
+            { aToken: "0xE3190143Eb552456F88464662f0c0C4aC67A77eB", underlying: RLUSD, pool: AAVE_HORIZON_POOL, label: 'Assets Yields - Aave Horizon' },
+            { aToken: "0x68215B6533c47ff9f7125aC95adf00fE4a62f79e", underlying: ADDRESSES.ethereum.USDC, pool: AAVE_HORIZON_POOL, label: 'Assets Yields - Aave Horizon' },
+            { aToken: "0xFa82580c16A31D0c1bC632A36F82e83EfEF3Eec0", underlying: RLUSD, pool: AAVE_CORE_POOL, label: 'Assets Yields - Aave Core' },
         ],
+        // Merkl pays the RLUSD incentives in aTokens or their 1:1 wrappers, e.g. 0x8a81d6dda6b7aca33469aa5f4f6bb008ffb79ca7924ab609e88c2a767825704a
+        aaveRewards: {
+            distributor: "0x3Ef3D8bA38EBe18DB133cEc108f4D14CE00Dd9Ae",
+            tokens: [
+                "0xE3190143Eb552456F88464662f0c0C4aC67A77eB",
+                "0x72eeed8043dcce2fe7cdac950d928f80f472ab80",
+                "0x503d751b13a71d8e69db021df110bfa7ae1da889",
+            ],
+            paidAs: RLUSD,
+        },
         securitizeVaults: [
             {
-                token: "0x6a9DA2D710BB9B700acde7Cb81F10F1fF8C89041",
+                token: BUIDL_I,
                 priceFeed: "0xd6156F8177aA1a6E0c5278CE437A9BDB32F203ef",
                 feedType: "dailyYieldPercentage",
                 name: "BUIDL-I",
                 tokenDecimals: 6,
+                yieldToSky: true,
             },
             {
                 token: "0x51C2d74017390CbBd30550179A16A1c28F7210fc",
@@ -84,6 +115,20 @@ const chainConfig: Record<string, ChainConfig> = {
                 assetDecimals: 6,
             },
         ],
+        mapleVaults: [
+            {
+                vault: "0x80ac24aA929eaF5013f6436cdA2a7ba190f5Cc0b",
+                name: "syrupUSDC",
+                vaultDecimals: 6,
+                assetDecimals: 6,
+            },
+        ],
+        galaxy: {
+            // pays the monthly GACLO1 coupon in USDC, e.g. 0x427d05fd20ba4af36cae2bab44d3c0ad6203dd07295740c18fb891a6dc268f91
+            couponPayer: "0xac3d86f9840a8be07de5f67d6427983b7009df1b",
+            // first full day after the first warehouse loan: 0x8181996e100fba29940b9b9f4d14d213b50a107a78ccde05c3fd0be2d87f0f9d
+            warehouseStart: '2026-07-22',
+        },
         // Uniswap V3 LP positions in Grove's address registry:
         // https://github.com/grove-labs/grove-address-registry/blob/master/src/Ethereum.sol#L96-L122
         uniswapV3: {
@@ -177,7 +222,7 @@ const chainConfig: Record<string, ChainConfig> = {
     }
 }
 
-async function addCentrifugeYields(options: FetchOptions, dailyFees: Balances) {
+async function addCentrifugeYields(options: FetchOptions, dailyFees: Balances, treasuryYields: Balances) {
     const { address: groveWallet, centrifugeVaults = [] } = chainConfig[options.chain];
     const vaultAddresses = centrifugeVaults.map(v => v.vault);
     const tokenDecimals = centrifugeVaults.map(v => v.tokenDecimals);
@@ -212,46 +257,71 @@ async function addCentrifugeYields(options: FetchOptions, dailyFees: Balances) {
         const yieldForPeriod = (priceAfter - priceBefore) * tokenBalance;
 
         dailyFees.addUSDValue(yieldForPeriod, 'Assets Yields - Centrifuge');
+        if (centrifugeVaults[i].yieldToSky) treasuryYields.addUSDValue(yieldForPeriod, TREASURY_YIELD_TO_SKY);
     }
 }
 
-async function addAaveHorizonYields(options: FetchOptions, dailyFees: Balances) {
-    const { address: groveWallet, aaveHorizonVaults = [] } = chainConfig[options.chain];
-    const aaveTokens = aaveHorizonVaults.map(v => v.aToken);
-    const badDataDays = aaveHorizonVaults.map(v => v.badDataDays);
+async function addAaveYields(options: FetchOptions, dailyFees: Balances) {
+    const { address: groveWallet, aaveVaults = [] } = chainConfig[options.chain];
 
     const scaledBalances = await options.api.multiCall({
         abi: "function scaledBalanceOf(address account) view returns (uint256)",
-        calls: aaveTokens.map(token => ({ target: token, params: groveWallet })),
+        calls: aaveVaults.map(v => ({ target: v.aToken, params: groveWallet })),
         permitFailure: true,
     })
-
-    const previousIndexBefore = await options.fromApi.multiCall({
-        abi: "function getPreviousIndex(address) view returns (uint256)",
-        calls: aaveTokens.map(token => ({ target: token, params: groveWallet })),
+    const [indexesBefore, indexesAfter] = await Promise.all([options.fromApi, options.toApi].map(api => api.multiCall({
+        abi: "function getReserveNormalizedIncome(address asset) view returns (uint256)",
+        calls: aaveVaults.map(v => ({ target: v.pool, params: v.underlying })),
         permitFailure: true,
+    })))
+
+    aaveVaults.forEach(({ underlying, label }, i) => {
+        if (!scaledBalances[i] || !indexesBefore[i] || !indexesAfter[i]) return;
+        const interest = BigInt(scaledBalances[i]) * (BigInt(indexesAfter[i]) - BigInt(indexesBefore[i])) / 10n ** 27n;
+        dailyFees.add(underlying, interest, label);
     })
-
-    const previousIndexAfter = await options.toApi.multiCall({
-        abi: "function getPreviousIndex(address) view returns (uint256)",
-        calls: aaveTokens.map(token => ({ target: token, params: groveWallet })),
-        permitFailure: true,
-    })
-
-    for (let i = 0; i < aaveTokens.length; i++) {
-        if (!scaledBalances[i] || !previousIndexBefore[i] || !previousIndexAfter[i] || badDataDays[i]?.includes(options.dateString)) {
-            continue;
-        }
-        const scaledBalance = scaledBalances[i] / (10 ** 18);
-        const previousIndex = previousIndexBefore[i] / (10 ** 27);
-        const currentIndex = previousIndexAfter[i] / (10 ** 27);
-        const yieldForPeriod = (currentIndex - previousIndex) * scaledBalance;
-
-        dailyFees.addUSDValue(yieldForPeriod, 'Assets Yields - Aave Horizon');
-    }
 }
 
-async function addSecuritizeYields(options: FetchOptions, dailyFees: Balances) {
+async function addAaveRewards(options: FetchOptions, dailyFees: Balances) {
+    const { address, aaveRewards } = chainConfig[options.chain];
+    if (!aaveRewards) return;
+    const rewards = await addTokensReceived({
+        options,
+        tokens: aaveRewards.tokens,
+        target: address,
+        fromAddressFilter: aaveRewards.distributor,
+        tokenTransform: () => aaveRewards.paidAs,
+    });
+    dailyFees.addBalances(rewards, AAVE_REWARDS);
+}
+
+// The warehouse loans are off-chain: Grove's API gives principal and accrued interest at the start of each day
+async function getWarehouseInterest(options: FetchOptions) {
+    const { data } = await fetchURL('https://api.grove.finance/v1/holdings/asset/history?assetSymbol=GLXYWH&days=3650');
+    const rows = data.filter((row: any) => row.date.slice(0, 10) <= options.dateString);
+    const lastDay = Date.parse(rows[rows.length - 1]?.date) / 1000;
+    if (!(options.startOfDay - lastDay <= 2 * DAY)) throw new Error(`No Galaxy warehouse data for ${options.dateString}`);
+
+    // accrued interest drops when Galaxy pays it out, so the daily rate is the last day it grew
+    const accrued = rows.map((row: any) => row.valueUsd - Number(row.amount) / 1e6);
+    const dailyInterest = accrued.map((value: number, i: number) => i ? value - accrued[i - 1] : 0).filter((growth: number) => growth > 0).pop() ?? 0;
+    return dailyInterest * (options.endTimestamp - options.startTimestamp) / DAY;
+}
+
+async function addGalaxyYields(options: FetchOptions, dailyFees: Balances) {
+    const { address, galaxy } = chainConfig[options.chain];
+    if (!galaxy) return;
+    const coupons = await addTokensReceived({
+        options,
+        token: ADDRESSES.ethereum.USDC,
+        target: address,
+        fromAddressFilter: galaxy.couponPayer,
+    });
+    dailyFees.addBalances(coupons, GALAXY_YIELD);
+    if (options.dateString >= galaxy.warehouseStart) dailyFees.addUSDValue(await getWarehouseInterest(options), GALAXY_YIELD);
+}
+
+async function addSecuritizeYields(options: FetchOptions, dailyFees: Balances, treasuryYields: Balances) {
     const { address: groveWallet, securitizeVaults = [] } = chainConfig[options.chain];
     const securitizeTokens = securitizeVaults.map(v => v.token);
     const priceFeeds = securitizeVaults.map(v => v.priceFeed);
@@ -296,34 +366,35 @@ async function addSecuritizeYields(options: FetchOptions, dailyFees: Balances) {
         }
 
         dailyFees.addUSDValue(yieldForPeriod, 'Assets Yields - Securitize');
+        if (securitizeVaults[i].yieldToSky) treasuryYields.addUSDValue(yieldForPeriod, TREASURY_YIELD_TO_SKY);
     }
 }
 
-async function addMorphoYields(options: FetchOptions, dailyFees: Balances) {
-    const { address: groveWallet, morphoVaults: vaults = [] } = chainConfig[options.chain];
-    const morphoVaults = vaults.map(v => v.vault);
+async function addErc4626Yields(options: FetchOptions, dailyFees: Balances, vaults: Erc4626Vault[], label: string) {
+    const { address: groveWallet } = chainConfig[options.chain];
+    const vaultAddresses = vaults.map(v => v.vault);
     const vaultDecimals = vaults.map(v => v.vaultDecimals);
     const assetDecimals = vaults.map(v => v.assetDecimals);
 
     const tokenBalances = await options.api.multiCall({
         abi: "function balanceOf(address account) view returns (uint256)",
-        calls: morphoVaults.map(token => ({ target: token, params: groveWallet })),
+        calls: vaultAddresses.map(token => ({ target: token, params: groveWallet })),
         permitFailure: true,
     })
 
     const convertToAssetsBefore = await options.fromApi.multiCall({
         abi: "function convertToAssets(uint256) view returns (uint256)",
-        calls: morphoVaults.map((token, index) => ({ target: token, params: String(10 ** vaultDecimals[index]) })),
+        calls: vaultAddresses.map((token, index) => ({ target: token, params: String(10 ** vaultDecimals[index]) })),
         permitFailure: true,
     })
 
     const convertToAssetsAfter = await options.toApi.multiCall({
         abi: "function convertToAssets(uint256) view returns (uint256)",
-        calls: morphoVaults.map((token, index) => ({ target: token, params: String(10 ** vaultDecimals[index]) })),
+        calls: vaultAddresses.map((token, index) => ({ target: token, params: String(10 ** vaultDecimals[index]) })),
         permitFailure: true,
     })
 
-    for (let i = 0; i < morphoVaults.length; i++) {
+    for (let i = 0; i < vaultAddresses.length; i++) {
         if (!tokenBalances[i] || !convertToAssetsBefore[i] || !convertToAssetsAfter[i]) {
             continue;
         }
@@ -332,7 +403,7 @@ async function addMorphoYields(options: FetchOptions, dailyFees: Balances) {
         const convertToAssetsAfterValue = convertToAssetsAfter[i] / (10 ** assetDecimals[i]);
         const yieldForPeriod = (convertToAssetsAfterValue - convertToAssetsBeforeValue) * tokenBalance;
 
-        dailyFees.addUSDValue(yieldForPeriod, 'Assets Yields - Morpho');
+        dailyFees.addUSDValue(yieldForPeriod, label);
     }
 
 }
@@ -570,24 +641,90 @@ async function addUniswapV3Yields(options: FetchOptions, dailyFees: Balances) {
     }
 }
 
-async function fetch(options: FetchOptions) {
+// What Grove owed Sky for the months before its terms matched the formula in getInterestToSky:
+// dueToSkyUsd of https://api.grove.finance/v1/financials/settlements
+const SETTLED_DUE_TO_SKY: Record<string, number> = {
+    '2025-07': 161067.8,
+    '2025-08': 4915441.28,
+    '2025-09': 6497046.74,
+    '2025-10': 4220286.18,
+    '2025-11': 6996154,
+    '2025-12': 7315668,
+    '2026-01': 6258785.07,
+    '2026-02': 7004013.8,
+    '2026-03': 5833104.68,
+    '2026-04': 10480198.76,
+    '2026-05': 8711316.21,
+    '2026-06': 7922611.77,
+    '2026-07': 8003550.34,
+};
+// Sky charges Grove its savings rate + 0.2% since 2026-07-23: currentBaseRate of https://api.grove.finance/v1/financials/overview
+const SKY_SPREAD = 0.002;
+const MCD_VAT = "0x35D1b3F3D7966A1DFe207aa4514C12a259A0492B";
 
+// Grove pays Sky's base rate on its debt, except the part held in treasury bills: Sky takes their whole yield instead
+async function getInterestToSky(options: FetchOptions) {
+    const { address } = chainConfig[CHAIN.ETHEREUM];
+    const [ilk, savingsRate, jtrsyShares, jtrsyPrice, buidl] = await Promise.all([
+        options.toApi.call({ target: MCD_VAT, abi: "function ilks(bytes32) view returns (uint256 Art, uint256 rate, uint256 spot, uint256 line, uint256 dust)", params: encodeBytes32String('ALLOCATOR-BLOOM-A') }),
+        options.toApi.call({ target: ADDRESSES.ethereum.sUSDS, abi: "uint256:ssr" }),
+        options.toApi.call({ target: JTRSY.token, abi: "erc20:balanceOf", params: address }),
+        options.toApi.call({ target: JTRSY.vault, abi: "uint256:pricePerShare" }),
+        options.toApi.call({ target: BUIDL_I, abi: "erc20:balanceOf", params: address }),
+    ]);
+    const debt = Number(ilk.Art) * Number(ilk.rate) / 1e45;
+    const treasuryBills = Number(jtrsyShares) * Number(jtrsyPrice) / 1e12 + Number(buidl) / 1e6;
+    const baseRate = (Number(savingsRate) / 1e27) ** YEAR - 1 + SKY_SPREAD;
+    return (debt - treasuryBills) * Math.log1p(baseRate) * (options.endTimestamp - options.startTimestamp) / YEAR;
+}
+
+// All of Grove's debt to Sky is on Ethereum, so its cost is booked there
+async function addSkyCosts(options: FetchOptions, dailySupplySideRevenue: Balances, treasuryYields: Balances) {
+    if (options.chain !== CHAIN.ETHEREUM) return;
+    const month = options.dateString.slice(0, 7);
+    const settled = SETTLED_DUE_TO_SKY[month];
+    if (settled) {
+        const daysInMonth = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 0)).getUTCDate();
+        dailySupplySideRevenue.addUSDValue(settled * (options.endTimestamp - options.startTimestamp) / (daysInMonth * DAY), SETTLEMENT_TO_SKY);
+        return;
+    }
+    dailySupplySideRevenue.addBalances(treasuryYields);
+    dailySupplySideRevenue.addUSDValue(await getInterestToSky(options), INTEREST_TO_SKY);
+}
+
+async function fetch(options: FetchOptions) {
+    const { morphoVaults, mapleVaults } = chainConfig[options.chain];
     const dailyFees = options.createBalances();
+    const treasuryYields = options.createBalances();
+    const dailySupplySideRevenue = options.createBalances();
+    const dailyRevenue = options.createBalances();
 
     if (chainConfig[options.chain].centrifugeVaults) {
-        await addCentrifugeYields(options, dailyFees);
+        await addCentrifugeYields(options, dailyFees, treasuryYields);
     }
 
-    if (chainConfig[options.chain].aaveHorizonVaults) {
-        await addAaveHorizonYields(options, dailyFees);
+    if (chainConfig[options.chain].aaveVaults) {
+        await addAaveYields(options, dailyFees);
+    }
+
+    if (chainConfig[options.chain].aaveRewards) {
+        await addAaveRewards(options, dailyFees);
     }
 
     if (chainConfig[options.chain].securitizeVaults) {
-        await addSecuritizeYields(options, dailyFees);
+        await addSecuritizeYields(options, dailyFees, treasuryYields);
     }
 
-    if (chainConfig[options.chain].morphoVaults) {
-        await addMorphoYields(options, dailyFees);
+    if (morphoVaults) {
+        await addErc4626Yields(options, dailyFees, morphoVaults, 'Assets Yields - Morpho');
+    }
+
+    if (mapleVaults) {
+        await addErc4626Yields(options, dailyFees, mapleVaults, 'Assets Yields - Maple');
+    }
+
+    if (chainConfig[options.chain].galaxy) {
+        await addGalaxyYields(options, dailyFees);
     }
 
     if (chainConfig[options.chain].uniswapV3) {
@@ -598,36 +735,48 @@ async function fetch(options: FetchOptions) {
         await addUsdgRewards(options, dailyFees);
     }
 
+    await addSkyCosts(options, dailySupplySideRevenue, treasuryYields);
+    dailyRevenue.addBalances(dailyFees, YIELD_TO_GROVE);
+    dailyRevenue.subtract(dailySupplySideRevenue, YIELD_TO_GROVE);
 
     return {
         dailyFees,
-        dailyRevenue: 0,
-        dailySupplySideRevenue: dailyFees,
+        dailyRevenue,
+        dailyProtocolRevenue: dailyRevenue,
+        dailySupplySideRevenue,
     }
 }
 
 const methodology = {
-    Fees: "Includes all the yields earned by allocating assets into various defi protocols (including third-party swap fees accrued on Uniswap V3 LP positions held by Grove's Ethereum ALM and PAU proxies), and the rewards accrued on USDG held directly by Grove's ALM proxy on Robinhood Chain",
-    Revenue: "No revenue",
-    SupplySideRevenue: "All the yields go to investors"
+    Fees: "Yields earned on the assets Grove allocates to: tokenized funds, lending markets and vaults (including incentive rewards), loans to Galaxy, third-party swap fees on Uniswap V3 positions, and rewards on USDG held on Robinhood Chain.",
+    Revenue: "Yields minus what Grove owes Sky for the USDS it borrows. Excludes operating expenses, the distribution rewards Sky pays Grove, and one-off partner payments.",
+    ProtocolRevenue: "Yields minus what Grove owes Sky for the USDS it borrows, all kept by Grove.",
+    SupplySideRevenue: "What Grove owes Sky for the USDS it borrows: interest at Sky's base rate, and the full yield of treasury bill funds (BUIDL-I and JTRSY). Up to July 2026 it is the published monthly settlement, spread evenly over the month.",
 }
 
 const breakdownMethodology = {
     Fees: {
         'Assets Yields - Centrifuge': 'Yields earned by allocating assets into centrifuge vaults',
         'Assets Yields - Aave Horizon': 'Yields earned by allocating assets into aave horizon vaults',
+        'Assets Yields - Aave Core': 'Yields earned by allocating RLUSD into the main Aave V3 market',
+        [AAVE_REWARDS]: 'RLUSD incentive rewards for the Aave deposits, counted on the day they are claimed',
         'Assets Yields - Securitize': 'Yields earned by allocating assets into securitize vaults',
         'Assets Yields - Morpho': 'Yields earned by allocating assets into morpho vaults',
+        'Assets Yields - Maple': 'Yields earned by allocating assets into syrupUSDC',
+        [GALAXY_YIELD]: 'Interest accrued on the warehouse loans to Galaxy, and monthly coupons of the Galaxy Arch CLO counted on the day they are paid',
         'Assets Yields - Uniswap V3': "Third-party swap fees accrued by Uniswap V3 LP positions held by Grove's Ethereum ALM and PAU proxies, net of Uniswap's protocol fee and excluding fees paid by swaps routed to Grove's own proxies",
         'Assets Yields - USDG Rewards': "Rewards accrued on USDG held directly by Grove's ALM proxy on Robinhood Chain",
     },
+    Revenue: {
+        [YIELD_TO_GROVE]: 'All yields minus what Grove owes Sky',
+    },
+    ProtocolRevenue: {
+        [YIELD_TO_GROVE]: 'All yields minus what Grove owes Sky, kept by Grove',
+    },
     SupplySideRevenue: {
-        'Assets Yields - Centrifuge': 'Yields earned by allocating assets into centrifuge vaults',
-        'Assets Yields - Aave Horizon': 'Yields earned by allocating assets into aave horizon vaults',
-        'Assets Yields - Securitize': 'Yields earned by allocating assets into securitize vaults',
-        'Assets Yields - Morpho': 'Yields earned by allocating assets into morpho vaults',
-        'Assets Yields - Uniswap V3': "Third-party swap fees accrued by Uniswap V3 LP positions held by Grove's Ethereum ALM and PAU proxies, net of Uniswap's protocol fee and excluding fees paid by swaps routed to Grove's own proxies",
-        'Assets Yields - USDG Rewards': "Rewards accrued on USDG held directly by Grove's ALM proxy on Robinhood Chain",
+        [INTEREST_TO_SKY]: "Sky's base rate (savings rate + 0.2%) on Grove's debt, excluding the part held in treasury bill funds",
+        [TREASURY_YIELD_TO_SKY]: 'Yield of BUIDL-I and JTRSY, which goes to Sky in full',
+        [SETTLEMENT_TO_SKY]: 'Everything Grove owed Sky for each month up to July 2026, from its published settlements',
     }
 }
 
