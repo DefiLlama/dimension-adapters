@@ -14,9 +14,20 @@ const COMET_ROUTER_PROGRAM = "CMTnaDZdQPigs71reh9p8CuD1vjCPi7VtXQnBVbUHm6J";
 // Comet Aggregator on-chain Pinocchio metrics program attached to Comet-routed swaps (deployed 2026-11-18)
 const COMET_METRICS_PROGRAM = "EqMyHzicoEJkH7UhYpfbZd6Y1xJ2ESeYp1ieghCMo9BQ";
 
-// Non-DEX utility / lending programs excluded when scanning top-level instructions of
-// unwrapped swaps tagged by COMET_METRICS_PROGRAM so flashloan borrow/repay and account
-// setup transfers are never mistaken for swap legs.
+// Transactions invoking any of these programs at top-level or via CPI are excluded in full:
+// - Lending / flash-loan programs (so borrowed swap legs in flash-loan round trips are never counted)
+// - Jupiter v4 / v6 (already counted under Jupiter's own DefiLlama listing)
+const EXCLUDED_TX_PROGRAMS = new Set<string>([
+  "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD", // Kamino Lending
+  "So1endDq2YkqhipRh3WViPa8hdiSpxWy6z3Z6tMCpAo", // Solend / Save
+  "MFv2hWf31Z9kbCa1snEPYctwafyhdvnV7FZnsebVacA", // Marginfi
+  "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4", // Jupiter v6
+  "JUP4Fb2cqiRUcaTHdrPC8h2gNsA2ETXiPDD33WcGuJB", // Jupiter v4
+]);
+
+// Non-DEX utility programs excluded when scanning top-level instructions of
+// unwrapped swaps tagged by COMET_METRICS_PROGRAM so account setup transfers
+// are never mistaken for swap legs.
 const NON_DEX_PROGRAMS = new Set<string>([
   "11111111111111111111111111111111", // System Program
   "ComputeBudget111111111111111111111111111111", // Compute Budget
@@ -25,7 +36,7 @@ const NON_DEX_PROGRAMS = new Set<string>([
   "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb", // Token-2022
   "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr", // Memo v2
   "Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo", // Memo v1
-  "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD", // Kamino Lending (flash borrow/repay)
+  ...EXCLUDED_TX_PROGRAMS,
   COMET_METRICS_PROGRAM,
 ]);
 
@@ -110,10 +121,31 @@ const addressSignatures = async (
 };
 
 interface SwapTransfer {
+  source: string;
+  destination: string;
   mint: string;
-  amount: string;
+  amount: bigint;
   isUserOut: boolean;
 }
+
+const txInvokesExcludedProgram = (
+  instructions: any[],
+  innerList: any[],
+): boolean => {
+  for (const ix of instructions) {
+    if (ix?.programId && EXCLUDED_TX_PROGRAMS.has(ix.programId)) {
+      return true;
+    }
+  }
+  for (const group of innerList) {
+    for (const call of group?.instructions ?? []) {
+      if (call?.programId && EXCLUDED_TX_PROGRAMS.has(call.programId)) {
+        return true;
+      }
+    }
+  }
+  return false;
+};
 
 const addSwapVolume = async (
   signature: string,
@@ -132,6 +164,13 @@ const addSwapVolume = async (
   if (tx.meta.err) return;
 
   const { accountKeys, instructions } = tx.transaction.message;
+  const innerList = tx.meta.innerInstructions;
+
+  // Drop the entire transaction if it invokes any flash-loan/lending program or Jupiter v4/v6
+  // (either at top-level or via CPI), so borrowed round-trip legs and Jupiter-routed volume
+  // are never counted.
+  if (txInvokesExcludedProgram(instructions, innerList)) return;
+
   const signers = new Set<string>();
   const keyAt = (idx: number): string => {
     const k = accountKeys[idx];
@@ -156,7 +195,6 @@ const addSwapVolume = async (
     (ix: any) => ix.programId === COMET_ROUTER_PROGRAM,
   );
   const transfers: SwapTransfer[] = [];
-  const innerList = tx.meta.innerInstructions;
 
   instructions.forEach((ix: any, index: number) => {
     if (usesRouter) {
@@ -181,7 +219,7 @@ const addSwapVolume = async (
       const destination: string | undefined = info?.destination;
       const authority: string | undefined =
         info?.authority ?? info?.multisigAuthority;
-      const amount: string | undefined =
+      const amountRaw: string | undefined =
         parsed.type === "transferChecked"
           ? info?.tokenAmount?.amount
           : info?.amount;
@@ -190,8 +228,17 @@ const addSwapVolume = async (
         (source ? mints[source] : undefined) ??
         (destination ? mints[destination] : undefined);
 
-      if (!source || !destination || !amount || !mint) continue;
+      if (!source || !destination || !amountRaw || !mint) continue;
+      let amount: bigint;
+      try {
+        amount = BigInt(amountRaw);
+      } catch {
+        continue;
+      }
+      if (amount <= 0n) continue;
       transfers.push({
+        source,
+        destination,
         mint,
         amount,
         isUserOut: Boolean(authority && signers.has(authority)),
@@ -201,21 +248,52 @@ const addSwapVolume = async (
 
   if (!transfers.length) return;
 
+  // Reject same-pool reverse-edge round-trips before accumulating any volume,
+  // while allowing parallel split legs across distinct pools.
+  const seenEdges = new Set<string>();
+  for (const t of transfers) {
+    if (seenEdges.has(`${t.destination}->${t.source}`)) {
+      return;
+    }
+    seenEdges.add(`${t.source}->${t.destination}`);
+  }
+
   // Value each routed transaction once on the entry mint (first outgoing signer-authorized
-  // transfer). Summing outgoing transfers of that mint before any return of the same mint
-  // counts parallel split legs in full while skipping intermediate multi-hop legs.
+  // transfer). Sum parallel split legs of that mint before any return of the same mint,
+  // and reject cross-pool round-trips that return the entry mint in the same transaction.
   let entryMint: string | undefined;
+  let totalEntryOut = 0n;
+  let returnedEntry = 0n;
+  let seenEntryReturn = false;
+  let hasOtherOutputMint = false;
+
   for (const t of transfers) {
     if (!entryMint) {
       if (!t.isUserOut) continue;
       entryMint = t.mint;
-      dailyVolume.add(entryMint, t.amount);
-    } else if (t.isUserOut && t.mint === entryMint) {
-      dailyVolume.add(entryMint, t.amount);
+      totalEntryOut += t.amount;
+      continue;
+    }
+    if (!t.isUserOut && t.mint !== entryMint) {
+      hasOtherOutputMint = true;
+    }
+    if (!seenEntryReturn && t.isUserOut && t.mint === entryMint) {
+      totalEntryOut += t.amount;
     } else if (!t.isUserOut && t.mint === entryMint) {
-      break;
+      seenEntryReturn = true;
+      returnedEntry += t.amount;
     }
   }
+
+  if (!entryMint || totalEntryOut <= 0n) return;
+  // Drop round-trips (no distinct output mint received, or >=50% of entry mint returned)
+  if (returnedEntry > 0n && (!hasOtherOutputMint || returnedEntry * 2n >= totalEntryOut)) {
+    return;
+  }
+
+  const netEntryOut = totalEntryOut - returnedEntry;
+  if (netEntryOut <= 0n) return;
+  dailyVolume.add(entryMint, netEntryOut.toString());
 };
 
 const fetch = async (options: FetchOptions) => {
@@ -247,7 +325,7 @@ const adapter: SimpleAdapter = {
   start: "2026-11-18",
   methodology: {
     Volume:
-      "USD volume of swaps routed by Comet Aggregator on Solana via its on-chain CPI router (CMTnaDZdQPigs71reh9p8CuD1vjCPi7VtXQnBVbUHm6J) and metrics program (EqMyHzicoEJkH7UhYpfbZd6Y1xJ2ESeYp1ieghCMo9BQ). Volume is derived from verified on-chain SPL Token / Token-2022 inner transfers of each swap, deduplicated by transaction signature and counted once on the entry token (summing parallel split legs while skipping intermediate multi-hop legs).",
+      "USD volume of swaps routed by Comet Aggregator on Solana via its on-chain CPI router (CMTnaDZdQPigs71reh9p8CuD1vjCPi7VtXQnBVbUHm6J) and metrics program (EqMyHzicoEJkH7UhYpfbZd6Y1xJ2ESeYp1ieghCMo9BQ). Volume is derived from verified on-chain SPL Token / Token-2022 inner transfers of each swap, deduplicated by transaction signature and counted once on the entry token (summing parallel split legs while skipping intermediate multi-hop legs). Excludes transactions invoking lending/flash-loan programs (Kamino Lending, Solend/Save, Marginfi), Jupiter v4/v6 (already counted under Jupiter's listing), same-pool reverse-edge round-trips, and cross-pool round-trips returning the entry token.",
   },
 };
 
