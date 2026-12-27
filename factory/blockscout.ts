@@ -28,7 +28,6 @@ const protocolChainMap: Record<string, string> = {
   "iota_evm": CHAIN.IOTAEVM,
   "karak": CHAIN.KARAK,
   "kardia": CHAIN.KARDIA,
-  "kcc": CHAIN.KCC,
   "lightlink": CHAIN.LIGHTLINK_PHOENIX,
   "lisk": CHAIN.LISK,
   "merlin-chain": CHAIN.MERLIN,
