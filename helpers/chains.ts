@@ -46,6 +46,7 @@ export enum CHAIN {
   XDAI = "xdai",
   AURORA = "aurora",
   MOONRIVER = "moonriver",
+  TRAVIX = "travix",
   TRON = "tron",
   KLAYTN = "klaytn",
   JUNO = "juno",
