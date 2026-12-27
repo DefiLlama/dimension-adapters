@@ -2,24 +2,28 @@ import { METRIC } from "../../helpers/metrics";
 import { Adapter, FetchOptions, FetchResultV2 } from "../../adapters/types";
 import { InfraConfigs } from "./config";
 import { CHAIN } from "../../helpers/chains";
+import { getLagoonFeesByAddress } from "../../helpers/lagoon";
 
 // docs: https://docs.lagoon.finance/vault/fees
 // Lagoon allows curators to deploy vaults - where users can deposit and earn yields
 // curators can config and share of yield from performance and management fees
 // on top of that, Lagoon can earn up to 30% of those fees as protocol revenue 
 
-const BLACKLISTED_VAULTS = {
+const BLACKLISTED_VAULTS: Record<string, Array<string>> = {
   [CHAIN.BASE]: ["0xce6b93E4408033975E8824370ea6FDBA90C4739f"],
-  // CCM Hedged ETH: USD-hedged NAV priced in WETH, so its share price moves against ETH, not with yield
-  [CHAIN.ETHEREUM]: ["0xCCaE58287955fB468f8a7c8b345A976Cf6e12E6E"],
+  [CHAIN.ETHEREUM]: [
+    // CCM Hedged ETH: USD-hedged NAV priced in WETH, so its share price moves against ETH, not with yield
+    "0xCCaE58287955fB468f8a7c8b345A976Cf6e12E6E",
+    // Odyssey Stablecoins Discretionary: abandoned on its first day, after the same deposit was settled several times
+    "0xea5e87d05c883fb51c2437466e003811001a2e25",
+  ],
 }
+
+// a share price that moves this many times in one window is a closed vault (NAV set to 0) or a wrong NAV, not yield
+const MAX_PRICE_MOVE = 10;
 
 const Abis = {
   ProxyDeployedEvent: 'event ProxyDeployed(address proxy, address deployer)',
-  convertToAssets: 'function convertToAssets(uint256) view returns (uint256)',
-  feeRates: 'function feeRates() view returns (uint256 managementRate, uint256 performanceRate)',
-  getRolesStorage: 'function getRolesStorage() view returns (address whitelistManager,address feeReceiver,address safe,address feeRegistry,address valuationManager)',
-  protocolRate: 'function protocolRate(address vault) view returns (uint256 rate)',
 }
 
 const METRICS = {
@@ -27,14 +31,12 @@ const METRICS = {
   ASSETS_YIELDS_LP: 'Assets Yields To Suppliers',
   PERFORMANCE_FEES: METRIC.PERFORMANCE_FEES,
   MANAGEMENT_FEES: METRIC.MANAGEMENT_FEES,
+  DEPOSIT_WITHDRAW_FEES: METRIC.DEPOSIT_WITHDRAW_FEES,
   CURATORS_FEES: METRIC.CURATORS_FEES,
 }
 
-async function fetch(options: FetchOptions): Promise<FetchResultV2> {
-  const dailyFees = options.createBalances()
-  const dailyRevenue = options.createBalances()
-  const dailySupplySideRevenue = options.createBalances()
-
+// a vault whose supply and NAV both stayed the same earned nothing and minted no fee, so its logs are not read
+async function getSettledVaults(options: FetchOptions): Promise<Array<string>> {
   let vaults: Array<string> = InfraConfigs[options.chain].vaults;
   for (const factory of InfraConfigs[options.chain].factories) {
     const events = await options.getLogs({
@@ -45,62 +47,40 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
     });
     vaults = vaults.concat(events.map((e: any) => e.proxy))
   }
-  if (vaults.length === 0) return { dailyFees, dailyRevenue, dailySupplySideRevenue, dailyProtocolRevenue: dailyRevenue };
+  const blacklist = (BLACKLISTED_VAULTS[options.chain] ?? []).map(vault => vault.toLowerCase());
+  const calls = vaults.filter(vault => !blacklist.includes(vault.toLowerCase()));
 
-  const protocolRates = await options.api.multiCall({
-    abi: Abis.protocolRate,
-    calls: vaults.map(vault => ({ target: InfraConfigs[options.chain].feeRegistry, params: [vault] })),
-    permitFailure: true
-  })
-  const assets = await options.api.multiCall({ abi: 'address:asset', calls: vaults, permitFailure: true })
-  const balances = await options.api.multiCall({ abi: 'uint256:totalAssets', calls: vaults, permitFailure: true })
-  const feeRates = await options.api.multiCall({ abi: Abis.feeRates, calls: vaults, permitFailure: true })
-  const convertCalls = vaults.map((vault: string) => {
-    return {
-      target: vault,
-      params: [String(1e18)],
-    }
-  })
-  const cumulativeIndexBefore = await options.fromApi.multiCall({ abi: Abis.convertToAssets, calls: convertCalls, permitFailure: true, })
-  const cumulativeIndexAfter = await options.toApi.multiCall({ abi: Abis.convertToAssets, calls: convertCalls, permitFailure: true, })
+  // permitFailure: a factory proxy may not exist yet, or not be initialized
+  const suppliesBefore = await options.fromApi.multiCall({ abi: 'uint256:totalSupply', calls, permitFailure: true });
+  const suppliesAfter = await options.toApi.multiCall({ abi: 'uint256:totalSupply', calls, permitFailure: true });
+  const assetsBefore = await options.fromApi.multiCall({ abi: 'uint256:totalAssets', calls, permitFailure: true });
+  const assetsAfter = await options.toApi.multiCall({ abi: 'uint256:totalAssets', calls, permitFailure: true });
+  return calls.filter((_, i) => {
+    if (suppliesBefore[i] === suppliesAfter[i] && assetsBefore[i] === assetsAfter[i]) return false;
+    const priceMove = (assetsAfter[i] / suppliesAfter[i]) / (assetsBefore[i] / suppliesBefore[i]);
+    return priceMove > 1 / MAX_PRICE_MOVE && priceMove < MAX_PRICE_MOVE;
+  });
+}
 
-  for (let i = 0; i < vaults.length; i++) {
-    if (
-      BLACKLISTED_VAULTS[options.chain]?.some(
-        (address: string) => address.toLowerCase() === vaults[i].toLowerCase()
-      )
-    ) continue;
-    if (assets[i] && balances[i] && cumulativeIndexBefore[i] && cumulativeIndexAfter[i]) {
-      const cumulativeYield = (BigInt(cumulativeIndexAfter[i]) - BigInt(cumulativeIndexBefore[i])) * BigInt(balances[i]) / BigInt(1e18)
-      
-      if (cumulativeYield < BigInt(0)) continue;
+async function fetch(options: FetchOptions): Promise<FetchResultV2> {
+  const dailyFees = options.createBalances()
+  const dailyRevenue = options.createBalances()
+  const dailySupplySideRevenue = options.createBalances()
 
-      const managementFeeRate = Number(feeRates[i] ? Number(feeRates[i].managementRate) / 1e4 : 0)
-      const performanceFeeRate = Number(feeRates[i] ? Number(feeRates[i].performanceRate) / 1e4 : 0)
-      const protocolFeeRate = Number(protocolRates[i] ? Number(protocolRates[i]) / 1e4 : 0)
+  for (const { asset, depositorYield, total, curator } of await getLagoonFeesByAddress(options, await getSettledVaults(options))) {
+    const [managementFee, performanceFee, entryFee, exitFee] = total;
+    const [curatorManagementFee, curatorPerformanceFee, curatorEntryFee, curatorExitFee] = curator;
 
-      const performanceFees = Number(cumulativeYield) * performanceFeeRate
+    dailyFees.add(asset, depositorYield + performanceFee, METRICS.ASSETS_YIELDS);
+    dailyFees.add(asset, managementFee, METRICS.MANAGEMENT_FEES);
+    dailyFees.add(asset, entryFee + exitFee, METRICS.DEPOSIT_WITHDRAW_FEES);
 
-      const oneYear = 365 * 24 * 3600
-      const timeframe = options.toTimestamp - options.fromTimestamp
-      const managementFees = Number(balances[i]) * Number(managementFeeRate) * timeframe / oneYear
+    dailySupplySideRevenue.add(asset, depositorYield, METRICS.ASSETS_YIELDS_LP);
+    dailySupplySideRevenue.add(asset, curatorManagementFee + curatorPerformanceFee + curatorEntryFee + curatorExitFee, METRICS.CURATORS_FEES);
 
-      const supplySideYields = Number(cumulativeYield) - performanceFees
-      const protocolPerformanceFees = Number(performanceFees) * protocolFeeRate
-      const protocolManagementFees = Number(managementFees) * protocolFeeRate
-      const curatorsFees = (performanceFees * (1- protocolFeeRate)) + (managementFees * (1- protocolFeeRate))
-
-      dailyFees.add(assets[i], supplySideYields, METRICS.ASSETS_YIELDS);
-      dailyFees.add(assets[i], protocolPerformanceFees, METRICS.ASSETS_YIELDS);
-      dailyFees.add(assets[i], curatorsFees, METRICS.ASSETS_YIELDS);
-      dailyFees.add(assets[i], protocolManagementFees, METRICS.MANAGEMENT_FEES);
-
-      dailySupplySideRevenue.add(assets[i], supplySideYields, METRICS.ASSETS_YIELDS_LP);
-      dailySupplySideRevenue.add(assets[i], curatorsFees, METRICS.CURATORS_FEES);
-
-      dailyRevenue.add(assets[i], protocolPerformanceFees, METRICS.PERFORMANCE_FEES);
-      dailyRevenue.add(assets[i], protocolManagementFees, METRICS.MANAGEMENT_FEES);
-    }
+    dailyRevenue.add(asset, performanceFee - curatorPerformanceFee, METRICS.PERFORMANCE_FEES);
+    dailyRevenue.add(asset, managementFee - curatorManagementFee, METRICS.MANAGEMENT_FEES);
+    dailyRevenue.add(asset, entryFee + exitFee - curatorEntryFee - curatorExitFee, METRICS.DEPOSIT_WITHDRAW_FEES);
   }
 
   return {
@@ -116,28 +96,32 @@ const adapter: Adapter = {
   pullHourly: true,
   fetch,
   adapter: InfraConfigs,
+  allowNegativeValue: true, // vaults can lose money: a falling share price is a loss for depositors
   methodology: {
-    Fees: 'Total yield to suppliers + fees share to Lagoon protocol + fees share to vault curators.',
-    Revenue: 'Portion of performance and management fees to Lagoon protocol.',
-    SupplySideRevenue: 'Amount of yields distributed to vault suppliers and curators.',
-    ProtocolRevenue: 'Portion of performance and management fees to Lagoon protocol.',
+    Fees: 'Yield (or loss) of all Lagoon vaults plus the management, performance, entry and exit fees they take, without vaults that are being emptied or closed.',
+    Revenue: 'Lagoon\'s share of the management, performance, entry and exit fees.',
+    ProtocolRevenue: 'Lagoon\'s share of the management, performance, entry and exit fees.',
+    SupplySideRevenue: 'Yield (or loss) left to depositors after all fees, plus the curators\' share of the fees.',
   },
   breakdownMethodology: {
     Fees: {
-      [METRICS.ASSETS_YIELDS]: 'Amount of yields after performance and management fees cut.',
-      [METRICS.MANAGEMENT_FEES]: 'Management fees share to Lagoon protocol.',
+      [METRICS.ASSETS_YIELDS]: 'Yield of the vaults after management fees and before performance fees; losses are negative.',
+      [METRICS.MANAGEMENT_FEES]: 'Management fees taken by vaults, curators\' and Lagoon\'s shares together.',
+      [METRICS.DEPOSIT_WITHDRAW_FEES]: 'Entry and exit fees taken by vaults, curators\' and Lagoon\'s shares together.',
     },
     Revenue: {
-      [METRICS.MANAGEMENT_FEES]: 'Management fees share to Lagoon protocol.',
-      [METRICS.PERFORMANCE_FEES]: 'Performance fees share to Lagoon protocol.',
+      [METRICS.PERFORMANCE_FEES]: 'Lagoon\'s share of performance fees.',
+      [METRICS.MANAGEMENT_FEES]: 'Lagoon\'s share of management fees.',
+      [METRICS.DEPOSIT_WITHDRAW_FEES]: 'Lagoon\'s share of entry and exit fees.',
     },
     ProtocolRevenue: {
-      [METRICS.MANAGEMENT_FEES]: 'Management fees share to Lagoon protocol.',
-      [METRICS.PERFORMANCE_FEES]: 'Performance fees share to Lagoon protocol.',
+      [METRICS.PERFORMANCE_FEES]: 'Lagoon\'s share of performance fees.',
+      [METRICS.MANAGEMENT_FEES]: 'Lagoon\'s share of management fees.',
+      [METRICS.DEPOSIT_WITHDRAW_FEES]: 'Lagoon\'s share of entry and exit fees.',
     },
     SupplySideRevenue: {
-      [METRICS.ASSETS_YIELDS_LP]: 'Amount of yields after performance and management fees cut to suppliers.',
-      [METRICS.CURATORS_FEES]: 'Share of performance and management fees to vault deployers/curators.',
+      [METRICS.ASSETS_YIELDS_LP]: 'Yield (or loss) left to depositors after all fees.',
+      [METRICS.CURATORS_FEES]: 'Curators\' share of management, performance, entry and exit fees.',
     },
   }
 };
