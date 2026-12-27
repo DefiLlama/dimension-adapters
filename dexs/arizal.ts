@@ -12,6 +12,7 @@ const USDC = ADDRESSES.arbitrum.USDC_CIRCLE;
 const PRICE_SCALE = 1000n;
 const TAKER_SIDE_YES = 0;
 const TRADING_FEES_TO_PROTOCOL = "Trading Fees To Protocol";
+const MAKER_REBATES = "Maker Rebates";
 
 const ABI = {
   FILL_SETTLED_LEGACY:
@@ -29,6 +30,7 @@ async function fetch(options: FetchOptions) {
   const dailyNotionalVolume = options.createBalances();
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
+  const dailySupplySideRevenue = options.createBalances();
 
   const [fillLogsLegacy, closeLogsLegacy, fillLogsV26, closeLogsV26] = await Promise.all([
     options.getLogs({ targets: ARIZAL_EXCHANGES_LEGACY, eventAbi: ABI.FILL_SETTLED_LEGACY }),
@@ -38,11 +40,9 @@ async function fetch(options: FetchOptions) {
   ]);
 
   const addTakerFee = (takerFee: bigint, makerRebate: bigint = 0n) => {
-    const fee = BigInt(takerFee);
-    const rebate = BigInt(makerRebate);
-    const protocolFee = fee > rebate ? fee - rebate : 0n;
-    dailyFees.add(USDC, fee, METRIC.TRADING_FEES);
-    dailyRevenue.add(USDC, protocolFee, TRADING_FEES_TO_PROTOCOL);
+    dailyFees.add(USDC, takerFee, METRIC.TRADING_FEES);
+    dailyRevenue.add(USDC, BigInt(takerFee) - BigInt(makerRebate), TRADING_FEES_TO_PROTOCOL);
+    dailySupplySideRevenue.add(USDC, makerRebate, MAKER_REBATES);
   };
 
   for (const log of [...fillLogsLegacy, ...fillLogsV26]) {
@@ -50,13 +50,13 @@ async function fetch(options: FetchOptions) {
     const takerPaid = BigInt(log.size) * (PRICE_SCALE - BigInt(makerPrice)) / PRICE_SCALE;
     dailyVolume.add(USDC, takerPaid);
     dailyNotionalVolume.add(USDC, log.size);
-    addTakerFee(log.takerFee, log.makerRebate ?? 0n);
+    addTakerFee(log.takerFee, log.makerRebate);
   }
 
   for (const log of [...closeLogsLegacy, ...closeLogsV26]) {
     dailyVolume.add(USDC, log.proceeds);
     dailyNotionalVolume.add(USDC, log.size);
-    addTakerFee(log.takerFee, log.makerRebate ?? 0n);
+    addTakerFee(log.takerFee, log.makerRebate);
   }
 
   return {
@@ -65,6 +65,7 @@ async function fetch(options: FetchOptions) {
     dailyFees,
     dailyRevenue,
     dailyProtocolRevenue: dailyRevenue,
+    dailySupplySideRevenue,
   };
 }
 
@@ -75,6 +76,7 @@ const methodology = {
   Fees: "Trading fees paid in USDC by takers on every matched trade; makers pay no fee and may earn rebates on v2.6.",
   Revenue: "Taker trading fees net of maker rebates, kept by the protocol.",
   ProtocolRevenue: "Taker trading fees net of maker rebates, sent to the protocol fee account.",
+  SupplySideRevenue: "Part of the taker trading fee paid back to makers as rebates, from v2.6 on.",
 };
 
 const breakdownMethodology = {
@@ -86,6 +88,9 @@ const breakdownMethodology = {
   },
   ProtocolRevenue: {
     [TRADING_FEES_TO_PROTOCOL]: "Taker trading fees net of maker rebates, sent to the protocol fee account.",
+  },
+  SupplySideRevenue: {
+    [MAKER_REBATES]: "Part of the taker trading fee paid back to makers as rebates.",
   },
 };
 
