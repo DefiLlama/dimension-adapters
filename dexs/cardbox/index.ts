@@ -27,7 +27,9 @@ const PACK_SALES = 'Pack Sales'
 const PACK_BUYBACKS = 'Pack Buyback Spends'
 const MARKETPLACE_FEES = 'Marketplace Fees'
 
+// CardBox's public DefiLlama evidence endpoint.
 const FIAT_SALES_URL = 'https://api.cardbox.io/public/defillama/fiat-pack-sales'
+// The endpoint accepts at most 50 request IDs per query.
 const BATCH_SIZE = 50
 
 // Fiat settles off-chain. Only include successful orders matching both the emitted ID and transaction.
@@ -36,6 +38,7 @@ async function getFiatSales(requests: Map<string, string>, toBlock: number) {
   let total = 0n
   for (let i = 0; i < ids.length; i += BATCH_SIZE) {
     const batch = ids.slice(i, i + BATCH_SIZE)
+    // CardBox packs are recorded on BSC, whose EVM chain ID is 56.
     const result = await httpGet(FIAT_SALES_URL, { params: { chainId: 56, toBlock, requestIds: batch.join(',') } })
     if (result.chainId !== 56 || result.toBlock !== toBlock || result.complete !== true || !(result.lastSyncedBlock >= toBlock))
       throw new Error(`CardBox fiat sales not synced through block ${toBlock}`)
