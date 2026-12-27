@@ -31,6 +31,7 @@ const REFERRAL_STAKING_DISTRIBUTORS = [
   'ETZXpSBB22C3vTt923c31rNYweVd3LAnkjEmgQwZQAw5', // cycle 2 (2026-08-21 to 2026-09-21), funded 2026-09-23
   'BBZ2yjFEePF6fxtwX2qwLmqS7FodZHjR5WScrWgLh9p9',
   'DY2K1s9pWNzmBk6mCyn7EZhCMFSLyP6PASpQJYatKPZd',
+  'B37kaq97QMm4j4d8AGEsTkZ9ntBjoMQp3zHgGoWG7ZDF',
 ];
 // other projects' drops on the shared program: their admin and clawback receiver are not Meteora's
 const OTHER_PROJECT_DISTRIBUTORS = [
