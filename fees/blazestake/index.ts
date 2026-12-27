@@ -1,6 +1,7 @@
 import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { getSqlFromFile, queryDuneSql } from "../../helpers/dune";
+import { assertDuneSolanaIndexed } from "../../helpers/duneSolanaDex";
 import { METRIC } from "../../helpers/metrics";
 import { getAccountBuffer } from "../../helpers/solana";
 import ADDRESSES from "../../helpers/coreAssets.json";
@@ -52,6 +53,8 @@ const WITHDRAW_TEXT = "Includes 0.1% instant withdrawal fee and 0.1% delayed wit
 const MEV_TIPS = "Jito MEV tips claimed by the pool's stake accounts";
 
 const fetch = async (options: FetchOptions) => {
+  assertDuneSolanaIndexed(options);
+
   const epochFee = epochFeeAt(options.startTimestamp);
   const supplySideShare = 1 - epochFee;
   const checkLiveEpochFee = options.endTimestamp >= Math.floor(Date.now() / 1000) - EPOCH_FEE_GUARD_SECONDS;

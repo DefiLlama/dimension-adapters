@@ -34,6 +34,7 @@
 import { Dependencies, FetchOptions, SimpleAdapter } from '../../adapters/types'
 import { CHAIN } from '../../helpers/chains'
 import { getSqlFromFile, queryDuneSql } from '../../helpers/dune'
+import { assertDuneSolanaIndexed } from '../../helpers/duneSolanaDex'
 import { METRIC } from '../../helpers/metrics'
 import { getTokenBalance, getTokenSupply } from '../../helpers/solana'
 import ADDRESSES from '../../helpers/coreAssets.json'
@@ -52,6 +53,8 @@ const KYROS_ADDRESSES = {
 const JITOSOL_MINT = ADDRESSES.solana.JitoSOL
 
 const fetch: any = async (options: FetchOptions) => {
+  assertDuneSolanaIndexed(options)
+
   const [kyrosJitosolBalance, jitosolTotalSupply] = await Promise.all([
     getTokenBalance(JITOSOL_MINT, KYROS_ADDRESSES.KYSOL_VAULT),
     getTokenSupply(JITOSOL_MINT),

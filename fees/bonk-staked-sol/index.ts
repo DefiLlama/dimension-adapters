@@ -1,6 +1,7 @@
 import { Dependencies, FetchOptions } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { getSqlFromFile, queryDuneSql } from "../../helpers/dune";
+import { assertDuneSolanaIndexed } from "../../helpers/duneSolanaDex";
 
 const STAKE_POOL_RESERVE_ACCOUNT = "5htyN73FSd1dvv8LEHrmy4EiDkXtrGn5EXv5ZizqVF3X";
 const STAKE_POOL_WITHDRAW_AUTHORITY = "9LcmMfufi8YUcx83RALwF9Y9BPWZ7SqGy4D9VLe2nhhA";
@@ -8,6 +9,8 @@ const LST_FEE_TOKEN_ACCOUNT = "2azKdTLTd7xBF3mKjVBrrpj5jgJHoCRXLNpFjhfgzXwv";
 const LST_MINT = 'BonK1YhkXEGLZzwtcvRTip3gAL9nCeQD7ppZBLXhtTs';
 
 const fetch = async (options: FetchOptions) => {
+  assertDuneSolanaIndexed(options);
+
   const query = getSqlFromFile("helpers/queries/sol-lst.sql", {
     start: options.startTimestamp,
     end: options.endTimestamp,

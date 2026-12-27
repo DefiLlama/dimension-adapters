@@ -1,6 +1,7 @@
 import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { getSqlFromFile, queryDuneResult, queryDuneSql } from "../../helpers/dune";
+import { assertDuneSolanaIndexed } from "../../helpers/duneSolanaDex";
 import ADDRESSES from "../../helpers/coreAssets.json";
 import { JUPITER_METRICS } from "../jupiter";
 
@@ -91,6 +92,8 @@ WHERE reward_type = 'Staking'
 }
 
 const fetch = async (options: FetchOptions) => {
+  assertDuneSolanaIndexed(options);
+
   const results = await getCachedDay(options) ?? await queryDuneSql(options, getDailyQuery(options));
 
   const dailyFees = options.createBalances();
