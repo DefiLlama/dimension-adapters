@@ -4,11 +4,12 @@ import { METRIC } from "../helpers/metrics";
 
 const OxOPoolETHAddress = "0x3d18AD735f949fEbD59BBfcB5864ee0157607616";
 const OxOToken = "0x5a3e6A77ba2f983eC0d371ea3B475F8Bc0811AD5";
-const fee = 0.009;
-const discount = 0.0045;
+// factory fee() and tokenFee(), in bps
+const fee = 90n;
+const discount = 45n;
 
-// Deposit Event
-const discountThreshold = 1000000 * (9 ** 18);
+// factory getTokenFeeDiscountLimit(): 1M 0x0 (9 decimals)
+const discountThreshold = 1_000_000n * 10n ** 9n;
 
 const fetch: any = async ({ getLogs, api, createBalances }: FetchOptions) => {
     const dailyFees = createBalances();
@@ -19,10 +20,9 @@ const fetch: any = async ({ getLogs, api, createBalances }: FetchOptions) => {
     const senders = logs.map((log: any) => log.sender);
     const balances = await api.multiCall({ abi: 'erc20:balanceOf', calls: senders, target: OxOToken })
     logs.forEach((log: any, i: number) => {
-        const isDiscounted = Number(balances[i]) > discountThreshold
+        const isDiscounted = BigInt(balances[i]) >= discountThreshold
         const ratio = isDiscounted ? discount : fee;
-        const feeAmount = Number(log.tokenAmount) * ratio / 1e18;
-        dailyFees.addUSDValue(feeAmount, METRIC.DEPOSIT_WITHDRAW_FEES);
+        dailyFees.addGasToken(BigInt(log.tokenAmount) * ratio / 10_000n, METRIC.DEPOSIT_WITHDRAW_FEES);
     })
 
     return {
