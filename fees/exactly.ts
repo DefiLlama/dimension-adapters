@@ -30,12 +30,13 @@ const chainConfig: Record<string, ChainConfig> = {
     auditor: "0x0Aeb0BCB919858C0a4dceC3EeD879985034A597c",
     start: "2025-11-14",
   },
-  [CHAIN.ETHEREUM]: {
-    // Official Auditor contract on Ethereum Mainnet (https://etherscan.io/address/0x310A2694521f75C7B2b64b5937C16CE65C3EFE01)
-    // Deployed at block 15,868,410 (~2022-11-01); also listed in DefiLlama TVL adapter (projects/exactly/index.js)
-    auditor: "0x310A2694521f75C7B2b64b5937C16CE65C3EFE01",
-    start: "2022-11-01",
-  },
+  // Disabled: most of the remaining debt has almost no collateral and almost nothing is repaid, so the growing interest is bad debt, not fees
+  // [CHAIN.ETHEREUM]: {
+  //   // Official Auditor contract on Ethereum Mainnet (https://etherscan.io/address/0x310A2694521f75C7B2b64b5937C16CE65C3EFE01)
+  //   // Deployed at block 15,868,410 (~2022-11-01); also listed in DefiLlama TVL adapter (projects/exactly/index.js)
+  //   auditor: "0x310A2694521f75C7B2b64b5937C16CE65C3EFE01",
+  //   start: "2022-11-01",
+  // },
 };
 
 const BORROW_EVENT =
@@ -231,54 +232,34 @@ const fetch = async (options: FetchOptions) => {
     }
   }
 
-  const latePenaltiesByMarket: Record<string, bigint> = {};
+  // Interest is counted in full when the loan is made: early repayment returns part of it (negative), late repayment adds a penalty
+  const repaymentAdjustmentByMarket: Record<string, bigint> = {};
   for (const log of repayAtMaturityLogs) {
     const market = getLogMarket(log);
-    const assets = getLogArg(log, "assets");
-    const positionAssets = getLogArg(log, "positionAssets");
-    if (assets > positionAssets) {
-      latePenaltiesByMarket[market] =
-        (latePenaltiesByMarket[market] ?? 0n) + (assets - positionAssets);
-    }
+    repaymentAdjustmentByMarket[market] =
+      (repaymentAdjustmentByMarket[market] ?? 0n) + getLogArg(log, "assets") - getLogArg(log, "positionAssets");
   }
 
-  // Early withdrawal fee accumulation reconstructing FixedLib.distributeEarnings
-  const earlyWithdrawalFeesByMarket: Record<
-    string,
-    { grossFee: bigint; protocolCut: bigint; supplyCut: bigint }
-  > = {};
+  // Not a new fee: the treasury takes a share of the interest the depositor gives up, which was already counted when the loan was made
+  const earlyWithdrawalCutByMarket: Record<string, bigint> = {};
   for (const log of withdrawAtMaturityLogs) {
     const market = getLogMarket(log);
-    const positionAssets = getLogArg(log, "positionAssets");
     const assets = getLogArg(log, "assets");
+    const interestGivenUp = getLogArg(log, "positionAssets") - assets;
     const maturity = String(getLogArg(log, "maturity"));
     const feeRate = marketFeeRates[market] ?? 0n;
 
-    if (positionAssets > assets) {
-      const fee = positionAssets - assets;
-      const rateBasedCut = (fee * feeRate) / WAD;
-      const earnings = fee - rateBasedCut;
+    if (interestGivenUp > 0n && feeRate !== 0n) {
+      const rateBasedCut = (interestGivenUp * feeRate) / WAD;
       const pool = poolBalances[`${market}:${maturity}`] ?? { borrowed: 0n, supplied: 0n };
       const { backupEarnings } = distributeEarnings(
         pool.borrowed,
         pool.supplied,
-        earnings,
+        interestGivenUp - rateBasedCut,
         assets
       );
-
-      const protocolCut = feeRate !== 0n ? rateBasedCut + backupEarnings : 0n;
-      const supplyCut = fee - protocolCut;
-
-      const current = earlyWithdrawalFeesByMarket[market] ?? {
-        grossFee: 0n,
-        protocolCut: 0n,
-        supplyCut: 0n,
-      };
-      earlyWithdrawalFeesByMarket[market] = {
-        grossFee: current.grossFee + fee,
-        protocolCut: current.protocolCut + protocolCut,
-        supplyCut: current.supplyCut + supplyCut,
-      };
+      earlyWithdrawalCutByMarket[market] =
+        (earlyWithdrawalCutByMarket[market] ?? 0n) + rateBasedCut + backupEarnings;
     }
   }
 
@@ -323,20 +304,19 @@ const fetch = async (options: FetchOptions) => {
       dailySupplySideRevenue.add(token, fixedFees.supplyCut, "Borrow Interest To Lenders");
     }
 
-    // C. Late Repayment Penalty on Fixed Borrows (accrues 100% to pool lenders)
-    const latePenalties = latePenaltiesByMarket[market] ?? 0n;
-    if (latePenalties > 0n) {
-      dailyFees.add(token, latePenalties, METRIC.BORROW_INTEREST);
-      dailySupplySideRevenue.add(token, latePenalties, "Borrow Interest To Lenders");
+    // C. Early Repayment Discount and Late Repayment Penalty on Fixed Borrows (100% pool lenders)
+    const repaymentAdjustment = repaymentAdjustmentByMarket[market] ?? 0n;
+    if (repaymentAdjustment !== 0n) {
+      dailyFees.add(token, repaymentAdjustment, METRIC.BORROW_INTEREST);
+      dailySupplySideRevenue.add(token, repaymentAdjustment, "Borrow Interest To Lenders");
     }
 
-    // D. Early Withdrawal Penalty on Fixed Deposits
-    const earlyFees = earlyWithdrawalFeesByMarket[market];
-    if (earlyFees && earlyFees.grossFee > 0n) {
-      dailyFees.add(token, earlyFees.grossFee, METRIC.DEPOSIT_WITHDRAW_FEES);
-      dailyRevenue.add(token, earlyFees.protocolCut, "Deposit/Withdraw Fees To Treasury");
-      dailyProtocolRevenue.add(token, earlyFees.protocolCut, "Deposit/Withdraw Fees To Treasury");
-      dailySupplySideRevenue.add(token, earlyFees.supplyCut, "Deposit/Withdraw Fees To Lenders");
+    // D. Treasury Cut of Early Withdrawals from Fixed Deposits (paid by the pool lenders)
+    const earlyWithdrawalCut = earlyWithdrawalCutByMarket[market] ?? 0n;
+    if (earlyWithdrawalCut > 0n) {
+      dailyRevenue.add(token, earlyWithdrawalCut, "Borrow Interest To Treasury");
+      dailyProtocolRevenue.add(token, earlyWithdrawalCut, "Borrow Interest To Treasury");
+      dailySupplySideRevenue.subtractToken(token, earlyWithdrawalCut, "Borrow Interest To Lenders");
     }
 
     // E. Liquidation Incentives/Penalties Paid to Pool Lenders (accrues 100% to pool lenders)
@@ -356,29 +336,25 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "Total interest and fees paid by borrowers across variable (floating) and fixed-rate pools, early withdrawal penalties, and liquidation penalties.",
-  Revenue: "Portion of borrow interest and early withdrawal fees directed to the protocol treasury based on the market treasury fee rate.",
-  ProtocolRevenue: "Portion of borrow interest and early withdrawal fees directed to the protocol treasury based on the market treasury fee rate.",
-  SupplySideRevenue: "Borrow interest, late repayment penalties, early withdrawal penalties, and liquidation penalties earned by lenders and depositors.",
+  Fees: "Interest paid by borrowers on variable and fixed-rate loans, minus the interest returned to those who repay early, plus late repayment and liquidation penalties (excludes Ethereum, where the remaining debt is not being repaid).",
+  Revenue: "Treasury's share of the borrow interest, including its share of the interest that depositors give up when they withdraw from a fixed-rate pool before maturity.",
+  ProtocolRevenue: "Treasury's share of the borrow interest, including its share of the interest that depositors give up when they withdraw from a fixed-rate pool before maturity.",
+  SupplySideRevenue: "Interest and penalties paid by borrowers that go to lenders, after the interest returned for early repayment and the treasury's share.",
 };
 
 const breakdownMethodology = {
   Fees: {
-    [METRIC.BORROW_INTEREST]: "Interest paid by borrowers in variable (floating) and fixed-term pools, plus late repayment penalties.",
-    [METRIC.DEPOSIT_WITHDRAW_FEES]: "Penalties charged to depositors who withdraw before maturity from fixed-term deposit pools.",
+    [METRIC.BORROW_INTEREST]: "Interest paid by borrowers on variable and fixed-rate loans, plus late repayment penalties, minus the interest returned to borrowers who repay early.",
     [METRIC.LIQUIDATION_FEES]: "Liquidation penalties paid by liquidated accounts to the pool lenders.",
   },
   Revenue: {
-    "Borrow Interest To Treasury": "Protocol treasury fee share of variable and fixed-term borrow interest.",
-    "Deposit/Withdraw Fees To Treasury": "Protocol treasury fee share of fixed deposit early withdrawal penalties.",
+    "Borrow Interest To Treasury": "Treasury's share of the interest on variable and fixed-rate loans, including its share of the interest that depositors give up when they withdraw before maturity.",
   },
   ProtocolRevenue: {
-    "Borrow Interest To Treasury": "Protocol treasury fee share of variable and fixed-term borrow interest.",
-    "Deposit/Withdraw Fees To Treasury": "Protocol treasury fee share of fixed deposit early withdrawal penalties.",
+    "Borrow Interest To Treasury": "Treasury's share of the interest on variable and fixed-rate loans, including its share of the interest that depositors give up when they withdraw before maturity.",
   },
   SupplySideRevenue: {
-    "Borrow Interest To Lenders": "Borrow interest and late repayment penalties distributed to floating and fixed pool lenders.",
-    "Deposit/Withdraw Fees To Lenders": "Early withdrawal penalties distributed to fixed pool lenders.",
+    "Borrow Interest To Lenders": "Interest on variable and fixed-rate loans and late repayment penalties that go to lenders, after the interest returned for early repayment and the treasury's share.",
     "Liquidation Fees To Lenders": "Liquidation penalties added to earnings accumulator and distributed to lenders.",
   },
 };
@@ -386,6 +362,8 @@ const breakdownMethodology = {
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
+  // interest returned on an early repayment, or the treasury's cut of an early withdrawal, can exceed the new interest of the window
+  allowNegativeValue: true,
   fetch,
   adapter: chainConfig,
   methodology,
