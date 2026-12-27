@@ -1,5 +1,6 @@
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
+import { addOneToken } from "../../helpers/prices";
 import {METRIC} from "../../helpers/metrics";
 
 const swapEvent =
@@ -24,7 +25,7 @@ const fetch = async (options: FetchOptions) => {
   });
 
   for (const log of logs) {
-    dailyVolume.add(log.tokenIn, log.amountIn);
+    addOneToken({ chain: options.chain, balances: dailyVolume, token0: log.tokenIn, amount0: log.amountIn, token1: log.tokenOut, amount1: log.amountOut });
     dailyFees.add(log.tokenOut, log.fee, METRIC.SWAP_FEES);
     dailyRevenue.add(log.tokenOut, log.fee, "Swap fees to protocol");
   }
