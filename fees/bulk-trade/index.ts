@@ -146,6 +146,9 @@ async function fetch(options: FetchOptions) {
   const latest: FeeSnapshot = { capturedAt: snapshotTime(state), counters: counters(state) }
   // day from the snapshot time: options.dateString is still the previous day in the 00:00 UTC run
   const day = getDateString(latest.capturedAt)
+  // the store-all run that crosses midnight keeps the hour it started, so stamp the record with the
+  // snapshot's own UTC day instead of letting the runner book the new day's fees to the previous day
+  const dayStart = Math.floor(latest.capturedAt / DAY_SECONDS) * DAY_SECONDS
 
   const cached = await getCache('bulk-trade', 'fee-state-v1')
   if (cached.schema !== CACHE_SCHEMA) {
@@ -161,7 +164,7 @@ async function fetch(options: FetchOptions) {
   dailyFees.addUSDValue(metrics.fees, 'Taker Trading Fees')
   dailySupplySideRevenue.addUSDValue(metrics.supplySideRevenue, 'Trading Fees To Makers')
   dailyRevenue.addUSDValue(metrics.revenue, 'Trading Fees After Maker Rebates')
-  return { dailyFees, dailyUserFees: dailyFees, dailySupplySideRevenue, dailyRevenue, dailyProtocolRevenue: dailyRevenue }
+  return { timestamp: dayStart, dailyFees, dailyUserFees: dailyFees, dailySupplySideRevenue, dailyRevenue, dailyProtocolRevenue: dailyRevenue }
 }
 
 const adapter: SimpleAdapter = {
