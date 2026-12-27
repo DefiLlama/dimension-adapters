@@ -1347,6 +1347,17 @@ const builderConfigs: Record<string, BuilderConfig> = {
     },
     breakdownFees: true,
   },
+  "chasr-perps": {
+    // Chasr (https://chasr.trade), a trading interface for Hyperliquid perps. It has no contracts and holds no funds.
+    addresses: ["0x1694cb768ebd32472a79a54ea7710954feb14bc5"],
+    start: "2026-12-26", // first order with this builder code
+    methodology: {
+      Volume: "Notional volume of Hyperliquid perpetual trades placed through Chasr with its builder code.",
+      Fees: "Builder code fees paid by users on Hyperliquid perpetual trades placed through Chasr; excludes Hyperliquid's own trading fees.",
+    },
+    // Half of the fee on referred users' trades goes to the referrer, which the builder data doesn't show.
+    extraReturnFields: { dailyRevenue: undefined, dailyProtocolRevenue: undefined },
+  },
   "inolah-perps": {
     addresses: ["0x5c351ec169f98beed8fb2913cf4cca110d332383"],
     start: "2026-12-15",
