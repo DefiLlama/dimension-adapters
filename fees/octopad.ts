@@ -20,6 +20,9 @@ const OCTO_LAUNCH = { hook: "0xe2186c453e13c2f0560f70df9cdc35aea209e9bf", id: 2 
 const TRADE_FEE = 0.01; // FEE_BPS = 100 in the pair contracts, also the OCTO pool's fee tier
 const PROTOCOL_SHARE = 0.7; // CREATOR_SHARE_BPS = 3000 in the pair contracts, PLATFORM_BPS = 7000 in OctoV3Pool
 const LISTING_FEE = 0.05; // FILL_FEE_BPS = 500 in the pair contracts
+// Share of the ETH received by OctopadTreasury2 (0x5FF3C207A5c1514c9738Cfc8f31c2b60dc8C3591, deployed at startBlock) that Octopad
+// spends on stocks for OCTO holders. Set by the team, not by a contract: https://octopad.trade/llms-full.txt
+const STOCK_DROP = { share: 0.25, startBlock: 64360226 };
 
 const LABELS = {
   LAUNCH: "Launchpad Trading Fees",
@@ -32,6 +35,8 @@ const LABELS = {
   OCTO_POOL: "OCTO Pool Swap Fees",
   OCTO_POOL_PROTOCOL: "OCTO Pool Swap Fees To Protocol",
   OCTO_BUYBACK: "OCTO Buy Back And Burn",
+  OCTO_BURN: "OCTO Fee Burn",
+  STOCK_DROP: "Stock Drops To OCTO Holders",
 };
 
 const abis = {
@@ -52,16 +57,23 @@ const fetch = async (options: FetchOptions) => {
   const dailySupplySideRevenue = options.createBalances();
   const dailyHoldersRevenue = options.createBalances();
 
-  const addProtocolRevenue = (token: string, amount: number | string, label: string) => {
+  const toBlock = await options.getToBlock();
+
+  const addProtocolRevenue = (token: string, amount: number, label: string) => {
     dailyRevenue.add(token, amount, label);
     dailyProtocolRevenue.add(token, amount, label);
   };
-  const addOctoBuyback = (token: string, amount: number) => {
-    dailyRevenue.add(token, amount, LABELS.OCTO_BUYBACK);
-    dailyHoldersRevenue.add(token, amount, LABELS.OCTO_BUYBACK);
+  const addHoldersRevenue = (token: string, amount: number, label: string) => {
+    dailyRevenue.add(token, amount, label);
+    dailyHoldersRevenue.add(token, amount, label);
+  };
+  const addTreasuryRevenue = (token: string, amount: number, label: string) => {
+    const hasStockDrop = token === WETH && toBlock >= STOCK_DROP.startBlock;
+    const stockDrop = hasStockDrop ? amount * STOCK_DROP.share : 0;
+    addProtocolRevenue(token, amount - stockDrop, label);
+    if (hasStockDrop) addHoldersRevenue(token, stockDrop, LABELS.STOCK_DROP);
   };
 
-  const toBlock = await options.getToBlock();
   const factories = FACTORIES.filter(({ deployBlock }) => toBlock >= deployBlock);
   const stocks = await options.api.multiCall({ abi: abis.stocks, calls: factories.map(({ address }) => address) });
   const pairs = stocks.flatMap((list: any[], i: number) => list.map(({ hook, token }) => ({ hook, token, sellIsNet: factories[i].sellIsNet })));
@@ -77,8 +89,8 @@ const fetch = async (options: FetchOptions) => {
         const isOcto = hook.toLowerCase() === OCTO_LAUNCH.hook && Number(log.launchId) === OCTO_LAUNCH.id;
 
         dailyFees.add(token, fee, LABELS.LAUNCH);
-        addProtocolRevenue(token, fee * PROTOCOL_SHARE, LABELS.LAUNCH_PROTOCOL);
-        if (isOcto) addOctoBuyback(token, creatorFee);
+        addTreasuryRevenue(token, fee * PROTOCOL_SHARE, LABELS.LAUNCH_PROTOCOL);
+        if (isOcto) addHoldersRevenue(token, creatorFee, LABELS.OCTO_BUYBACK);
         else dailySupplySideRevenue.add(token, creatorFee, LABELS.LAUNCH_CREATORS);
       });
     });
@@ -89,23 +101,30 @@ const fetch = async (options: FetchOptions) => {
     launches.forEach(({ targetRaise }: any, i: number) => {
       const fee = Number(targetRaise) * LISTING_FEE;
       dailyFees.add(filled[i].token, fee, LABELS.LISTING);
-      addProtocolRevenue(filled[i].token, fee, LABELS.LISTING_PROTOCOL);
+      addTreasuryRevenue(filled[i].token, fee, LABELS.LISTING_PROTOCOL);
     });
   }
 
   const terminalLogs = await options.getLogs({ target: TERMINAL, eventAbi: abis.terminalTraded });
   terminalLogs.forEach((log: any) => {
     dailyFees.add(WETH, log.fee, LABELS.TERMINAL);
-    addProtocolRevenue(WETH, log.fee, LABELS.TERMINAL_PROTOCOL);
+    addTreasuryRevenue(WETH, Number(log.fee), LABELS.TERMINAL_PROTOCOL);
   });
 
   const swapLogs = await options.getLogs({ target: OCTO_POOL, eventAbi: abis.poolSwap });
   swapLogs.forEach((log: any) => {
     const wethIn = Number(log.amount1);
-    const fee = getTradeFee(Math.abs(wethIn), wethIn < 0);
+    const isSell = wethIn < 0;
+    const fee = getTradeFee(Math.abs(wethIn), isSell);
     dailyFees.add(WETH, fee, LABELS.OCTO_POOL);
-    addProtocolRevenue(WETH, fee * PROTOCOL_SHARE, LABELS.OCTO_POOL_PROTOCOL);
-    addOctoBuyback(WETH, fee * (1 - PROTOCOL_SHARE));
+    // sells pay the fee in OCTO: 30% is burned directly and 70% goes to Octopad's airdrop wallet, not to the treasury
+    if (isSell) {
+      addProtocolRevenue(WETH, fee * PROTOCOL_SHARE, LABELS.OCTO_POOL_PROTOCOL);
+      addHoldersRevenue(WETH, fee * (1 - PROTOCOL_SHARE), LABELS.OCTO_BURN);
+    } else {
+      addTreasuryRevenue(WETH, fee * PROTOCOL_SHARE, LABELS.OCTO_POOL_PROTOCOL);
+      addHoldersRevenue(WETH, fee * (1 - PROTOCOL_SHARE), LABELS.OCTO_BUYBACK);
+    }
   });
 
   return { dailyFees, dailyRevenue, dailyProtocolRevenue, dailySupplySideRevenue, dailyHoldersRevenue };
@@ -114,9 +133,9 @@ const fetch = async (options: FetchOptions) => {
 const methodology = {
   Fees: "1% of every launchpad trade, 5% of the raise when a launch fills its curve, 0.5% of every trade made through Octopad's terminal, and the 1% swap fees of OCTO's Uniswap v3 pool, whose liquidity Octopad owns and has locked.",
   Revenue: "All fees except the 30% of launchpad trading fees that goes to the creator side of coins other than OCTO.",
-  ProtocolRevenue: "70% of launchpad trading fees and OCTO pool swap fees, and all listing and terminal fees.",
+  ProtocolRevenue: "70% of launchpad trading fees and OCTO pool swap fees, and all listing and terminal fees, minus the 25% of the ETH received that buys tokenized stocks for OCTO holders since 21 December 2026. Includes the OCTO that Octopad holds for a future airdrop, until it is paid out to users.",
   SupplySideRevenue: "30% of launchpad trading fees, to each coin's creator side (the creator, or that coin's own buyback and holder rewards).",
-  HoldersRevenue: "30% of OCTO's launchpad trading fees and pool swap fees, used to buy back and burn OCTO.",
+  HoldersRevenue: "30% of OCTO's launchpad trading fees and pool swap fees. ETH fees buy back and burn OCTO, and fees paid in OCTO are burned directly. Since 21 December 2026 also 25% of the ETH Octopad's treasury receives, spent on tokenized stocks given to OCTO holders every week.",
 };
 
 const breakdownMethodology = {
@@ -124,26 +143,30 @@ const breakdownMethodology = {
     [LABELS.LAUNCH]: "1% of the quote token (WETH or a tokenized stock) of every buy and sell on Octopad's launchpad pairs.",
     [LABELS.LISTING]: "5% of the raise, taken when a launch fills its curve.",
     [LABELS.TERMINAL]: "0.5% of the ETH side of every trade made through Octopad's terminal.",
-    [LABELS.OCTO_POOL]: "1% of the WETH side of every swap in the OCTO/WETH Uniswap v3 pool.",
+    [LABELS.OCTO_POOL]: "1% of every swap in the OCTO/WETH Uniswap v3 pool, valued at the swap's WETH side. Buys pay it in ETH, sells in OCTO.",
   },
   Revenue: {
-    [LABELS.LAUNCH_PROTOCOL]: "70% of launchpad trading fees, to Octopad's treasury.",
-    [LABELS.LISTING_PROTOCOL]: "All listing fees, to Octopad's treasury.",
-    [LABELS.TERMINAL_PROTOCOL]: "All terminal fees, to Octopad's treasury.",
-    [LABELS.OCTO_POOL_PROTOCOL]: "70% of OCTO pool swap fees: the ETH part to Octopad's treasury, the OCTO part to its airdrop vault.",
-    [LABELS.OCTO_BUYBACK]: "30% of OCTO's launchpad trading fees and pool swap fees, used to buy back and burn OCTO.",
+    [LABELS.LAUNCH_PROTOCOL]: "70% of launchpad trading fees, to Octopad's treasury, minus the 25% of ETH fees spent on stocks for OCTO holders.",
+    [LABELS.LISTING_PROTOCOL]: "Listing fees, to Octopad's treasury, minus the 25% of ETH fees spent on stocks for OCTO holders.",
+    [LABELS.TERMINAL_PROTOCOL]: "Terminal fees, to Octopad's treasury, minus the 25% spent on stocks for OCTO holders.",
+    [LABELS.OCTO_POOL_PROTOCOL]: "70% of OCTO pool swap fees: ETH from buys goes to Octopad's treasury, minus the 25% spent on stocks for OCTO holders, and OCTO from sells goes to the Octopad wallet that holds it for a future airdrop.",
+    [LABELS.OCTO_BUYBACK]: "30% of OCTO's launchpad trading fees and of the ETH fees on OCTO pool buys, used to buy back and burn OCTO.",
+    [LABELS.OCTO_BURN]: "30% of the OCTO fees on OCTO pool sells, burned when collected.",
+    [LABELS.STOCK_DROP]: "25% of the ETH Octopad's treasury receives from launchpad, listing, terminal and OCTO pool fees, spent on tokenized stocks given to OCTO holders every week, by OCTO held. Counted when the fees are earned.",
   },
   ProtocolRevenue: {
-    [LABELS.LAUNCH_PROTOCOL]: "70% of launchpad trading fees, to Octopad's treasury.",
-    [LABELS.LISTING_PROTOCOL]: "All listing fees, to Octopad's treasury.",
-    [LABELS.TERMINAL_PROTOCOL]: "All terminal fees, to Octopad's treasury.",
-    [LABELS.OCTO_POOL_PROTOCOL]: "70% of OCTO pool swap fees: the ETH part to Octopad's treasury, the OCTO part to its airdrop vault.",
+    [LABELS.LAUNCH_PROTOCOL]: "70% of launchpad trading fees, to Octopad's treasury, minus the 25% of ETH fees spent on stocks for OCTO holders.",
+    [LABELS.LISTING_PROTOCOL]: "Listing fees, to Octopad's treasury, minus the 25% of ETH fees spent on stocks for OCTO holders.",
+    [LABELS.TERMINAL_PROTOCOL]: "Terminal fees, to Octopad's treasury, minus the 25% spent on stocks for OCTO holders.",
+    [LABELS.OCTO_POOL_PROTOCOL]: "70% of OCTO pool swap fees: ETH from buys goes to Octopad's treasury, minus the 25% spent on stocks for OCTO holders, and OCTO from sells goes to the Octopad wallet that holds it for a future airdrop.",
   },
   SupplySideRevenue: {
     [LABELS.LAUNCH_CREATORS]: "30% of launchpad trading fees, to each coin's creator side.",
   },
   HoldersRevenue: {
-    [LABELS.OCTO_BUYBACK]: "30% of OCTO's launchpad trading fees and pool swap fees, used to buy back and burn OCTO.",
+    [LABELS.OCTO_BUYBACK]: "30% of OCTO's launchpad trading fees and of the ETH fees on OCTO pool buys, used to buy back and burn OCTO.",
+    [LABELS.OCTO_BURN]: "30% of the OCTO fees on OCTO pool sells, burned when collected.",
+    [LABELS.STOCK_DROP]: "25% of the ETH Octopad's treasury receives from launchpad, listing, terminal and OCTO pool fees, spent on tokenized stocks given to OCTO holders every week, by OCTO held. Counted when the fees are earned.",
   },
 };
 
