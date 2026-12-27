@@ -10,17 +10,20 @@ import { getLagoonFeesByAddress } from "../../helpers/lagoon";
 // on top of that, Lagoon can earn up to 30% of those fees as protocol revenue 
 
 const BLACKLISTED_VAULTS: Record<string, Array<string>> = {
-  [CHAIN.BASE]: ["0xce6b93E4408033975E8824370ea6FDBA90C4739f"],
+  [CHAIN.BASE]: [
+    "0xce6b93E4408033975E8824370ea6FDBA90C4739f", // TruMarket: share price spike, excluded in #6076
+    "0xD2685507978190F4A49048732D0039c924c2451F", // Test Plupen: test vault, NAV cut by 99% on 2026-05-11
+  ],
   [CHAIN.ETHEREUM]: [
     // CCM Hedged ETH: USD-hedged NAV priced in WETH, so its share price moves against ETH, not with yield
     "0xCCaE58287955fB468f8a7c8b345A976Cf6e12E6E",
     // Odyssey Stablecoins Discretionary: abandoned on its first day, after the same deposit was settled several times
     "0xea5e87d05c883fb51c2437466e003811001a2e25",
+    "0xb993c32f578e5156369330787cf8c8fe033bf40e", // Noon STS USDC: test vault, NAV set to 199,999 USDC with 2.2 shares out
+    "0xfc5d859cdbb1e986cac4d77e8e43a6ebee3fc4b8", // Lockstep: emptied and restarted at a new share price within one hour
+    "0xaf80869c76f7c9a31c757960d60b2ebde68234c9", // Test vault: wrong NAVs entered, e.g. 1,000,000 USDC instead of 67 on 2026-03-25
   ],
 }
-
-// a share price that moves this many times in one window is a closed vault (NAV set to 0) or a wrong NAV, not yield
-const MAX_PRICE_MOVE = 10;
 
 const Abis = {
   ProxyDeployedEvent: 'event ProxyDeployed(address proxy, address deployer)',
@@ -34,6 +37,9 @@ const METRICS = {
   DEPOSIT_WITHDRAW_FEES: METRIC.DEPOSIT_WITHDRAW_FEES,
   CURATORS_FEES: METRIC.CURATORS_FEES,
 }
+
+// a vault is closed by setting its NAV to 0 or almost 0 while shares are still out: one share is then worth less than one unit of the asset
+const hasSharePrice = (assets: string, supply: string) => Number(supply) > 0 && Number(assets) * 1e18 / Number(supply) >= 1;
 
 // a vault whose supply and NAV both stayed the same earned nothing and minted no fee, so its logs are not read
 async function getSettledVaults(options: FetchOptions): Promise<Array<string>> {
@@ -57,8 +63,7 @@ async function getSettledVaults(options: FetchOptions): Promise<Array<string>> {
   const assetsAfter = await options.toApi.multiCall({ abi: 'uint256:totalAssets', calls, permitFailure: true });
   return calls.filter((_, i) => {
     if (suppliesBefore[i] === suppliesAfter[i] && assetsBefore[i] === assetsAfter[i]) return false;
-    const priceMove = (assetsAfter[i] / suppliesAfter[i]) / (assetsBefore[i] / suppliesBefore[i]);
-    return priceMove > 1 / MAX_PRICE_MOVE && priceMove < MAX_PRICE_MOVE;
+    return hasSharePrice(assetsBefore[i], suppliesBefore[i]) && hasSharePrice(assetsAfter[i], suppliesAfter[i]);
   });
 }
 
@@ -87,7 +92,7 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
     dailyFees,
     dailyRevenue,
     dailySupplySideRevenue,
-    dailyProtocolRevenue: dailyRevenue,
+    dailyProtocolRevenue: dailyRevenue.clone(),
   }
 }
 
@@ -98,7 +103,7 @@ const adapter: Adapter = {
   adapter: InfraConfigs,
   allowNegativeValue: true, // vaults can lose money: a falling share price is a loss for depositors
   methodology: {
-    Fees: 'Yield (or loss) of all Lagoon vaults plus the management, performance, entry and exit fees they take, without vaults that are being emptied or closed.',
+    Fees: 'Yield (or loss) of all Lagoon vaults plus the management, performance, entry and exit fees they take, without vaults that are being emptied or closed and a few that reported a wrong value.',
     Revenue: 'Lagoon\'s share of the management, performance, entry and exit fees.',
     ProtocolRevenue: 'Lagoon\'s share of the management, performance, entry and exit fees.',
     SupplySideRevenue: 'Yield (or loss) left to depositors after all fees, plus the curators\' share of the fees.',
