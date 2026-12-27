@@ -42,11 +42,7 @@ async function fromHistory(slug: string, startOfDay: number) {
   };
 
   const dailyNormalizedVolume = sumSegments('normalized_volume');
-  if (dailyNormalizedVolume === null) {
-    // A settled day with zero reported volume has no normalized_volume, so it is a real zero, not missing data.
-    if (sumSegments('volume') === 0) return { day: { dailyNormalizedVolume: 0, dailyActiveLiquidity: 0 }, coverage };
-    return { day: null, coverage };
-  }
+  if (dailyNormalizedVolume === null) return { day: null, coverage };
   return {
     day: { dailyNormalizedVolume, dailyActiveLiquidity: sumSegments('active_liquidity') ?? 0 },
     coverage,
@@ -114,7 +110,7 @@ const protocols = {
   'pacifica': normalizedVolumeAdapter('pacifica', CHAIN.OFF_CHAIN, '2026-01-20', 2),
   'extended': normalizedVolumeAdapter('extended', CHAIN.STARKNET, '2026-01-20'),
   'nado': normalizedVolumeAdapter('nado', CHAIN.INK, '2026-01-20'),
-  'standx': normalizedVolumeAdapter('standx', CHAIN.STANDX, '2026-01-20'),
+  'standx': { ...normalizedVolumeAdapter('standx', CHAIN.STANDX, '2026-01-20'), deadFrom: '2026-12-20' }, // shutting down, last trades 2026-12-19
   'evedex': normalizedVolumeAdapter('evedex', CHAIN.EVENTUM, '2026-03-30'),
   'antarctic': normalizedVolumeAdapter('antarctic', CHAIN.OFF_CHAIN, '2026-03-06'),
   'risex': normalizedVolumeAdapter('risex', CHAIN.RISE, '2026-05-25', 2),
