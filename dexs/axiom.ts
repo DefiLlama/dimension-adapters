@@ -82,19 +82,23 @@ const assertIndexed = (options: FetchOptions) => {
   }
 };
 
+// Dune sometimes attaches a swap's amounts to the wrong mints; real swaps stay under $3M per SOL of fee (571 sampled over RPC).
+const MAX_USD_PER_SOL_FEE = 10_000_000;
+
 const prefetch = async (options: FetchOptions) => {
   assertIndexed(options);
   const formattedFeeWallets = formatAddresses(feeWallets);
 
   return queryDuneSql(options, `
     WITH axiom_txs AS (
-      SELECT tx_id
+      SELECT tx_id, SUM(balance_change) / 1e9 AS fee_sol
       FROM solana.account_activity
       WHERE TIME_RANGE
         AND tx_success
         AND address IN (${formattedFeeWallets})
         AND balance_change > 0
         AND balance_change NOT IN (${SOLANA_FLAT_TRANSFER_LAMPORTS})
+      GROUP BY tx_id
     ),
     botTrades AS (
       SELECT
@@ -113,6 +117,7 @@ const prefetch = async (options: FetchOptions) => {
       JOIN axiom_txs a ON t.tx_id = a.tx_id
       WHERE TIME_RANGE
         AND t.trader_id NOT IN (${formattedFeeWallets})
+        AND COALESCE(t.amount_usd, 0) <= a.fee_sol * ${MAX_USD_PER_SOL_FEE}
     )
     SELECT 'solana' AS chain, COALESCE(SUM(amount_usd), 0) AS total_volume
     FROM botTrades
