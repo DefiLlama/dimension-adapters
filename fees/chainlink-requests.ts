@@ -3,7 +3,12 @@ import { CHAIN } from "../helpers/chains";
 
 const topic0 = '0xd8d7ecc4800d25fa53ce0372f13a416d98907a7ef3d8d3bdd79cf4fe75529c65'
 const request = "event OracleRequest(bytes32 indexed specId, address requester, bytes32 requestId, uint256 payment, address callbackAddr, bytes4 callbackFunctionId, uint256 cancelExpiration, uint256 dataVersion, bytes data)"
-const optimismOvertimeOracle = '0x8318b56352db3cf696bafef4bb0f71eed910acca' // this oracle is paid in otp
+
+// Overtime oracles paid in OTP (no price) instead of LINK
+const otpPaidOracles: Record<string, string> = {
+  [CHAIN.OPTIMISM]: '0x8318b56352db3cf696bafef4bb0f71eed910acca',
+  [CHAIN.ARBITRUM]: '0x739347344c4f2101f7bea345307fcd619956cbc0',
+}
 
 const getTotalPaymentFromLogs = async (fromBlock: number, toBlock: number, getLogs: FetchOptions['getLogs'], chain: string) => {
   const BATCH_SIZE = 10_000;
@@ -22,7 +27,7 @@ const getTotalPaymentFromLogs = async (fromBlock: number, toBlock: number, getLo
     });
 
     for (const log of logs) {
-      if (chain === CHAIN.OPTIMISM && log.address.toLowerCase() === optimismOvertimeOracle) continue;
+      if (log.address.toLowerCase() === otpPaidOracles[chain]) continue;
       totalParsedAmount += log.args.payment;
     }
   }
@@ -35,12 +40,12 @@ const fetch = async ({ getFromBlock, getToBlock, createBalances, getLogs, chain 
   const dailyFees = createBalances()
   const amount = await getTotalPaymentFromLogs(fromBlock, toBlock, getLogs, chain)
 
-  dailyFees.addCGToken('chainlink', amount / 10n ** 18n)
+  dailyFees.addCGToken('chainlink', Number(amount) / 1e18)
   return { dailyFees, dailySupplySideRevenue: dailyFees }
 }
 
 const methodology = {
-  Fees: "LINK payments recorded in OracleRequest events. Excludes the OTP-paid Overtime oracle on Optimism.",
+  Fees: "LINK payments recorded in OracleRequest events. Excludes the Overtime oracles on Optimism and Arbitrum, which are paid in OTP.",
   SupplySideRevenue: "All LINK payments go directly to the oracle node operators who fulfill the requests.",
 }
 
