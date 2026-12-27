@@ -1,5 +1,6 @@
 import { ChainBlocks, FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
+import { isExploitSwap } from "../../helpers/e3";
 
 const event_swap = 'event Swap(address indexed sender,address indexed to,uint24 id,bytes32 amountsIn,bytes32 amountsOut,uint24 volatilityAccumulator,bytes32 totalFees,bytes32 protocolFees)';
 const FACTORY_ADDRESS = '0x8597db3ba8de6baadeda8cba4dac653e24a0e57b';
@@ -12,7 +13,7 @@ const ABIs: TABI = {
 	"getLBPairAtIndex": "function getLBPairAtIndex(uint256 index) view returns (address lbPair)"
 }
 
-const fetch: any = async ({ getLogs, api, createBalances }: FetchOptions) => {
+const fetch: any = async ({ getLogs, api, chain, createBalances }: FetchOptions) => {
 	const dailyVolume = createBalances();
 	const lpTokens = await api.fetchList({ lengthAbi: ABIs.getNumberOfLBPairs, itemAbi: ABIs.getLBPairAtIndex, target: FACTORY_ADDRESS })
 
@@ -22,12 +23,14 @@ const fetch: any = async ({ getLogs, api, createBalances }: FetchOptions) => {
 		targets: lpTokens,
 		flatten: false,
 		eventAbi: event_swap,
+		onlyArgs: false,
 	}) as any;
 
 	logs.forEach((logs: any[], index: number) => {
 		const token0 = tokens0[index];
 		const token1 = tokens1[index];
-		logs.forEach((log: any) => {
+		logs.forEach(({ args: log, blockNumber }: any) => {
+			if (isExploitSwap(chain, lpTokens[index], blockNumber)) return;
 			const amountInX = Number('0x' + '0'.repeat(32) + log.amountsOut.replace('0x', '').slice(0, 32))
 			const amountInY = Number('0x' + '0'.repeat(32) + log.amountsOut.replace('0x', '').slice(32, 64))
 			dailyVolume.add(token1, amountInX);

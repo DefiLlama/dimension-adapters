@@ -189,7 +189,7 @@ async function fetchOffchain(options: FetchOptions) {
   const res = await httpGet(AEON_REVENUE_API, { params: { from: day, to: day } });
   if (!Array.isArray(res?.outsideRevenue)) throw new Error(`aeon revenue API: no outsideRevenue for ${day}`);
   for (const row of res.outsideRevenue) {
-    if (row.day !== day || row.tx) continue;
+    if (row.day !== day || row.tx !== null) continue;
     const label = OFFCHAIN_REVENUE_LABELS[row.kind];
     if (!Number.isFinite(row.usd) || !label) throw new Error(`aeon revenue API: bad row ${JSON.stringify(row)}`);
     dailyFees.addUSDValue(row.usd, label);
