@@ -2,6 +2,7 @@ import ADDRESSES from "../../helpers/coreAssets.json";
 import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { queryDuneSql } from "../../helpers/dune";
+import { assertDuneSolanaIndexed } from "../../helpers/duneSolanaDex";
 import { METRIC } from "../../helpers/metrics";
 
 // send.fun DEX: the constant-product, permanent-liquidity AMM that tokens
@@ -32,6 +33,8 @@ function normalizeQuoteMint(mint: string | null | undefined): string {
 }
 
 const fetch = async (options: FetchOptions) => {
+  assertDuneSolanaIndexed(options);
+
   const timeFilter = `evt_block_time >= from_unixtime(${options.startTimestamp})
       AND evt_block_time < from_unixtime(${options.endTimestamp})`;
 

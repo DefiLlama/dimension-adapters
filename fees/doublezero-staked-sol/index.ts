@@ -1,6 +1,7 @@
 import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { getSqlFromFile, queryDuneSql } from "../../helpers/dune";
+import { assertDuneSolanaIndexed } from "../../helpers/duneSolanaDex";
 import { METRIC } from "../../helpers/metrics";
 import { decodeStakePool, getAccountBuffer } from "../../helpers/solana";
 
@@ -40,6 +41,8 @@ async function getDzSolExchangeRate(): Promise<number> {
 }
 
 const fetch = async (options: FetchOptions) => {
+  assertDuneSolanaIndexed(options);
+
   const usePoolRate = options.startTimestamp >= DZSOL_POOL_RATE_FROM;
   const dzSolPricedAs = usePoolRate || options.startTimestamp <= DZSOL_CG_PRICE_AFTER ? "solana" : "doublezero-staked-sol";
 
