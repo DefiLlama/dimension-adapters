@@ -82,7 +82,9 @@ const fetch = async (options: FetchOptions) => {
   }
   if (
     options.dateString >= BURN_PROTOCOL_START &&
-    (burnsRes.latestIndexedTimestamp === null || burnsRes.latestIndexedTimestamp < dayEnd)
+    (typeof burnsRes.latestIndexedTimestamp !== "number" ||
+      !Number.isFinite(burnsRes.latestIndexedTimestamp) ||
+      burnsRes.latestIndexedTimestamp < dayEnd)
   ) {
     throw new Error(
       `DUSD Burn Protocol indexer has not yet indexed past ${options.dateString} (latest=${burnsRes.latestIndexedTimestamp})`
@@ -107,7 +109,11 @@ const fetch = async (options: FetchOptions) => {
   if (!marketsRes || !Array.isArray(marketsRes.days)) {
     throw new Error(`Invalid response from DUSD Markets daily fees API for ${options.dateString}`);
   }
-  if (marketsRes.latestIndexedTimestamp === null || marketsRes.latestIndexedTimestamp < dayEnd) {
+  if (
+    typeof marketsRes.latestIndexedTimestamp !== "number" ||
+    !Number.isFinite(marketsRes.latestIndexedTimestamp) ||
+    marketsRes.latestIndexedTimestamp < dayEnd
+  ) {
     throw new Error(
       `DUSD Markets indexer has not yet indexed past ${options.dateString} (latest=${marketsRes.latestIndexedTimestamp})`
     );
