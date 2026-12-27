@@ -21,6 +21,7 @@ const getRavenMiningRewards = async (options: FetchOptions, dailyFees: Balances)
   const rewards = await Promise.all(addresses.map(async (address) => {
     const url = `${api}/address/${address}/txs?limit=100`;
     let sats = 0;
+    const seenCursors = new Set<string>();
     let cursor = "";
     do {
       const { data, meta } = await fetchURL(cursor ? `${url}&cursor=${encodeURIComponent(cursor)}` : url);
@@ -35,9 +36,10 @@ const getRavenMiningRewards = async (options: FetchOptions, dailyFees: Balances)
           sats += tx.received_sats;
       }
       if (!meta.has_more || data.items[data.items.length - 1].time < options.startTimestamp) break;
-      if (!meta.next_cursor || meta.next_cursor === cursor)
+      if (!meta.next_cursor || seenCursors.has(meta.next_cursor))
         throw new Error("invalid ravencoin history cursor");
       cursor = meta.next_cursor;
+      seenCursors.add(cursor);
     } while (cursor);
     return sats;
   }));
