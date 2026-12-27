@@ -97,7 +97,7 @@ const fetch = async (options: FetchOptions) => {
   const readShare = async (block: number) => {
     const treasury = treasuryAt(block);
     if (!treasury) return 0;
-    return Number(await options.api.call({ target: treasury.address, abi: "uint16:shareBps", block })) / 10000;
+    return Number(await options.api.call({ target: treasury.address, abi: "uint16:shareBps", block }));
   };
   const [startShare, endShare] = await Promise.all([readShare(fromBlock), readShare(toBlock)]);
   const shares: Record<number, number> = {};
@@ -107,11 +107,19 @@ const fetch = async (options: FetchOptions) => {
     const values = await Promise.all(blocks.map(readShare));
     blocks.forEach((block, i) => { shares[block] = values[i]; });
   }
-  const addTreasuryRevenue = (token: string, amount: number, label: string, block: number) => {
-    if (token.toLowerCase() !== WETH.toLowerCase()) return addProtocolRevenue(token, amount, label);
-    const share = changed ? shares[block] : endShare;
-    addProtocolRevenue(token, amount * (1 - share), label);
-    dailySupplySideRevenue.add(token, amount * share, LABELS.TREASURY_AIRDROP);
+  // amounts that arrive exact (bigint) are split in integer math, so the two parts add up to the fee to the wei
+  const addTreasuryRevenue = (token: string, amount: number | bigint, label: string, block: number) => {
+    const shareBps = token.toLowerCase() !== WETH.toLowerCase() ? 0 : changed ? shares[block] : endShare;
+    let toAirdrops: number | string, toTeam: number | string;
+    if (typeof amount === "bigint") {
+      const part = amount * BigInt(shareBps) / 10000n;
+      [toAirdrops, toTeam] = [part.toString(), (amount - part).toString()];
+    } else {
+      toAirdrops = amount * shareBps / 10000;
+      toTeam = amount - toAirdrops;
+    }
+    addProtocolRevenue(token, toTeam, label);
+    if (shareBps) dailySupplySideRevenue.add(token, toAirdrops, LABELS.TREASURY_AIRDROP);
   };
 
   trades.forEach((logs: any[], i: number) => {
@@ -137,7 +145,7 @@ const fetch = async (options: FetchOptions) => {
 
   terminalTrades.forEach((log: any) => {
     dailyFees.add(WETH, log.fee, LABELS.TERMINAL);
-    addTreasuryRevenue(WETH, Number(log.fee), LABELS.TERMINAL_PROTOCOL, log.blockNumber);
+    addTreasuryRevenue(WETH, BigInt(log.fee), LABELS.TERMINAL_PROTOCOL, log.blockNumber);
   });
 
   // A buy pays its fee in ETH: 30% buys OCTO and burns it, 70% goes to the treasury. A sell pays its fee in OCTO (valued
@@ -160,9 +168,9 @@ const fetch = async (options: FetchOptions) => {
 
 const methodology = {
   Fees: "1% of every launchpad trade, 5% of the raise when a launch fills its curve, 0.5% of every trade made through Octopad's terminal, and the 1% swap fees of OCTO's Uniswap v3 pool, whose liquidity Octopad owns and has locked.",
-  Revenue: "Fees that go to Octopad's team or to OCTO holders through buyback and burn. Not counted: the creator side of launchpad fees, and the OCTO that goes to users through airdrops.",
+  Revenue: "Fees that go to Octopad's team or to OCTO holders through buyback and burn. Not counted: the creator side of launchpad fees (except on OCTO's own launch, whose creator share buys back and burns OCTO), and the OCTO that goes to users through airdrops.",
   ProtocolRevenue: "The ETH Octopad's team keeps: platform fees (70% of launchpad trading fees, listing and terminal fees, 70% of the ETH fees of OCTO's pool) minus the treasury's share that buys OCTO for airdrops (25% today).",
-  SupplySideRevenue: "30% of launchpad trading fees to each coin's creator side; 70% of the OCTO fees of OCTO's pool and the OCTO the treasury buys, both held in Octopad's public airdrop wallet (0xACd69c337D00446cAd3414E4D039683E96B0f162) and given out to users in airdrops.",
+  SupplySideRevenue: "30% of launchpad trading fees to each coin's creator side (OCTO's own launch excepted, see holders revenue); 70% of the OCTO fees of OCTO's pool and the OCTO the treasury buys, both held in Octopad's public airdrop wallet (0xACd69c337D00446cAd3414E4D039683E96B0f162) and given out to users in airdrops.",
   HoldersRevenue: "OCTO bought back and burned with 30% of the ETH fees of OCTO's pool and 30% of OCTO's launchpad fees, and 30% of the OCTO fees of OCTO's pool, burned.",
 };
 
@@ -188,7 +196,7 @@ const breakdownMethodology = {
     [LABELS.OCTO_POOL_PROTOCOL]: "70% of the ETH fees of OCTO's pool, to Octopad's treasury, minus the treasury's share that buys OCTO for airdrops.",
   },
   SupplySideRevenue: {
-    [LABELS.LAUNCH_CREATORS]: "30% of launchpad trading fees, to each coin's creator side.",
+    [LABELS.LAUNCH_CREATORS]: "30% of launchpad trading fees, to each coin's creator side, except OCTO's own launch, whose creator share buys back and burns OCTO.",
     [LABELS.OCTO_POOL_AIRDROP]: "70% of the OCTO fees of OCTO's pool, sent to Octopad's public airdrop wallet and given out to users in airdrops.",
     [LABELS.TREASURY_AIRDROP]: "The treasury's share of the ETH it receives (shareBps, 25% today), spent buying OCTO for the airdrop wallet.",
   },
