@@ -70,61 +70,84 @@ const fetch = async (options: FetchOptions) => {
     dailyHoldersRevenue.add(token, amount, label);
   };
 
-  const toBlock = await options.getToBlock();
-  // ETH that reaches the treasury: its OCTO-buying share goes to users through airdrops, the rest to the team
-  const treasury = TREASURIES.find(({ deployBlock }) => toBlock >= deployBlock);
-  const buyShare = treasury ? Number(await options.toApi.call({ target: treasury.address, abi: "uint16:shareBps" })) / 10000 : 0;
-  const addTreasuryRevenue = (token: string, amount: number, label: string) => {
-    if (token.toLowerCase() !== WETH.toLowerCase()) return addProtocolRevenue(token, amount, label);
-    addProtocolRevenue(token, amount * (1 - buyShare), label);
-    dailySupplySideRevenue.add(token, amount * buyShare, LABELS.TREASURY_AIRDROP);
-  };
+  const [fromBlock, toBlock] = await Promise.all([options.getFromBlock(), options.getToBlock()]);
+  // logs with their block, so each fee is split at the treasury share in force when it was paid
+  const withBlock = (log: any) => ({ ...log.args, blockNumber: Number(log.blockNumber) });
+
   const factories = FACTORIES.filter(({ deployBlock }) => toBlock >= deployBlock);
   const stocks = await options.api.multiCall({ abi: abis.stocks, calls: factories.map(({ address }) => address) });
   const pairs = stocks.flatMap((list: any[], i: number) => list.map(({ hook, token }) => ({ hook, token, sellIsNet: factories[i].sellIsNet })));
+  const targets = pairs.map(({ hook }) => hook);
 
-  if (pairs.length) {
-    const targets = pairs.map(({ hook }) => hook);
-    const tradeLogs = await options.getLogs({ targets, eventAbi: abis.launchTraded, flatten: false });
-    tradeLogs.forEach((logs: any[], i: number) => {
-      const { hook, token, sellIsNet } = pairs[i];
-      logs.forEach((log) => {
-        const fee = getTradeFee(Number(log.quote), !log.isBuy && sellIsNet);
-        const creatorFee = fee * (1 - PROTOCOL_SHARE);
-        const isOcto = hook.toLowerCase() === OCTO_LAUNCH.hook && Number(log.launchId) === OCTO_LAUNCH.id;
+  const [tradeLogs, filledLogs, terminalLogs, swapLogs] = await Promise.all([
+    targets.length ? options.getLogs({ targets, eventAbi: abis.launchTraded, flatten: false, onlyArgs: false }) : [],
+    targets.length ? options.getLogs({ targets, eventAbi: abis.launchFilled, flatten: false, onlyArgs: false }) : [],
+    options.getLogs({ target: TERMINAL, eventAbi: abis.terminalTraded, onlyArgs: false }),
+    options.getLogs({ target: OCTO_POOL, eventAbi: abis.poolSwap, onlyArgs: false }),
+  ]);
+  const trades = tradeLogs.map((logs: any[]) => logs.map(withBlock));
+  const filled = filledLogs.flatMap((logs: any[], i: number) => logs.map((log: any) => ({ ...pairs[i], ...withBlock(log) })));
+  const terminalTrades = terminalLogs.map(withBlock);
+  const swaps = swapLogs.map(withBlock);
 
-        dailyFees.add(token, fee, LABELS.LAUNCH);
-        addTreasuryRevenue(token, fee * PROTOCOL_SHARE, LABELS.LAUNCH_PROTOCOL);
-        if (isOcto) addOctoBuyback(token, creatorFee);
-        else dailySupplySideRevenue.add(token, creatorFee, LABELS.LAUNCH_CREATORS);
-      });
-    });
-
-    const filledLogs = await options.getLogs({ targets, eventAbi: abis.launchFilled, flatten: false });
-    const filled = filledLogs.flatMap((logs: any[], i: number) => logs.map(({ launchId }) => ({ ...pairs[i], launchId })));
-    const launches = await options.api.multiCall({ abi: abis.launches, calls: filled.map(({ hook, launchId }: any) => ({ target: hook, params: [launchId.toString()] })) });
-    launches.forEach(({ targetRaise }: any, i: number) => {
-      const fee = Number(targetRaise) * LISTING_FEE;
-      dailyFees.add(filled[i].token, fee, LABELS.LISTING);
-      addTreasuryRevenue(filled[i].token, fee, LABELS.LISTING_PROTOCOL);
-    });
+  // ETH that reaches the treasury: its OCTO-buying share (shareBps) goes to users through airdrops, the rest to the team.
+  // The share is read at the window's two ends; only when the treasury or its share changed inside the window is it read
+  // again at the block of each fee.
+  const treasuryAt = (block: number) => TREASURIES.find(({ deployBlock }) => block >= deployBlock);
+  const readShare = async (block: number) => {
+    const treasury = treasuryAt(block);
+    if (!treasury) return 0;
+    return Number(await options.api.call({ target: treasury.address, abi: "uint16:shareBps", block })) / 10000;
+  };
+  const [startShare, endShare] = await Promise.all([readShare(fromBlock), readShare(toBlock)]);
+  const shares: Record<number, number> = {};
+  const changed = treasuryAt(fromBlock) !== treasuryAt(toBlock) || startShare !== endShare;
+  if (changed) {
+    const blocks = [...new Set([...trades.flat(), ...filled, ...terminalTrades, ...swaps].map(({ blockNumber }) => blockNumber))];
+    const values = await Promise.all(blocks.map(readShare));
+    blocks.forEach((block, i) => { shares[block] = values[i]; });
   }
+  const addTreasuryRevenue = (token: string, amount: number, label: string, block: number) => {
+    if (token.toLowerCase() !== WETH.toLowerCase()) return addProtocolRevenue(token, amount, label);
+    const share = changed ? shares[block] : endShare;
+    addProtocolRevenue(token, amount * (1 - share), label);
+    dailySupplySideRevenue.add(token, amount * share, LABELS.TREASURY_AIRDROP);
+  };
 
-  const terminalLogs = await options.getLogs({ target: TERMINAL, eventAbi: abis.terminalTraded });
-  terminalLogs.forEach((log: any) => {
-    dailyFees.add(WETH, log.fee, LABELS.TERMINAL);
-    addTreasuryRevenue(WETH, Number(log.fee), LABELS.TERMINAL_PROTOCOL);
+  trades.forEach((logs: any[], i: number) => {
+    const { hook, token, sellIsNet } = pairs[i];
+    logs.forEach((log) => {
+      const fee = getTradeFee(Number(log.quote), !log.isBuy && sellIsNet);
+      const creatorFee = fee * (1 - PROTOCOL_SHARE);
+      const isOcto = hook.toLowerCase() === OCTO_LAUNCH.hook && Number(log.launchId) === OCTO_LAUNCH.id;
+
+      dailyFees.add(token, fee, LABELS.LAUNCH);
+      addTreasuryRevenue(token, fee * PROTOCOL_SHARE, LABELS.LAUNCH_PROTOCOL, log.blockNumber);
+      if (isOcto) addOctoBuyback(token, creatorFee);
+      else dailySupplySideRevenue.add(token, creatorFee, LABELS.LAUNCH_CREATORS);
+    });
   });
 
-  const swapLogs = await options.getLogs({ target: OCTO_POOL, eventAbi: abis.poolSwap });
+  const launches = await options.api.multiCall({ abi: abis.launches, calls: filled.map(({ hook, launchId }: any) => ({ target: hook, params: [launchId.toString()] })) });
+  launches.forEach(({ targetRaise }: any, i: number) => {
+    const fee = Number(targetRaise) * LISTING_FEE;
+    dailyFees.add(filled[i].token, fee, LABELS.LISTING);
+    addTreasuryRevenue(filled[i].token, fee, LABELS.LISTING_PROTOCOL, filled[i].blockNumber);
+  });
+
+  terminalTrades.forEach((log: any) => {
+    dailyFees.add(WETH, log.fee, LABELS.TERMINAL);
+    addTreasuryRevenue(WETH, Number(log.fee), LABELS.TERMINAL_PROTOCOL, log.blockNumber);
+  });
+
   // A buy pays its fee in ETH: 30% buys OCTO and burns it, 70% goes to the treasury. A sell pays its fee in OCTO (valued
   // here at the swap's ETH side): 30% is burned, 70% goes to the airdrop wallet. Both are collected by OctoV3Pool.
-  swapLogs.forEach((log: any) => {
+  swaps.forEach((log: any) => {
     const wethIn = Number(log.amount1);
     const fee = getTradeFee(Math.abs(wethIn), wethIn < 0);
     dailyFees.add(WETH, fee, LABELS.OCTO_POOL);
     if (wethIn > 0) {
-      addTreasuryRevenue(WETH, fee * PROTOCOL_SHARE, LABELS.OCTO_POOL_PROTOCOL);
+      addTreasuryRevenue(WETH, fee * PROTOCOL_SHARE, LABELS.OCTO_POOL_PROTOCOL, log.blockNumber);
       addOctoBuyback(WETH, fee * (1 - PROTOCOL_SHARE));
     } else {
       dailySupplySideRevenue.add(WETH, fee * PROTOCOL_SHARE, LABELS.OCTO_POOL_AIRDROP);
