@@ -36,6 +36,7 @@ const DIRECT_LENDER_POOLS = [
 //   [8:40]  mode_config (pubkey), [40:72] lender (pubkey),
 //   [72:80] shares (u64), [80:88] assets (u64), [88:96] fee (u64),
 //   [96:104] strategy_liquidity_withdrawn (u64)
+//   Legacy events have the same length but no fee: [72:88] shares (u128), [88:104] assets (u128), so [80:88] is always 0
 //
 // IncomeDistributedEvent (152 bytes, Borsh LE, 6-decimal USDC across all pools):
 //   [8:40]  pool (pubkey), [40:56] protocol_income (u128),
@@ -96,6 +97,7 @@ const fetch = async (options: FetchOptions) => {
         WHEN has_permissionless
           AND varbinary_substring(event_data, 1, 8) = from_hex('${INSTANT_WITHDRAW_HEX}')
           AND varbinary_length(event_data) >= 96
+          AND varbinary_to_bigint(varbinary_reverse(varbinary_substring(event_data, 81, 8))) > 0
         THEN CAST(varbinary_to_bigint(varbinary_reverse(varbinary_substring(event_data, 89, 8))) AS DOUBLE) / 1e6
         ELSE 0
       END), 0) AS instant_withdraw_fee_usd,
