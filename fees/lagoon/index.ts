@@ -13,6 +13,7 @@ const BLACKLISTED_VAULTS: Record<string, Array<string>> = {
   [CHAIN.BASE]: [
     "0xce6b93E4408033975E8824370ea6FDBA90C4739f", // TruMarket: share price spike, excluded in #6076
     "0xD2685507978190F4A49048732D0039c924c2451F", // Test Plupen: test vault, NAV cut by 99% on 2026-05-11
+    "0xd730f24d993398d29dbaa537b6e1bd71a55df775", // Lemiral MetaVault: test vault with a fake NAV
   ],
   [CHAIN.ETHEREUM]: [
     // CCM Hedged ETH: USD-hedged NAV priced in WETH, so its share price moves against ETH, not with yield
@@ -22,11 +23,19 @@ const BLACKLISTED_VAULTS: Record<string, Array<string>> = {
     "0xb993c32f578e5156369330787cf8c8fe033bf40e", // Noon STS USDC: test vault, NAV set to 199,999 USDC with 2.2 shares out
     "0xfc5d859cdbb1e986cac4d77e8e43a6ebee3fc4b8", // Lockstep: emptied and restarted at a new share price within one hour
     "0xaf80869c76f7c9a31c757960d60b2ebde68234c9", // Test vault: wrong NAVs entered, e.g. 1,000,000 USDC instead of 67 on 2026-03-25
+    "0xDe7CFf032D453Ce6B0a796043E75d380Df258812", // TAC 9S ETH: held almost only by 9Summits Flagship ETH, which already counts its yield
+    // smartDCA vaults: USDC-priced NAV that follows the BTC price, so it moves with the market, not with yield
+    "0xeee210457620c065a23ead4ade27d54234d2d43e", // fsmartDCA
+    "0x6c8dc1bf9b5945543bcb046b1e6ab258e57b33d2", // esmartBTC
+    "0x29bac08f328f03d7ab36b8ba7aed48153d3afe5c", // ismartDCA
+    "0xa65bb6b69427fc3bc00d3479e358efd9c60cdc4b", // gsmartDCA
+    "0xbe4e5fc9f717ab9d235dd10704350ff42b1c2f71", // ffsmartDCA
   ],
 }
 
 const Abis = {
   ProxyDeployedEvent: 'event ProxyDeployed(address proxy, address deployer)',
+  BeaconProxyDeployedEvent: 'event BeaconProxyDeployed(address proxy, address deployer)',
 }
 
 const METRICS = {
@@ -46,7 +55,7 @@ async function getSettledVaults(options: FetchOptions): Promise<Array<string>> {
   let vaults: Array<string> = InfraConfigs[options.chain].vaults;
   for (const factory of InfraConfigs[options.chain].factories) {
     const events = await options.getLogs({
-      eventAbi: Abis.ProxyDeployedEvent,
+      eventAbi: factory.isBeacon ? Abis.BeaconProxyDeployedEvent : Abis.ProxyDeployedEvent,
       target: factory.address,
       cacheInCloud: true,
       fromBlock: factory.fromBlock,
@@ -54,7 +63,8 @@ async function getSettledVaults(options: FetchOptions): Promise<Array<string>> {
     vaults = vaults.concat(events.map((e: any) => e.proxy))
   }
   const blacklist = (BLACKLISTED_VAULTS[options.chain] ?? []).map(vault => vault.toLowerCase());
-  const calls = vaults.filter(vault => !blacklist.includes(vault.toLowerCase()));
+  const uniqueVaults = [...new Set(vaults.map(vault => vault.toLowerCase()))];
+  const calls = uniqueVaults.filter(vault => !blacklist.includes(vault));
 
   // permitFailure: a factory proxy may not exist yet, or not be initialized
   const suppliesBefore = await options.fromApi.multiCall({ abi: 'uint256:totalSupply', calls, permitFailure: true });
@@ -103,7 +113,7 @@ const adapter: Adapter = {
   adapter: InfraConfigs,
   allowNegativeValue: true, // vaults can lose money: a falling share price is a loss for depositors
   methodology: {
-    Fees: 'Yield (or loss) of all Lagoon vaults plus the management, performance, entry and exit fees they take, without vaults that are being emptied or closed and a few that reported a wrong value.',
+    Fees: 'Yield (or loss) of all Lagoon vaults plus the management, performance, entry and exit fees they take, without vaults that are being emptied or closed and a few that reported a wrong value or follow a crypto price.',
     Revenue: 'Lagoon\'s share of the management, performance, entry and exit fees.',
     ProtocolRevenue: 'Lagoon\'s share of the management, performance, entry and exit fees.',
     SupplySideRevenue: 'Yield (or loss) left to depositors after all fees, plus the curators\' share of the fees.',
