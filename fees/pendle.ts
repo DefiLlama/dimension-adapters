@@ -6,7 +6,7 @@ import { addTokensReceived } from "../helpers/token";
 import { getTxReceiptsWithRetry } from "../helpers/getTxReceipts";
 import BigNumber from "bignumber.js";
 import { getConfig } from "../helpers/cache";
-import { ChainApi } from "@defillama/sdk";
+import { ChainApi, indexer } from "@defillama/sdk";
 
 const ABI = {
   assetInfo: "function assetInfo() view returns (uint8,address,uint8)",
@@ -172,38 +172,28 @@ const fetch = async (options: FetchOptions) => {
     })
   ).flat();
 
-  const exchangeRates: String | null[] = [];
-  const assetInfos: (string[] | null)[] = [];
-  for (const sy of sys) {
-    try {
-      const exchangeRate = await api.call({
-        target: sy,
-        abi: ABI.exchangeRate,
-      });
-      const assetInfo = await api.call({ target: sy, abi: ABI.assetInfo });
-      exchangeRates.push(exchangeRate);
-      assetInfos.push(assetInfo);
-    } catch (e) {
-      exchangeRates.push(null);
-      assetInfos.push(null);
-    }
-  }
+  const [rawExchangeRates, rawAssetInfos] = await Promise.all([
+    api.multiCall({ abi: ABI.exchangeRate, calls: sys, permitFailure: true }),
+    api.multiCall({ abi: ABI.assetInfo, calls: sys, permitFailure: true }),
+  ]);
+  const exchangeRates: (string | null)[] = rawExchangeRates.map((r: any, i: number) => (r != null && rawAssetInfos[i] != null ? r : null));
+  const assetInfos: (string[] | null)[] = rawAssetInfos.map((info: any, i: number) => (rawExchangeRates[i] != null && info != null ? info : null));
 
+  const marketToSyLower = new Map<string, string>();
+  for (const [market, sy] of marketToSy) marketToSyLower.set(market.toLowerCase(), sy);
+
+  // Off the indexer the sdk sends getLogs per market (about 1,100 calls a day on Plasma), so those chains scan the Swap topic once.
   const allSwapEvents = await getLogs({
-    targets: markets,
+    ...(indexer.isIndexerEnabled(chain) ? { targets: markets } : { noTarget: true }),
     eventAbi: ABI.marketSwapEvent,
-    flatten: false,
+    onlyArgs: false,
   });
 
-  markets.forEach((market, i) => {
-    const token = marketToSy.get(market);
-    const logs = allSwapEvents[i]
-    logs.forEach((log: any) => {
-      const netSyFee = log.netSyFee;
-      const netSyToReserve = log.netSyToReserve;
-      dailySupplySideRevenue.add(token!, netSyFee - netSyToReserve, 'AMM Swap Fees To LPs'); // excluding revenue fee
-    })
-  })
+  for (const log of allSwapEvents) {
+    const token = marketToSyLower.get(log.address.toLowerCase());
+    if (!token) continue;
+    dailySupplySideRevenue.add(token, BigInt(log.args.netSyFee) - BigInt(log.args.netSyToReserve), 'AMM Swap Fees To LPs'); // excluding revenue fee
+  }
 
 
   const nonFeeInflows = new Set(Object.entries(chainConfig[chain].nonFeeInflows ?? {}).flatMap(([hash, tokens]) => tokens.map((token) => `${hash}:${token}`.toLowerCase())))
