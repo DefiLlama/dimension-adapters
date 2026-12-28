@@ -3,6 +3,7 @@ import { CHAIN } from "../../helpers/chains";
 interface FactoryConfig {
   address: string;
   fromBlock: number;
+  isBeacon?: boolean;
 }
 
 interface InfraConfig {
@@ -25,8 +26,9 @@ export const InfraConfigs: InfraConfig = {
         fromBlock: 22940919,
       },
       {
-        address: '0x09C8803f7Dc251f9FaAE5f56E3B91f8A6d0b70ee', // beaconFactory
+        address: '0x09C8803f7Dc251f9FaAE5f56E3B91f8A6d0b70ee',
         fromBlock: 22218451,
+        isBeacon: true,
       },
     ],
     vaults: [
@@ -51,6 +53,7 @@ export const InfraConfigs: InfraConfig = {
       {
         address: '0x58a7729125acA9e5E9C687018E66bfDd5b2D4490',
         fromBlock: 324144504,
+        isBeacon: true,
       },
     ],
     vaults: [
@@ -67,6 +70,7 @@ export const InfraConfigs: InfraConfig = {
       {
         address: '0x5E231C6D030a5c0f51Fa7D0F891d3f50A928C685',
         fromBlock: 62519141,
+        isBeacon: true,
       },
     ],
     vaults: [],
@@ -81,6 +85,7 @@ export const InfraConfigs: InfraConfig = {
       {
         address: '0xC953Fd298FdfA8Ed0D38ee73772D3e21Bf19c61b',
         fromBlock: 29100401,
+        isBeacon: true,
       },
     ],
     vaults: [
