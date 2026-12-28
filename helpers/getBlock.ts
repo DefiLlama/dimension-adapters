@@ -133,13 +133,15 @@ async function _getBlock(timestamp: number, chain: Chain, chainBlocks = {} as Ch
 }
 
 async function getLastBlockAtOrBefore(timestamp: number, chain: Chain) {
+  // allowedTimeRange 0 asks for the last block at or before timestamp, not any block near it
+  const exactLookup = () => sdk.blocks.getBlock(chain, timestamp, { allowedTimeRange: 0 })
   try {
-    // allowedTimeRange 0 asks for the last block at or before timestamp, not any block near it
-    return (await sdk.blocks.getBlock(chain, timestamp, { allowedTimeRange: 0 })).block
+    return (await exactLookup()).block
   } catch (e: any) {
     if (!e?.message?.includes('not after the requested timestamp')) throw e
-    // the chain has no block after timestamp yet: take the newest one
-    return (await sdk.blocks.getBlock(chain)).block
+    // the chain has no block after timestamp yet: take the newest one, unless another lookup has just found a later one
+    const head = await sdk.blocks.getBlock(chain)
+    return (head.timestamp > timestamp ? await exactLookup() : head).block
   }
 }
 
