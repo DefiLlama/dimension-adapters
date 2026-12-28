@@ -13,14 +13,38 @@ const getRavenMiningRewards = async (options: FetchOptions, dailyFees: Balances)
     "RMTUdg4fYvGPGzaxAPXJYzjk7fBX6JWinW",
     "RVMKX8LuTWs8Y9zMyL4rZQbp5KwWmJMFwk"];
 
-  let dailyRavenMined = 0;
+  const api = "https://api.ravencoinexplorer.com/api/v1";
+  const latest = await fetchURL(`${api}/blocks/latest?limit=1`);
+  if (!(latest.data?.items?.[0]?.time >= options.endTimestamp))
+    throw new Error("ravencoin explorer has not indexed the full window");
 
-  for (const address of addresses) {
-    const history = await fetchURL(`https://blockbook.ravencoin.org/api/v2/balancehistory/${address}?from=${options.startTimestamp}&to=${options.endTimestamp - 1}`);
-    for (const { received } of history)
-      dailyRavenMined += Number(received) / 1e8;
-  }
-  dailyFees.addCGToken("ravencoin", dailyRavenMined, 'Ravencoin mining rewards');
+  const rewards = await Promise.all(addresses.map(async (address) => {
+    const url = `${api}/address/${address}/txs?limit=100`;
+    let sats = 0;
+    const seenCursors = new Set<string>();
+    let cursor = "";
+    do {
+      const { data, meta } = await fetchURL(cursor ? `${url}&cursor=${encodeURIComponent(cursor)}` : url);
+      if (data?.address !== address || !data.items?.length || typeof meta?.has_more !== "boolean")
+        throw new Error("invalid ravencoin address history");
+
+      for (const tx of data.items) {
+        if (!Number.isInteger(tx.time) || !Number.isInteger(tx.index_in_block) || !Number.isSafeInteger(tx.received_sats))
+          throw new Error("invalid ravencoin transaction");
+        // the first transaction in a block is the mining reward
+        if (tx.index_in_block === 0 && tx.time >= options.startTimestamp && tx.time < options.endTimestamp)
+          sats += tx.received_sats;
+      }
+      if (!meta.has_more || data.items[data.items.length - 1].time < options.startTimestamp) break;
+      if (!meta.next_cursor || seenCursors.has(meta.next_cursor))
+        throw new Error("invalid ravencoin history cursor");
+      cursor = meta.next_cursor;
+      seenCursors.add(cursor);
+    } while (cursor);
+    return sats;
+  }));
+
+  dailyFees.addCGToken("ravencoin", rewards.reduce((sum, sats) => sum + sats, 0) / 1e8, 'Ravencoin mining rewards');
 }
 
 const getLitecoinMiningRewards = async (options: FetchOptions, dailyFees: Balances) => {
