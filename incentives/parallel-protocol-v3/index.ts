@@ -1,7 +1,7 @@
-import { FetchOptions, SimpleAdapter } from "../adapters/types";
-import { CHAIN } from "../helpers/chains";
-import { addMerklCampaignIncentives } from "../helpers/incentives/merkl";
-import { addTokensReceived } from "../helpers/token";
+import { FetchOptions, SimpleAdapter } from "../../adapters/types";
+import { CHAIN } from "../../helpers/chains";
+import { addMerklCampaignIncentives } from "../../helpers/incentives/merkl";
+import { addTokensReceived } from "../../helpers/token";
 
 // Liquidity incentives multisig funded by the DAO Treasury (PGP-29): https://gov.parallel.best/t/480
 const INCENTIVES_MULTISIG = "0xd3Be6a96c4039971Bced2e92b72FAabb226a0412";
