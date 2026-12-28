@@ -36,31 +36,23 @@ import fetchURL from "../utils/fetchURL";
  */
 const API = "https://zrwjkcdvmjlvkovciems.supabase.co/functions/v1/defillama";
 
-// the API names chains by its own keys; a key missing here throws rather than dropping the trade
-const API_CHAINS: Record<string, string> = {
-  arbitrum: CHAIN.ARBITRUM,
-  base: CHAIN.BASE,
-  bnb: CHAIN.BSC,
-  ethereum: CHAIN.ETHEREUM,
-  monad: CHAIN.MONAD,
-  optimism: CHAIN.OPTIMISM,
-  polygon: CHAIN.POLYGON,
-  robinhood: CHAIN.ROBINHOOD,
-  solana: CHAIN.SOLANA,
+// first completed trade on each chain, and the chain's name in the Tribes API
+const chainConfig: Record<string, { start: string; apiChain: string }> = {
+  [CHAIN.ETHEREUM]: { start: "2026-09-22", apiChain: "ethereum" },
+  [CHAIN.BSC]: { start: "2026-09-24", apiChain: "bnb" },
+  [CHAIN.SOLANA]: { start: "2026-09-28", apiChain: "solana" },
+  [CHAIN.ARBITRUM]: { start: "2026-09-29", apiChain: "arbitrum" },
+  [CHAIN.BASE]: { start: "2026-09-29", apiChain: "base" },
+  [CHAIN.MONAD]: { start: "2026-09-29", apiChain: "monad" },
+  [CHAIN.OPTIMISM]: { start: "2026-09-29", apiChain: "optimism" },
+  [CHAIN.POLYGON]: { start: "2026-09-29", apiChain: "polygon" },
+  [CHAIN.ROBINHOOD]: { start: "2026-10-06", apiChain: "robinhood" },
 };
 
-// first completed trade on each chain
-const chainConfig: Record<string, { start: string }> = {
-  [CHAIN.ETHEREUM]: { start: "2026-09-22" },
-  [CHAIN.BSC]: { start: "2026-09-24" },
-  [CHAIN.SOLANA]: { start: "2026-09-28" },
-  [CHAIN.ARBITRUM]: { start: "2026-09-29" },
-  [CHAIN.BASE]: { start: "2026-09-29" },
-  [CHAIN.MONAD]: { start: "2026-09-29" },
-  [CHAIN.OPTIMISM]: { start: "2026-09-29" },
-  [CHAIN.POLYGON]: { start: "2026-09-29" },
-  [CHAIN.ROBINHOOD]: { start: "2026-10-06" },
-};
+// Tribes API chain name -> DefiLlama chain; a name missing here throws rather than dropping the trade
+const chainOfApi: Record<string, string> = Object.fromEntries(
+  Object.entries(chainConfig).map(([chain, { apiChain }]) => [apiChain, chain]),
+);
 
 const LABELS = {
   BURN_FEES: "Buy And Burn Fees",
@@ -98,7 +90,7 @@ const prefetch = async (options: FetchOptions): Promise<any> => {
       if (seen.has(trade.txHash)) continue;
       seen.add(trade.txHash);
     }
-    const chain = API_CHAINS[trade.chain];
+    const chain = chainOfApi[trade.chain];
     if (!chain) throw new Error(`tribes: unknown chain ${trade.chain}`);
     const totals = (byChain[chain] ??= { appFeeUsd: 0, burnUsd: 0, buybackUsd: 0, cashbackUsd: 0, referralUsd: 0, rewardsUsd: 0 });
     for (const key of Object.keys(totals) as (keyof ChainTotals)[]) {
@@ -166,7 +158,7 @@ const breakdownMethodology = {
   SupplySideRevenue: {
     [LABELS.TO_REFERRERS]: "Share of the commission paid to the trader's referrer.",
     [LABELS.CASHBACK]: "Share of the commission paid back to the trader as cashback.",
-    [LABELS.REWARDS]: "Activity, call author, Tribe owner, thesis and shared-trade rewards paid out of the commission.",
+    [LABELS.REWARDS]: "Activity, call author, Tribe owner, thesis, shared-trade and first-scan rewards paid out of the commission.",
   },
   Revenue: {
     [LABELS.TO_TREASURY]: "Commission kept by Tribes after cashback, referral and reward payouts.",
