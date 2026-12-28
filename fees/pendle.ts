@@ -6,7 +6,7 @@ import { addTokensReceived } from "../helpers/token";
 import { getTxReceiptsWithRetry } from "../helpers/getTxReceipts";
 import BigNumber from "bignumber.js";
 import { getConfig } from "../helpers/cache";
-import { ChainApi } from "@defillama/sdk";
+import { ChainApi, indexer } from "@defillama/sdk";
 
 const ABI = {
   assetInfo: "function assetInfo() view returns (uint8,address,uint8)",
@@ -182,22 +182,17 @@ const fetch = async (options: FetchOptions) => {
   const marketToSyLower = new Map<string, string>();
   for (const [market, sy] of marketToSy) marketToSyLower.set(market.toLowerCase(), sy);
 
+  // Off the indexer the sdk sends getLogs per market (about 1,100 calls a day on Plasma), so those chains scan the Swap topic once.
   const allSwapEvents = await getLogs({
-    noTarget: true,
+    ...(indexer.isIndexerEnabled(chain) ? { targets: markets } : { noTarget: true }),
     eventAbi: ABI.marketSwapEvent,
-    entireLog: true,
-    parseLog: true,
-    maxBlockRange: 400_000,
+    onlyArgs: false,
   });
 
   for (const log of allSwapEvents) {
-    const addr = String(log.address ?? log.source ?? '').toLowerCase();
-    const token = marketToSyLower.get(addr);
+    const token = marketToSyLower.get(log.address.toLowerCase());
     if (!token) continue;
-    const args = log.args ?? log;
-    const netSyFee = BigInt(args.netSyFee);
-    const netSyToReserve = BigInt(args.netSyToReserve);
-    dailySupplySideRevenue.add(token, netSyFee - netSyToReserve, 'AMM Swap Fees To LPs'); // excluding revenue fee
+    dailySupplySideRevenue.add(token, BigInt(log.args.netSyFee) - BigInt(log.args.netSyToReserve), 'AMM Swap Fees To LPs'); // excluding revenue fee
   }
 
 
