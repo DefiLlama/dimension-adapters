@@ -36,7 +36,7 @@ import { METRIC } from '../helpers/metrics';
  */
 
 const methodology = {
-  Fees: 'Yields from underlying assets,usual stability loan interests, total USD0 redemption fees and USD0++ early unstake fees.',
+  Fees: 'Yields from underlying assets, usual stability loan interests, total USD0 redemption fees, USD0++ early unstake fees and the swap fees of the treasury\'s Uniswap V3 positions. Liquidity that the treasury withdraws and collects in the same transaction is not counted.',
   Revenue: 'Fees kept by Usual (treasury and USUAL holders), excluding the USD0 paid to sUSD0 and USD0a stakers and the Euler vault interest paid to lenders.',
   ProtocolRevenue: 'Revenue kept by the Usual treasury, net of the USD0 paid out to USUALx lockers.',
   HoldersRevenue: 'USD0 paid to USUALx lockers from RWA yield, plus USUAL early unstake penalties distributed to USUALx stakers or burnt.',
@@ -65,12 +65,14 @@ const USUALX = '0x06B964d96f5dCF7Eae9d7C559B09EDCe244d4B8E'
 
 const USYC = '0x136471a34f6ef19fe571effc1ca711fdb8e49f2b'
 const USYCOracle = '0x4c48bcb2160F8e0aDbf9D4F3B034f1e36d1f8b3e'
+const USTBL = '0xe4880249745eAc5F1eD9d8F7DF844792D560e750'
+const USTBLOracle = '0x477e363c51Ab0C4D13B22CD6B57D56d4a3Cb7Abe' // Chainlink USTBL NAV feed: https://docs.spiko.io/documentation/tokenization/nav
 const wM = '0x437cc33344a0B27A429f795ff6B469C72698B291'
 const USUAL_wM = '0x4Cbc25559DbBD1272EC5B64c7b5F48a2405e6470'
 const EULER_VAULTS = ['0xd001f0a15D272542687b2677BA627f48A4333b5d']
 const USUAL_VAULTS = ['0x67ec31a47a4126A66C7bb2fE017308cf5832A4Db']
 
-// Uniswap V3 pool and treasury 
+// Uniswap V3 positions held by the treasury
 const UNISWAP_V3_TREASURY = '0xc32e2a2F03d41768095e67b62C9c739f2C2Bc4aA'
 const UNISWAP_V3_POSITION_MANAGER = '0xC36442b4a4522E871399CD717aBDD847Ab11FE88' // Ethereum mainnet
  
@@ -114,6 +116,7 @@ const ContractAbis = {
   // Uniswap V3 NonfungiblePositionManager
   positions: 'function positions(uint256 tokenId) view returns (uint96 nonce, address operator, address token0, address token1, uint24 fee, int24 tickLower, int24 tickUpper, uint128 liquidity, uint256 feeGrowthInside0LastX128, uint256 feeGrowthInside1LastX128, uint128 tokensOwed0, uint128 tokensOwed1)',
   CollectEvent: 'event Collect(uint256 indexed tokenId, address recipient, uint256 amount0, uint256 amount1)',
+  DecreaseLiquidityEvent: 'event DecreaseLiquidity(uint256 indexed tokenId, uint128 liquidity, uint256 amount0, uint256 amount1)',
 }
 
 async function fetch(options: FetchOptions): Promise<FetchResultV2> {
@@ -218,6 +221,27 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
   // price decimals: 8, USYC decimals: 6
   const usycYield = (Number(newPrice) - Number(oldPrice)) * usycBalance / 1e14
 
+  // get fees earned by USTBL
+  const ustblBalance = await options.api.call({
+    abi: ContractAbis.balanceOf,
+    target: USTBL,
+    params: [Treasury],
+  })
+  let ustblYield = 0
+  // the USTBL oracle is newer than this adapter's start date
+  if (Number(ustblBalance) > 0) {
+    const [, oldUstblPrice, , ,] = await options.fromApi.call({
+      abi: ContractAbis.chainlinkOraclePrice,
+      target: USTBLOracle,
+    })
+    const [, newUstblPrice, , ,] = await options.toApi.call({
+      abi: ContractAbis.chainlinkOraclePrice,
+      target: USTBLOracle,
+    })
+    // price decimals: 6, USTBL decimals: 5
+    ustblYield = (Number(newUstblPrice) - Number(oldUstblPrice)) * Number(ustblBalance) / 1e11
+  }
+
   // get fees earned by eutbl
   const eutblBalance = await options.api.call({
     abi: ContractAbis.balanceOf,
@@ -285,40 +309,49 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
   // index decimals: 12, wM decimals: 6
   const mYield = (Number(newIndex) - Number(oldIndex)) * wMBalance / 1e18
 
-  const totalRwaYield = usycYield + mYield + eutblYieldInUsd + wstEthYieldInUsd
+  const totalRwaYield = usycYield + ustblYield + mYield + eutblYieldInUsd + wstEthYieldInUsd
   
   dailyFees.addUSDValue(totalRwaYield, "RWA Yield")
   dailyProtocolRevenue.addUSDValue(totalRwaYield, "RWA Yield")
 
 
-  // Uniswap Fee earned through liquidity deployment
-  // Track Collect events from NonfungiblePositionManager where recipient is the treasury
-  const collectEvents: Array<any> = await options.getLogs({
+  // Uniswap fees earned through liquidity deployment
+  const collectLogs: Array<any> = await options.getLogs({
     target: UNISWAP_V3_POSITION_MANAGER,
     eventAbi: ContractAbis.CollectEvent,
+    entireLog: true,
+    parseLog: true,
   })
-  // Filter for events where recipient is the treasury and verify the position is in our pool
-  const treasuryCollectEvents = collectEvents.filter((event: any) => 
-    event.recipient?.toLowerCase() === UNISWAP_V3_TREASURY.toLowerCase()
-  ) 
-  // Verify each position belongs to our pool and sum fees
-  for (const event of treasuryCollectEvents) {
-  
-      const position = await options.api.call({
-        abi: ContractAbis.positions,
-        target: UNISWAP_V3_POSITION_MANAGER,
-        params: [event.tokenId],
-      })
-      if (
-        position.token0 &&
-        position.token1
-      ) {
-        dailyFees.add( position.token0, Number(event.amount0), METRIC.LP_FEES)
-        dailyFees.add( position.token1, Number(event.amount1), METRIC.LP_FEES)
-        dailyProtocolRevenue.add( position.token0, Number(event.amount0), METRIC.LP_FEES)
-        dailyProtocolRevenue.add( position.token1, Number(event.amount1), METRIC.LP_FEES)
+  const treasuryCollects = collectLogs.filter((log: any) =>
+    log.args.recipient.toLowerCase() === UNISWAP_V3_TREASURY.toLowerCase()
+  )
+  if (treasuryCollects.length > 0) {
+    const decreaseLogs: Array<any> = await options.getLogs({
+      target: UNISWAP_V3_POSITION_MANAGER,
+      eventAbi: ContractAbis.DecreaseLiquidityEvent,
+      entireLog: true,
+      parseLog: true,
+    })
+    const positionKey = (log: any) => `${log.transactionHash}-${log.args.tokenId}`
+    const sumAmounts = (logs: Array<any>, key: string, amount: string): bigint =>
+      logs.filter(log => positionKey(log) === key).reduce((sum, log) => sum + BigInt(log.args[amount]), 0n)
+    const keys = [...new Set<string>(treasuryCollects.map(positionKey))]
+    const positions = await options.api.multiCall({
+      abi: ContractAbis.positions,
+      target: UNISWAP_V3_POSITION_MANAGER,
+      calls: keys.map(key => key.split('-')[1]),
+    })
+    keys.forEach((key, i) => {
+      for (const [token, amount] of [['token0', 'amount0'], ['token1', 'amount1']]) {
+        // Collect also pays out the liquidity withdrawn by DecreaseLiquidity, which is not a fee
+        const fee = sumAmounts(treasuryCollects, key, amount) - sumAmounts(decreaseLogs, key, amount)
+        if (fee > 0n) {
+          dailyFees.add(positions[i][token], fee, METRIC.LP_FEES)
+          dailyProtocolRevenue.add(positions[i][token], fee, METRIC.LP_FEES)
+        }
       }
-   }
+    })
+  }
 
   // the Euler vault curator fee goes to the Usual treasury
   await getEulerVaultFee(options, { dailyFees, dailyRevenue: dailyProtocolRevenue, dailySupplySideRevenue }, EULER_VAULTS)
@@ -350,7 +383,7 @@ const adapter: Adapter = {
       [METRIC.MINT_REDEEM_FEES]: 'Redemption fees on USD0 stablecoins',
       "Early Unstake penalty": 'Includes fees for early unstake of USD0++ at floor price and the USUAL tokens committed for early unstake',
       "RWA Yield": "Usual earns fees from locked RWA assets",
-      [METRIC.LP_FEES]: "Uniswap fees earned through liquidity deployment",
+      [METRIC.LP_FEES]: "Swap fees collected from the treasury's Uniswap V3 positions, without the liquidity withdrawn in the same transaction",
       'Assets Yields': 'Interest paid by borrowers in the Usual Euler vault',
     },
     Revenue: {
@@ -358,7 +391,7 @@ const adapter: Adapter = {
       [METRIC.MINT_REDEEM_FEES]: 'Redemption fees on USD0 stablecoins',
       "RWA Yield": "RWA treasury yield minus the USD0 paid to sUSD0 and USD0a stakers",
       "Early Unstake penalty": 'Includes fees for early unstake of USD0++ at floor price and the USUAL tokens committed for early unstake',
-      [METRIC.LP_FEES]: "Uniswap fees earned through liquidity deployment",
+      [METRIC.LP_FEES]: "Swap fees collected from the treasury's Uniswap V3 positions, without the liquidity withdrawn in the same transaction",
       'Assets Yields': 'Curator fee on the Usual Euler vault interest',
     },
     ProtocolRevenue: {
@@ -366,7 +399,7 @@ const adapter: Adapter = {
       [METRIC.MINT_REDEEM_FEES]: 'Redemption fees on USD0 stablecoins',
       "RWA Yield": "RWA treasury yield minus the USD0 paid to sUSD0, USD0a stakers and USUALx lockers",
       "Early Unstake penalty": 'Fees for early unstake of USD0++ at floor price',
-      [METRIC.LP_FEES]: "Uniswap fees earned through liquidity deployment",
+      [METRIC.LP_FEES]: "Swap fees collected from the treasury's Uniswap V3 positions, without the liquidity withdrawn in the same transaction",
       'Assets Yields': 'Curator fee on the Usual Euler vault interest',
     },
     SupplySideRevenue: {
