@@ -1,6 +1,3 @@
-// Changes to this adapter's revenue methodology require further approval before merging:
-// a Trueo market depends on this data.
-
 import { CHAIN } from "../../helpers/chains";
 import { getAdapterFromHelpers } from "../../factory/registry";
 

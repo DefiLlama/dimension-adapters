@@ -1,6 +1,6 @@
 // Changes to this helper's revenue logic require further approval before merging:
 // Trueo markets depend on the Hyperliquid revenue it feeds (Perps, Spot, Outcomes, HLP) and on
-// the fomo Perps, Spot and Outcome builder revenue (exportBuilderAdapterV2).
+// the Pump.fun Perps builder revenue (exportBuilderAdapterV2).
 
 import { Balances } from "@defillama/sdk";
 import axios from "axios";

@@ -275,6 +275,7 @@ const builderConfigs: Record<string, BuilderConfig> = {
     breakdownFees: true,
   },
   "pumpfun-perps": {
+    note: "Changes to this adapter's revenue methodology require further approval before merging: a Trueo market depends on this data.",
     // Pump.fun wallet label: https://www.flowscan.xyz/builders/pumpfun
     // Attribution is label-based; official fees: https://pump.fun/docs/fees.
     addresses: ["0x95985ed24b5d1047cd09c380c7d9cb7d6f2c22ae"],
@@ -844,9 +845,7 @@ const builderConfigs: Record<string, BuilderConfig> = {
   },
   "echosync-perps": { addresses: ["0x831ad7eb3e600a3ab8df851ce27df8d8dd6b5d9c"], start: "2025-11-07" },
   // "flowbot-perps": { addresses: ["0xb5d19a1f92fcd5bfdd154d16793bb394f246cb36"], start: "2025-11-27" },
-  // Changes to fomo's revenue methodology, including shared builder logic, require further approval before merging:
-  // a Trueo market depends on this data; this builder also supplies fomo Spot and Outcome.
-  "fomo-perps": { addresses: ["0xb838e4d1c8bcf71fa8e63299d5aa3258c83d6adb"], note: "Changes to this adapter's revenue methodology require further approval before merging: a Trueo market depends on this data." },
+  "fomo-perps": { addresses: ["0xb838e4d1c8bcf71fa8e63299d5aa3258c83d6adb"] },
   "gemwallet-perps": {
     addresses: ["0x0d9dab1a248f63b0a48965ba8435e4de7497a3dc"],
     start: "2025-08-01",
@@ -1277,10 +1276,7 @@ const builderConfigs: Record<string, BuilderConfig> = {
     },
     breakdownFees: true,
   },
-  // Changes to fomo Perps' revenue methodology, including shared builder logic, require further approval before merging:
-  // a Trueo market depends on this data.
   "fomo-social-trading-perps": {
-    note: "Changes to this adapter's revenue methodology require further approval before merging: a Trueo market depends on this data.",
     addresses: ["0x2a2b6b093a9813fbd8cddae800c3d17d46460d17"],
     start: "2026-06-05",
     methodology: {
@@ -1983,8 +1979,6 @@ const hip3DexConfigs: Record<string, { dexId: string; start: string; deadFrom?: 
   "hyena": { dexId: "hyna", start: "2025-12-01", methodologyName: "Based and Ethena teams" },
   // "kinetiq-markets" fees/volume is handled by the standalone dexs/kinetiq-markets.ts (HIP-3 dex "mkts");
   // its builder codes are in the standalone dexs/kinetiq-interface.ts (perps) and dexs/kinetiq-interface-spot.ts
-  // Changes to tradeXYZ's revenue methodology, including shared HIP-3 deployer logic, require further approval before merging:
-  // a Trueo market depends on this data.
   "tradexyz": { dexId: "xyz", start: "2025-11-01", methodologyName: "Trade.xyz", note: "Changes to this adapter's revenue methodology require further approval before merging: a Trueo market depends on this data." },
   // Ventuals shut down 2026-06-19, halting all HIP-3 markets (incl. its
   // OPENAI/ANTHROPIC pre-IPO perps) and settling every open position.
@@ -2044,10 +2038,8 @@ const builderMarketListings: Record<string, { builder: string; market: Hyperliqu
   "evplusai-spot": { builder: "evplusai-perps", market: "spot", start: "2025-02-23" },
   "fan-app-spot": { builder: "fan-app-perps", market: "spot", start: "2025-09-06" },
   "floatout-outcome": { builder: "floatout", market: "outcome", start: "2026-05-05" },
-  // Changes to fomo Spot or Outcome revenue methodology require further approval before merging:
-  // a Trueo market depends on this data, including the shared fomo-perps builder configuration.
-  "fomo-spot": { builder: "fomo-perps", market: "spot", start: "2025-08-01", note: "Changes to this adapter's revenue methodology require further approval before merging: a Trueo market depends on this data." },
-  "fomo-outcome": { builder: "fomo-perps", market: "outcome", start: "2026-05-02", note: "Changes to this adapter's revenue methodology require further approval before merging: a Trueo market depends on this data." },
+  "fomo-spot": { builder: "fomo-perps", market: "spot", start: "2025-08-01" },
+  "fomo-outcome": { builder: "fomo-perps", market: "outcome", start: "2026-05-02" },
   "gdex-outcome": { builder: "gdex-perps", market: "outcome", start: "2026-05-05" },
   "gemwallet-spot": { builder: "gemwallet-perps", market: "spot", start: "2025-08-01" },
   "grider-spot": { builder: "grider-perps", market: "spot", start: "2026-03-08" },
