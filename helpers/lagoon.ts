@@ -16,8 +16,8 @@ const ABI = {
   HighWaterMarkUpdated: 'event HighWaterMarkUpdated(uint256 oldHighWaterMark, uint256 newHighWaterMark)',
 };
 
-// null: a release before v0.5.0, read like v0.5.0; getRolesStorage() still throws for anything that is not a Lagoon vault
-const MINT_ONLY_VERSIONS = [null, 'v0.5.0', 'v0.5.2'];
+// these mint the fee shares without a fee event; null: the oldest releases have no version(), and getRolesStorage() still throws for anything that is not a Lagoon vault
+const MINT_ONLY_VERSIONS = [null, 'v0.2.1', 'v0.4.0', 'v0.5.0', 'v0.5.2'];
 const FEE_TAKEN_VERSIONS = ['v0.6.0', 'v1.0.0'];
 // Lagoon FeeType order: management, performance, entry, exit
 const MANAGEMENT = 0;

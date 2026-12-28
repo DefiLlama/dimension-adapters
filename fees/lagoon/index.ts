@@ -38,7 +38,7 @@ const METRICS = {
   CURATORS_FEES: METRIC.CURATORS_FEES,
 }
 
-// a vault is closed by setting its NAV to 0 or almost 0 while shares are still out: one share is then worth less than one unit of the asset
+// a vault is closed by setting its NAV to 0 or almost 0 while shares are still out: one share (1e18) is then worth less than one unit of the asset
 const hasSharePrice = (assets: string, supply: string) => Number(supply) > 0 && Number(assets) * 1e18 / Number(supply) >= 1;
 
 // a vault whose supply and NAV both stayed the same earned nothing and minted no fee, so its logs are not read
