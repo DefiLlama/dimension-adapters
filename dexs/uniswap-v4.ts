@@ -182,6 +182,19 @@ const Configs: Record<string, IUniswapConfig> = {
       '0x80a4db534975a6e9c1f03541ded2d04341dbb818',
       '0x87cfd82fe78b79d2294f6af6f11d9f5484fde6c5',
       '0x3a026235ed092619f22aba8d22b4a28cee0aa024',
+      // Contracts that replaced them for the same round trips in the same pools, first swaps
+      // 2026-12-22..2026-12-28: about $490M of BSC volume in that week.
+      '0xbab4e36ae8af0b4336b528c38f1eedcaca9ce507',
+      '0xe8db90bfb0282fafd8f71aea26db0322ff6a1686',
+      '0x452b3495b3cd43316208dba39b432a40046e425f',
+      '0x780720f46b3931c51fb08740f1cc6e2806e4d561',
+      '0x812311b39bd0c657a5dba7d697549a50936fd944',
+      '0x9931dcfcd7e7c5f4a58dcdd72c80c8e37ad58887',
+      '0x7b08ac79285777140513a7f3f231711c6c925d67',
+      '0x57665b8c0a20bb7f1f36e3f44d643e8b21657cbb',
+      '0x2271e1e75035b920c61649dfa97993666edc5bb4',
+      '0x5cf7b61dff91cfb707e5691507fda3ec41c2507f',
+      '0xd9cce148053c04ea216960c66c57b94a49bb2802',
     ],
   },
   [CHAIN.MONAD]: {
