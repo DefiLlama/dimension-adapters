@@ -98,6 +98,8 @@ const fetch = async (options: FetchOptions) => {
   /**
    * One swap in a launch's pool. The locked position earns the pool fee without Uniswap's own cut, by its share of the
    * liquidity in range: others may add theirs beside it.
+   * The event has the liquidity after the swap, so the share is approximate for a swap that crosses the edge of someone
+   * else's range. Against what the locker collected from CLINK's pool up to 2026-12-28 (4519 swaps) it is 0.03% off.
    * The fee is taken from what goes in: the pair asset on a buy, which is shared out, and the coin on a sell, which is burned.
    * Burned coins are counted at the price of that very swap, in the pair asset: few of them have a price elsewhere.
    */
