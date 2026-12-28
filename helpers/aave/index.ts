@@ -111,6 +111,42 @@ async function getDaoSupplierInterest(options: FetchOptions, aTokenAddress: stri
   return supplySideInterestAccrued * daoScaledBalance * daoShares / (scaledTotalSupply * wrapperSupply)
 }
 
+// Aave uses the e-mode category bonus when the borrower is in e-mode and the collateral is in that category
+async function getEModeLiquidationBonuses(pool: AaveLendingPoolConfig, options: FetchOptions, liquidationEvents: Array<any>, reserveEModeCategories: { [reserve: string]: number }) {
+  const target = pool.lendingPoolProxy
+  const users = [...new Set(liquidationEvents.map((event: any) => sdk.util.normalizeAddress(event.user)))]
+  // forks without e-mode revert here and keep the reserve bonus
+  const modes = await options.api.multiCall({ abi: AaveAbis.getUserEMode, target, calls: users, permitFailure: true })
+  const userEMode: { [user: string]: number } = {}
+  users.forEach((user, i) => { userEMode[user] = Number(modes[i] ?? 0) })
+
+  const bonuses: { [key: string]: number } = {}
+  const categoryIds = [...new Set(Object.values(userEMode).filter(Boolean))]
+  if (!categoryIds.length) return bonuses
+
+  const categories = await options.api.multiCall({ abi: AaveAbis.getEModeCategoryData, target, calls: categoryIds, permitFailure: true })
+  // the collateral bitmap exists from v3.2, earlier versions keep the category in the reserve config
+  const bitmaps = await options.api.multiCall({ abi: AaveAbis.getEModeCategoryCollateralBitmap, target, calls: categoryIds, permitFailure: true })
+  const collaterals = [...new Set(liquidationEvents.map((event: any) => sdk.util.normalizeAddress(event.collateralAsset)))]
+  const reserveIds: { [reserve: string]: number } = {}
+  if (bitmaps.some((bitmap: any) => bitmap != null)) {
+    const reserveData = await options.api.multiCall({ abi: AaveAbis.getPoolReserveData, target, calls: collaterals, permitFailure: true })
+    collaterals.forEach((asset, i) => { if (reserveData[i]) reserveIds[asset] = Number(reserveData[i].id) })
+  }
+
+  for (const event of liquidationEvents) {
+    const user = sdk.util.normalizeAddress(event.user)
+    const collateral = sdk.util.normalizeAddress(event.collateralAsset)
+    const i = categoryIds.indexOf(userEMode[user])
+    if (i < 0 || !categories[i]) continue
+    const inCategory = bitmaps[i] != null
+      ? reserveIds[collateral] !== undefined && ((BigInt(bitmaps[i]) >> BigInt(reserveIds[collateral])) & 1n) === 1n
+      : reserveEModeCategories[collateral] === userEMode[user]
+    if (inCategory) bonuses[`${user}:${collateral}`] = Number(categories[i].liquidationBonus)
+  }
+  return bonuses
+}
+
 export async function getPoolFees(pool: AaveLendingPoolConfig, options: FetchOptions, balances: {
   dailyFees: sdk.Balances,
   dailySupplySideRevenue: sdk.Balances,
@@ -441,24 +477,26 @@ export async function getPoolFees(pool: AaveLendingPoolConfig, options: FetchOpt
         ? liquidationLogs
         : liquidationLogs.filter(log => !excludedTxHashes.has(String(log.transactionHash).toLowerCase())).map(log => log.args)
       if (liquidationEvents.length > 0) {
-        const liquidationProtocolFees = (await options.api.multiCall({
+        const poolReserveConfigs = (await options.api.multiCall({
           abi: AaveAbis.getConfiguration,
           target: pool.lendingPoolProxy,
           calls: reservesList,
-        })).map((config: any) => {
-          return Number(decodeReserveConfig(config.data).liquidationProtocolFee)
-        })
+        })).map((config: any) => decodeReserveConfig(config.data))
     
         const reserveLiquidationConfigs: {[key: string]: {
           bonus: number;
           protocolFee: number;
         }} = {}
+        const reserveEModeCategories: {[key: string]: number} = {}
         for (let i = 0; i < reservesList.length; i++) {
-          reserveLiquidationConfigs[sdk.util.normalizeAddress(reservesList[i])] = {
+          const reserve = sdk.util.normalizeAddress(reservesList[i])
+          reserveLiquidationConfigs[reserve] = {
             bonus: Number(reserveConfigs[i].liquidationBonus),
-            protocolFee: liquidationProtocolFees[i],
+            protocolFee: Number(poolReserveConfigs[i].liquidationProtocolFee),
           }
+          reserveEModeCategories[reserve] = Number(poolReserveConfigs[i].eModeCategory)
         }
+        const eModeBonuses = await getEModeLiquidationBonuses(pool, options, liquidationEvents, reserveEModeCategories)
   
         for (const event of liquidationEvents) {
           /**
@@ -484,7 +522,7 @@ export async function getPoolFees(pool: AaveLendingPoolConfig, options: FetchOpt
            */
     
           const e = Number(event.liquidatedCollateralAmount)
-          const x = reserveLiquidationConfigs[sdk.util.normalizeAddress(event.collateralAsset)].bonus / PercentageMathDecimals
+          const x = (eModeBonuses[`${sdk.util.normalizeAddress(event.user)}:${sdk.util.normalizeAddress(event.collateralAsset)}`] ?? reserveLiquidationConfigs[sdk.util.normalizeAddress(event.collateralAsset)].bonus) / PercentageMathDecimals
           const y = reserveLiquidationConfigs[sdk.util.normalizeAddress(event.collateralAsset)].protocolFee / PercentageMathDecimals
 
           // protocol fees from liquidation bonus, if no bonus (x = 0), expect b = b2
