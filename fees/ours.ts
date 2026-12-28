@@ -2,6 +2,7 @@ import type { FetchOptions, SimpleAdapter } from '../adapters/types'
 import { CHAIN } from '../helpers/chains'
 import ADDRESSES from '../helpers/coreAssets.json'
 import { amount, emitter, standardEvents } from '../helpers/ours'
+import { addTokensReceived } from '../helpers/token'
 import { ZeroAddress } from 'ethers'
 
 // BSC deployments from https://ours.meme. ProjectRegistry locks policy version 1.
@@ -9,12 +10,19 @@ import { ZeroAddress } from 'ethers'
 const registry = '0xb72Ff2B666C066C71BB899AD8b34F399841b35c9'
 const markets = '0x304F87f7b870342F73167DcC7eDe22FA1b527F4a'
 const referrals = '0x2A436D3ebAFD68C123b02FAb1f24eF57F64a023c'
+const marketFactory = '0xc3770115ADDC80403650A088a558c4cF8Ef37CeA'
+const sequencerVault = '0xBdf8fCb131827A8C3C81aa9b7ac54F0F436C3deC'
+const treasury = '0x583dE3F000F10a794e8CF91807758cBdd7eb97dc'
 const { USDC, WBNB } = ADDRESSES.bsc
 const position = 'Position fees'
 const liquidation = 'Liquidation fees'
 const profit = 'Profit contributions'
 const curve = 'Curve fees'
+const creation = 'Market creation fees'
+const order = 'Gasless order fees'
 const platform = 'Platform allocation'
+const creationToTreasury = 'Market creation fees to treasury'
+const orderToTreasury = 'Gasless order fees to treasury'
 const project = 'Project allocation'
 const referral = 'Referral rebates'
 const keeper = 'Liquidators'
@@ -65,6 +73,21 @@ async function fetch(options: FetchOptions) {
     const risk = amount(log.args.eventData, 'riskReserveAmount')
     dailyFees.add(USDC, risk, profit)
     dailySupplySideRevenue.add(USDC, risk, reserve)
+  }
+
+  const creationFees = await addTokensReceived({ options, target: treasury, token: USDC, fromAddressFilter: marketFactory })
+  dailyFees.add(creationFees, creation)
+  dailyRevenue.add(creationFees, creationToTreasury)
+
+  // TransferredOut is router-only, so user withdrawals from the vault are not counted.
+  const vaultPayments = await options.getLogs({
+    target: sequencerVault,
+    eventAbi: 'event TransferredOut(address indexed account, address indexed token, uint256 amount, address receiver)',
+  })
+  for (const payment of vaultPayments) {
+    if (lower(payment.token) !== lower(USDC) || lower(payment.receiver) !== lower(treasury)) continue
+    dailyFees.add(USDC, payment.amount, order)
+    dailyRevenue.add(USDC, payment.amount, orderToTreasury)
   }
 
   const active = unique(charges.map(c => c.source))
@@ -155,8 +178,14 @@ const feeDetails = {
   [liquidation]: 'Collateral actually collected at liquidation.',
   [profit]: 'Actual profitable-close contribution to the risk reserve.',
   [curve]: 'CurveBuy and CurveSell fees in the quote asset.',
+  [creation]: 'Flat USDC fee paid by creators for each new perpetual market.',
+  [order]: 'Flat USDC fee per order when the platform pays the gas for the trader.',
 }
-const revenueDetails = { [platform]: 'Platform rate on the post-rebate fee at execution, rounded down per charge. Later distribution rounding and conversion may differ.' }
+const revenueDetails = {
+  [platform]: 'Platform rate on the post-rebate fee at execution, rounded down per charge. Later distribution rounding and conversion may differ.',
+  [creationToTreasury]: 'Market creation fees, sent in full to the treasury.',
+  [orderToTreasury]: 'Gasless order fees, sent in full to the treasury.',
+}
 const adapter: SimpleAdapter = {
   version: 2,
   chains: [CHAIN.BSC],
@@ -164,10 +193,10 @@ const adapter: SimpleAdapter = {
   pullHourly: true,
   fetch,
   methodology: {
-    Fees: 'Gross trading fees and contributions on execution. FeePool credits, distributions, claims and all token taxes are excluded.',
-    UserFees: 'Trading charges paid by users.',
-    Revenue: revenueDetails[platform],
-    ProtocolRevenue: revenueDetails[platform],
+    Fees: 'Position, liquidation and bonding curve fees, the risk reserve contribution on profitable closes, market creation fees and gasless order fees. Excludes buy and sell taxes on launched tokens.',
+    UserFees: 'Position, liquidation and bonding curve fees, risk reserve contributions, market creation fees and gasless order fees paid by users.',
+    Revenue: 'Platform share of position and bonding curve fees after referral rebates, plus all market creation and gasless order fees.',
+    ProtocolRevenue: 'Platform share of position and bonding curve fees after referral rebates, plus all market creation and gasless order fees, kept by the protocol.',
     SupplySideRevenue: 'Referrals, project participants, liquidators, LPs and the insurance reserve.',
   },
   breakdownMethodology: {
