@@ -1863,6 +1863,22 @@ const builderConfigs: Record<string, BuilderConfig> = {
     },
     breakdownFees: true,
   },
+  "arkk-perps": {
+    addresses: ["0x6846cd9c426054103eea9dac05ca5d620c4b5d29"],
+    start: "2026-12-10",
+    market: "perps",
+    methodology: {
+      Volume:
+        "Notional volume of Hyperliquid perpetual trades routed through Arkk with its builder code.",
+      Fees:
+        "Builder code fees (0.05%) paid by users on Hyperliquid perpetual trades executed through Arkk; excludes Hyperliquid base trading fees.",
+      Revenue:
+        "Gross builder code fees collected by Arkk from Hyperliquid perpetual trades.",
+      ProtocolRevenue:
+        "Gross builder code fees collected by Arkk from Hyperliquid perpetual trades.",
+    },
+    breakdownFees: true,
+  },
 };
 
 
@@ -2124,6 +2140,7 @@ const builderMarketListings: Record<string, { builder: string; market: Hyperliqu
   "velo-data-spot": { builder: "velo-data-perps", market: "spot", start: "2025-12-19" },
   "vergex-spot": { builder: "vergex-perps", market: "spot", start: "2025-11-14" },
   "wunder-spot": { builder: "wunder-perps", market: "spot", start: "2025-10-19" },
+  "arkk-spot": { builder: "arkk-perps", market: "spot", start: "2026-12-23" },
 };
 
 // Build dexs protocols (builder + HIP3 dex)
