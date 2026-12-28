@@ -28,6 +28,7 @@ const denominationCGId: Record<string, string> = {
 	ETH: "ethereum",
 	SOL: "solana",
 	XRP: "ripple",
+	EUR: "euro-coin", // EURC as the EUR price
 };
 
 // Midas oracles quote an mToken in its denomination (USD when none is set), so a value priced by one is in that unit
@@ -41,6 +42,7 @@ interface TokenConfig {
 	oracle: string;
 	denomination?: string;
 	vaults?: string[];
+	navFrom?: number; // unix time of the feed's first real NAV; earlier windows skip NAV yield (initial placeholder prices)
 }
 
 const config: Record<string, Record<string, TokenConfig>> = {
@@ -222,6 +224,61 @@ const config: Record<string, Record<string, TokenConfig>> = {
 				"0x027838c5f105490cadc36340Ff2Fe6c697690Adb",
 			],
 		},
+		mWIN: {
+			address: "0x4E72025984424E52838cf8953E2863eFf036B67A",
+			oracle: "0x1725A66D810C0775f6B3B0FD85646D371dA19517",
+			navFrom: 1785310595, // round 11 (2026-07-29), placeholder 1.0 -> 130,000 NAV basis
+			vaults: [
+				"0xF7F1b944FCDe7805F6Ef3088817145d2eB667db4",
+				"0x605704d7b36d1677a8d242ded68eD505523c7924",
+				"0x14fECa41FB9541Fd8f61a6bA6304c5b706709fca",
+				"0x078b0858F609Beb26098379fB504763766b6f128",
+			],
+		},
+		mGLOeuro: {
+			address: "0x2F8bae126b8d416C009b82Ccd60e4f9cAbbd7702",
+			oracle: "0x8B7B1689396ef4468df1c0faB181D29B47089609",
+			denomination: "EUR",
+			navFrom: 1793042783, // round 3 (2026-10-26), placeholder 100,000 -> 1.0 NAV basis
+			vaults: [
+				"0xE0Dcf20b0460e1f9222528F3997F9D71Ad6375C5",
+				"0x1E9f04408FF38d1FB70CE939fC87D26D61F6F758",
+			],
+		},
+		mArb: {
+			address: "0xee53eE4c6532cF81B63EA49bE4bbDB0c2aB398be",
+			oracle: "0xDf5B71c27A3639455B160e0D78D6D3248EA5a718",
+			vaults: [
+				"0xf61D9C28F01396C11159e0DAE2aA046d74BB0AC0",
+				"0xEB3Ca1951a1F261e270b8A954EC57B5DF9Fe7725",
+			],
+		},
+		mArbETH: {
+			address: "0x6D8a6E97446D858a1D1564BBDB4638429015DBe8",
+			oracle: "0x3445F16666D3f81F6bEf93b14830E32C999D72DF",
+			denomination: "ETH",
+			vaults: [
+				"0x5AaD78C4cAfBC3Cd09fD541abC9c64a0Ba443C5F",
+				"0x1279aa6e131D420b829a68bb639247E04e210056",
+			],
+		},
+		mArbBTC: {
+			address: "0xF44bCadd42f1Dace4e2E52Fe3bdA082148bcBFD3",
+			oracle: "0x4c7e246F09c4D3FA8d20691dd532C599cBF2d5FD",
+			denomination: "BTC",
+			vaults: [
+				"0x5F19515a285A661C2ca31D868241424Ed9c930F5",
+				"0x87E88E291CC59591e0bBbAe5f6c37D4E3d75aE2a",
+			],
+		},
+		mSL: {
+			address: "0x76CC16608aA7Cd32631bb151801bb095313F7bbd",
+			oracle: "0x12570b84b633629b1DB532fD3420F34a30ACfc68",
+			vaults: [
+				"0xD0Bbc3a811E3a3502A07B130346DCc4cc9355c95",
+				"0x8Bee3870Ad8293dcE79E6f4cb049F7531Bd57c22",
+			],
+		},
 	},
 	[CHAIN.BASE]: {
 		mTBILL: {
@@ -255,7 +312,15 @@ const config: Record<string, Record<string, TokenConfig>> = {
 				"0x2B7e9c9a72a31e4299F735D6e13445B320701Df1",
 				"0xA80F9BfFff91CBC13314fEfD05560032aF018F18",
 			],
-		}
+		},
+		mSL: {
+			address: "0x34BDdA6beb128130158811E5b881Da67902325B2",
+			oracle: "0xc4Fb2B5Ddd40764914B1A3C38a01079259Ab31C5",
+			vaults: [
+				"0xFecc6FDFF76fB2A2De42B787dC3D02B634a8b6D9",
+				"0x5CB155D19696ED296dc4942BEDB6EEc69367c332",
+			],
+		},
 	},
 	[CHAIN.OPTIMISM]: {
 		mRe7ETH: {
@@ -410,6 +475,23 @@ const config: Record<string, Record<string, TokenConfig>> = {
 				"0x3359F3ADB4a8844DfB4416f56A454b144332Dacb",
 			],
 		},
+		mArb: {
+			address: "0x19d1B398C195C429DB145B7aD75bE29F9913B5c9",
+			oracle: "0xb24A6A9727d3367B9E9f6B5EdCBB5b442dE7693c",
+			vaults: [
+				"0x7AFfB550f095630dAC6Db7eB7d15765c7F4E4c53",
+				"0x68B65f5F720F2dC46ceE69AC56E1F339074a2E5E",
+			],
+		},
+		mArbBTC: {
+			address: "0xF0303A66b7E6BdACAa973887f32e34EF8683a6FD",
+			oracle: "0x81e7a2DF3528C8403F6C9877FaB056b2a655DCF7",
+			denomination: "BTC",
+			vaults: [
+				"0xC6Bc5cC99CC3F16422922B90D922b5C04E81e910",
+				"0x8Cb24639755315573943500a726d1391cd77CEF9",
+			],
+		},
 	},
 	[CHAIN.PLASMA]: {
 		mHYPER: {
@@ -491,7 +573,7 @@ const config: Record<string, Record<string, TokenConfig>> = {
 };
 
 const fetch = async (options: FetchOptions) => {
-	const { chain, createBalances, fromApi, toApi, api, getLogs } = options;
+	const { chain, createBalances, fromApi, toApi, api, getLogs, startTimestamp } = options;
 	const dailyFees = createBalances();
 	const dailyRevenue = createBalances();
 	const dailySupplySideRevenue = createBalances();
@@ -518,6 +600,7 @@ const fetch = async (options: FetchOptions) => {
 		const tDecimals = tokenDecimals[i];
 		const oDecimals = oracleDecimals[i];
 		if (!supply || !priceBefore || !priceAfter || tDecimals == null || oDecimals == null) return;
+		if (token.navFrom && startTimestamp < token.navFrom) return;
 
 		const priceChange = Number(priceAfter) - Number(priceBefore);
 
@@ -636,7 +719,7 @@ const adapter: SimpleAdapter = {
 		[CHAIN.ROBINHOOD]: { fetch, start: "2026-06-30" },
 		[CHAIN.XLAYER]: { fetch, start: "2026-11-13" },
 	},
-	allowNegativeValue: true,
+	allowNegativeValue: true, // NAV can fall on a day the oracle marks a loss
 	methodology: {
 		Fees: "Net yield accrued to mToken holders (NAV appreciation) plus redemption and deposit fees (instant + request-based) charged by the protocol.",
 		Revenue: "Redemption and deposit fees collected by Midas from both instant and request-based operations. Management and performance fees are deducted before NAV publication.",
