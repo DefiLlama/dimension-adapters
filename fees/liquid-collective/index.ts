@@ -40,7 +40,8 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   // The service fee is charged by minting new lsETH to the collector, not by reducing the
   // exchange rate, so the rate growth below is already net of it. Gross it back up to get
   // the total rewards before the fee.
-  const lsEthHoldersYield = (totalUnderlyingSupplyAfter / totalSupplyAfter - totalUnderlyingSupplyBefore / totalSupplyBefore) * (totalSupplyAfter / 1e18) * 1e18;
+  // Start supply stands in for the pre-report supply the report pays; end supply misses lsETH redeemed in the report tx.
+  const lsEthHoldersYield = (totalUnderlyingSupplyAfter / totalSupplyAfter - totalUnderlyingSupplyBefore / totalSupplyBefore) * (totalSupplyBefore / 1e18) * 1e18;
   const dailyLsEthHoldersYield = lsEthHoldersYield / (1 - protocolFeeRate);
 
   // MEV and execution rewards
