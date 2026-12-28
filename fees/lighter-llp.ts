@@ -43,6 +43,7 @@ const breakdownMethodology = {
 }
 
 const adapter: SimpleAdapter = {
+  note: "Changes to this adapter's revenue methodology require further approval before merging: a Trueo market depends on this data.",
   version: 1, // the source only serves daily buckets
   fetch,
   chains: [CHAIN.ZK_LIGHTER],

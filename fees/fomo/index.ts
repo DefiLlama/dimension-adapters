@@ -1,6 +1,3 @@
-// Changes to this adapter's revenue methodology require further approval before merging:
-// a Trueo market depends on this data.
-
 import ADDRESSES from '../../helpers/coreAssets.json'
 import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
@@ -107,7 +104,6 @@ const breakdownMethodology = {
 }
 
 const adapter: SimpleAdapter = {
-  note: "Changes to this adapter's revenue methodology require further approval before merging: a Trueo market depends on this data.",
   version: 1,
   fetch,
   prefetch: prefetch as any,
