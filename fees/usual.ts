@@ -37,10 +37,10 @@ import { METRIC } from '../helpers/metrics';
 
 const methodology = {
   Fees: 'Yields from underlying assets, usual stability loan interests, total USD0 redemption fees, USD0++ early unstake fees and the swap fees of the treasury\'s Uniswap V3 positions. Liquidity that the treasury withdraws and collects in the same transaction is not counted.',
-  Revenue: 'Fees kept by Usual (treasury and USUAL holders), excluding the USD0 paid to sUSD0 and USD0a stakers and the Euler vault interest paid to lenders.',
+  Revenue: 'Fees kept by Usual (treasury and USUAL holders), excluding the USD0 paid to sUSD0 and USD0a stakers and the Euler vault fee paid to the Euler DAO.',
   ProtocolRevenue: 'Revenue kept by the Usual treasury, net of the USD0 paid out to USUALx lockers.',
   HoldersRevenue: 'USD0 paid to USUALx lockers from RWA yield, plus USUAL early unstake penalties distributed to USUALx stakers or burnt.',
-  SupplySideRevenue: 'USD0 paid to sUSD0 and USD0a stakers from RWA yield, and Euler vault interest paid to lenders.',
+  SupplySideRevenue: 'USD0 paid to sUSD0 and USD0a stakers from RWA yield, and the Euler vault fee paid to the Euler DAO.',
 }
 const RDMUSD0 = '0x6ec631c19372d5a9345Ec4aeED93BA9eb0A45F77'
 const DaoCollateral = '0xde6e1F680C4816446C8D515989E2358636A38b04'
@@ -353,8 +353,9 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
     })
   }
 
-  // the Euler vault curator fee goes to the Usual treasury
-  await getEulerVaultFee(options, { dailyFees, dailyRevenue: dailyProtocolRevenue, dailySupplySideRevenue }, EULER_VAULTS)
+  // the Usual treasuries hold ~100% of the vault shares, so the lender interest is protocol revenue
+  // the vault has no fee receiver, so its interest fee goes to the Euler DAO and is supply side
+  await getEulerVaultFee(options, { dailyFees, dailyRevenue: dailySupplySideRevenue, dailySupplySideRevenue: dailyProtocolRevenue }, EULER_VAULTS)
   dailyRevenue.add(dailyProtocolRevenue)
   dailyRevenue.add(dailyHoldersRevenue)
 
@@ -392,7 +393,7 @@ const adapter: Adapter = {
       "RWA Yield": "RWA treasury yield minus the USD0 paid to sUSD0 and USD0a stakers",
       "Early Unstake penalty": 'Includes fees for early unstake of USD0++ at floor price and the USUAL tokens committed for early unstake',
       [METRIC.LP_FEES]: "Swap fees collected from the treasury's Uniswap V3 positions, without the liquidity withdrawn in the same transaction",
-      'Assets Yields': 'Curator fee on the Usual Euler vault interest',
+      'Assets Yields': 'Interest earned by the Usual treasuries as lenders in the Usual Euler vault, after the Euler DAO fee',
     },
     ProtocolRevenue: {
       [METRIC.MANAGEMENT_FEES]: 'Management fees harvested on the USD0++ and USD0a vaults',
@@ -400,11 +401,11 @@ const adapter: Adapter = {
       "RWA Yield": "RWA treasury yield minus the USD0 paid to sUSD0, USD0a stakers and USUALx lockers",
       "Early Unstake penalty": 'Fees for early unstake of USD0++ at floor price',
       [METRIC.LP_FEES]: "Swap fees collected from the treasury's Uniswap V3 positions, without the liquidity withdrawn in the same transaction",
-      'Assets Yields': 'Curator fee on the Usual Euler vault interest',
+      'Assets Yields': 'Interest earned by the Usual treasuries as lenders in the Usual Euler vault, after the Euler DAO fee',
     },
     SupplySideRevenue: {
       "RWA Yield To USD0 Stakers": "USD0 distributed to sUSD0 and USD0a stakers from RWA treasury yields",
-      'Assets Yields': 'Euler vault interest paid to lenders',
+      'Assets Yields': 'Interest fee of the Usual Euler vault, paid to the Euler DAO',
     },
     HoldersRevenue: {
       "RWA Yield": "USD0 distributed to USUALx lockers from RWA treasury yields",
