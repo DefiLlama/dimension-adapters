@@ -9,20 +9,21 @@ const V3_LOCKER = '0x72C44d8cF708B603809894abAFbDdDDC524B1C3D';
 const V4_LOCKER = '0xCe27b9e26Ca4B81FF8700645ef23e9eCa77fEC8B';
 const CURVE = '0xCD93D46DDD3F8dCa6ae2d4Fb09e96424E1F6C5aa';
 const TAX_DESK = '0x47A4c0F19ff976EA3dFDfFB0B17254806272dBCb';
-const FROM_BLOCK = 26716665; // the lockers were deployed in this block, the curve and the tax desk later
+const FROM_BLOCK = 26716665; // just before the lockers were deployed
 
 // https://developers.uniswap.org/contracts/v4/deployments and https://developers.uniswap.org/contracts/v3/reference/deployments/ethereum-deployments
 const V4_POOL_MANAGER = '0x000000000004444c5dc75cB358380D2e3dE08A90';
 const V4_POSITIONS = '0xbD216513d74C8cf14cf4747E6AaA6420FF64ee9e';
+const V4_STATE_VIEW = '0x7fFE42C4a5DEeA5b0feC41C94C136Cf115597227';
 const V3_FACTORY = '0x1F98431c8aD98523631AE4a59f267346ea31F984';
 const V3_POSITIONS = '0xC36442b4a4522E871399CD717aBDD847Ab11FE88';
 
 const ABI = {
   positionLocked: 'event PositionLocked(address indexed token, uint256 indexed positionId, address quoteToken, address indexed creatorFeeRecipient, uint16 protocolFeeBps)',
   v4Swap: 'event Swap(bytes32 indexed id, address indexed sender, int128 amount0, int128 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick, uint24 fee)',
-  v4ProtocolFee: 'event ProtocolFeeUpdated(bytes32 indexed id, uint24 protocolFee)',
+  v4Slot0: 'function getSlot0(bytes32 poolId) view returns (uint160 sqrtPriceX96, int24 tick, uint24 protocolFee, uint24 lpFee)',
   v4PositionLiquidity: 'function getPositionLiquidity(uint256) view returns (uint128)',
-  v3ProtocolFee: 'event SetFeeProtocol(uint8 feeProtocol0Old, uint8 feeProtocol1Old, uint8 feeProtocol0New, uint8 feeProtocol1New)',
+  v3Slot0: 'function slot0() view returns (uint160 sqrtPriceX96, int24 tick, uint16 observationIndex, uint16 observationCardinality, uint16 observationCardinalityNext, uint8 feeProtocol, bool unlocked)',
   v3Swap: 'event Swap(address indexed sender, address indexed recipient, int256 amount0, int256 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick)',
   curveTrade: 'event CurveTrade(address indexed token, address indexed trader, address indexed recipient, bool isBuy, uint256 quoteAmount, uint256 tokenAmount, uint256 fee, uint256 reserve, uint256 sold)',
   curveListed: 'event CurveListed(address indexed token, address indexed pair, address indexed caller, uint256 quoteAmount, uint256 tokenAmount, uint256 tokensBurned, uint256 liquidityBurned, uint256 callerPaid, uint256 protocolPaid)',
@@ -35,8 +36,6 @@ const ABI = {
 };
 
 const V4_SWAP_TOPIC = ethers.id('Swap(bytes32,address,int128,int128,uint160,uint128,int24,uint24)');
-const V4_PROTOCOL_FEE_TOPIC = ethers.id('ProtocolFeeUpdated(bytes32,uint24)');
-const DYNAMIC_FEE = 0x800000; // set in a pool key whose fee comes from its hook
 const PIPS = 1e6;
 const BPS = 1e4;
 
@@ -52,12 +51,6 @@ const LABELS = {
   TRADING_BUYBACK: 'Trading Fees To CLINK Burners',
   TAX_BUYBACK: 'Tax Service Fees To CLINK Burners',
   CLINK_BURN: 'CLINK Trading Fees Burned',
-};
-
-/** The last of `changes` made before `log`: what was in force when it happened. */
-const inForceAt = (changes: any[], log: any) => {
-  const before = (a: any, b: any) => Number(a.blockNumber) - Number(b.blockNumber) || Number(a.logIndex) - Number(b.logIndex);
-  return changes.filter((i) => before(i, log) < 0).sort(before).pop()?.args;
 };
 
 type Launch = { token: string; quote: string; positionId: string; protocolBps: number; buybackBps: number };
@@ -79,7 +72,6 @@ const fetch = async (options: FetchOptions) => {
     dailyRevenue.add(quote, amount, label);
     dailyHoldersRevenue.add(quote, amount, label);
   };
-  /** A trading fee paid in the pair asset: the creator's part, the treasury's, and what is kept for whoever burns CLINK. */
   const shareTradingFee = (quote: string, fee: number, protocolBps: number, buybackBps: number) => {
     dailyFees.add(quote, fee, METRIC.TRADING_FEES);
     dailySupplySideRevenue.add(quote, fee * (BPS - protocolBps) / BPS, LABELS.CREATORS);
@@ -95,19 +87,13 @@ const fetch = async (options: FetchOptions) => {
     }));
   };
 
-  /**
-   * One swap in a launch's pool. The locked position earns the pool fee without Uniswap's own cut, by its share of the
-   * liquidity in range: others may add theirs beside it.
-   * The event has the liquidity after the swap, so the share is approximate for a swap that crosses the edge of someone
-   * else's range. Against what the locker collected from CLINK's pool up to 2026-12-28 (4519 swaps) it is 0.03% off.
-   * The fee is taken from what goes in: the pair asset on a buy, which is shared out, and the coin on a sell, which is burned.
-   * Burned coins are counted at the price of that very swap, in the pair asset: few of them have a price elsewhere.
-   */
-  const addPoolSwap = (launch: Launch, quoteIn: number, quoteOut: number, poolFee: number, lpFee: number, ownLiquidity: number, liquidity: number) => {
+  // Buy fees are paid in the quote asset and shared; sell fees are paid in the coin and burned, valued at that swap's price.
+  // Third-party liquidity in the same pool earns its own share of the fee.
+  const addPoolSwap = (launch: Launch, quoteIn: number, poolFee: number, lpFee: number, ownLiquidity: number, liquidity: number) => {
     const earned = lpFee * (liquidity > ownLiquidity ? ownLiquidity / liquidity : 1);
     if (quoteIn > 0) return shareTradingFee(launch.quote, quoteIn * earned, launch.protocolBps, launch.buybackBps);
-    if (quoteOut <= 0 || poolFee >= 1) return;
-    const burned = quoteOut * earned / (1 - poolFee);
+    if (quoteIn === 0 || poolFee >= 1) return;
+    const burned = -quoteIn * earned / (1 - poolFee);
     dailyFees.add(launch.quote, burned, METRIC.TRADING_FEES);
     if (launch.token.toLowerCase() === CLINK.toLowerCase()) toHolders(launch.quote, burned, LABELS.CLINK_BURN);
     else dailySupplySideRevenue.add(launch.quote, burned, LABELS.BURNED_COINS);
@@ -118,35 +104,23 @@ const fetch = async (options: FetchOptions) => {
   if (v4Launches.length) {
     const keys = await api.multiCall({ target: V4_LOCKER, abi: ABI.poolKeyOf, calls: v4Launches.map((i) => i.token) });
     const liquidities = await api.multiCall({ target: V4_POSITIONS, abi: ABI.v4PositionLiquidity, calls: v4Launches.map((i) => i.positionId) });
-    const pools: Record<string, { launch: Launch; key: any; liquidity: number }> = {};
-    keys.forEach((key: any, i: number) => {
-      const id = ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode(
-        ['address', 'address', 'uint24', 'int24', 'address'], [key.currency0, key.currency1, key.fee, key.tickSpacing, key.hooks]));
-      pools[id] = { launch: v4Launches[i], key, liquidity: Number(liquidities[i]) };
-    });
-    const swaps = await getLogs({ target: V4_POOL_MANAGER, eventAbi: ABI.v4Swap, topics: [V4_SWAP_TOPIC, Object.keys(pools)] as any, onlyArgs: false });
-    // A pool opens without a cut for Uniswap, so these events are its whole history. Only anti-snipe pools need them.
-    const dynamicPools = Object.keys(pools).filter((id) => Number(pools[id].key.fee) === DYNAMIC_FEE);
-    const cuts = dynamicPools.length ? await getLogs({
-      target: V4_POOL_MANAGER, eventAbi: ABI.v4ProtocolFee, topics: [V4_PROTOCOL_FEE_TOPIC, dynamicPools] as any, fromBlock: FROM_BLOCK, onlyArgs: false,
-    }) : [];
-    swaps.forEach((log: any) => {
-      const swap = log.args;
-      const id = swap.id.toLowerCase();
-      const { launch, key, liquidity } = pools[id];
-      const quoteIs0 = launch.quote.toLowerCase() === key.currency0.toLowerCase();
-      const quoteDelta = Number(quoteIs0 ? swap.amount0 : swap.amount1); // from the trader's side: below zero is paid in
-      const poolFee = Number(swap.fee) / PIPS;
-      // The event has Uniswap's cut and the pool fee as one figure: poolFee = cut + fee - cut * fee. The key has the
-      // pool fee alone, except in anti-snipe pools: their fee comes from the hook, so there the cut is looked up.
-      const keyFee = Number(key.fee);
-      let uniswapCut = (poolFee - keyFee / PIPS) / (1 - keyFee / PIPS);
-      if (keyFee === DYNAMIC_FEE) {
-        const cut = Number(inForceAt(cuts.filter((i: any) => i.args.id.toLowerCase() === id), log)?.protocolFee ?? 0);
-        const zeroForOne = quoteDelta < 0 === quoteIs0;
-        uniswapCut = (zeroForOne ? cut % 4096 : cut >> 12) / PIPS; // twelve bits for each direction
-      }
-      addPoolSwap(launch, -quoteDelta, quoteDelta, poolFee, poolFee - uniswapCut, liquidity, Number(swap.liquidity));
+    const poolIds = keys.map((key: any) => ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode(
+      ['address', 'address', 'uint24', 'int24', 'address'], [key.currency0, key.currency1, key.fee, key.tickSpacing, key.hooks])));
+    const slot0s = await api.multiCall({ target: V4_STATE_VIEW, abi: ABI.v4Slot0, calls: poolIds });
+    const pools = Object.fromEntries(poolIds.map((id: string, i: number) => [id, {
+      launch: v4Launches[i],
+      quoteIs0: v4Launches[i].quote.toLowerCase() === keys[i].currency0.toLowerCase(),
+      liquidity: Number(liquidities[i]),
+      protocolFee: Number(slot0s[i].protocolFee),
+    }]));
+    const swaps = await getLogs({ target: V4_POOL_MANAGER, eventAbi: ABI.v4Swap, topics: [V4_SWAP_TOPIC, poolIds] as any });
+    swaps.forEach((swap: any) => {
+      const { launch, quoteIs0, liquidity, protocolFee } = pools[swap.id.toLowerCase()];
+      const quoteIn = -Number(quoteIs0 ? swap.amount0 : swap.amount1); // V4 amounts are signed from the trader's side
+      const zeroForOne = quoteIn > 0 === quoteIs0;
+      const uniswapCut = (zeroForOne ? protocolFee & 0xfff : protocolFee >> 12) / PIPS;
+      const poolFee = Number(swap.fee) / PIPS; // includes Uniswap's cut
+      addPoolSwap(launch, quoteIn, poolFee, poolFee - uniswapCut, liquidity, Number(swap.liquidity));
     });
   }
 
@@ -155,20 +129,19 @@ const fetch = async (options: FetchOptions) => {
   if (v3Launches.length) {
     const positions = await api.multiCall({ target: V3_POSITIONS, abi: ABI.positions, calls: v3Launches.map((i) => i.positionId) });
     const pools: string[] = await api.multiCall({ target: V3_FACTORY, abi: ABI.getPool, calls: positions.map((i: any) => ({ params: [i.token0, i.token1, i.fee] })) });
-    const swaps = await getLogs({ targets: pools, eventAbi: ABI.v3Swap, flatten: false, onlyArgs: false });
-    // a pool opens without a cut for Uniswap, so these events are its whole history
-    const cuts = await getLogs({ targets: pools, eventAbi: ABI.v3ProtocolFee, flatten: false, fromBlock: FROM_BLOCK, onlyArgs: false });
+    const slot0s = await api.multiCall({ abi: ABI.v3Slot0, calls: pools });
+    const swaps = await getLogs({ targets: pools, eventAbi: ABI.v3Swap, flatten: false });
     swaps.forEach((logs: any[], i: number) => {
       const launch = v3Launches[i];
       const quoteIs0 = positions[i].token0.toLowerCase() === launch.quote.toLowerCase();
       const poolFee = Number(positions[i].fee) / PIPS;
-      logs.forEach((log: any) => {
-        const swap = log.args;
-        const quoteDelta = Number(quoteIs0 ? swap.amount0 : swap.amount1); // from the pool's side: above zero is paid in
-        const cut = inForceAt(cuts[i], log);
-        const feeIs0 = quoteDelta > 0 === quoteIs0;
-        const n = Number((feeIs0 ? cut?.feeProtocol0New : cut?.feeProtocol1New) ?? 0); // Uniswap takes one part in n
-        addPoolSwap(launch, quoteDelta, -quoteDelta, poolFee, n ? poolFee * (1 - 1 / n) : poolFee, Number(positions[i].liquidity), Number(swap.liquidity));
+      const feeProtocol = Number(slot0s[i].feeProtocol);
+      logs.forEach((swap: any) => {
+        const quoteIn = Number(quoteIs0 ? swap.amount0 : swap.amount1); // V3 amounts are signed from the pool's side
+        const zeroForOne = quoteIn > 0 === quoteIs0;
+        const uniswapPart = zeroForOne ? feeProtocol & 0xf : feeProtocol >> 4; // Uniswap takes 1/n of the fee, 0 = off
+        const lpFee = uniswapPart ? poolFee * (1 - 1 / uniswapPart) : poolFee;
+        addPoolSwap(launch, quoteIn, poolFee, lpFee, Number(positions[i].liquidity), Number(swap.liquidity));
       });
     });
   }
@@ -181,7 +154,7 @@ const fetch = async (options: FetchOptions) => {
   const curveOf = Object.fromEntries(curveTokens.map((token, i) => [token, curves[i]]));
   trades.forEach((trade: any) => {
     const curve = curveOf[trade.token];
-    // a buy is reported without its fee, a sell with it
+    // quoteAmount excludes the fee on buys and includes it on sells
     dailyVolume.add(curve.quoteToken, trade.isBuy ? trade.quoteAmount + trade.fee : trade.quoteAmount);
     shareTradingFee(curve.quoteToken, Number(trade.fee), Number(curve.protocolFeeBps), Number(curve.buybackFeeBps));
   });
@@ -192,7 +165,7 @@ const fetch = async (options: FetchOptions) => {
     toProtocol(quote, Number(listing.protocolPaid), LABELS.LISTING_TREASURY);
   });
 
-  // a coin's own tax is not a fee of Clink's: only the part Clink keeps for handling it
+  // only the part of a coin's tax that Clink keeps
   const taxes = await getLogs({ target: TAX_DESK, eventAbi: ABI.taxShared });
   taxes.forEach((tax: any) => {
     dailyFees.add(tax.quoteToken, tax.protocolQuoteAmount, LABELS.TAX);
@@ -242,6 +215,7 @@ const breakdownMethodology = {
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
+  doublecounted: true, // launches trade in Uniswap v3 and v4 pools
   fetch,
   chains: [CHAIN.ETHEREUM],
   start: '2026-12-26',
