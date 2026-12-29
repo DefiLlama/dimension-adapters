@@ -3,6 +3,7 @@ import { Adapter, FetchOptions } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { httpGet } from "../../utils/fetchURL";
 import BigNumber from "bignumber.js";
+import { queryClickhouse } from "../../helpers/indexer";
 
 const chainConfig: Record<string, { start: string, chainId: String }> = {
   [CHAIN.STARKNET]: { start: '2023-09-19', chainId: "23448594291968334" },
@@ -35,6 +36,64 @@ function toAddress(numberString: string, chain: string): string {
   return chain === CHAIN.STARKNET ? `0x${hex}` : `0x${hex.padStart(40, '0')}`
 }
 
+// Ekubo Core on EVM chains. It logs every swap as an anonymous 116-byte log:
+// locker (20) | poolId (32) | balanceUpdate (32) | stateAfter (32), where balanceUpdate packs delta0 and delta1 as int128s.
+const ETHEREUM_CORE = '0x00000000000014aA86C5d3c41765bb24e11bd701'
+const ETHEREUM_CHAIN_ID = 1
+
+// A same-transaction round trip through one pool cancels out on both tokens, so it is wash trading rather than volume;
+// helpers/uniswap.ts applies the same rule to Uniswap v4 phantom swaps. The Ekubo API counts every swap in its token
+// rollups (EkuboProtocol/indexer#417 leaves swaps whose price did not last in volume), so on 2026-12-28 a bot round-tripping
+// 252,170 ETH through the zero-fee ETH/USDC stableswap pool 0x40f28acb8adc041aa51c8db8f21a9ccac0ee359075b01e1b432c238bb4e6c7eb
+// in 29 transactions inflated the Ethereum day from ~$23M to $419M. Returns the input volume to drop, per token.
+async function fetchRoundTripVolume(options: FetchOptions): Promise<Record<string, bigint>> {
+  const [fromBlock, toBlock] = await Promise.all([options.getFromBlock(), options.getToBlock()])
+  const rows = await queryClickhouse<{ pool_id: string, in0: string, in1: string }>(`
+    SELECT pool_id, toString(SUM(in0)) AS in0, toString(SUM(in1)) AS in1
+    FROM (
+      SELECT
+        pool_id,
+        count() AS swaps,
+        SUM(greatest(delta0, toInt128(0))) AS in0,
+        SUM(greatest(delta1, toInt128(0))) AS in1,
+        SUM(delta0) AS net0,
+        SUM(abs(delta0)) AS gross0,
+        SUM(delta1) AS net1,
+        SUM(abs(delta1)) AS gross1
+      FROM (
+        SELECT
+          transaction_hash AS tx,
+          substring(data, 43, 64) AS pool_id,
+          reinterpretAsInt128(reverse(unhex(substring(data, 107, 32)))) AS delta0,
+          reinterpretAsInt128(reverse(unhex(substring(data, 139, 32)))) AS delta1
+        FROM evm_indexer.logs
+        PREWHERE chain = ${ETHEREUM_CHAIN_ID}
+          AND short_address = '${ETHEREUM_CORE.slice(0, 10).toLowerCase()}'
+          AND short_topic0 = ''
+          AND address = '${ETHEREUM_CORE.toLowerCase()}'
+          AND topic0 = ''
+          AND block_number >= ${fromBlock}
+          AND block_number <= ${toBlock}
+      )
+      GROUP BY tx, pool_id
+      HAVING swaps >= 2 AND abs(net0) * 100 <= gross0 AND abs(net1) * 100 <= gross1 AND (gross0 > 0 OR gross1 > 0)
+    )
+    GROUP BY pool_id
+  `, undefined, undefined, { chain: options.chain })
+
+  const washByToken: Record<string, bigint> = {}
+  for (const row of rows) {
+    const { pool_key } = await httpGet(`https://prod-api.ekubo.org/pools/${ETHEREUM_CHAIN_ID}/${ETHEREUM_CORE}/0x${row.pool_id}/key`)
+    const token0 = toAddress(pool_key.token0, options.chain)
+    const token1 = toAddress(pool_key.token1, options.chain)
+    const in0 = BigInt(row.in0)
+    const in1 = BigInt(row.in1)
+    if (in0 > 0n) washByToken[token0] = (washByToken[token0] ?? 0n) + in0
+    if (in1 > 0n) washByToken[token1] = (washByToken[token1] ?? 0n) + in1
+  }
+  return washByToken
+}
+
 const fetch = async (options: FetchOptions) => {
   const dailyVolume = options.createBalances()
   const dailyFees = options.createBalances()
@@ -59,9 +118,11 @@ const fetch = async (options: FetchOptions) => {
   if (!firstDate || dateStr <= firstDate)
     throw new Error(`ekubo: the API has no full day of data for ${dateStr} (its first day is ${firstDate})`)
 
+  const washByToken = options.chain === CHAIN.ETHEREUM ? await fetchRoundTripVolume(options) : {}
   responseVolumes.filter((t) => t.date.split('T')[0] === dateStr).map((t) => {
     const token = toAddress(t.token, options.chain)
-    dailyVolume.add(token, t.volume)
+    const wash = washByToken[token]
+    dailyVolume.add(token, wash ? BigNumber.max(new BigNumber(t.volume).minus(wash.toString()), 0).toFixed(0) : t.volume)
     dailyFees.add(token, t.fees)
   })
 
@@ -89,6 +150,7 @@ const fetch = async (options: FetchOptions) => {
 }
 
 const methodology = {
+  Volume: 'Swap volume from the Ekubo API. On Ethereum, same-transaction round trips through one pool are dropped as wash trading.',
   Fees: 'Swap fees paid by users per swap.',
   Revenue: 'Protocol fee Ekubo takes from the swap fees liquidity providers collect: 10% on the EVM chains and 20% on Starknet. On Ethereum it also includes the fee the older V2 core charges on withdrawn liquidity.',
   SupplySideRevenue: 'Swap fees left to liquidity providers: swap fees paid by users less the protocol fee collected the same day.',
