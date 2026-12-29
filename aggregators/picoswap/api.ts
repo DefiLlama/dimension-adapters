@@ -24,6 +24,8 @@ import { httpGet } from "../../utils/fetchURL";
 export const STATS_API = "https://app.picoswap.xyz/api/stats/daily";
 export const START = "2026-11-15";
 export const ORDERS_START = "2026-11-24";
+// hosted app shut down (last Hyperliquid fill 2026-12-04), code released for self-hosting only: https://github.com/digitalcentrumro/PicoSwap
+export const DEAD_FROM = "2026-12-05";
 
 // Chains PicoSwap swaps from, as Relay chain ids (https://app.picoswap.xyz/docs/getting-started/supported-chains).
 // CoW limit orders run on a subset of these (1, 8453, 42161, 56, 137, 43114, 59144, 57073, 4663, 9745).

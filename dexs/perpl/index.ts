@@ -184,6 +184,7 @@ const adapter: SimpleAdapter = {
     pullHourly: true,
     chains: [CHAIN.MONAD],
     start: "2026-02-12",
+    deadFrom: "2026-12-18", // shut down, last trades 2026-12-17
     fetch,
     methodology,
     breakdownMethodology,

@@ -25,7 +25,8 @@ export const ophisChainConfig: Record<string, { id: number; start: string }> = {
   [CHAIN.ARBITRUM]: { id: 42161, start: OPHIS_START },
   [CHAIN.AVAX]: { id: 43114, start: OPHIS_START },
   [CHAIN.INK]: { id: 57073, start: OPHIS_START },
-  [CHAIN.LINEA]: { id: 59144, start: OPHIS_START },
+  // Excluded: Ophis retired Linea indexing on 2026-12-19 (RETIRED_CHAIN_IDS in apps/rebate-indexer/src/stats-page.ts); /defillama 503s for it on every date.
+  // [CHAIN.LINEA]: { id: 59144, start: OPHIS_START },
 };
 
 export interface OphisChainDay {

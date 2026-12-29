@@ -114,8 +114,8 @@ const alliumChainMap: Record<string, string> = {
 
 const alliumExports = Object.keys(alliumChainMap).map(c => ({ name: c, id: c, getUsers: getAlliumUsersChain(c), getNewUsers: getAlliumNewUsersChain(c), chain: alliumChainMap[c], type: 'chain' }))
 
-const evmChainMetricConfigKeys = ["core", "bifrost-network"] as const;
-const evmChainNewUsersConfigKeys: string[] = ["bifrost-network"];
+const evmChainMetricConfigKeys = ["core", "bifrost-network", "hemi"] as const;
+const evmChainNewUsersConfigKeys: string[] = ["bifrost-network", "hemi"];
 const evmChainMetricExports = evmChainMetricConfigKeys.map((name) => {
   const config = EVM_CHAIN_METRIC_CONFIGS[name];
   return {

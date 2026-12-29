@@ -59,8 +59,12 @@ export type EvmChainMetricConfig = {
   rpcTimeoutMs?: number;
   batchConcurrency?: number;
   // For fast chains whose blocks are mostly empty: screen the window with eth_feeHistory (gasUsedRatio for up to this
-  // many blocks per call) and read receipts only for blocks that used gas
+  // many blocks per call) and read receipts or transactions only for blocks that used gas
   feeHistoryScreenSize?: number;
+  // Count active users from full blocks, for chains whose RPC rejects batched eth_getBlockReceipts
+  usersFromBlocks?: boolean;
+  // System account whose transactions all carry nonce 0, never a new user
+  nonceZeroSystemSender?: string;
 };
 
 export type EvmChainFeesConfig = EvmChainMetricConfig & {
@@ -100,6 +104,7 @@ const failedRpcSenders: Record<string, Set<string> | undefined> = {};
 export const EVM_CHAIN_METRIC_CONFIGS: Record<string, EvmChainFeesConfig> = {
   core: { chain: CHAIN.CORE, start: "2023-04-19", blockChunkSize: 500, revenueShare: 1 },
   "bifrost-network": { chain: CHAIN.BFC, start: "2026-10-18", blockChunkSize: 50, revenueShare: 1, holdersRevenueShare: 0.5, protocolRevenueShare: 0.5 }, // public RPCs reject JSON-RPC batches over 50 calls
+  hemi: { chain: CHAIN.HEMI, blockChunkSize: 50, batchConcurrency: 1, usersFromBlocks: true, nonceZeroSystemSender: "0x8888888888888888888888888888888888888888", revenueShare: 0 }, // rpc.hemi.network caps the response size and 300 requests a minute
 };
 
 const baseMethodology = {
@@ -203,9 +208,7 @@ function getReceiptMetricsAccumulator(receipts: Array<ReceiptLike | null | undef
  */
 export async function fetchEvmChainMetrics(config: EvmChainMetricConfig & BlockRange): Promise<EvmChainMetrics> {
   assertValidBlockRange(config.chain, config.fromBlock, config.toBlock);
-  const chunks = config.feeHistoryScreenSize
-    ? chunkBlocks(await getBlocksWithGasUsed(config, config.fromBlock, config.toBlock), config.blockChunkSize ?? DEFAULT_BLOCK_CHUNK_SIZE)
-    : makeBlockChunks(config.fromBlock, config.toBlock, config.blockChunkSize).map(({ fromBlock, toBlock }) => blockList(fromBlock, toBlock));
+  const chunks = await getBlockListChunks(config, config);
   const totals = emptyMetricsAccumulator();
 
   const { results, errors } = await PromisePool
@@ -220,6 +223,13 @@ export async function fetchEvmChainMetrics(config: EvmChainMetricConfig & BlockR
   results.forEach((metrics) => mergeMetrics(totals, metrics));
 
   return toPublicMetrics(totals);
+}
+
+async function getBlockListChunks(config: EvmChainMetricConfig, { fromBlock, toBlock }: BlockRange): Promise<number[][]> {
+  const blocks = config.feeHistoryScreenSize
+    ? await getBlocksWithGasUsed(config, fromBlock, toBlock)
+    : blockList(fromBlock, toBlock);
+  return chunkBlocks(blocks, config.blockChunkSize ?? DEFAULT_BLOCK_CHUNK_SIZE);
 }
 
 function blockList(fromBlock: number, toBlock: number): number[] {
@@ -515,12 +525,44 @@ export function createEvmChainUsersFetcher(config: EvmChainMetricConfig) {
     ]);
 
     const range = getWindowBlockRange(config.chain, fromBlock, toBlock);
+    if (range && config.usersFromBlocks) return [await countUsersFromBlocks(config, range)];
+
     const metrics = range ? await fetchEvmChainMetrics({ ...config, ...range }) : toPublicMetrics(emptyMetricsAccumulator());
     return [{
       usercount: metrics.activeUsers,
       txcount: metrics.transactionCount,
     }];
   };
+}
+
+async function countUsersFromBlocks(config: EvmChainMetricConfig, range: BlockRange) {
+  const users = new Set<string>();
+  let txcount = 0;
+  await scanBlockTransactions(config, range, (tx) => {
+    txcount += 1;
+    if (tx.from) users.add(tx.from.toLowerCase());
+  });
+  return { usercount: users.size, txcount };
+}
+
+/**
+ * Reads every transaction of an inclusive block range from full blocks.
+ */
+async function scanBlockTransactions(config: EvmChainMetricConfig, range: BlockRange, onTransaction: (tx: TransactionLike) => void) {
+  const { errors } = await PromisePool
+    .withConcurrency(config.batchConcurrency ?? DEFAULT_BATCH_CONCURRENCY)
+    .for(await getBlockListChunks(config, range))
+    .process(async (blocks) => {
+      const rpcBlocks = await sendFirstRpcBatch(config, "eth_getBlockByNumber", blocks.map((block) => [toHex(block), true]));
+      rpcBlocks.forEach((rpcBlock, index) => {
+        for (const tx of getBlockTransactions(config, blocks[index], rpcBlock)) {
+          if (typeof tx === "string") throw new Error(`${config.chain}: eth_getBlockByNumber returned hashes instead of transactions for block ${blocks[index]}`);
+          onTransaction(tx);
+        }
+      });
+    });
+
+  if (errors.length) throw getPoolError(errors);
 }
 
 /**
@@ -536,23 +578,11 @@ export function createEvmChainNewUsersFetcher(config: EvmChainMetricConfig) {
 
     const range = getWindowBlockRange(config.chain, fromBlock, toBlock);
     const newUsers = new Set<string>();
-    const { errors } = await PromisePool
-      .withConcurrency(config.batchConcurrency ?? DEFAULT_BATCH_CONCURRENCY)
-      .for(range ? makeBlockChunks(range.fromBlock, range.toBlock, config.blockChunkSize) : [])
-      .process(async (chunk) => {
-        const blocks: number[] = [];
-        for (let block = chunk.fromBlock; block <= chunk.toBlock; block++) blocks.push(block);
+    if (range) await scanBlockTransactions(config, range, (tx) => {
+      if (tx.from && toBigInt(tx.nonce, "nonce") === 0n) newUsers.add(tx.from.toLowerCase());
+    });
+    if (config.nonceZeroSystemSender) newUsers.delete(config.nonceZeroSystemSender);
 
-        const rpcBlocks = await sendFirstRpcBatch(config, "eth_getBlockByNumber", blocks.map((block) => [toHex(block), true]));
-        rpcBlocks.forEach((rpcBlock, index) => {
-          for (const tx of getBlockTransactions(config, blocks[index], rpcBlock)) {
-            if (typeof tx === "string") throw new Error(`${config.chain}: eth_getBlockByNumber returned hashes instead of transactions for block ${blocks[index]}`);
-            if (tx.from && toBigInt(tx.nonce, "nonce") === 0n) newUsers.add(tx.from.toLowerCase());
-          }
-        });
-      });
-
-    if (errors.length) throw getPoolError(errors);
     return [{ usercount: newUsers.size }];
   };
 }

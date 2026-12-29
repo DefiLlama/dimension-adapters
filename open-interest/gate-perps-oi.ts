@@ -3,11 +3,11 @@ import { CHAIN } from "../helpers/chains";
 import { httpGet } from "../utils/fetchURL";
 
 const fetch = async (_options: FetchOptions) => {
-  const tickers = await httpGet("https://api.gateperps.com/api/v4/dex_futures/usdt/tickers");
+  const { contracts } = await httpGet("https://api.gateperps.com/api/v4/dex_futures/usdt/coingecko/contracts");
 
   let openInterestAtEnd = 0;
-  for (const ticker of tickers) {
-    openInterestAtEnd += Number(ticker.total_size) * Number(ticker.quanto_multiplier) * Number(ticker.mark_price);
+  for (const contract of contracts) {
+    openInterestAtEnd += Number(contract.open_interest) * Number(contract.index_price);
   }
 
   if (!openInterestAtEnd)

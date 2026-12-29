@@ -19,6 +19,8 @@ const fetch = async (_: FetchOptions): Promise<FetchResultV2> => {
 
 const adapter: SimpleAdapter = {
   version: 2,
+  // Trading halted by the team: perp.astros.ag shows markets paused, with open positions settled and funds returned.
+  deadFrom: '2026-11-01',
   adapter: {
     // Off-chain order book with only a deposit contract on Sui (the audits cover the deposit
     // contract alone and fills carry no Sui digests), so the venue is keyed as off_chain rather

@@ -34,6 +34,8 @@ const adapter: SimpleAdapter = {
   // than Sui.
   chains: [CHAIN.OFF_CHAIN],
   runAtCurrTime: true,
+  // Trading halted by the team: perp.astros.ag shows markets paused, with open positions settled and funds returned.
+  deadFrom: '2026-11-01',
   methodology,
   breakdownMethodology: {
     Fees: {

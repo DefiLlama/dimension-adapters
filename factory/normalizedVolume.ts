@@ -126,7 +126,7 @@ const protocols = {
   'katana-perps': normalizedVolumeAdapter('katana', CHAIN.KATANA, '2026-01-15', 2),
   'hibachi': normalizedVolumeAdapter('hibachi', CHAIN.ARBITRUM, '2026-07-22', 2),
   'injective': normalizedVolumeAdapter('injective', CHAIN.INJECTIVE, '2026-06-22'),
-  'perpl': normalizedVolumeAdapter('perpl', CHAIN.MONAD, '2026-06-22', 2),
+  'perpl': { ...normalizedVolumeAdapter('perpl', CHAIN.MONAD, '2026-06-22', 2), deadFrom: '2026-12-18' }, // shut down, last trades 2026-12-17
   'derive': normalizedVolumeAdapter('derive', CHAIN.LYRA, '2026-07-22'),
   'gum': normalizedVolumeAdapter('gum', CHAIN.JUPNET, '2026-07-01'),
   // keys and chains below match each venue's dexs adapter, start = first day of markets API history
