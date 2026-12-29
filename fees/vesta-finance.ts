@@ -10,8 +10,8 @@ const event_reward_staker = 'event RewardReceived(uint256 reward)';
 
 const VST_ADDRESS = "0x64343594ab9b56e99087bfa6f2335db24c2d1f17";
 // On 2026-12-25 (blocks 536542307 to 536613785) Vesta was drained through troves backed by VST itself, opened and
-// closed inside one tx. Their borrowing fees were minted and never repaid. No other trove has ever used VST as
-// collateral, so dropping that asset removes exactly those 28 txs, e.g.
+// closed inside one tx. Those txs minted 14.68M VST, fees included, and burned 1.07M. No other trove has ever used
+// VST as collateral, so dropping that asset removes exactly those 28 txs, e.g.
 // 0x26beb123ffeb9a554e86019b8202b3645e67564fbcf99480a6d5a78413a4ec4e
 const isExploitTrove = (asset: string) => asset.toLowerCase() === VST_ADDRESS;
 
