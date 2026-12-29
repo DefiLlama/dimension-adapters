@@ -1,5 +1,5 @@
 import ADDRESSES from '../helpers/coreAssets.json'
-import { FetchOptions, SimpleAdapter, Dependencies } from "../adapters/types";
+import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 
 // Polymarket Protocol V2 burns pUSD when positions are opened and mints it back on redemption, while the USDC behind it
@@ -44,7 +44,6 @@ const adapter: SimpleAdapter = {
   fetch,
   chains: [CHAIN.POLYGON],
   start: "2022-01-01",
-  dependencies: [Dependencies.DUNE],
 };
 
 export default adapter;

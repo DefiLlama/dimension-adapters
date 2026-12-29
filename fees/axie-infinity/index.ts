@@ -1,9 +1,9 @@
-import { SimpleAdapter, FetchOptions, FetchResult, Dependencies } from "../../adapters/types";
+import { SimpleAdapter, FetchOptions, FetchResult } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { addTokensReceived } from "../../helpers/token";
 import ADDRESSES from '../../helpers/coreAssets.json'
+import { ethers } from "ethers";
 import { METRIC } from "../../helpers/metrics";
-import { queryDuneSql } from "../../helpers/dune";
 
 const TREASURY_ADDRESS = '0x245db945c485b68fdc429e4f7085a1761aa4d45d';
 const MARKETPLACE_ADDRESS = '0x3b3adf1422f84254b7fbb0e7ca62bd0865133fe3';
@@ -23,27 +23,15 @@ async function fetchHistoricalRonin(options: FetchOptions): Promise<FetchResult>
   };
 
   const dailyFees = options.createBalances();
-  const tokenList = Object.keys(RONIN_TOKEN_PRICING).join(', ');
-  const treasuryTopic = '0x' + HISTORICAL_TREASURY.slice(2).padStart(64, '0');
-
-  const query = `
-    SELECT
-      to_hex(contract_address) AS token,
-      CAST(SUM(CAST(bytearray_to_uint256(data) AS DECIMAL(38, 0))) AS VARCHAR) AS total_wei
-    FROM ronin.logs
-    WHERE contract_address IN (${tokenList})
-      AND topic0 = 0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef
-      AND topic2 = ${treasuryTopic}
-      AND block_time >= from_unixtime(${options.fromTimestamp})
-      AND block_time <  from_unixtime(${options.toTimestamp})
-    GROUP BY 1
-    `;
-  const rows = await queryDuneSql(options, query);
-  for (const row of rows) {
-    const mapped = RONIN_TOKEN_PRICING['0x' + row.token.toLowerCase()];
-    if (!mapped) continue;
-    dailyFees.add(mapped, BigInt(row.total_wei), { skipChain: true, label: METRIC.PROTOCOL_FEES });
-  }
+  const tokens = Object.keys(RONIN_TOKEN_PRICING);
+  const logs = await options.getLogs({
+    targets: tokens,
+    flatten: false,
+    eventAbi: 'event Transfer(address indexed from, address indexed to, uint256 value)',
+    topics: [ethers.id('Transfer(address,address,uint256)'), null as any, ethers.zeroPadValue(HISTORICAL_TREASURY, 32)],
+  });
+  logs.forEach((transfers: any[], i: number) => transfers.forEach(({ value }) =>
+    dailyFees.add(RONIN_TOKEN_PRICING[tokens[i]], value, { skipChain: true, label: METRIC.PROTOCOL_FEES })));
   return { dailyFees, dailyRevenue: dailyFees, dailyProtocolRevenue: dailyFees };
 }
 
@@ -116,7 +104,6 @@ const adapters: SimpleAdapter = {
     [CHAIN.RONIN]: { start: '2021-04-26' },
     [CHAIN.ETHEREUM]: { start: '2018-03-25', deadFrom: '2021-04-30' },
   },
-  dependencies: [Dependencies.DUNE],
   methodology,
   breakdownMethodology,
 };
