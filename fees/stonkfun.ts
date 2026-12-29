@@ -27,9 +27,8 @@ const CPMM_PROGRAM = "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C";
 const CPMM_AUTHORITY = "GpMZbSM2GgvTKHJirzeGfMFoaZ8UR2X7F4v8vHTvxFbL";
 const CLMM_PROGRAM = "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK";
 
-// StonkFun's fee router. Launches that pay holders from the creator fee graduate with a router address as pool
-// creator, so the router claims their CPMM creator fee and pays the operator StonkFun's part in the same
-// transaction. The holders' part goes to the launch's own vault and never reaches the operator.
+// StonkFun's fee router claims the CPMM creator fee of launches that pay holders, and splits each claim between the
+// launch's holder vault and the operator.
 const FEE_ROUTER_PROGRAM = "H4WHypLXipT1SZYbfH7SsAwm4iS1khnUuaueWZGHc6tn";
 
 // Receives the flywheel share of reward launches. The creator share of standard launches goes to each launch's
@@ -54,10 +53,12 @@ const PRICE_LOOKBACK_SECONDS = 7 * 24 * 60 * 60;
 const MIN_HOUR_USD = 100;
 const MAX_PRICE_DEVIATION = 10;
 
+const GRADUATED_POOL_LABEL = "Graduated Pool Creator Fee";
+const HOLDER_SHARE_LABEL = "Holder Fee Share";
 const BUYBACK_LABEL = "STONK Buyback And Burn";
 const PROTOCOL_REVENUE_LABEL = "Fees to Protocol";
 
-type Leg = { kind: "fee" | "payout" | "buyback"; label: string; mint: string; hour: number; raw_amount: string };
+type Leg = { kind: "fee" | "payout" | "holders" | "buyback"; label: string; mint: string; hour: number; raw_amount: string };
 type LegRow = Leg & { tx_id: string | null; two_sided: boolean; t22: boolean; account: string | null; display: number };
 type Lookup = { kind: "created" | "landed"; mint: string; ts: number | null; tx_id: string | null; landed: number | null };
 type TradeSum = { mint: string; hour: number; usd: number; raw: number };
@@ -69,7 +70,7 @@ const sqlList = (values: string[]) => values.map((v) => `'${v}'`).join(", ");
 // day's transfers once and works out each transaction's context with window functions instead of self-joins.
 const legsQuery = (start: number, end: number) => `
   WITH
-  -- Transfers into and out of the operator wallet. Dune's account table may have no owner for a token account
+  -- Transfers into and out of the operator wallet, plus the fee router's. Dune's account table may have no owner for a token account
   -- opened and closed inside one transaction (temporary wSOL). If the operator signed that transaction, the
   -- account is the operator's, so these rows count as the operator's and each step below decides whether to use
   -- them. Only plain transfers count as inflows. token_version identifies native SOL rows, because Dune publishes
@@ -84,7 +85,8 @@ const legsQuery = (start: number, end: number) => `
     FROM tokens_solana.transfers
     WHERE block_time >= from_unixtime(${start}) AND block_time < from_unixtime(${end})
       AND action IN ('transfer', 'wrap')
-      AND (to_owner = '${OPERATOR}' OR from_owner = '${OPERATOR}' OR tx_signer = '${OPERATOR}')
+      AND (to_owner = '${OPERATOR}' OR from_owner = '${OPERATOR}' OR tx_signer = '${OPERATOR}'
+        OR outer_executing_account = '${FEE_ROUTER_PROGRAM}')
   ),
   launchlab_pools AS (
     SELECT account_creator AS creator, account_quote_mint AS quote_mint
@@ -113,6 +115,8 @@ const legsQuery = (start: number, end: number) => `
       -- route and CPMM claims skip transactions where the operator paid into that program.
       COALESCE(bool_or(is_out AND program = '${LAUNCHLAB_PROGRAM}') OVER (PARTITION BY tx_id), false) AS paid_launchlab,
       COALESCE(bool_or(is_out AND program = '${CPMM_PROGRAM}') OVER (PARTITION BY tx_id), false) AS paid_cpmm,
+      -- The router's CPMM claims, as opposed to its curve claims and its payouts from holder vaults.
+      COALESCE(bool_or(program = '${FEE_ROUTER_PROGRAM}' AND from_owner = '${CPMM_AUTHORITY}') OVER (PARTITION BY tx_id), false) AS is_router_claim,
       -- Locked-position harvests. Position NFTs also arrive from the lock program, one unit at a time.
       COALESCE(is_in AND program = '${LOCK_PROGRAM}' AND CAST(amount AS DOUBLE) > 1, false) AS is_harvest,
       -- A Jupiter swap that returned STONK to the operator is a buyback, unless it is a dev-buy: a dev-buy on a
@@ -123,7 +127,7 @@ const legsQuery = (start: number, end: number) => `
       MIN(CASE WHEN is_out AND out_mint = '${STONK}' AND program IN ('${CLMM_PROGRAM}', '${LAUNCHLAB_PROGRAM}', '${CPMM_PROGRAM}') THEN CAST(amount AS DOUBLE) END)
         OVER (PARTITION BY block_time) AS stonk_spent_into_pool
     FROM op
-    WHERE is_in OR is_out
+    WHERE is_in OR is_out OR program = '${FEE_ROUTER_PROGRAM}'
   ),
   -- A one-sided harvest delivers the quote. A two-sided one also delivers the launched base token, which is told
   -- apart after this query (see settleTxLegs).
@@ -142,12 +146,15 @@ const legsQuery = (start: number, end: number) => `
           THEN 'Launch Curve Platform Fee'
         WHEN is_in AND program = '${CPMM_PROGRAM}' AND from_owner = '${CPMM_AUTHORITY}' AND NOT paid_cpmm
           AND from_token_account NOT IN (SELECT vault FROM migrated_base_vaults)
-          THEN 'Graduated Pool Creator Fee'
-        WHEN is_in AND program = '${FEE_ROUTER_PROGRAM}' AND token_version <> 'native'
-          THEN 'Graduated Pool Creator Fee'
+          THEN '${GRADUATED_POOL_LABEL}'
+        WHEN is_in AND is_router_claim AND token_version <> 'native'
+          THEN '${GRADUATED_POOL_LABEL}'
         WHEN is_harvest
           THEN 'Locked LP Trading Fees'
       END AS fee_label,
+      -- The rest of a router claim goes to the launch's holder vault. The router's own token accounts may have no
+      -- owner on Dune.
+      is_router_claim AND NOT is_in AND token_version <> 'native' AND COALESCE(from_owner, '') <> '${CPMM_AUTHORITY}' AS holder_share,
       -- Creator and flywheel shares as paid out: plain transfers from the operator to the flywheel wallet, or to
       -- the creator of a LaunchLab pool in one of LaunchLab's quote tokens (creators of SOL launches get native
       -- SOL). Requiring a creator wallet keeps dev-buy deliveries and Jito tips out.
@@ -190,9 +197,10 @@ const legsQuery = (start: number, end: number) => `
         CASE
           WHEN fee_label IS NOT NULL THEN 'fee'
           WHEN payout_label IS NOT NULL THEN 'payout'
+          WHEN holder_share THEN 'holders'
           WHEN buyback_tx AND (swap_out OR swap_in) THEN 'buyback'
         END AS kind,
-        COALESCE(fee_label, payout_label, '${BUYBACK_LABEL}') AS label
+        COALESCE(fee_label, payout_label, CASE WHEN holder_share THEN '${HOLDER_SHARE_LABEL}' ELSE '${BUYBACK_LABEL}' END) AS label
       FROM classified
     )
     WHERE kind IS NOT NULL
@@ -396,6 +404,9 @@ const fetch = async (options: FetchOptions) => {
     } else if (row.kind === "payout") {
       credit(dailySupplySideRevenue, row.label);
       debit(dailyRevenue, row.label);
+    } else if (row.kind === "holders") {
+      credit(dailyFees, GRADUATED_POOL_LABEL);
+      credit(dailySupplySideRevenue, row.label);
     } else if (row.kind === "buyback") {
       credit(dailyHoldersRevenue, BUYBACK_LABEL);
     }
@@ -411,28 +422,28 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "Trading fees StonkFun collects, measured when it claims them: the 1% platform fee on its Raydium LaunchLab bonding curves (every platform config whose fees it claims), the creator fee on the Raydium CPMM pools those launches graduate into (for launches that share it with holders through StonkFun's fee router, only the part StonkFun receives), and the quote side of fees harvested from the permanently locked liquidity behind pre-LaunchLab launches. Raydium's own fee shares are excluded. Each token is valued with Dune trade prices at the hour it was received, ignoring trades priced more than 10x away from that day's median.",
+  Fees: "Trading fees StonkFun collects, measured when it claims them: the 1% platform fee on its Raydium LaunchLab bonding curves (every platform config whose fees it claims), the creator fee on the Raydium CPMM pools those launches graduate into (including the part its fee router pays to a launch's holders), and the quote side of fees harvested from the permanently locked liquidity behind pre-LaunchLab launches. Raydium's own fee shares are excluded. Each token is valued with Dune trade prices at the hour it was received, ignoring trades priced more than 10x away from that day's median.",
   UserFees: "Same as fees.",
-  Revenue: "Fees less the creator share of standard launches and the flywheel share of reward launches, as paid out on-chain.",
-  SupplySideRevenue: "Creator and flywheel shares of fees, measured when they are paid out.",
+  Revenue: "Fees less the creator share of standard launches, the flywheel share of reward launches and the holder share of launches that pay holders, as paid out on-chain.",
+  SupplySideRevenue: "Creator and flywheel shares of fees, measured when they are paid out, and the holder share of graduated pool creator fees, measured when the fee router claims them.",
   HoldersRevenue: "Quote assets spent buying STONK on Jupiter, identified on-chain as swaps that returned STONK to the operator wallet, at the net amount each swap spent.",
-  ProtocolRevenue: "Fees StonkFun keeps after paying the creator share of standard launches and the flywheel share of reward launches, minus the quote assets spent buying STONK on Jupiter. Buybacks spend income claimed on earlier days, so this is negative when a buyback is larger than the day's retained fees.",
+  ProtocolRevenue: "Fees StonkFun keeps after paying the creator share of standard launches, the flywheel share of reward launches and the holder share of launches that pay holders, minus the quote assets spent buying STONK on Jupiter. Buybacks spend income claimed on earlier days, so this is negative when a buyback is larger than the day's retained fees.",
 };
 
 const breakdownMethodology = {
   Fees: {
     "Launch Curve Platform Fee": "1% of every LaunchLab bonding curve trade, claimed from the platform fee vaults in each pool's quote token.",
-    "Graduated Pool Creator Fee": "Creator fee on swaps in the CPMM pools graduated launches migrate into, claimed by StonkFun as pool creator or received from its fee router; quote side only.",
+    [GRADUATED_POOL_LABEL]: "Creator fee on swaps in the CPMM pools graduated launches migrate into, claimed by StonkFun as pool creator or by its fee router; quote side only.",
     "Locked LP Trading Fees": "Quote-token fees harvested from the permanently locked launch positions.",
   },
   UserFees: {
     "Launch Curve Platform Fee": "1% of every LaunchLab bonding curve trade, claimed from the platform fee vaults in each pool's quote token.",
-    "Graduated Pool Creator Fee": "Creator fee on swaps in the CPMM pools graduated launches migrate into, claimed by StonkFun as pool creator or received from its fee router; quote side only.",
+    [GRADUATED_POOL_LABEL]: "Creator fee on swaps in the CPMM pools graduated launches migrate into, claimed by StonkFun as pool creator or by its fee router; quote side only.",
     "Locked LP Trading Fees": "Quote-token fees harvested from the permanently locked launch positions.",
   },
   Revenue: {
     "Launch Curve Platform Fee": "Platform fees claimed by StonkFun.",
-    "Graduated Pool Creator Fee": "Creator fees claimed from graduated pools.",
+    [GRADUATED_POOL_LABEL]: "Creator fees claimed from graduated pools, without the holder share its fee router pays out.",
     "Locked LP Trading Fees": "Quote-token fees retained by the protocol.",
     "Creator Fee Share": "Deducted: the creator share paid out to launch creators.",
     "Flywheel Share": "Deducted: the flywheel share paid out to the flywheel wallet.",
@@ -440,9 +451,10 @@ const breakdownMethodology = {
   SupplySideRevenue: {
     "Creator Fee Share": "Creator share of standard-launch fees, paid to each launch's creator wallet.",
     "Flywheel Share": "Flywheel share of reward-launch fees, paid to the flywheel wallet.",
+    [HOLDER_SHARE_LABEL]: "Part of the graduated pool creator fee that the fee router sends to the vault paying a launch's token holders.",
   },
   ProtocolRevenue: {
-    [PROTOCOL_REVENUE_LABEL]: "Fees kept after creator and flywheel payouts, minus quote assets spent buying STONK. Negative when a buyback spends income claimed on earlier days.",
+    [PROTOCOL_REVENUE_LABEL]: "Fees kept after creator, flywheel and holder payouts, minus quote assets spent buying STONK. Negative when a buyback spends income claimed on earlier days.",
   },
   HoldersRevenue: {
     [BUYBACK_LABEL]: "Revenue spent buying the platform token back and burning it.",
