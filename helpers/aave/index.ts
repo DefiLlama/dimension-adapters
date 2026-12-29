@@ -833,6 +833,20 @@ export const aaveProtocolConfigs: Record<string, { config: {[key: string]: AaveA
             version: 3,
             lendingPoolProxy: '0x2f9bb73a8e98793e26cb2f6c4ad037bdf1c6b269',
             dataProvider: '0x67f93d36792c49a4493652b91ad4bd59f428ad15',
+            stuckReserves: [
+              {
+                reserve: "0xEc901DA9c68E90798BbBb74c11406A32A70652C3", // StakeStone Ether (STONE)
+                from: "2024-08-10",
+                reason:
+                  "STONE borrowed against wstETH mispriced by the oracle ($4,713 vs ~$2,900). Borrowers fully liquidated on 2024-08-09.",
+              },
+              {
+                reserve: ADDRESSES.manta.WETH,
+                from: "2024-10-21",
+                reason:
+                  "WETH borrowed against wstETH mispriced by the oracle ($4,713 vs ~$2,900). Bad debt grew to over 50% of outstanding debt by 2024-10-20.",
+              },
+            ],
           },
         ],
       },
