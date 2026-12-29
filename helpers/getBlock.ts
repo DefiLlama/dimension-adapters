@@ -110,7 +110,7 @@ async function _getBlock(timestamp: number, chain: Chain, chainBlocks = {} as Ch
     else if (chain === CHAIN.WAVES)
       block = await getWavesBlock(timestamp)
     else
-      block = await sdk.blocks.getBlockNumber(chain, timestamp)
+      block = await getLastBlockAtOrBefore(timestamp, chain)
   } catch (e) {
     console.log('error fetching block', e)
   }
@@ -130,6 +130,19 @@ async function _getBlock(timestamp: number, chain: Chain, chainBlocks = {} as Ch
   // https://explorer.kava.io
   //return sdk.api.util.lookupBlock(timestamp, { chain }).then(blockData => blockData.block)
 
+}
+
+async function getLastBlockAtOrBefore(timestamp: number, chain: Chain) {
+  // allowedTimeRange 0 asks for the last block at or before timestamp, not any block near it
+  const exactLookup = () => sdk.blocks.getBlock(chain, timestamp, { allowedTimeRange: 0 })
+  try {
+    return (await exactLookup()).block
+  } catch (e: any) {
+    if (!e?.message?.includes('not after the requested timestamp')) throw e
+    // the chain has no block after timestamp yet: take the newest one, unless another lookup has just found a later one
+    const head = await sdk.blocks.getBlock(chain)
+    return (head.timestamp > timestamp ? await exactLookup() : head).block
+  }
 }
 
 async function getAsterBlock(unixTS: number) {
