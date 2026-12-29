@@ -1,6 +1,7 @@
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
+import { xoxnoNumber } from "../../helpers/xoxno";
 
 const API_BASE = "https://api.xoxno.com";
 const HEADERS = { "User-Agent": "dune-analytics" };
@@ -19,8 +20,6 @@ type RevenueExport = { points?: RevenuePoint[] };
 
 type ChainConfig = { revenueExportPath: string; start: string };
 
-// `start` is each chain's first day with data; an earlier date only
-// backfills zeros.
 const CHAIN_CONFIGS: Record<string, ChainConfig> = {
   [CHAIN.STELLAR]: {
     revenueExportPath: "/integrations/lending/stellar/revenue",
@@ -54,15 +53,18 @@ const fetch_ = async (options: FetchOptions) => {
 
   const { points = [] } = (await response.json()) as RevenueExport;
   const day = points.find(({ timestamp }) => timestamp.startsWith(options.dateString));
+  if (!day) {
+    throw new Error(`Missing XOXNO lending data for ${options.chain} on ${options.dateString}`);
+  }
 
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  dailyFees.addUSDValue(day?.dailyFeesUsd ?? 0, METRIC.BORROW_INTEREST);
-  dailyRevenue.addUSDValue(day?.dailyRevenueUsd ?? 0, METRIC.BORROW_INTEREST);
+  dailyFees.addUSDValue(xoxnoNumber(day.dailyFeesUsd), METRIC.BORROW_INTEREST);
+  dailyRevenue.addUSDValue(xoxnoNumber(day.dailyRevenueUsd), METRIC.BORROW_INTEREST);
   dailySupplySideRevenue.addUSDValue(
-    day?.dailySupplySideRevenueUsd ?? day?.supplySideRevenue ?? 0,
+    xoxnoNumber(day.dailySupplySideRevenueUsd ?? day.supplySideRevenue),
     METRIC.BORROW_INTEREST,
   );
 
