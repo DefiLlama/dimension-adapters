@@ -370,6 +370,7 @@ async function getUnregisteredPoolCurrencies(options: FetchOptions, poolManager:
 const UNREGISTERED_POOL_MIN_WALLETS = 20;
 
 // Share of a pool's daily currency0 through blacklistTxTo that drops the whole pool.
+// Until 2026-12-27 the operator on Base sold through the public router, so its contracts carry only about half of a pool's volume.
 const BLACKLIST_TX_TO_SHARE = 0.25;
 
 // uniswap_v4_multichain's own chain slugs. Chains absent from Dune (zora,
