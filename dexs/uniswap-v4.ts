@@ -124,6 +124,9 @@ const Configs: Record<string, IUniswapConfig> = {
       '0x987d5db84d105c1f49391af409cc34c6050fb1d0', // 2026-10-14, 2026-10-15 and 2026-12-03 to 2026-12-13
       '0x015810204645a126c9a928c61d3384d6efe6d22b', // since 2026-12-11
       '0xcc856ec1175464e6ddb101a9d34099f596c16c73', // since 2026-12-27
+      '0xb4a1490b82a6102f093a655d121717bb42f7da39',
+      '0xae3cb1bd566a87b8d663e2e567594dd6e5303597',
+      '0xadbd859297f45fc90f5e27fe910a5a6d9ded2e59',
     ],
   },
   [CHAIN.ARBITRUM]: {
