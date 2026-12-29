@@ -32,7 +32,14 @@ export const WASH_MIN_USD = 1_000_000;
 export const WASH_USD_PER_EOA = 500_000;
 export const WASH_USD_MIN_TRADES_PER_EOA = 30;
 
-// Priced-but-dust pools are never flagged: bot churn on Zora creator coins and
+// Test C (ORed with A and B, uniswap-v4 only): in a pool with A's trades floor, one
+// EOA makes this share of both tokens' raw amounts. Catches a wash wallet that adds
+// ~200 wallets swapping a few cents each to dilute the per-EOA ratios of A and B.
+// The trades floor on that EOA alone spares a pool where a few large swaps dominate.
+export const WASH_TOP_EOA_SHARE = 0.9;
+export const WASH_TOP_EOA_MIN_TRADES = 30;
+
+// Tests A and B never flag priced-but-dust pools: bot churn on Zora creator coins and
 // the like trips test A while moving negligible USD, so dropping them buys no
 // accuracy and mislabels legit long-tail activity. Pools dex.trades cannot
 // price at all (SUM(amount_usd) IS NULL) stay flagged - catching those is what

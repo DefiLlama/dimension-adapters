@@ -63,7 +63,7 @@ import { METRIC } from "../helpers/metrics";
 import { isCoreAsset } from "../helpers/prices";
 import {
   getEstablishedTokens, getPhantomSwapKeys, getUniBurnRevenue, phantomSwapKey, uniBurnBreakdownMethodology, uniBurnMethodology, washDayStart, WASH_DUST_USD,
-  WASH_MIN_TRADES, WASH_MIN_USD, WASH_TRADES_PER_EOA, WASH_USD_MIN_TRADES_PER_EOA, WASH_USD_PER_EOA,
+  WASH_MIN_TRADES, WASH_MIN_USD, WASH_TOP_EOA_MIN_TRADES, WASH_TOP_EOA_SHARE, WASH_TRADES_PER_EOA, WASH_USD_MIN_TRADES_PER_EOA, WASH_USD_PER_EOA,
 } from "../helpers/uniswap";
 import { formatAddress } from "../utils/utils";
 
@@ -343,8 +343,8 @@ async function getUnregisteredPoolCurrencies(options: FetchOptions, poolManager:
 // and none separate wash from a hot memecoin launch - only EOA concentration
 // does, which needs tx.from, hence Dune. Concentration alone also can't tell
 // wash from MM/relayer churn on a real token, so flagged pools whose sides are
-// all established (core asset or CoinGecko-listed) are spared, and priced-but-
-// dust pools (creator-coin bot churn) are never flagged - see helpers/uniswap.ts.
+// all established (core asset or CoinGecko-listed) are spared, and tests A and B
+// skip priced-but-dust pools (creator-coin bot churn) - see helpers/uniswap.ts.
 //
 // Live, a pool only trips once it clears the daily floor, so its first hours can
 // still land; refilling the day drops them.
@@ -383,12 +383,20 @@ const prefetch: any = async (options: FetchOptions) => {
   const dayStart = washDayStart(options);
   const chains = Object.values(DUNE_CHAIN).map(c => `'${c}'`).join(',');
   const fullQuery = `
-    WITH ev AS (
-      SELECT chain, id, COUNT(*) AS trades, COUNT(DISTINCT evt_tx_from) AS eoas
+    WITH eoa_ev AS (
+      SELECT chain, id, evt_tx_from, COUNT(*) AS trades,
+        SUM(CAST(ABS(amount0) AS DOUBLE)) AS amount0, SUM(CAST(ABS(amount1) AS DOUBLE)) AS amount1
       FROM uniswap_v4_multichain.poolmanager_evt_swap
       WHERE chain IN (${chains})
         AND evt_block_time >= from_unixtime(${dayStart})
         AND evt_block_time < from_unixtime(${dayStart + 86400})
+      GROUP BY chain, id, evt_tx_from
+    ),
+    ev AS (
+      SELECT chain, id, SUM(trades) AS trades, COUNT(evt_tx_from) AS eoas,
+        MAX_BY(trades, amount0) AS top_eoa_trades,
+        LEAST(MAX(amount0) / NULLIF(SUM(amount0), 0), MAX_BY(amount1, amount0) / NULLIF(SUM(amount1), 0)) AS top_eoa_share
+      FROM eoa_ev
       GROUP BY chain, id
     ),
     usd AS (
@@ -401,7 +409,7 @@ const prefetch: any = async (options: FetchOptions) => {
         AND block_time < from_unixtime(${dayStart + 86400})
       GROUP BY blockchain, maker
     )
-    SELECT ev.chain, CAST(ev.id AS VARCHAR) AS id, ev.eoas, ((
+    SELECT ev.chain, CAST(ev.id AS VARCHAR) AS id, ev.eoas, (((
       ev.trades >= ${WASH_MIN_TRADES}
       AND ev.trades / CAST(ev.eoas AS DOUBLE) >= ${WASH_TRADES_PER_EOA}
     ) OR (
@@ -409,8 +417,13 @@ const prefetch: any = async (options: FetchOptions) => {
       AND COALESCE(u.usd, 0) / CAST(ev.eoas AS DOUBLE) >= ${WASH_USD_PER_EOA}
       AND ev.trades / CAST(ev.eoas AS DOUBLE) >= ${WASH_USD_MIN_TRADES_PER_EOA}
     ))
-    -- priced-but-dust pools are noise either way; NULL usd (unpriced by Dune) stays flagged
-    AND NOT (u.usd IS NOT NULL AND u.usd < ${WASH_DUST_USD}) AS is_wash
+    -- A and B skip priced-but-dust pools; NULL usd (unpriced by Dune) stays flagged
+    AND NOT (u.usd IS NOT NULL AND u.usd < ${WASH_DUST_USD})) OR (
+      -- test C: raw amounts and no dust guard, so it works before dex.trades has the pool's USD
+      ev.trades >= ${WASH_MIN_TRADES}
+      AND ev.top_eoa_share >= ${WASH_TOP_EOA_SHARE}
+      AND ev.top_eoa_trades >= ${WASH_TOP_EOA_MIN_TRADES}
+    ) AS is_wash
     FROM ev
     LEFT JOIN usd u ON u.blockchain = ev.chain AND u.maker = ev.id
     WHERE ev.eoas >= ${UNREGISTERED_POOL_MIN_WALLETS} OR ev.trades >= ${WASH_USD_MIN_TRADES_PER_EOA}`;
