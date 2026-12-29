@@ -1,18 +1,17 @@
 import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
-import { fetchSmartXVolume, prefetchSmartX, SMARTX_CHAIN_CONFIG } from "../helpers/smartx";
+import { getSmartxBalances, prefetchSmartx, smartxChains } from "../helpers/smartx";
+
+const fetch = async (options: FetchOptions) => ({ dailyVolume: getSmartxBalances(options, "volume") });
 
 const adapter: SimpleAdapter = {
-  version: 2,
-  pullHourly: false, // Allium's solana.dex.trades lags the chain by 1–2.5 hours.
-  doublecounted: true, // The underlying DEXs also report these swaps.
+  version: 1, // Allium indexes Solana with a lag that fails most hourly runs, and the round-trip filter needs the full day
+  fetch,
+  prefetch: prefetchSmartx,
+  adapter: smartxChains,
   dependencies: [Dependencies.ALLIUM],
-  isExpensiveAdapter: true,
-  // The runner attaches each adapter's fetch function to its chain entries.
-  adapter: structuredClone(SMARTX_CHAIN_CONFIG),
-  prefetch: (options: FetchOptions): Promise<any> => prefetchSmartX("dexs", options),
-  fetch: fetchSmartXVolume,
+  doublecounted: true, // the DEXs that fill the swaps report them too
   methodology: {
-    Volume: "SmartX counts each spot swap once on the traded asset’s chain, adding back the USDC fee on direct Solana buys and assigning same-chain and cross-chain Relay swaps to their request creation time (createdAt).",
+    Volume: "USDC value of spot trades made in the SmartX app: swaps on Solana, and trades of tokens on other chains, which are paid from or to USDC on Solana and counted on the token's chain. Excludes Solana wallets that only trade back and forth without taking a position, and prediction-market trades, which are listed separately.",
   },
 };
 
