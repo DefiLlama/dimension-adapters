@@ -35,7 +35,8 @@ export const getDailyLiquidationFees = async (options: FetchOptions): Promise<Ba
   if (!allVaults.size) return liquidationFees;
 
   // plasma is not on the logs indexer, where targets would be one scan per vault
-  const source = options.chain === CHAIN.PLASMA ? { noTarget: true } : { targets: [...allVaults] };
+  // allowParseFailure only lets another contract's log through undecoded, and the vault filter drops it
+  const source = options.chain === CHAIN.PLASMA ? { noTarget: true, allowParseFailure: true } : { targets: [...allVaults] };
   const getVaultLogs = async (eventAbi: string): Promise<any[]> => {
     const logs: any[] = await options.getLogs({ ...source, eventAbi, entireLog: true, parseLog: true });
     return logs.filter((log) => allVaults.has(log.address.toLowerCase()));
@@ -61,11 +62,13 @@ export const getDailyLiquidationFees = async (options: FetchOptions): Promise<Ba
     let fee = 0n;
     let absorbedDebt = 0n;
     for (const log of absorbLogs.filter(isFromVault)) {
+      // exchange prices of the period end: the resolver can revert at the block of an absorption
       const debt = BigInt(log.args.debtAbsorbedRaw_) * BigInt(exchangePricesAndRates.vaultBorrowExchangePrice) / EXCHANGE_PRICE_SCALE;
       if (debt === 0n) continue;
       const collateral = BigInt(log.args.colAbsorbedRaw_) * BigInt(exchangePricesAndRates.vaultSupplyExchangePrice) / EXCHANGE_PRICE_SCALE;
       const blockApi = new ChainApi({ chain: options.chain, block: log.blockNumber });
       const price = BigInt(await blockApi.call({ target: configs.oracle, abis: ABI.oraclePrice }));
+      // one event can cover several positions and only gives their sum, so underwater debt lowers the equity of the others
       const equity = collateral * price / ORACLE_PRICE_SCALE - debt;
       // absorbed only above the max limit, which caps the loss; worth less than its debt, there is nothing left to lose
       const maxLoss = debt * (PERCENT_SCALE - maxLimit) / maxLimit;
