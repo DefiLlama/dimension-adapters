@@ -22,10 +22,10 @@ const blockscoutStatsChains: Record<string, ChainConfig> = {
   bsquared: { chain: CHAIN.BSQUARED, baseUrl: "https://explorer.bsquared.network", statsUrl: "https://stats-blockscout.bsquared.network", version: 1, start: "2024-04-15" },
   celo: { chain: CHAIN.CELO, baseUrl: "https://celo.blockscout.com", version: 2 },
   corn: { chain: CHAIN.CORN, baseUrl: "https://explorer-corn-maizenet.t.conduit.xyz", version: 1 },
-  coti: { chain: CHAIN.COTI, baseUrl: "https://mainnet.cotiscan.io", version: 2 },
+  // coti: { chain: CHAIN.COTI, baseUrl: "https://mainnet.cotiscan.io", version: 2 }, // explorer api 503 since Dec 2026; moved to RPC metrics in helpers/evmChainFees.ts
   cross: { chain: CHAIN.CROSS, baseUrl: "https://www.crossscan.io", version: 2 },
   doma: { chain: CHAIN.DOMA, baseUrl: "https://explorer.doma.xyz", version: 2 },
-  earnm: { chain: CHAIN.EARNM, baseUrl: "https://earnm-mainnet.explorer.alchemy.com", version: 2 },
+  earnm: { chain: CHAIN.EARNM, baseUrl: "https://earnm-mainnet.explorer.alchemy.com", version: 2, deadFrom: "2026-12-04" }, // L3 shut down: last batch to its Arbitrum SequencerInbox 0x38d41Ac2fbc3f13FcA7838F6638D8FbDb189e807 on 2026-12-02, no active accounts after 2026-12-03, RPC and explorer offline
   endurance: { chain: CHAIN.ACE, baseUrl: "https://explorer-endurance.fusionist.io", version: 2 },
   energyweb: { chain: CHAIN.ENERGYWEB, baseUrl: "https://explorer.energyweb.org", version: 2 },
   eni: { chain: CHAIN.ENI, baseUrl: "https://scan.eniac.network", version: 1 },

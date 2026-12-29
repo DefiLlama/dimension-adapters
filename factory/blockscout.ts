@@ -110,7 +110,7 @@ const protocolChainMap: Record<string, string> = {
   "exsat": CHAIN.EXSAT,
   "kroma": CHAIN.KROMA,
   "eni": CHAIN.ENI,
-  "coti": CHAIN.COTI,
+  // "coti": CHAIN.COTI, moved to fees/coti.ts: explorer api 503 since Dec 2026, fees now come from RPC receipts
   "mezo": CHAIN.MEZO,
   // "world-mobile": CHAIN.WORLD_MOBILE, moved to fees/world-mobile.ts to report revenue
   // "rise": CHAIN.RISE, moved to fees/rise.ts to account for Ethereum settlement costs
