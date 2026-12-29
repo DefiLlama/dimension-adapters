@@ -74,6 +74,7 @@ interface IUniswapConfig {
   start: string;
   blacklistPoolIds?: Array<string>;
   blacklistSenders?: Array<string>;
+  blacklistTxTo?: Array<string>;
 }
 
 interface IPool {
@@ -118,6 +119,15 @@ const Configs: Record<string, IUniswapConfig> = {
     positionManager: '0x7c5f5a4bbd8fd63184577525326123b519429bdc',
     source: 'LOGS',
     start: '2025-01-24',
+    // One operator's contracts: its wallets open the pools, hold their liquidity and trade in them, so the fees return to it.
+    blacklistTxTo: [
+      '0x987d5db84d105c1f49391af409cc34c6050fb1d0', // 2026-10-14, 2026-10-15 and 2026-12-03 to 2026-12-13
+      '0x015810204645a126c9a928c61d3384d6efe6d22b', // since 2026-12-11
+      '0xcc856ec1175464e6ddb101a9d34099f596c16c73', // since 2026-12-27
+      '0xb4a1490b82a6102f093a655d121717bb42f7da39',
+      '0xae3cb1bd566a87b8d663e2e567594dd6e5303597',
+      '0xadbd859297f45fc90f5e27fe910a5a6d9ded2e59',
+    ],
   },
   [CHAIN.ARBITRUM]: {
     poolManager: '0x360e68faccca8ca495c1b759fd9eee466db9fb32',
@@ -362,6 +372,10 @@ async function getUnregisteredPoolCurrencies(options: FetchOptions, poolManager:
 // Wallet counts come from raw swaps, which reach Dune within minutes; dex.trades USD lags about an hour.
 const UNREGISTERED_POOL_MIN_WALLETS = 20;
 
+// Share of a pool's daily currency0 through blacklistTxTo that drops the whole pool.
+// Until 2026-12-27 the operator on Base sold through the public router, so its contracts carry only about half of a pool's volume.
+const BLACKLIST_TX_TO_SHARE = 0.25;
+
 // uniswap_v4_multichain's own chain slugs. Chains absent from Dune (zora,
 // blast, soneium, megaeth) simply get no filter.
 const DUNE_CHAIN: Record<string, string> = {
@@ -390,10 +404,13 @@ const DUNE_CHAIN: Record<string, string> = {
 const prefetch: any = async (options: FetchOptions) => {
   const dayStart = washDayStart(options);
   const chains = Object.values(DUNE_CHAIN).map(c => `'${c}'`).join(',');
+  const isBlacklistedTxTo = Object.entries(Configs).filter(([, config]) => config.blacklistTxTo)
+    .map(([chain, config]) => `(chain = '${DUNE_CHAIN[chain]}' AND evt_tx_to IN (${config.blacklistTxTo!.join(',')}))`).join(' OR ') || 'false';
   const fullQuery = `
     WITH eoa_ev AS (
       SELECT chain, id, evt_tx_from, COUNT(*) AS trades,
-        SUM(CAST(ABS(amount0) AS DOUBLE)) AS amount0, SUM(CAST(ABS(amount1) AS DOUBLE)) AS amount1
+        SUM(CAST(ABS(amount0) AS DOUBLE)) AS amount0, SUM(CAST(ABS(amount1) AS DOUBLE)) AS amount1,
+        SUM(IF(${isBlacklistedTxTo}, CAST(ABS(amount0) AS DOUBLE), 0)) AS blacklisted_amount0
       FROM uniswap_v4_multichain.poolmanager_evt_swap
       WHERE chain IN (${chains})
         AND evt_block_time >= from_unixtime(${dayStart})
@@ -403,7 +420,8 @@ const prefetch: any = async (options: FetchOptions) => {
     ev AS (
       SELECT chain, id, SUM(trades) AS trades, COUNT(evt_tx_from) AS eoas,
         MAX_BY(trades, amount0) AS top_eoa_trades,
-        LEAST(MAX(amount0) / NULLIF(SUM(amount0), 0), MAX_BY(amount1, amount0) / NULLIF(SUM(amount1), 0)) AS top_eoa_share
+        LEAST(MAX(amount0) / NULLIF(SUM(amount0), 0), MAX_BY(amount1, amount0) / NULLIF(SUM(amount1), 0)) AS top_eoa_share,
+        SUM(blacklisted_amount0) > ${BLACKLIST_TX_TO_SHARE} * SUM(amount0) AS is_blacklisted
       FROM eoa_ev
       GROUP BY chain, id
     ),
@@ -417,7 +435,7 @@ const prefetch: any = async (options: FetchOptions) => {
         AND block_time < from_unixtime(${dayStart + 86400})
       GROUP BY blockchain, maker
     )
-    SELECT ev.chain, CAST(ev.id AS VARCHAR) AS id, ev.eoas, (((
+    SELECT ev.chain, CAST(ev.id AS VARCHAR) AS id, ev.eoas, ev.is_blacklisted OR (((
       ev.trades >= ${WASH_MIN_TRADES}
       AND ev.trades / CAST(ev.eoas AS DOUBLE) >= ${WASH_TRADES_PER_EOA}
     ) OR (
@@ -434,7 +452,7 @@ const prefetch: any = async (options: FetchOptions) => {
     ) AS is_wash
     FROM ev
     LEFT JOIN usd u ON u.blockchain = ev.chain AND u.maker = ev.id
-    WHERE ev.eoas >= ${UNREGISTERED_POOL_MIN_WALLETS} OR ev.trades >= ${WASH_USD_MIN_TRADES_PER_EOA}`;
+    WHERE ev.eoas >= ${UNREGISTERED_POOL_MIN_WALLETS} OR ev.trades >= ${WASH_USD_MIN_TRADES_PER_EOA} OR ev.is_blacklisted`;
 
   const rows: any[] = await queryDune('3996608', { fullQuery }, options);
   const washPools: Record<string, Set<string>> = {};
