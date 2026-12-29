@@ -213,6 +213,22 @@ export function blockscoutFeeAdapter2(chain: string) {
     } as Adapter
   }
 
+  async function validateZeroFees(startOfDay: number, fees: number[], rowIndex: number) {
+    const dateString = getTimeString(startOfDay)
+    // the stats service writes zero placeholders when indexing stops
+    const { chart: blocks } = await httpGet(`${allStatsApi}/api/v1/lines/newBlocks?resolution=DAY`, requestConfig)
+    const dayBlocks = Number(blocks?.find((row: any) => row.date === dateString)?.value)
+    if (!(dayBlocks > 0))
+      throw new Error(`${chain}: stats service counted no blocks on ${dateString}, its 0 fees row is a placeholder`)
+
+    // a trailing zero after paid days needs confirmation from the explorer
+    const isNonZero = (value: number) => value > 0
+    const recentNonZero = fees.slice(Math.max(0, rowIndex - 7), rowIndex).some(isNonZero)
+    const laterNonZero = fees.slice(rowIndex + 1).some(isNonZero)
+    if (recentNonZero && !laterNonZero && !(await explorerHasNoTransactionsSince(explorer, startOfDay, requestConfig)))
+      throw new Error(`${chain}: stats service has not computed fees for ${dateString} yet`)
+  }
+
   const adapter: Adapter = {
     version: 1,
     deadFrom,
@@ -256,7 +272,11 @@ export function blockscoutFeeAdapter2(chain: string) {
 
             todayData = gasData[chain]?.[dateString]
             todayPrice = bulkStoreCGData[CGToken][dateString]
-            if (todayData === undefined) {
+            if (todayData === 0 && allStatsApi) {
+              const dates = Object.keys(gasData[chain]).sort()
+              await validateZeroFees(startOfDay, dates.map(date => gasData[chain][date]), dates.indexOf(dateString))
+            }
+            if (todayData === undefined && !config.statsApiOnly) {
               const fees = await httpGet(`${url}&date=${dateString}`, requestConfig)
               todayData = (fees.result?.total_fees ?? fees.result) / 1e18
             }
@@ -313,22 +333,8 @@ export function blockscoutFeeAdapter2(chain: string) {
             const rowIndex = chart?.findIndex((c: any) => c.date === dateString) ?? -1
             const row = rowIndex >= 0 ? chart[rowIndex] : undefined
             if (row) {
-              if (Number(row.value) === 0) {
-                // the stats service writes a 0 placeholder for days it has not processed, and keeps writing them when the
-                // explorer stops indexing (grx: explorer node reset, nothing indexed after 2026-11-01 20:10 UTC), so after a
-                // week the look-back below runs out of nonzero days; only trust a 0 when it counted blocks for that day
-                const { chart: blocksChart } = await httpGet(`${allStatsApi}/api/v1/lines/newBlocks?resolution=DAY`, requestConfig)
-                const dayBlocks = Number(blocksChart?.find((c: any) => c.date === dateString)?.value ?? 0)
-                if (!(dayBlocks > 0))
-                  throw new Error(`${chain}: stats service counted no blocks on ${dateString}, its 0 fees row is a placeholder`)
-                // a 0 right after fee-paying days is a placeholder unless the service already computed a later day
-                // or the explorer has no transaction since the day started
-                const isNonZero = (c: any) => Number(c.value) > 0
-                const recentNonZero = chart.slice(Math.max(0, rowIndex - 7), rowIndex).some(isNonZero)
-                const laterNonZero = chart.slice(rowIndex + 1).some(isNonZero)
-                if (recentNonZero && !laterNonZero && !(await explorerHasNoTransactionsSince(explorer, startOfDay, requestConfig)))
-                  throw new Error(`${chain}: stats service has not computed fees for ${dateString} yet`)
-              }
+              if (Number(row.value) === 0)
+                await validateZeroFees(startOfDay, chart.map((row: any) => Number(row.value)), rowIndex)
               feesWei = Number(row.value) * 1e18
             }
           }
