@@ -32,7 +32,7 @@ async function getPrices(timestamp: number): Promise<number> {
 }
 
 const fetch = async (options: FetchOptions) => {
-  const priceYesterday = await getPrices(options.fromTimestamp);
+  const priceYesterday = await getPrices(options.fromTimestamp - 1); // previous window's close, so consecutive windows tile
   const priceToday = await getPrices(options.toTimestamp);
 
   let totalSupply = await options.api.call({
@@ -43,7 +43,7 @@ const fetch = async (options: FetchOptions) => {
   totalSupply /= TOKEN_DECIMALS;
   const navYield = totalSupply * (priceToday - priceYesterday);
   const oneYear = 365 * 24 * 60 * 60;
-  const timeFrame = options.toTimestamp - options.fromTimestamp;
+  const timeFrame = options.endTimestamp - options.startTimestamp;
   const managementFee =
     (totalSupply * priceToday * MANAGEMENT_FEE * timeFrame) / oneYear;
 
