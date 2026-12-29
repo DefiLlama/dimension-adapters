@@ -57,7 +57,7 @@ const fetch = async ({ createBalances, getLogs }: FetchOptions) => {
         recipient === FEE_CONTRACT ||
         (recipient === LAUNCH_FEE_WALLET && index === 0);
       const amount =
-        (BigInt(trade.item.price) * BigInt(fee.percentage)) / 1000000n;
+        (BigInt(trade.detail.price) * BigInt(fee.percentage)) / 1000000n;
       const fees = isMarketplaceFee ? marketplaceFees : creatorFees;
       fees.add(trade.currency, amount);
     });
