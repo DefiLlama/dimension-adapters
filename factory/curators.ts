@@ -235,6 +235,7 @@ const configs: Record<string, CuratorConfig> = {
     vaults: {
       [CHAIN.BASE]: {
         morphoVaultOwners: ['0xbCC5C59E64B0Ff3a3Ee5eAb74BE7c787A0a438F1'],
+        morphoVaultV2Owners: ['0xbCC5C59E64B0Ff3a3Ee5eAb74BE7c787A0a438F1'],
       },
     },
   },
