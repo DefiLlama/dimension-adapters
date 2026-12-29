@@ -42,7 +42,7 @@ interface TokenConfig {
 	oracle: string;
 	denomination?: string;
 	vaults?: string[];
-	navFrom?: number; // unix time of the feed's first real NAV; earlier windows skip NAV yield (initial placeholder prices)
+	navFrom?: number; // unix time of the feed's first real NAV; windows starting at or before it skip NAV yield (initial placeholder prices)
 }
 
 const config: Record<string, Record<string, TokenConfig>> = {
@@ -600,7 +600,7 @@ const fetch = async (options: FetchOptions) => {
 		const tDecimals = tokenDecimals[i];
 		const oDecimals = oracleDecimals[i];
 		if (!supply || !priceBefore || !priceAfter || tDecimals == null || oDecimals == null) return;
-		if (token.navFrom && startTimestamp < token.navFrom) return;
+		if (token.navFrom && startTimestamp <= token.navFrom) return;
 
 		const priceChange = Number(priceAfter) - Number(priceBefore);
 
