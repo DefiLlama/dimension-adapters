@@ -3,7 +3,7 @@ import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
 import { getSignaturesForAddress } from "../../helpers/solana";
-import fetchURL from "../../utils/fetchURL";
+import { httpGet } from "../../utils/fetchURL";
 
 // Burn program treasury HDwArc1qjz8AQt6J2fDcqoBc3MCxWh5whGYusnBxr3di
 // DUSD Markets protocol reserve 6Q9SKi1f6zsHecDj7ewUjoGbac2v59jL6hWm6oWJAFaJ, operations 9Zav53VJYPw6GRGGAo3n8cWpAdnHpB7zh91pFkGmfjUa
@@ -12,6 +12,8 @@ const BURN_PROGRAM = "6gEeY5c75itbSwtBVszzqnvvAi2vNScMf6fN5YETvAWm";
 const DUSD = "B8RHrVBxSjBGKqAbn1tXo6CWjvt5jFkkqjbCZtuDpump";
 const SOL = ADDRESSES.solana.SOL;
 const API = "https://dusd.fun/api";
+// dusd.fun is behind Cloudflare bot protection that answers 403 to non-browser User-Agents
+const HEADERS = { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36" };
 
 const LAUNCH_FEES = "Launch Fees";
 const CREATOR_FEES_TO_BURNS = "Creator Fees To DUSD Burns";
@@ -42,7 +44,7 @@ const fetch = async (options: FetchOptions) => {
   const isRequestedDay = (row: any) => row.day === options.dateString;
 
   // latestIndexedTimestamp is the time of the last burn, so on quiet days the chain shows whether any burn is missing
-  const burnsData = await fetchURL(`${API}/burns/protocol/daily`);
+  const burnsData = await httpGet(`${API}/burns/protocol/daily`, { headers: HEADERS });
   if (!(burnsData.latestIndexedTimestamp >= dayEnd) && await hasUnindexedBurn(burnsData.latestIndexedTimestamp, dayEnd))
     throw new Error(`dusd.fun has not indexed all DUSD burns of ${options.dateString} yet`);
 
@@ -53,7 +55,7 @@ const fetch = async (options: FetchOptions) => {
     dailyHoldersRevenue.add(DUSD, burns.burnedRaw, CREATOR_FEES_TO_BURNS);
   }
 
-  const marketsData = await fetchURL(`${API}/launchpad/fees/daily`);
+  const marketsData = await httpGet(`${API}/launchpad/fees/daily`, { headers: HEADERS });
   if (!(marketsData.latestIndexedTimestamp >= dayEnd))
     throw new Error(`dusd.fun has no DUSD Markets trades after ${options.dateString} yet`);
 
