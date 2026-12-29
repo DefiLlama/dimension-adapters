@@ -120,7 +120,7 @@ const DEFAULTS: any = {
   SAGA_WHITELISTED_RPC: 'https://sagaevm-archive.jsonrpc.sagarpc.io',
   MERLIN_RPC_MULTICALL_V3: '0x46063722c010AF39E465d286B84936A12aFb81F0',
   CANTO_RPC: 'https://canto.gravitychain.io', // tuber.build/api/eth-rpc now 403s; chain halted 2026-08-10 (no blocks since)
-  APTOS_RPC: 'https://fullnode.mainnet.aptoslabs.com', // aptos-mainnet.pontem.network no longer resolves (2026-11)
+  APTOS_RPC: 'https://aptos-rest.publicnode.com,https://fullnode.mainnet.aptoslabs.com', // aptoslabs 429s after a few hundred requests per 5 min
   // Viction: canonical Multicall3 is deployed (since block 87169904) but missing from the SDK deployment map, so every call
   // went out as a single eth_call (rabbitswap-v3: ~5k calls per run). Drop this once the SDK map carries tomochain.
   TOMOCHAIN_RPC_MULTICALL_V3: '0xcA11bde05977b3631167028862bE2a173976CA11',

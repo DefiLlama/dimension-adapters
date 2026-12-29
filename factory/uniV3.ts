@@ -675,7 +675,7 @@ const configs: Record<string, Record<string, any>> = {
     },
   },
   "sailfish": {
-    [CHAIN.EDU_CHAIN]: {factory: '0x963A7f4eB46967A9fd3dFbabD354fC294FA2BF5C', userFeesRatio: 1, revenueRatio: 0.5, protocolRevenueRatio: 0.5}
+    [CHAIN.EDU_CHAIN]: {factory: '0x963A7f4eB46967A9fd3dFbabD354fC294FA2BF5C', userFeesRatio: 1, revenueRatio: 0.5, protocolRevenueRatio: 0.5, deadFrom: '2026-12-23'}, // EDU Chain sunset, RPC disabled
   },
   "stableswap-xyz-v3": {
     [CHAIN.STABLE]: { factory: "0x88F0a512eF09175D456bc9547f914f48C013E4aA", extraKey: "v3", revenueRatio: 0, }

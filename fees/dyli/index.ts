@@ -59,6 +59,8 @@ const CHAIN_CONFIG : any = {
 const EVIDENCE_API = "https://www.dyli.io/api/public/defillama";
 // Relay solver: https://docs.relay.link/references/api/api_resources/contract-addresses
 const RELAY_SOLVER = "0xf70da97812cb96acdf810712aa562db8dfa3dbef";
+// Relay appends its request id to bridge payouts; a transferFrom with nothing after its 3 arguments is not a bridge.
+const PLAIN_TRANSFER_FROM = /^0x23b872dd[0-9a-f]{192}$/i;
 const BRIDGE_SOURCE_CHAINS: Record<number, { chain: string; usdc: string }> = {
   1: { chain: CHAIN.ETHEREUM, usdc: ADDRESSES.ethereum.USDC },
   2741: { chain: CHAIN.ABSTRACT, usdc: ADDRESSES.abstract.USDC },
@@ -108,9 +110,12 @@ const getPaymentLogs = async (options: FetchOptions, usdc: string, targets: stri
   })))).flat();
 
 const getInternalBridges = async (chainId: number, logs: any[], internal: Set<string | undefined>) => {
+  const solverLogs = logs.filter((log) => normalize(log.args.from) === RELAY_SOLVER);
+  const solverTxs = await getTransactionsWithRetry(BRIDGE_SOURCE_CHAINS[chainId].chain, solverLogs.map((log) => log.transactionHash));
+  const bridgeLogs = solverLogs.filter((_, i) => !PLAIN_TRANSFER_FROM.test(solverTxs[i]?.data ?? ""));
   // Evidence lookups run concurrently; any failure fails the fetch.
   const { results } = await PromisePool.withConcurrency(5)
-    .for(logs.filter((log) => normalize(log.args.from) === RELAY_SOLVER))
+    .for(bridgeLogs)
     .handleError((error) => { throw error })
     .process(async (log: any) => {
       const transactionHash = log.transactionHash.toLowerCase();

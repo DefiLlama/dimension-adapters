@@ -1392,6 +1392,13 @@ const configs: Record<string, Record<string, any>> = {
     [CHAIN.POLYGON]: { factory: '0xD36ABA9EC96523B0A89886C76065852ADFE2EB39', start: '2021-12-02', fees: 0.003, userFeesRatio: 1, revenueRatio: 1 / 6, protocolRevenueRatio: 1 / 6 },
     // Tron (factory TBfTeNjh7k8PbkTad8z6WS2vqh7SQZUfQ8) is not tracked: Tron RPCs only serve eth_call at the latest block, so the log helper cannot read pairs for a past window
   },
+  "mdex": {
+    // Volume only: the factory owner can change each pair's swap fee and protocol share
+    // Heco is not tracked: the chain has shut down
+    [CHAIN.BSC]: { factory: '0x3CD1C46068dAEa5Ebb0d3f55F6915B10648062B8', start: '2021-04-05', customLogic: volumeOnly },
+    // useSyncReserves: the public BitTorrent RPC is not archival, so pool balances at a past block cannot be read
+    [CHAIN.BITTORRENT]: { factory: '0x36117cc868139FA3AeD4067142C5EF3C121c6a72', useSyncReserves: true, scanLogsByTopic: true, customLogic: volumeOnly },
+  },
   "butterswap": {
     // Factory from the butterswap TVL adapter (DefiLlama-Adapters registries/uniswapV2.js). 3/1000 pair invariant; _mintFee mints
     // 1/6 of fee growth to feeTo (rootK * 5 + rootKLast): https://sourcify.dev/server/v2/contract/56/0x1Ba94C0851D96b2c0a01382Bf895B5b25361CcB2?fields=all
@@ -2162,6 +2169,8 @@ const deadFromMap: Record<string, string> = {
   // Meter halted at block 100768776 on 2026-09-24 after an exploit; blocks after 100731417 may not be honored
   "voltswap-v1": '2026-09-24',
   "voltswap-v2": '2026-09-24',
+  // Zilliqa shut down for good: no transactions since block 42940800 (2026-12-18 19:40 UTC), ZIL moved to Ethereum
+  "plunderswap": '2026-12-18',
 }
 
 // Fees-specific configs (same protocol name may have different config for fees vs dexs)
@@ -2496,6 +2505,8 @@ const subgraphConfigs: Record<string, SubgraphProtocolConfig> = {
     },
     factoriesName: "factories",
     totalFeesField: "totalFeesUSD",
+    // TAC chain halted at block 30689463 (2026-12-21 11:21 UTC), all RPCs down
+    deadFrom: '2026-12-21',
   },
   "cypher-v2": {
     endpoints: {

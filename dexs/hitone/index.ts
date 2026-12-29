@@ -51,6 +51,7 @@ const adapter: SimpleAdapter = {
     fetch,
     chains: [CHAIN.MEGAETH],
     start: "2026-04-13",
+    deadFrom: "2026-06-11", // Hit One closed trading ("Season one is over" on app.hit.one); last trade 2026-06-10
     methodology,
 }
 

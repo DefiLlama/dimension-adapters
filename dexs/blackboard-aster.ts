@@ -8,8 +8,8 @@ import { httpGet } from '../utils/fetchURL';
 // Volume is the taker share only (fills whose side equals the aggressor side); fees are charged on maker and taker fills.
 const DAILY_API = 'https://api.blackboard.exchange/api/public/aster-builder/daily';
 
-// Aster's USD settlement assets; USDT and USD1 are the quote and fee assets seen since the start. Any other asset throws.
-const USD_ASSETS = new Set(['USDT', 'USD1', 'U']);
+// Aster's USD settlement assets (quote assets in https://fapi.asterdex.com/fapi/v3/exchangeInfo). Any other asset throws.
+const USD_ASSETS = new Set(['USDT', 'USD1', 'U', 'USDC']);
 
 const BUILDER_FEES = 'Aster Builder Fees';
 const BUILDER_FEES_TO_BLACKBOARD = 'Aster Builder Fees To Blackboard';

@@ -8,10 +8,16 @@ const DAILY_API = 'https://api.walletv.io/defillama/aster/daily';
 const BUILDER_FEES = 'Aster Builder Fees';
 const BUILDER_FEES_TO_WALLET_V = 'Aster Builder Fees To Wallet V';
 
-function usdtAmount(amounts: Record<string, string>) {
-  for (const [asset, amount] of Object.entries(amounts))
-    if (asset !== 'USDT' && Number(amount) !== 0) throw new Error(`Wallet V Aster: unpriced asset ${asset}`);
-  return Number(amounts.USDT ?? 0);
+// Aster's USD settlement assets (quote assets in https://fapi.asterdex.com/fapi/v3/exchangeInfo). Any other asset throws.
+const USD_ASSETS = new Set(['USDT', 'USD1', 'U', 'USDC']);
+
+function usdAmount(amounts: Record<string, string>) {
+  let total = 0;
+  for (const [asset, amount] of Object.entries(amounts)) {
+    if (!USD_ASSETS.has(asset) && Number(amount) !== 0) throw new Error(`Wallet V Aster: unpriced asset ${asset}`);
+    total += Number(amount);
+  }
+  return total;
 }
 
 async function fetch(options: FetchOptions) {
@@ -22,8 +28,8 @@ async function fetch(options: FetchOptions) {
   const dailyVolume = options.createBalances();
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
-  const builderFees = usdtAmount(data.builderFeesByAsset);
-  dailyVolume.addUSDValue(usdtAmount(data.takerVolumeByQuoteAsset));
+  const builderFees = usdAmount(data.builderFeesByAsset);
+  dailyVolume.addUSDValue(usdAmount(data.takerVolumeByQuoteAsset));
   dailyFees.addUSDValue(builderFees, BUILDER_FEES);
   dailyRevenue.addUSDValue(builderFees, BUILDER_FEES_TO_WALLET_V);
 

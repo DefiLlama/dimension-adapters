@@ -112,7 +112,11 @@ const alliumChainMap: Record<string, string> = {
   metis: CHAIN.METIS,
 }
 
-const alliumExports = Object.keys(alliumChainMap).map(c => ({ name: c, id: c, getUsers: getAlliumUsersChain(c), getNewUsers: getAlliumNewUsersChain(c), chain: alliumChainMap[c], type: 'chain' }))
+const alliumDeadFrom: Record<string, string> = {
+  educhain: "2026-12-23", // EDU Chain sunset
+}
+
+const alliumExports = Object.keys(alliumChainMap).map(c => ({ name: c, id: c, getUsers: getAlliumUsersChain(c), getNewUsers: getAlliumNewUsersChain(c), chain: alliumChainMap[c], type: 'chain', deadFrom: alliumDeadFrom[c] }))
 
 const evmChainMetricConfigKeys = ["core", "bifrost-network", "coti", "hemi"] as const;
 const evmChainNewUsersConfigKeys: string[] = ["bifrost-network", "coti", "hemi"];
