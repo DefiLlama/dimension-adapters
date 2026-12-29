@@ -47,7 +47,6 @@ const LABEL = {
   LAUNCH: "Launch Fees",
   WRAP_MINT: "Wrap Mint Fees",
   WRAP_SLOT: "Wrap Slot Reference Fees",
-  WRAP_REFERRAL: "Wrap Referral Fees",
   UNWRAP: "Unwrap Fees",
   LST_TRANSFER: "LST Transfer Fees",
   WRAP_TRANSFER: "Wrap Transfer Fees",
@@ -59,7 +58,6 @@ const LABEL = {
   WRAP_SLOT_BURNED: "Wrap Slot Reference Fees Burned",
   LST_SLOT: "LST Stake Slot Reference Fees",
   LST_SLOT_BURNED: "LST Stake Slot Reference Fees Burned",
-  WRAP_REFERRERS: "Wrap Referral Fees To Referrers",
   UNWRAP_HOLDERS: "Unwrap Fees To Holders",
   LST_BURNED: "LST Transfer Fees Burned",
   LST_LIQUIDITY: "LST Transfer Fees To Liquidity",
@@ -91,7 +89,7 @@ const SINK_BURN_LABEL: Record<number, string> = {
 
 type Vault = { unwrapped: string; wrapped: string; protocolBps: number; creatorBps: number; possibleBps: number[] };
 type Pair = { asset: string; torosolIsA: boolean; slot: number };
-type Row = { kind: string; data?: string; slot?: number; time?: number; tx?: string; line?: number; txnIndex?: number };
+type Row = { kind: string; data?: string; slot?: number; time?: number; tx?: string; line?: number; txnIndex?: number; ixDisc?: string };
 
 const hex = (data: string, offset: number, size: number) => data.slice(offset * 2, (offset + size) * 2);
 const u64 = (data: string, offset: number) => {
@@ -215,37 +213,49 @@ const fetch = async (options: FetchOptions) => {
   const rawRows = await queryAllium(`${programEventsSql(PROGRAMS, history)},
   lined_calls AS (
     -- programEventsSql builds log_calls from log_depths and does not project line.
-    -- Recompute the same program attribution here so event order stays on the log line.
+    -- Recompute the same program attribution and per-program call ordinal so each
+    -- Program data event maps 1:1 to its invoking instruction (top-level or CPI).
     SELECT txn_id, line, msg,
-      LAST_VALUE(invoked) IGNORE NULLS OVER (PARTITION BY txn_id, depth ORDER BY line ROWS UNBOUNDED PRECEDING) AS program
-    FROM log_depths
+      LAST_VALUE(invoked) IGNORE NULLS OVER (PARTITION BY txn_id, depth ORDER BY line ROWS UNBOUNDED PRECEDING) AS program,
+      LAST_VALUE(IFF(step = 1 AND invoked IN (${programs}), prog_call_no, NULL)) IGNORE NULLS
+        OVER (PARTITION BY txn_id, depth ORDER BY line ROWS UNBOUNDED PRECEDING) AS prog_call
+    FROM (
+      SELECT *,
+        SUM(IFF(step = 1 AND invoked IN (${programs}), 1, 0))
+          OVER (PARTITION BY txn_id ORDER BY line ROWS UNBOUNDED PRECEDING) AS prog_call_no
+      FROM log_depths
+    )
+  ),
+  ix_calls AS (
+    -- Number every in-window call to the programs in execution preorder
+    -- (top-level instruction before its inner CPIs) to match lined_calls.prog_call.
+    SELECT txn_id, program_id, LOWER(SUBSTR(data_hex, 1, 2)) AS disc,
+      ROW_NUMBER() OVER (PARTITION BY txn_id ORDER BY instruction_index, inner_instruction_index) AS prog_call
+    FROM (
+      SELECT txn_id, program_id, instruction_index, -1 AS inner_instruction_index, data_hex
+      FROM solana.raw.instructions
+      WHERE program_id IN (${programs}) AND ${timeFilter(options)} AND parent_tx_success
+      UNION ALL
+      SELECT txn_id, program_id, instruction_index, inner_instruction_index, data_hex
+      FROM solana.raw.inner_instructions
+      WHERE program_id IN (${programs}) AND ${timeFilter(options)} AND parent_tx_success
+    )
   ),
   ordered AS (
-    SELECT c.txn_id, c.line, c.program,
+    SELECT c.txn_id, c.line, c.program, ix.disc AS ix_disc,
       HEX_ENCODE(TRY_BASE64_DECODE_BINARY(SPLIT_PART(c.msg, ' ', 3))) AS data,
       t.block_slot, t.txn_index, DATE_PART('EPOCH_SECOND', t.block_timestamp) AS block_time
     FROM lined_calls c
-    JOIN solana.raw.transactions t ON t.txn_id = c.txn_id
+    JOIN solana.raw.transactions t ON t.txn_id = c.txn_id AND ${timeFilter(history, "t.")}
+    LEFT JOIN ix_calls ix ON ix.txn_id = c.txn_id AND ix.prog_call = c.prog_call AND ix.program_id = c.program
     WHERE c.program IN (${programs}) AND STARTSWITH(c.msg, 'Program data: ')
   )
   SELECT 'check' AS kind, checks.cut_txs, checks.cut_tx, checks.indexed,
-    NULL AS data, NULL AS slot, NULL AS time, NULL AS tx, NULL AS line, NULL AS txn_index
+    NULL AS data, NULL AS slot, NULL AS time, NULL AS tx, NULL AS line, NULL AS txn_index, NULL AS ix_disc
   FROM checks
   UNION ALL
-  SELECT 'event', NULL, NULL, NULL, data, block_slot, block_time, txn_id, line, txn_index
-  FROM ordered
-  UNION ALL
-  SELECT 'ix', NULL, NULL, NULL, disc, NULL, NULL, txn_id, NULL, NULL
-  FROM (
-    SELECT txn_id, SUBSTR(data_hex, 1, 2) AS disc
-    FROM solana.raw.instructions
-    WHERE program_id IN (${programs}) AND ${timeFilter(options)}
-    UNION ALL
-    SELECT txn_id, SUBSTR(data_hex, 1, 2) AS disc
-    FROM solana.raw.inner_instructions
-    WHERE program_id IN (${programs}) AND ${timeFilter(options)}
-  )
-    WHERE disc IN ('09', '36', '37')`);
+  SELECT 'event', NULL, NULL, NULL, data, block_slot, block_time, txn_id, line, txn_index, ix_disc
+  FROM ordered`);
 
   const rows = rawRows.map(lower);
   const check = rows.find((row: any) => row.kind === "check");
@@ -261,6 +271,7 @@ const fetch = async (options: FetchOptions) => {
       tx: String(row.tx),
       line: Number(row.line),
       txnIndex: Number(row.txn_index),
+      ixDisc: row.ix_disc ? String(row.ix_disc).toLowerCase() : undefined,
     }))
     .sort((a: Row, b: Row) => (a.slot! - b.slot!) || (a.txnIndex! - b.txnIndex!) || (a.line! - b.line!));
 
@@ -275,12 +286,6 @@ const fetch = async (options: FetchOptions) => {
   let protocolBps: number | undefined;
   const vaults = new Map<string, Vault>();
   const pairs = new Map<string, Pair>();
-  const ixTx = (disc: string) => new Set(rows.filter((row: any) => row.kind === "ix" && String(row.data).toLowerCase() === disc).map((row: any) => String(row.tx)));
-  // lib.rs #[discrim = 9] deposit_sol_with_referral, #[discrim = 54] execute_transfer_hook_adapter,
-  // #[discrim = 55] withdraw_sol_with_ratchet. Instruction data starts with that one byte.
-  const stakeTx = ixTx("09");
-  const hookTx = ixTx("36");
-  const unstakeTx = ixTx("37");
   const windowStart = options.startTimestamp;
   const windowEnd = options.endTimestamp;
   const inWindow = (event: Row) => event.time! >= windowStart && event.time! < windowEnd;
@@ -363,12 +368,8 @@ const fetch = async (options: FetchOptions) => {
       } else if (protocolCut > 0n) {
         add(dailyRevenue, vault.unwrapped, protocolCut, LABEL.WRAP_SLOT_BURNED);
       }
-      // wrap.rs mints referrer_wrapped_out out of the user's quoted output, so it is a
-      // user-paid fee in the wrapped mint, on top of the fees retained in escrow.
-      const referral = u64(data, 152);
-      add(dailyFees, vault.wrapped, referral, LABEL.WRAP_REFERRAL);
-      add(dailyUserFees, vault.wrapped, referral, LABEL.WRAP_REFERRAL);
-      add(dailySupplySideRevenue, vault.wrapped, referral, LABEL.WRAP_REFERRERS);
+      // Referrer shares (referrer_wrapped_out @152) are excluded from fees/revenue
+      // per methodology guidelines while remaining in minted above for supply accounting.
     }
     if (!inWindow(event)) continue;
 
@@ -465,15 +466,15 @@ const fetch = async (options: FetchOptions) => {
     } else if (data.startsWith(EVENT.SlotRefFeeAssessed.discriminator)) {
       const fee = u64(data, 82);
       const scope = key(data, 8);
-      const stake = stakeTx.has(event.tx!);
-      const unstake = unstakeTx.has(event.tx!);
-      const hook = hookTx.has(event.tx!);
-      // The transfer-hook adapter emits this event and does not collect the assessed fee.
-      if (hook && (stake || unstake))
-        throw new Error(`toro-protocol: slot-reference fee ${event.tx} mixes a collected stake fee with a hook assessment`);
-      if (hook && !stake && !unstake) continue;
-      if (stake === unstake) throw new Error(`toro-protocol: slot-reference fee ${event.tx} is not uniquely a stake or unstake`);
-      const mint = stake ? SOL : scope;
+      // lib.rs #[discrim = 9] deposit_sol_with_referral (09), #[discrim = 54]
+      // execute_transfer_hook_adapter (36), #[discrim = 55] withdraw_sol_with_ratchet (37).
+      // Attribute per call frame so a hook assessment sharing a tx with a stake is skipped
+      // without dropping the stake fee or failing the hour.
+      if (event.ixDisc === "36") continue;
+      if (event.ixDisc !== "09" && event.ixDisc !== "37") {
+        throw new Error(`toro-protocol: slot-reference fee ${event.tx} (ix ${event.ixDisc ?? "missing"}) is not from stake, unstake, or transfer hook`);
+      }
+      const mint = event.ixDisc === "09" ? SOL : scope;
       add(dailyFees, mint, fee, LABEL.LST_SLOT);
       add(dailyUserFees, mint, fee, LABEL.LST_SLOT);
       add(dailyRevenue, mint, fee, LABEL.LST_SLOT_BURNED);
@@ -484,10 +485,10 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "Launch fees, wrap mint fees, wrap referral fees, unwrap fees, Token-2022 transfer fees harvested from launched LSTs and wrapped mints, router fees, and slot-reference fees paid on wraps and on LST stakes and unstakes. Orca LP fees and flagship toroSOL staking rewards are excluded. A nonzero managed-pair slot-reference fee is rejected, because the later crank mixes that fee with Orca LP fees and the split cannot be derived. Router routes that wrap or unwrap without emitting the wrap fee event are rejected rather than undercounted.",
-  UserFees: "Launch fees, wrap mint fees, wrap referral fees, unwrap fees, harvested Token-2022 transfer fees, router fees, and slot-reference fees paid by users on wraps and on LST stakes and unstakes.",
+  Fees: "Launch fees, wrap mint fees, unwrap fees, Token-2022 transfer fees harvested from launched LSTs and wrapped mints, router fees, and slot-reference fees paid on wraps and on LST stakes and unstakes. Referral shares, Orca LP fees, and flagship toroSOL staking rewards are excluded. A nonzero managed-pair slot-reference fee is rejected, because the later crank mixes that fee with Orca LP fees and the split cannot be derived. Router routes that wrap or unwrap without emitting the wrap fee event are rejected rather than undercounted.",
+  UserFees: "Launch fees, wrap mint fees, unwrap fees, harvested Token-2022 transfer fees, router fees, and slot-reference fees paid by users on wraps and on LST stakes and unstakes.",
   Revenue: "Launch fees, router fees, and LST stake and unstake slot-reference fees burned to the toroSOL sink, plus the protocol share of harvested LST and wrap transfer fees, wrap slot-reference protocol cuts withheld from non-toroSOL vaults, and toroSOL wrap slot-reference protocol cuts that are burned.",
-  SupplySideRevenue: "Wrap mint fees, unwrap fees, and the holder remainder of wrap slot-reference fees retained for remaining wrapped-token holders, wrap referral fees paid to referrers, plus harvested transfer fees burned for holders, added to liquidity, or paid to creators and keepers.",
+  SupplySideRevenue: "Wrap mint fees, unwrap fees, and the holder remainder of wrap slot-reference fees retained for remaining wrapped-token holders, plus harvested transfer fees burned for holders, added to liquidity, or paid to creators and keepers.",
   ProtocolRevenue: "Wrap transfer-fee protocol shares staged in a non-toroSOL vault treasury, and wrap slot-reference protocol cuts transferred to that treasury. LST protocol shares, toroSOL wrap protocol shares, and toroSOL wrap slot-reference cuts are burned and are not protocol revenue.",
   HoldersRevenue: "toroSOL burned from launch fees, LST cranks, wrap cranks, router fees, and slot-reference fees. Direct burns and liquidity-manager burns are excluded.",
 };
@@ -497,7 +498,6 @@ const breakdownMethodology = {
     [LABEL.LAUNCH]: "Launch fees paid in SOL or toroSOL when an LST or wrapped mint is created. A SOL payment and the toroSOL later burned from it are counted once.",
     [LABEL.WRAP_MINT]: "Wrap mint fees retained in the vault escrow, recovered from the wrap event and the vault balances implied by that event.",
     [LABEL.WRAP_SLOT]: "Slot-reference fees charged on wraps.",
-    [LABEL.WRAP_REFERRAL]: "Referral share of wrapped tokens minted to the referrer out of the user's wrap output.",
     [LABEL.UNWRAP]: "Unwrap fees retained in the vault escrow.",
     [LABEL.LST_TRANSFER]: "Token-2022 transfer fees harvested from launched LST mints.",
     [LABEL.WRAP_TRANSFER]: "Token-2022 transfer fees harvested from wrapped mints.",
@@ -508,7 +508,6 @@ const breakdownMethodology = {
     [LABEL.LAUNCH]: "Paid by the launcher.",
     [LABEL.WRAP_MINT]: "Paid by the user wrapping tokens.",
     [LABEL.WRAP_SLOT]: "Paid by the user wrapping tokens.",
-    [LABEL.WRAP_REFERRAL]: "Paid by the user wrapping tokens.",
     [LABEL.UNWRAP]: "Paid by the user unwrapping tokens.",
     [LABEL.LST_TRANSFER]: "Paid by users transferring a launched LST.",
     [LABEL.WRAP_TRANSFER]: "Paid by users transferring a wrapped mint.",
@@ -527,7 +526,6 @@ const breakdownMethodology = {
   SupplySideRevenue: {
     [LABEL.WRAP_MINT_HOLDERS]: "Wrap mint fees retained in escrow for remaining wrapped-token holders.",
     [LABEL.WRAP_SLOT_HOLDERS]: "Holder remainder of wrap slot-reference fees retained in escrow for remaining wrapped-token holders.",
-    [LABEL.WRAP_REFERRERS]: "Wrap referral fees minted to the referrer.",
     [LABEL.UNWRAP_HOLDERS]: "Unwrap fees retained in escrow for remaining wrapped-token holders.",
     [LABEL.LST_BURNED]: "Harvested LST transfer fees burned to raise LST backing.",
     [LABEL.LST_LIQUIDITY]: "Harvested LST transfer fees routed to managed-pair liquidity.",
