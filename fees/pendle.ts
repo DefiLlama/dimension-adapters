@@ -30,6 +30,9 @@ const STETH_ETHEREUM = "ethereum:" + ADDRESSES.ethereum.STETH;
 const EETH_ETHEREUM = "ethereum:" + ADDRESSES.ethereum.EETH;
 const WETH_ETHEREUM = "ethereum:" + ADDRESSES.ethereum.WETH;
 
+// PendleDecimalsWrapper re-expresses a token with fewer than 18 decimals as a token with 18 decimals
+const DECIMALS_WRAPPER_FACTORY = '0x992ec6a490a4b7f256bd59e63746951d98b29be9'
+
 const AIRDROP_DISTRIBUTOR = '0x3942F7B55094250644cFfDa7160226Caa349A38E'
 
 // sPendle and pendlePtLooper in Pendle's deployments/1-core.json. The looper has the same address on every chain it is on.
@@ -63,6 +66,26 @@ const BRIDGED_ASSETS = [
   {
     sy: "0x9d6d509c0354aca187aac6bea7d063d3ef68e2a0",
     asset: WETH_ETHEREUM,
+  },
+  {
+    chain: CHAIN.BSC,
+    sy: "0x56b70ac3a6ae850f6aee67591d1bb86895ba211e", // SY-weETH
+    asset: EETH_ETHEREUM,
+  },
+  {
+    chain: CHAIN.BERACHAIN,
+    sy: "0x43d03031fab845065e9cefe89dd122d63f72011f", // SY-weETH
+    asset: EETH_ETHEREUM,
+  },
+  {
+    chain: CHAIN.BASE,
+    sy: "0xff702347d81725ed8bbe341392af511e29cfed98", // SY-sUSDz
+    asset: "ethereum:0xa469b7ee9ee773642b3e93e842e5d9b5baa10067", // USDz
+  },
+  {
+    chain: CHAIN.XLAYER,
+    sy: "0x0e7fb0315ee061c407fa3fc3ad2eaf610aeaace5", // SY-PAXGy
+    asset: "ethereum:0x45804880de22913dafe09f4980848ece6ecbaf78", // PAXG
   },
 ];
 
@@ -110,7 +133,13 @@ const chainConfig: IConfig = {
   },
   [CHAIN.SONIC]: {
     treasury: "0xCbcb48e22622a3778b6F14C2f5d258Ba026b05e6",
-    usdtAddress: ADDRESSES.sonic.USDT
+    usdtAddress: ADDRESSES.sonic.USDT,
+    blacklists: [
+      // These are mispriced (overvalued) on-chain due to unpaid loans in their vaults
+      '0x3ba56bd2ddf751c6d1929e9f499a1718d424811f', // SY-vgUSDC
+      '0x89a3cfaac1905bb42ee834ac79178705f098a76c', // SY-aprUSDC
+      '0x3a9dc0b33ab3b6e6ce1ead61909f59acd7682036', // SY-ghUSDC
+    ],
   },
   [CHAIN.BERACHAIN]: {
     treasury: "0xCbcb48e22622a3778b6F14C2f5d258Ba026b05e6",
@@ -207,6 +236,7 @@ const fetch = async (options: FetchOptions) => {
 
   const allRevenueTokenList = treasuryInflows.getBalances();
   const allSupplySideTokenList = dailySupplySideRevenue.getBalances();
+  const decimalsWrappers = await getDecimalsWrappers(api, assetInfos.map((info) => info?.[1]));
 
   for (const token in allRevenueTokenList) {
     const tokenAddr = token.split(":")[1];
@@ -228,7 +258,9 @@ const fetch = async (options: FetchOptions) => {
 
     let isBridged = false;
     for (const bridge of BRIDGED_ASSETS) {
-      if (bridge.sy === tokenAddr) {
+      const matchesSy = bridge.sy === tokenAddr;
+      const matchesChain = !bridge.chain || bridge.chain === chain;
+      if (matchesSy && matchesChain) {
         underlyingAsset = bridge.asset;
         isBridged = true;
         break;
@@ -245,6 +277,16 @@ const fetch = async (options: FetchOptions) => {
       assetAmountSupplySide = assetAmountSupplySide
         .times(rate)
         .dividedToIntegerBy(1e18);
+    }
+
+    const wrapper =
+      !isBridged && decimalsWrappers.get(underlyingAsset.toLowerCase());
+    if (wrapper) {
+      underlyingAsset = wrapper.rawToken;
+      assetAmountRevenue = assetAmountRevenue.dividedToIntegerBy(wrapper.scale);
+      assetAmountSupplySide = assetAmountSupplySide.dividedToIntegerBy(
+        wrapper.scale,
+      );
     }
 
     treasuryInflows.addToken(
@@ -347,7 +389,7 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-    Fees: 'Total yield from deposited assets + trading fees paid by yield traders + sPENDLE instant-exit fees + what PT Looper users pay the treasury.',
+    Fees: '5% fee on all yield + points accrued + trading fees paid by yield traders + sPENDLE instant-exit fees + what PT Looper users pay the treasury.',
     Revenue: 'Sum of 5% fee from all yield + points accrued and 80% trading fees + sPENDLE instant-exit fees + what PT Looper users pay the treasury.',
     ProtocolRevenue: '20% of yield and swap fee revenue to protocol treasury and operations (since September 2025, 0% before). Excludes sPENDLE instant-exit fees and PT Looper receipts, whose destination is not published.',
     HoldersRevenue: '80% of yield and swap fee revenue distributed to sPENDLE holders (100% before September 2025). Excludes sPENDLE instant-exit fees and PT Looper receipts, whose destination is not published.',
@@ -356,7 +398,7 @@ const methodology = {
 
 const breakdownMethodology = {
     Fees: {
-      'YT And Swap Fees': 'YT fees (5% of all yield accrued by YT) + 80% of AMM swap fees + limit order swap fees sent to treasury.',
+      'YT And Swap Fees': 'YT fees (5% of all yield accrued by YT) + 80% of AMM swap fees + limit order swap fees sent to treasury + non-USDT fees from negotiated points, distributed via airdrop distributor.',
       'AMM Swap Fees To LPs': '20% of AMM swap fees retained by liquidity providers.',
       [EXIT_FEES_LABEL]: '5% of the sPENDLE unstaked through instantUnstake, paid in PENDLE to the Ethereum treasury.',
       [LOOPER_FEES_LABEL]: 'What PT Looper users pay the treasury, gross. Opening or increasing a loop: a dynamic service fee capped at 10 bps, with gas bundled in. Withdrawing or decreasing: gas only.',
@@ -400,6 +442,40 @@ const adapter: SimpleAdapter = {
   methodology,
   breakdownMethodology,
 };
+
+async function getDecimalsWrappers(
+  api: ChainApi,
+  assets: (string | undefined)[],
+) {
+  const valid = assets.filter(Boolean).map((asset) => asset!.toLowerCase());
+  const unique = Array.from(new Set(valid));
+  if (!unique.length) return new Map();
+
+  const factories = await api.multiCall({
+    abi: "address:factory",
+    calls: unique,
+    permitFailure: true,
+  });
+  const wrappers = unique.filter(
+    (_, i) => factories[i]?.toLowerCase() === DECIMALS_WRAPPER_FACTORY,
+  );
+  if (!wrappers.length) return new Map();
+
+  const [tokens, decimals] = await Promise.all([
+    api.multiCall({ abi: "address:rawToken", calls: wrappers }),
+    api.multiCall({ abi: "uint8:rawDecimals", calls: wrappers }),
+  ]);
+
+  return new Map(
+    wrappers.map((wrapper, i) => [
+      wrapper,
+      {
+        rawToken: tokens[i],
+        scale: (10n ** BigInt(18 - decimals[i])).toString(),
+      },
+    ]),
+  );
+}
 
 async function getWhitelistedAssets(api: ChainApi): Promise<{
   markets: string[];
