@@ -49,7 +49,7 @@ function buildQuery(blockchains: string[], options: FetchOptions): string {
     GROUP BY d.blockchain, d.project_contract_address, t.token`;
 }
 
-// Same wash test the v4 adapter runs (see there). v3 is barely exposed - 0.4% of
+// Tests A and B of the v4 adapter's wash filter (see there). v3 is barely exposed - 0.4% of
 // volume vs 19.1% - but it's one extra Dune query and stops the scam factories
 // migrating here once v4 is filtered. Measured over the whole UTC day.
 async function fetchWashPools(blockchains: string[], options: FetchOptions): Promise<Record<string, Set<string>>> {
