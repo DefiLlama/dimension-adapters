@@ -1,15 +1,14 @@
 import { ethers } from "ethers";
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { FEE_WALLET, fetchRelayTotals, RELAY_START, RelayTotals } from "../../aggregators/scrooge/relay";
-import { fetchVolumeFromLIFIAPI, LifiDiamonds } from "../../helpers/aggregators/lifi";
+import { fetchIntegratorVolumeFromLIFIAPI } from "../../helpers/aggregators/lifi";
 import { CHAIN } from "../../helpers/chains";
 
 // Scrooge (https://scrooge.exchange) - swap aggregator on Robinhood Chain, whose Swap & Bridge moves coins between
 // Robinhood Chain and other chains through LI.FI, Relay and Across, counted on the sending chain. Same-chain swaps are in
 // aggregators/scrooge.
-// - LI.FI: routes are sent under the integrator string "scrooge", so they are the LiFiTransferStarted logs carrying
-//   that integrator (the same event as bridge-aggregators/lifi and bridge-aggregators/hyperdex). Solana has no logs
-//   indexer here and is read from LI.FI's analytics API, filtered by the same integrator.
+// - LI.FI: routes are sent under the integrator string "scrooge" and read from LI.FI's analytics API: its on-chain events
+//   no longer carry the integrator name.
 // - Relay (since 2026-10-14): requests paying Scrooge's fee wallet an app fee (aggregators/scrooge/relay.ts).
 // - Across (since 2026-10-22): one deposit into the SpokePool of the chain paid from, to Across's MulticallHandler on
 //   the chain paid to, whose message holds the instructions the handler runs on arrival, among them paying Scrooge's
@@ -20,7 +19,6 @@ import { CHAIN } from "../../helpers/chains";
 //
 // Diamond addresses: helpers/aggregators/lifi.ts (LifiDiamonds), https://github.com/lifinance/contracts/tree/main/deployments
 
-const LifiBridgeEvent = "event LiFiTransferStarted((bytes32 transactionId, string bridge, string integrator, address referrer, address sendingAssetId, address receiver, uint256 minAmount, uint256 destinationChainId, bool hasSourceSwaps, bool hasDestinationCall) bridgeData)";
 const LIFI_INTEGRATOR = "scrooge";
 const AcrossDepositEvent = "event FundsDeposited(bytes32 inputToken, bytes32 outputToken, uint256 inputAmount, uint256 outputAmount, uint256 indexed destinationChainId, uint256 indexed depositId, uint32 quoteTimestamp, uint32 fillDeadline, uint32 exclusivityDeadline, bytes32 indexed depositor, bytes32 recipient, bytes32 exclusiveRelayer, bytes message)";
 const ACROSS_START = "2026-10-22";
@@ -139,19 +137,8 @@ const fetch = async (options: FetchOptions) => {
     }
   }
 
-  if (!lifi) return { dailyBridgeVolume };
+  if (lifi) dailyBridgeVolume.addUSDValue(await fetchIntegratorVolumeFromLIFIAPI(options.chain, options.startTimestamp, options.endTimestamp, [LIFI_INTEGRATOR], "cross-chain"));
 
-  if (options.chain === CHAIN.SOLANA) {
-    // LI.FI's Solana program emits no EVM logs. The helper keeps transfers in [start, end), and since #10547 the runner's
-    // startTimestamp is the window's first second, so adjacent windows share none.
-    dailyBridgeVolume.addUSDValue(await fetchVolumeFromLIFIAPI(options.chain, options.startTimestamp, options.endTimestamp, [LIFI_INTEGRATOR], [], "cross-chain"));
-    return { dailyBridgeVolume };
-  }
-  const logs = await options.getLogs({ target: LifiDiamonds[options.chain].id, eventAbi: LifiBridgeEvent, maxBlockRange: LOGS_BLOCK_RANGE });
-  for (const log of logs) {
-    const { integrator, sendingAssetId, minAmount } = log.bridgeData;
-    if (integrator === LIFI_INTEGRATOR) dailyBridgeVolume.add(sendingAssetId, minAmount);
-  }
   return { dailyBridgeVolume };
 };
 
@@ -162,7 +149,7 @@ const adapter: SimpleAdapter = {
   prefetch: fetchRelayTotals as any,
   adapter: chainConfig,
   methodology: {
-    BridgeVolume: 'Cross-chain volume Scrooge routes, on the sending chain: through LI.FI under the integrator "scrooge", the sent amount of every LiFiTransferStarted log carrying it (from Solana, LI.FI\'s analytics API for the same integrator); through Relay, the USD value Relay reports sent in every filled request that pays Scrooge\'s app fee to its fee wallet; through Across, the input amount of every FundsDeposited log on the sending chain\'s SpokePool paid to Across\'s MulticallHandler on the receiving chain whose message, decoded as that handler\'s instructions, pays a nonzero fee to Scrooge\'s fee wallet.',
+    BridgeVolume: 'Cross-chain volume Scrooge routes, on the sending chain: through LI.FI under the integrator "scrooge", the USD value sent from LI.FI\'s analytics API; through Relay, the USD value Relay reports sent in every filled request that pays Scrooge\'s app fee to its fee wallet; through Across, the input amount of every FundsDeposited log on the sending chain\'s SpokePool paid to Across\'s MulticallHandler on the receiving chain whose message, decoded as that handler\'s instructions, pays a nonzero fee to Scrooge\'s fee wallet.',
   },
 };
 

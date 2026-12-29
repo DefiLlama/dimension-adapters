@@ -1,32 +1,27 @@
 import ADDRESSES from "../../helpers/coreAssets.json";
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
-import { LifiDiamonds } from "../../helpers/aggregators/lifi";
+import { fetchTransfersFromLIFIAPI } from "../../helpers/aggregators/lifi";
 import { CHAIN } from "../../helpers/chains";
-import { isCoreAsset } from "../../helpers/prices";
 
-const LifiSwapEvent = "event LiFiGenericSwapCompleted(bytes32 indexed transactionId, string integrator, string referrer, address receiver, address fromAssetId, address toAssetId, uint256 fromAmount, uint256 toAmount)";
 const INTEGRATOR = "nova-p2p";
-const NATIVE = ADDRESSES.null;
 
 const chainConfig: Record<string, { start: string; wrappedNative: string }> = {
   [CHAIN.BSC]: { start: "2026-11-06", wrappedNative: ADDRESSES.bsc.WBNB },
   [CHAIN.ARBITRUM]: { start: "2026-11-27", wrappedNative: ADDRESSES.arbitrum.WETH },
 };
 
+// LI.FI's on-chain swap events no longer carry the integrator name, so swaps are read from its analytics API
 const fetch = async (options: FetchOptions) => {
   const dailyVolume = options.createBalances();
-  const logs = await options.getLogs({ target: LifiDiamonds[options.chain].id, eventAbi: LifiSwapEvent, maxBlockRange: 10000 });
-  const wrappedNative = chainConfig[options.chain].wrappedNative.toLowerCase();
-  const isCore = (token: string) => token === NATIVE || isCoreAsset(options.chain, token);
-  const isWrapOrUnwrap = (from: string, to: string) => [from, to].includes(NATIVE) && [from, to].includes(wrappedNative);
+  const nativeTokens = [ADDRESSES.null, chainConfig[options.chain].wrappedNative.toLowerCase()];
+  const isNative = (token?: { address: string }) => nativeTokens.includes(String(token?.address).toLowerCase());
+  const transfers = await fetchTransfersFromLIFIAPI(options.startTimestamp, options.endTimestamp, [INTEGRATOR], options.chain);
 
-  for (const log of logs) {
-    if (log.integrator !== INTEGRATOR) continue;
-    const from = log.fromAssetId.toLowerCase();
-    const to = log.toAssetId.toLowerCase();
-    if (isWrapOrUnwrap(from, to)) continue;
-    if (isCore(to) && (from === NATIVE || !isCore(from))) dailyVolume.add(to, log.toAmount);
-    else if (isCore(from)) dailyVolume.add(from, log.fromAmount);
+  for (const { sending, receiving, substatus } of transfers) {
+    // a refunded bridge reports its source chain as receiving chain
+    if (receiving.chainId !== sending.chainId || substatus === "REFUNDED") continue;
+    const isWrapOrUnwrap = isNative(sending.token) && isNative(receiving.token);
+    if (!isWrapOrUnwrap) dailyVolume.addUSDValue(Number(sending.amountUSD));
   }
 
   return { dailyVolume };
@@ -38,7 +33,7 @@ const adapter: SimpleAdapter = {
   fetch,
   adapter: chainConfig,
   methodology: {
-    Volume: 'Same-chain swaps NovaP2P Swap routes through LI.FI under its integrator "nova-p2p", each counted once on its native-coin or major-token side. Wrapping or unwrapping the native coin and swaps between two minor tokens are not counted.',
+    Volume: 'USD value sent in same-chain swaps NovaP2P Swap routes through LI.FI under its integrator "nova-p2p". Wrapping or unwrapping the native coin is not counted.',
   },
 };
 

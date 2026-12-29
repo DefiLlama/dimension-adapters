@@ -1,16 +1,15 @@
 import asyncRetry from "async-retry";
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
-import { LifiDiamonds, LIFI_API_CHAINS, fetchVolumeFromLIFIAPI } from "../../helpers/aggregators/lifi";
+import { LifiDiamonds, fetchIntegratorVolumeFromLIFIAPI } from "../../helpers/aggregators/lifi";
 import { CHAIN } from "../../helpers/chains";
 import ADDRESSES from "../../helpers/coreAssets.json";
-import { getDefaultDexTokensBlacklisted, getDefaultDexTokensWhitelisted } from "../../helpers/lists";
 import { isCoreAsset } from "../../helpers/prices";
 import { httpPost } from "../../utils/fetchURL";
 import { formatAddress } from "../../utils/utils";
 
 const START = '2026-10-18' // first NexFi swap
 
-const LifiSwapEvent = "event LiFiGenericSwapCompleted(bytes32 indexed transactionId, string integrator, string referrer, address receiver, address fromAssetId, address toAssetId, uint256 fromAmount, uint256 toAmount)"
+// LI.FI's on-chain swap events no longer carry the integrator name, so its swaps are read from its analytics API
 const LIFI_INTEGRATORS = ['swap-and-bridge']
 
 // KyberSwap MetaAggregationRouterV2, same address on every chain (verified sources in aggregators/hsr.ts).
@@ -33,38 +32,6 @@ const toAsset = (token: string) => {
   return address === ADDRESSES.GAS_TOKEN_2 ? NATIVE : address
 }
 const isMajor = (chain: string, token: string) => token === NATIVE || isCoreAsset(chain, token)
-
-// Same token rules as aggregators/jumper-exchange
-const addLifiSwaps = async (options: FetchOptions, dailyVolume: any) => {
-  const logs: any[] = await options.getLogs({
-    target: LifiDiamonds[options.chain].id,
-    topic: '0x38eee76fd911eabac79da7af16053e809be0e12c8637f156e77e1af309b99537',
-    eventAbi: LifiSwapEvent,
-    maxBlockRange: 10000,
-  });
-
-  const blacklistedTokens = getDefaultDexTokensBlacklisted(options.chain)
-  const whitelistedTokens = await getDefaultDexTokensWhitelisted({ chain: options.chain })
-
-  logs.forEach((log: any) => {
-    if (!LIFI_INTEGRATORS.includes(log.integrator)) return;
-    const fromAsset = formatAddress(log.fromAssetId)
-    const toAsset = formatAddress(log.toAssetId)
-    if (blacklistedTokens.includes(fromAsset) || blacklistedTokens.includes(toAsset)) return;
-
-    if (whitelistedTokens.length === 0 || whitelistedTokens.includes(fromAsset) || whitelistedTokens.includes(toAsset)) {
-      dailyVolume.add(log.toAssetId, log.toAmount);
-      return;
-    }
-
-    // never value native in: LI.FI's native-in fromAmount is declared by the caller
-    if (toAsset === NATIVE || isCoreAsset(options.chain, toAsset)) {
-      dailyVolume.add(log.toAssetId, log.toAmount);
-    } else if (fromAsset !== NATIVE && isCoreAsset(options.chain, fromAsset)) {
-      dailyVolume.add(log.fromAssetId, log.fromAmount);
-    }
-  });
-}
 
 // KyberSwap and CoW emit the amounts actually swapped: value each swap on its native or core-asset side
 const addMajorSide = (options: FetchOptions, dailyVolume: any, sellToken: string, sellAmount: any, buyToken: string, buyAmount: any) => {
@@ -183,12 +150,7 @@ const fetch = async (options: FetchOptions) => {
   const dailyVolume = options.createBalances();
   const { kyber, cowNetwork } = chainConfig[options.chain];
 
-  if (LIFI_API_CHAINS.includes(options.chain as CHAIN)) {
-    // LI.FI analytics API, already in USD
-    dailyVolume.addUSDValue(await fetchVolumeFromLIFIAPI(options.chain, options.startTimestamp, options.endTimestamp, LIFI_INTEGRATORS, [], 'same-chain'));
-  } else {
-    await addLifiSwaps(options, dailyVolume);
-  }
+  dailyVolume.addUSDValue(await fetchIntegratorVolumeFromLIFIAPI(options.chain, options.startTimestamp, options.endTimestamp, LIFI_INTEGRATORS, 'same-chain'));
   if (kyber) await addKyberSwaps(options, dailyVolume);
   if (cowNetwork) await addCowSwaps(options, dailyVolume, cowNetwork);
 

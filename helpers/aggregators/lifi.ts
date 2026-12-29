@@ -17,6 +17,7 @@ type IContract = {
 export interface LifiFeeCost {
   name: string;
   amount: string;
+  amountUSD?: string;
   feeSplit?: {
     integratorFee: string;
     lifiFee: string;
@@ -43,6 +44,9 @@ export interface LifiTransfer {
   };
   receiving: {
     chainId: number;
+    token?: {
+      address: string;
+    };
   };
   metadata: {
     integrator: string;
