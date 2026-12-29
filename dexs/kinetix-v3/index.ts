@@ -33,6 +33,7 @@ const fetch = async (options: FetchOptions) => {
 
 const adapter: SimpleAdapter = {
   version: 1,
+  deadFrom: "2025-12-03", // Kinetix announced its wind-down: https://x.com/KinetixFi/status/1996244861368795415
   fetch,
   adapter: {
     // [CHAIN.KAVA]: {

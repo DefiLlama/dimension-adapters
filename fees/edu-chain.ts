@@ -11,6 +11,7 @@ const adapter: SimpleAdapter = {
   // first day checked to run; on 2024-11-08 the chain went over an hour without a block and the block lookup refuses
   // ("more than 1 hour away"). Pre-launch fees are dust: the fee account held 0.027 EDU at block 100 (2024-11-05).
   start: "2024-11-15",
+  deadFrom: "2026-12-23", // EDU Chain sunset, RPC disabled
   skipBreakdownValidation: true,
   fetch: async (options: FetchOptions) => {
     const dailyFees = options.createBalances();

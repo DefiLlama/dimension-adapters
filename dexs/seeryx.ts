@@ -10,6 +10,9 @@ import fetchURL from "../utils/fetchURL";
 // A day's row is final once the day is over, which is why this is a version 1 adapter.
 
 const API = "https://seeryx.com/api/stats/daily";
+const START = "2026-10-05";
+// the API leaves out days without trades
+const NO_TRADES = { volume: 0, takerFees: 0, returned: 0, earned: 0 };
 
 type Day = {
   day: string;
@@ -24,9 +27,9 @@ type Day = {
 
 const fetch = async (options: FetchOptions) => {
   const day = options.dateString;
-  const { days } = await fetchURL(`${API}?from=${day}&to=${day}`);
-  const d = (days as Day[]).find((d) => d.day === day)
-  if (!d) throw new Error(`seeryx: no data found for ${day}`);
+  const { days } = await fetchURL(`${API}?from=${START}&to=${day}`);
+  if (!days?.length) throw new Error(`seeryx: no daily history returned up to ${day}`);
+  const d = (days as Day[]).find((d) => d.day === day) ?? NO_TRADES;
   // fees that stand: what takers paid less what was given back on fills the program refused
   const takerFees = d.takerFees - d.returned;
   // what the exchange kept; the rest (the maker rebates) is the residual, so fees = revenue + supply side holds exactly
@@ -51,7 +54,7 @@ const adapter: SimpleAdapter = {
   version: 1,
   fetch,
   chains: [CHAIN.SOLANA],
-  start: "2026-10-04",
+  start: START,
   // a fill undone the day after it paid gives its fee back on the later day, which can make that day negative
   allowNegativeValue: true,
   // fee rates: https://seeryx.com/developers/fees (taker fee 7% x p x (1 - p) per share, maker rebate 20% of the taker fee)

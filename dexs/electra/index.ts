@@ -31,4 +31,5 @@ export default {
     },
     version: 2,
     pullHourly: true,
+    deadFrom: '2026-08-13', // last trade on the Lumia contract 2026-08-12, trading app is offline
 } as Adapter
