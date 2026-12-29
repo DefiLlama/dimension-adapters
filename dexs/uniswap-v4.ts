@@ -229,6 +229,14 @@ const Configs: Record<string, IUniswapConfig> = {
     positionManager: '0x58daec3116aae6d93017baaea7749052e8a04fa7',
     source: 'LOGS',
     start: '2026-01-01',
+    // Wash-traded against liquidity owned by the pool creator, who gets the fees back:
+    // $713M of volume and $6.4M of fees on 2026-10-02..2026-12-28.
+    blacklistPoolIds: [
+      '0x5291cfd042d8a771a510534ee31090bc4f4dc72724871e8f321aecfd12332a9a', // MOW/ETH, 1% fee
+      '0x9393ffca63441abe27cb24cfe860dff25d276b85c60008332e91651a280406bd', // BLORB/ETH, 1% fee
+      '0x4a11435798bc4dcba6308f8c8f3bed41c9cef8f05037abc0187b1023569b98cc', // HPHONE/ETH, 0.0001% fee
+      '0x8468662bb6410e5e12c49459b563a8ac56be1295f2bb964f200c3852da49f1a2', // HINE/ETH, 0.0001% fee
+    ],
   },
   [CHAIN.ARC]: {
     poolManager: '0x8366a39cc670b4001a1121b8f6a443a643e40951',
