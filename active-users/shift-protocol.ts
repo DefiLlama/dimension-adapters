@@ -15,6 +15,8 @@ const events = {
 
 // Bound Arc log reads to fit the public mainnet RPC's request range.
 const ARC_LOG_RANGE = 10_000;
+const hibaUsd = "0x7174f0bD02664BebDB6Aa79a99fAF949570A10bd"; // Arbitrum hibaUSD vault
+const hibaUsdCutoff = Date.parse("2026-12-29") / 1000;
 
 // Same vaults and start dates as fees/shift-protocol, including legacy vaults.
 const chainConfig: Record<string, { start: string; v1?: string[]; v2?: string[] }> = {
@@ -30,7 +32,6 @@ const chainConfig: Record<string, { start: string; v1?: string[]; v2?: string[] 
     v1: [
       "0x956bdd9C18B786b082fd50C52722d254f0CB6964", // ltLLP
       "0x6d7C897cD8B402690C07e7263C9f59B3777ae3c2", // vGRVT
-      "0x7174f0bD02664BebDB6Aa79a99fAF949570A10bd", // hibaUSD
     ],
   },
   [CHAIN.ETHEREUM]: {
@@ -49,11 +50,25 @@ const chainConfig: Record<string, { start: string; v1?: string[]; v2?: string[] 
 const fetch = async (options: FetchOptions) => {
   const config = chainConfig[options.chain];
   const maxBlockRange = options.chain === CHAIN.ARC ? ARC_LOG_RANGE : undefined;
+  const trackHibaUsd = options.chain === CHAIN.ARBITRUM && options.startTimestamp < hibaUsdCutoff;
+  const crossesHibaUsdCutoff = trackHibaUsd && options.endTimestamp > hibaUsdCutoff;
+  const hibaUsdToBlock = crossesHibaUsdCutoff
+    ? await options.getBlock(hibaUsdCutoff - 1, options.chain, {})
+    : undefined;
+  if (crossesHibaUsdCutoff && !Number.isInteger(hibaUsdToBlock))
+    throw new Error("shift-protocol: could not resolve the hibaUSD cutoff block");
+
   const queries = (["v1", "v2"] as const).flatMap((version) => {
-    const targets = config[version];
-    if (!targets?.length) return [];
+    const vaults = config[version];
+    if (!vaults?.length) return [];
+    const targets = version === "v1" && trackHibaUsd && !crossesHibaUsdCutoff ? [...vaults, hibaUsd] : vaults;
     return events[version].map((eventAbi) => options.getLogs({ targets, eventAbi, onlyArgs: false, maxBlockRange }));
   });
+  if (crossesHibaUsdCutoff) {
+    for (const eventAbi of events.v1)
+      queries.push(options.getLogs({ target: hibaUsd, eventAbi, onlyArgs: false, toBlock: hibaUsdToBlock }));
+  }
+
   const users = new Set<string>();
   const transactions = new Set<string>();
 
@@ -70,7 +85,7 @@ const adapter: SimpleAdapter = {
   fetch,
   adapter: chainConfig,
   methodology: {
-    ActiveUsers: "Distinct vault owners per chain and UTC day who deposit or request a withdrawal. Uses funded deposits and withdrawal requests for v1, and deposit, redeem and fast-redeem requests for v2. Excludes later settlement and claims.",
+    ActiveUsers: "Distinct vault owners per chain and UTC day who deposit or request a withdrawal. Uses funded deposits and withdrawal requests for v1, and deposit, redeem and fast-redeem requests for v2. Excludes later settlement and claims. hibaUSD activity is included before December 29, 2026 UTC.",
     TransactionsCount: "Distinct transaction hashes on each chain containing at least one of the counted vault events.",
   },
 };
