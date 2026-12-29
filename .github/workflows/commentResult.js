@@ -8,7 +8,7 @@ function main() {
     const [, adapterName] = (adapterNameKey || '').split('@');
 
     const errorString = 'ERROR';
-    const aggregatedString = '====== TOTAL DAILY AGGREGATED (sum of slots per chain) ======';
+    const aggregatedString = '====== TOTAL DAILY AGGREGATED';
     const summaryIndex = file.indexOf('---------------------------------------------------');
     const errorIndex = file.indexOf(errorString);
     const aggregatedIndex = file.indexOf(aggregatedString);

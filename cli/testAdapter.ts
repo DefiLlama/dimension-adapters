@@ -7,6 +7,7 @@ import runAdapter, { isHourlyAdapter, isPlainDateArg, setModuleDefaults } from '
 import { getUniqStartOfTodayTimestamp } from '../helpers/getUniSubgraphVolume';
 import { deadChainsSet } from '../helpers/deadChains';
 import { camelCaseToSpaces, checkArguments, ERROR_STRING, printBreakdownFeesByLabel, printVolumes2, timestampLast } from './utils';
+import { addHourlyRows } from './hourly';
 import { importAdapter } from '../adapters/utils/importAdapter';
 
 const DEBUG_MODE = Boolean(process.env.DEBUG_MODE)
@@ -152,22 +153,6 @@ let usedHelper: string | null | undefined = null;
 
   const debugBreakdownFees = Boolean(process.env.DEBUG_BREAKDOWN_FEES)
 
-  function mergeAggregated(target: any, source: any) {
-    if (!source) return
-    for (const [metric, data] of Object.entries(source)) {
-      const src = data as any
-      if (!target[metric]) target[metric] = { value: 0, chains: {} as any }
-      const dst = target[metric]
-      dst.value += src.value || 0
-      if (src.chains) {
-        for (const [chain, val] of Object.entries(src.chains)) {
-          if (val === undefined || val === null) continue
-          dst.chains[chain] = (dst.chains[chain] || 0) + (val as number)
-        }
-      }
-    }
-  }
-
   function mergeBreakdownByLabel(target: any, source: any) {
     if (!source) return
     for (const [recordType, labels] of Object.entries(source)) {
@@ -255,7 +240,6 @@ let usedHelper: string | null | undefined = null;
     })
 
     const dailyByChain: Record<string, Record<string, number>> = {}
-    const aggregatedDaily: any = {}
     const aggregatedBreakdownByLabel: any = {}
     const jobs: { hour: number, startTimestamp: number, endTimestamp: number }[] = []
 
@@ -304,21 +288,7 @@ let usedHelper: string | null | undefined = null;
           console.info(`${slotLabel} start: ${formatHourLabel(startTimestamp)}    |  ${parts.join(' | ')}`)
         }
 
-        for (const row of lastPerChain) {
-          const chain = (row as any).chain
-          if (!chain) continue
-
-          if (!dailyByChain[chain]) dailyByChain[chain] = {}
-          const agg = dailyByChain[chain]
-
-          for (const [key, value] of Object.entries(row as any)) {
-            if (key === 'chain' || key === 'timestamp' || key === 'startTimestamp') continue
-            if (typeof value !== 'number') continue
-            agg[key] = (agg[key] ?? 0) + value
-          }
-        }
-
-        mergeAggregated(aggregatedDaily, aggHour)
+        addHourlyRows(dailyByChain, lastPerChain, hour === lastHour)
         mergeBreakdownByLabel(aggregatedBreakdownByLabel, adaptorRecordV2JSON?.breakdownByLabel)
       })
     }
@@ -329,7 +299,7 @@ let usedHelper: string | null | undefined = null;
       ...metrics,
     }))
 
-    console.info(`\n====== TOTAL DAILY AGGREGATED (sum of slots per chain) ======\n`)
+    console.info(`\n====== TOTAL DAILY AGGREGATED (per chain) ======\n`)
     printVolumes2(dailyRows)
 
     if (debugBreakdownFees) {
