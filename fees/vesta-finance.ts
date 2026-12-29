@@ -9,6 +9,12 @@ const event_liq_event = 'event Liquidation(address indexed _asset,uint256 _liqui
 const event_reward_staker = 'event RewardReceived(uint256 reward)';
 
 const VST_ADDRESS = "0x64343594ab9b56e99087bfa6f2335db24c2d1f17";
+// On 2026-12-25 (blocks 536542307 to 536613785) Vesta was drained through troves backed by VST itself, opened and
+// closed inside one tx. Their borrowing fees were minted and never repaid. No other trove has ever used VST as
+// collateral, so dropping that asset removes exactly those 28 txs, e.g.
+// 0x26beb123ffeb9a554e86019b8202b3645e67564fbcf99480a6d5a78413a4ec4e
+const isExploitTrove = (asset: string) => asset.toLowerCase() === VST_ADDRESS;
+
 const GMX_STAKER = "0xB9b8f95568D5a305c6D70D10Cc1361d9Df3e9F9a";
 const GLP_STAKER = "0xDB607928F10Ca503Ee6678522567e80D8498D759";
 
@@ -29,6 +35,7 @@ const invest_addres: TAddress = {
 const fetch = async ({ createBalances, getLogs, chain }: FetchOptions): Promise<FetchResultFees> => {
   const dailyFees = createBalances();
   (await getLogs({ target: address[chain], eventAbi: event_borrow_fees_paid })).forEach((e: any) => {
+    if (isExploitTrove(e._asset)) return;
     dailyFees.add(VST_ADDRESS, e._VSTFee)
   });
 
