@@ -33,6 +33,7 @@ const PRODUCTS = [
   },
 ];
 const LIMUSD_REDEMPTION_PIPE = "0x2E8c1256356e261150120a384d95DC0d0D00ae29"; // RedemptionPipe on the limUSD page
+const ONE_YEAR = 365 * 24 * 60 * 60;
 
 const LABELS = {
   REDEEM_FEES_TO_HOLDERS: "Mint/Redeem Fees To limUSD Holders",
@@ -45,7 +46,7 @@ const abi = {
   nav: "uint256:getNAV",
   accruedFee: "uint256:accruedPerformanceFeeInAssets",
   performanceFeeTaken: "event PerformanceFeeTaken(uint256 shares, uint256 assets, uint256 pricePerShare)",
-  managementFeeTaken: "event ManagementFeeTaken(uint256 shares, uint256 yearlyFee, uint256 timestamp)",
+  feeRates: "function getFees() view returns (uint256 managementFeeBps, uint256 performanceFeeBps)",
   instantRedeem: "event InstantRedeem(address indexed user, address indexed receiver, uint256 shares, uint256 assets, uint256 fee)",
 };
 
@@ -66,8 +67,10 @@ const fetch = async (options: FetchOptions) => {
   const navAfter = await toApi.multiCall({ abi: abi.nav, calls: navOracles });
   const accruedBefore = await fromApi.multiCall({ abi: abi.accruedFee, calls: feeManagers });
   const accruedAfter = await toApi.multiCall({ abi: abi.accruedFee, calls: feeManagers });
+  const feeRates = await toApi.multiCall({ abi: abi.feeRates, calls: feeManagers });
   const performanceFeeLogs = await options.getLogs({ targets: feeManagers, eventAbi: abi.performanceFeeTaken, flatten: false });
-  const managementFeeLogs = await options.getLogs({ targets: feeManagers, eventAbi: abi.managementFeeTaken, flatten: false });
+
+  const yearsElapsed = (options.endTimestamp - options.startTimestamp) / ONE_YEAR;
 
   products.forEach(({ isBasket }, i) => {
     const priceBefore = Number(navBefore[i]) / Number(supplyBefore[i]);
@@ -76,9 +79,7 @@ const fetch = async (options: FetchOptions) => {
     // collecting the performance fee resets the accrued balance
     const performanceFeeTaken = performanceFeeLogs[i].reduce((sum: number, log: any) => sum + Number(log.assets), 0);
     const performanceFee = (Number(accruedAfter[i]) - Number(accruedBefore[i]) + performanceFeeTaken) / 1e18;
-    // the management fee is collected in new shares, and yearlyFee is not the amount collected
-    const managementFeeShares = managementFeeLogs[i].reduce((sum: number, log: any) => sum + Number(log.shares), 0);
-    const managementFee = managementFeeShares * priceAfter / 1e18;
+    const managementFee = Number(navAfter[i]) / 1e18 * Number(feeRates[i].managementFeeBps) / 10000 * yearsElapsed;
     dailyRevenue.addUSDValue(performanceFee, LABELS.PERFORMANCE_FEES_TO_LIMINAL);
     dailyRevenue.addUSDValue(managementFee, LABELS.MANAGEMENT_FEES_TO_LIMINAL);
     dailyFees.addUSDValue(managementFee, METRIC.MANAGEMENT_FEES);
@@ -89,8 +90,8 @@ const fetch = async (options: FetchOptions) => {
       return;
     }
 
-    // the published NAV leaves out the accrued performance fee; new management fee shares lower the price, so they are added back
-    const holdersYield = ((priceAfter - priceBefore) * Number(supplyAfter[i]) + managementFeeShares * priceBefore) / 1e18;
+    // the published NAV leaves out the accrued performance fee, so it is added to fees on top of this yield
+    const holdersYield = (priceAfter - priceBefore) * Number(supplyAfter[i]) / 1e18;
     dailyFees.addUSDValue(holdersYield, METRIC.ASSETS_YIELDS);
     dailyFees.addUSDValue(performanceFee, METRIC.PERFORMANCE_FEES);
     dailySupplySideRevenue.addUSDValue(holdersYield, LABELS.YIELD_TO_HOLDERS);
@@ -107,27 +108,27 @@ const fetch = async (options: FetchOptions) => {
 
 const methodology = {
   Fees: "Yield of xHYPE, xBTC and xLEND (funding rates and lending interest), Liminal's performance and management fees, and instant redemption fees; the yield of limUSD comes from these three tokens, so it is not added again, and Customized accounts are excluded.",
-  Revenue: "10% performance fee on the profits of xHYPE, xBTC and xLEND and on the share price growth of limUSD, counted when it accrues, and the 1% management fee of the xTokens, counted when Liminal collects it.",
-  ProtocolRevenue: "10% performance fee on the profits of xHYPE, xBTC and xLEND and on the share price growth of limUSD, counted when it accrues, and the 1% management fee of the xTokens, counted when Liminal collects it.",
+  Revenue: "10% performance fee on the profits of xHYPE, xBTC and xLEND and on the share price growth of limUSD, and the 1% yearly management fee on the assets of xHYPE, xBTC and xLEND since 20 July 2026 (0% before), both counted as they accrue.",
+  ProtocolRevenue: "10% performance fee on the profits of xHYPE, xBTC and xLEND and on the share price growth of limUSD, and the 1% yearly management fee on the assets of xHYPE, xBTC and xLEND since 20 July 2026 (0% before), both counted as they accrue and kept by Liminal.",
   SupplySideRevenue: "Yield left to holders of xHYPE, xBTC, xLEND and limUSD after the performance fees, and instant redemption fees, which stay in the token for the remaining holders.",
 };
 
 const revenueBreakdown = {
   [LABELS.PERFORMANCE_FEES_TO_LIMINAL]: "10% performance fee accrued on xHYPE, xBTC, xLEND and limUSD.",
-  [LABELS.MANAGEMENT_FEES_TO_LIMINAL]: "1% yearly management fee of xHYPE, xBTC and xLEND, when it is collected.",
+  [LABELS.MANAGEMENT_FEES_TO_LIMINAL]: "1% yearly management fee accrued on the assets of xHYPE, xBTC and xLEND since 20 July 2026 (0% before).",
 };
 
 const breakdownMethodology = {
   Fees: {
-    [METRIC.ASSETS_YIELDS]: "Share price growth of xHYPE, xBTC and xLEND before the management fee, including the instant redemption fees paid on these tokens.",
+    [METRIC.ASSETS_YIELDS]: "Share price growth of xHYPE, xBTC and xLEND, including the instant redemption fees paid on these tokens.",
     [METRIC.PERFORMANCE_FEES]: "10% performance fee accrued on the profits of xHYPE, xBTC and xLEND.",
-    [METRIC.MANAGEMENT_FEES]: "1% yearly management fee of xHYPE, xBTC and xLEND, when it is collected.",
+    [METRIC.MANAGEMENT_FEES]: "1% yearly management fee accrued on the assets of xHYPE, xBTC and xLEND since 20 July 2026 (0% before).",
     [METRIC.MINT_REDEEM_FEES]: "0.3% fee paid by users who redeem limUSD instantly.",
   },
   Revenue: revenueBreakdown,
   ProtocolRevenue: revenueBreakdown,
   SupplySideRevenue: {
-    [LABELS.YIELD_TO_HOLDERS]: "Share price growth of xHYPE, xBTC and xLEND before the management fee, less the performance fee charged on limUSD.",
+    [LABELS.YIELD_TO_HOLDERS]: "Share price growth of xHYPE, xBTC and xLEND, less the performance fee charged on limUSD.",
     [LABELS.REDEEM_FEES_TO_HOLDERS]: "Instant redemption fee of limUSD, which stays in limUSD for the remaining holders.",
   },
 };
