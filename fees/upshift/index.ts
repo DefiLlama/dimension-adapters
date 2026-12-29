@@ -25,6 +25,9 @@ const MERKL_REWARD_ONLY_VAULTS = new Set([
   'CAY66YC6UHJVYN2UZJSTT3N6EKAXEWGLUDRVFVCUDKXIIF62I4SZFFNJ', // Sentora XLM
 ]);
 
+// Upshift BTC Lending pays large instant redemptions right after a NAV update, so its yield uses the supply at the window start
+const BTC_LENDING_VAULT = '0x69fc3f84fd837217377d9dae0212068ceb65818e';
+
 async function prefetch(_a: any): Promise<any> {
   return await getConfig('upshift-vaults', UPSHIFT_API);
 }
@@ -97,6 +100,12 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
   const erc4626Vaults = currentChainVaults.filter(vault => !usesNavSnapshots(vault));
   const addresses = erc4626Vaults.map(vault => vault.address);
   const yields = await getERC4626VaultsYieldByVault({ options, vaults: addresses });
+  const btcLending = yields[addresses.findIndex(address => address.toLowerCase() === BTC_LENDING_VAULT)];
+  if (btcLending?.yieldAmount) {
+    const startSupply = await options.fromApi.call({ target: BTC_LENDING_VAULT, abi: 'uint256:totalSupply' });
+    const endSupply = await options.toApi.call({ target: BTC_LENDING_VAULT, abi: 'uint256:totalSupply' });
+    btcLending.yieldAmount *= startSupply / endSupply;
+  }
   const totalAssets = addresses.length
     ? await options.api.multiCall({ abi: 'uint256:totalAssets', calls: addresses, permitFailure: true })
     : [];
