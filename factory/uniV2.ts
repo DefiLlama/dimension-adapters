@@ -51,10 +51,8 @@ const gt3CustomLogic = async ({ dailyVolume, filteredPairs, fetchOptions }: any)
 
 const configs: Record<string, Record<string, any>> = {
   "blotswap-v2": {
-    // Uniswap V2 fork (https://blot.wtf), factory listed on https://blot.wtf/docs/contracts, deployed at Ink block 37931158 (2026-02-18)
-    // 0.3% swap fee: 0.25% to LPs and 0.05% to the protocol through feeTo, see https://blot.wtf/docs/fees
-    // minUSDValue 0: the pools are new and small, the default $200 floor would hide them
-    [CHAIN.INK]: { factory: '0x3644DeFa41A60a8DC4DeE8e317138E2446A54cCd', start: '2026-02-18', fees: 0.003, userFeesRatio: 1, revenueRatio: 1 / 6, protocolRevenueRatio: 1 / 6, holdersRevenueRatio: 0, allowReadPairs: true, noStablePairs: true, minUSDValue: 0 },
+    // Factory: https://blot.wtf/docs/contracts, fee split: https://blot.wtf/docs/fees
+    [CHAIN.INK]: { factory: '0x3644DeFa41A60a8DC4DeE8e317138E2446A54cCd', start: '2026-02-18', fees: 0.003, userFeesRatio: 1, revenueRatio: 1 / 6, protocolRevenueRatio: 1 / 6, holdersRevenueRatio: 0, allowReadPairs: true, noStablePairs: true },
   },
   'gerbami-v2': {
     [CHAIN.HYPERLIQUID]: { factory: '0xdf26F34f6908d534fBFD5933167adf538Db5087B', start: '2026-11-25', allowReadPairs: true, noStablePairs: true, minUSDValue: 0, customLogic: volumeOnly },
