@@ -1,6 +1,8 @@
 import fetchURL from "../../utils/fetchURL";
 import { FetchOptions, FetchResult, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
+import { addOneToken } from "../../helpers/prices";
+import ADDRESSES from "../../helpers/coreAssets.json";
 
 const URL = 'https://volume-tracking.icecreamswap.dev';
 
@@ -10,7 +12,11 @@ interface IAPIResponse {
 
 const commonStartTime = '2025-08-01'
 
-const chainConfig: Record<string, { id: number, start: string }> = {
+// Every Nordstern swap goes through the chain's Guard contract (https://docs.nordstern.finance/architecture)
+const AGGREGATED_TRADE = 'event AggregatedTrade(uint16 indexed id, address indexed user, address tokenIn, address tokenOut, address executor, uint256 amountIn, uint256 amountOut, uint256 minAmountOut)';
+
+// chains with a guard are read from its trades, the rest from the API
+const chainConfig: Record<string, { id: number, start: string, guard?: string }> = {
     [CHAIN.ETHEREUM]: { id: 1, start: commonStartTime },
     [CHAIN.HEMI]: { id: 43111, start: commonStartTime },
     [CHAIN.ARBITRUM]: { id: 42161, start: commonStartTime },
@@ -130,10 +136,24 @@ const chainConfig: Record<string, { id: number, start: string }> = {
     [CHAIN.OG]: { id: 16661, start: commonStartTime },
     [CHAIN.WC]: { id: 480, start: commonStartTime },
     [CHAIN.XDAI]: { id: 100, start: commonStartTime },
+    // guard: https://api.nordstern.finance/chains, first trade 0x0776b860590fb23d4d9a7caadfc40ca51d27fc92ff7a7024fe0bffc83fc0e7fe
+    [CHAIN.ELYSIUM]: { id: 99901, start: '2026-11-05', guard: '0x6af335771d1DdF7dD1501eCC89e978455Fe5c6Dd' },
+};
+
+const fetchGuardTrades = async (options: FetchOptions, guard: string): Promise<FetchResult> => {
+    const dailyVolume = options.createBalances();
+    const trades = await options.getLogs({ target: guard, eventAbi: AGGREGATED_TRADE });
+    // native HYPE is booked as WHYPE so addOneToken sees it as a core asset
+    const toErc20 = (token: string) => token.toLowerCase() === ADDRESSES.GAS_TOKEN_2.toLowerCase() ? ADDRESSES.elysium.WHYPE : token;
+    trades.forEach(({ tokenIn, tokenOut, amountIn, amountOut }: any) => {
+        addOneToken({ balances: dailyVolume, token0: toErc20(tokenIn), amount0: amountIn, token1: toErc20(tokenOut), amount1: amountOut });
+    });
+    return { dailyVolume };
 };
 
 const fetch = async (options: FetchOptions): Promise<FetchResult> => {
-    const chainId = chainConfig[options.chain].id;
+    const { id: chainId, guard } = chainConfig[options.chain];
+    if (guard) return fetchGuardTrades(options, guard);
 
     const endpoint = `/api/v1/statistics/${chainId}/${options.dateString}`;
     const response: IAPIResponse = await fetchURL(`${URL}${endpoint}`);
