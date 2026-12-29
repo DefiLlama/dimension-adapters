@@ -20,10 +20,10 @@ export const chainConfigMap: any = {
   [CHAIN.CRONOS]: { explorer: 'https://cronos.org/explorer', CGToken: 'crypto-com-chain', },
   [CHAIN.MIXIN]: { explorer: 'https://scan.mvm.dev', CGToken: 'mixin' },
   [CHAIN.ENERGYWEB]: { explorer: 'https://explorer.energyweb.org', CGToken: 'energy-web-token', burnRatio: 0 },
-  [CHAIN.FLOW]: { explorer: 'https://evm.flow.com', CGToken: 'flow', allStatsApi: 'https://evm.flow.com:8080' },
+  [CHAIN.FLOW]: { explorer: 'https://evm.flow.com', CGToken: 'flow', allStatsApi: 'https://evm.flow.com/stats-service', statsApiOnly: true },
   [CHAIN.IMX]: { explorer: 'https://explorer.immutable.com', CGToken: 'immutable-x', allStatsApi: 'https://explorer.immutable.com/stats-service', statsApiOnly: true }, // explorer /api sits behind a Cloudflare challenge (403) since 2026-11-03; the stats service still answers
   [CHAIN.ZETA]: { explorer: 'https://zetachain.blockscout.com', CGToken: 'zetachain' },
-  [CHAIN.ETHERLINK]: { explorer: 'https://explorer.etherlink.com', CGToken: 'tezos', allStatsApi: 'https://explorer.etherlink.com/stats-service' },
+  [CHAIN.ETHERLINK]: { explorer: 'https://explorer.etherlink.com', CGToken: 'tezos', allStatsApi: 'https://explorer.etherlink.com/stats-service', statsApiOnly: true },
   [CHAIN.REDSTONE]: { explorer: 'https://explorer.redstone.xyz', CGToken: 'ethereum', allStatsApi: 'https://stats-redstone.k8s.blockscout.com' },
   [CHAIN.SHIMMER_EVM]: { explorer: 'https://explorer.evm.shimmer.network', CGToken: 'shimmer', deadFrom: '2026-07-28' }, // ShimmerEVM sunset: explorer redirects to explorer.shimmer.network, RPCs stopped; last fees 2026-07-27
   [CHAIN.FLARE]: { explorer: 'https://flare-explorer.flare.network', CGToken: 'flare-networks' },
@@ -31,13 +31,13 @@ export const chainConfigMap: any = {
   [CHAIN.ROOTSTOCK]: { explorer: 'https://rootstock.blockscout.com', CGToken: 'rootstock', allStatsApi: 'https://stats-rsk-mainnet.k8s-prod-2.blockscout.com', burnRatio: 0 },
   // [CHAIN.TELOS]: moved to fees/telos.ts (RPC receipts), teloscan.io daily stats end at 2026-12-01
   // [CHAIN.]: { explorer: 'https://explorer.execution.mainnet.lukso.network', CGToken: ''},
-  [CHAIN.ETHEREUM_CLASSIC]: { explorer: 'https://etc.blockscout.com', CGToken: 'ethereum-classic', },
+  [CHAIN.ETHEREUM_CLASSIC]: { explorer: 'https://etc.blockscout.com', CGToken: 'ethereum-classic', allStatsApi: 'https://etc.blockscout.com/stats-service', statsApiOnly: true },
   [CHAIN.SYSCOIN]: { explorer: 'https://explorer.syscoin.org', CGToken: 'syscoin', },
 
   // [CHAIN.Z]: { explorer: 'https://zyxscan.com', CGToken: ''},
   [CHAIN.VELAS]: { explorer: 'https://evmexplorer.velas.com', CGToken: 'velas' },
   [CHAIN.NULS]: { explorer: 'https://evmscan.nuls.io', CGToken: 'nuls' },
-  [CHAIN.FUSE]: { explorer: 'https://explorer.fuse.io', CGToken: 'fuse-network-token', allStatsApi: 'https://stats-fuse-mainnet.k8s-prod-1.blockscout.com' },
+  [CHAIN.FUSE]: { explorer: 'https://explorer.fuse.io', CGToken: 'fuse-network-token', allStatsApi: 'https://explorer.fuse.io/stats-service', statsApiOnly: true },
   [CHAIN.POLYGON]: { explorer: 'https://polygon.blockscout.com', CGToken: 'matic-network', allStatsApi: 'https://stats-polygon-mainnet.k8s-prod-3.blockscout.com' },
   // [CHAIN.MANTA]: { explorer: 'https://pacific-explorer.manta.network', CGToken: 'ethereum' },
   [CHAIN.MINT]: { explorer: 'https://explorer.mintchain.io', CGToken: 'ethereum', allStatsApi: 'https://explorer-mint-mainnet-0.t.conduit.xyz' },
@@ -53,7 +53,7 @@ export const chainConfigMap: any = {
   [CHAIN.SEI]: { explorer: 'https://sei.blockscout.com', CGToken: 'sei-network' },
   [CHAIN.UNICHAIN]: { explorer: 'https://unichain.blockscout.com', CGToken: 'ethereum', allStatsApi: 'https://stats-uniswap-mainnet.k8s-prod-2.blockscout.com' },
   [CHAIN.LISK]: { explorer: 'https://blockscout.lisk.com', CGToken: 'ethereum', allStatsApi: 'https://stats-lisk-mainnet.k8s.blockscout.com' },
-  [CHAIN.STORY]: { explorer: 'https://www.datanetscan.io', CGToken: 'story-2',start: '2025-01-26', },
+  [CHAIN.STORY]: { explorer: 'https://www.datanetscan.io', CGToken: 'story-2', start: '2025-01-26', allStatsApi: 'https://www.datanetscan.io/stats-service', statsApiOnly: true },
   // [CHAIN.APECHAIN]: moved to fees/apechain.ts (RPC receipts), apechain.calderaexplorer.xyz is no longer Blockscout
   [CHAIN.HEMI]: { explorer: 'https://explorer.hemi.xyz', CGToken: 'ethereum', allStatsApi: 'https://explorer.hemi.xyz' },
   // [CHAIN.ZKFAIR]: { explorer: 'https://scan.zkfair.io', CGToken: 'ethereum' },
@@ -62,10 +62,10 @@ export const chainConfigMap: any = {
   [CHAIN.CHILIZ]: { explorer: 'https://scan-api.chiliz.com', CGToken: 'chiliz', start: '2025-11-02' },
   [CHAIN.SUPERPOSITION]: { explorer: 'https://explorer.superposition.so', CGToken: 'ethereum', allStatsApi: 'https://explorer-superposition-1v9rjalnat.t.conduit.xyz', },
   [CHAIN.BOB]: { explorer: 'https://explorer.gobob.xyz', CGToken: 'ethereum', allStatsApi: 'https://explorer-bob-mainnet-0.t.conduit.xyz' },
-  [CHAIN.REYA]: { explorer: 'https://explorer.reya.network', CGToken: 'ethereum', allStatsApi: 'https://explorer.reya.network/stats-service' },
+  [CHAIN.REYA]: { explorer: 'https://explorer.reya.network', CGToken: 'ethereum', allStatsApi: 'https://explorer.reya.network/stats-service', statsApiOnly: true },
   [CHAIN.SWELLCHAIN]: { explorer: 'https://explorer.swellnetwork.io/', CGToken: 'ethereum', allStatsApi: 'https://explorer.swellnetwork.io' },
   [CHAIN.ZORA]: { explorer: 'https://explorer.zora.co', CGToken: 'ethereum', allStatsApi: 'https://explorer.zora.co' },
-  [CHAIN.WC]: { explorer: 'https://worldchain-mainnet.explorer.alchemy.com', CGToken: 'ethereum', allStatsApi: 'https://stats-alchemy-worldchain-mainnet.k8s.blockscout.com' },
+  [CHAIN.WC]: { explorer: 'https://worldchain-mainnet.explorer.alchemy.com', CGToken: 'ethereum', allStatsApi: 'https://worldchain-mainnet.explorer.alchemy.com/stats-service', statsApiOnly: true },
   // [CHAIN.ASSETCHAIN]: { explorer: 'https://scan.assetchain.org', CGToken: 'ethereum', allStatsApi: 'https://stats.assetchain.org' },
   [CHAIN.ANCIENT8]: { explorer: 'https://scan.ancient8.gg', CGToken: 'ethereum', allStatsApi: 'https://explorer-ancient8-mainnet-0.t.conduit.xyz' },
 
@@ -79,7 +79,7 @@ export const chainConfigMap: any = {
   [CHAIN.SOMNIA]: { CGToken: 'somnia', explorer: 'https://explorer.somnia.network', start: '2025-07-01', burnRatio: 0.5 },
   [CHAIN.GOAT]: { CGToken: 'bitcoin', explorer: 'https://explorer.goat.network', start: '2024-12-22', },
   [CHAIN.ASTAR]: { CGToken: 'astar', explorer: 'https://astar.blockscout.com/', start: '2021-12-18', burnRatio: 0.8 },
-  [CHAIN.PLUME]: { CGToken: 'plume', explorer: 'https://explorer.plume.org', start: '2025-02-20' },
+  [CHAIN.PLUME]: { CGToken: 'plume', explorer: 'https://explorer.plume.org', start: '2025-02-20', allStatsApi: 'https://explorer.plume.org/stats-service', statsApiOnly: true },
   [CHAIN.SX]: { CGToken: 'sx-network-2', explorer: 'https://explorerl2.sx.technology/', start: '2024-12-05' },
   [CHAIN.ALEPH_ZERO_EVM]: { CGToken: 'aleph-zero', explorer: "https://evm-explorer.alephzero.org", start: '2024-07-30' },
   [CHAIN.RARI]: { CGToken: 'ethereum', explorer: "https://mainnet.explorer.rarichain.org/", start: '2024-01-20' },
@@ -108,7 +108,7 @@ export const chainConfigMap: any = {
   [CHAIN.NEON]: { CGToken: 'neon', explorer: 'https://neon.blockscout.com/' },
   [CHAIN.SHAPE]: { CGToken: 'ethereum', explorer: 'https://shapescan.xyz/' },
   [CHAIN.JOC]: { CGToken: 'japan-open-chain', explorer: 'https://explorer.japanopenchain.org/' },
-  [CHAIN.DOMA]: { CGToken: 'ethereum', explorer: 'https://explorer.doma.xyz/' },
+  [CHAIN.DOMA]: { CGToken: 'ethereum', explorer: 'https://explorer.doma.xyz/', allStatsApi: 'https://explorer.doma.xyz/stats-service', statsApiOnly: true },
   [CHAIN.EXSAT]: { CGToken: 'bitcoin', explorer: 'https://scan.exsat.network/' },
   [CHAIN.CROSS]: { CGToken: 'cross-2', explorer: 'https://www.crossscan.io/' },
   [CHAIN.NUMBERS]: { CGToken: 'numbers-protocol', explorer: 'https://mainnet.num.network/' },
@@ -213,6 +213,22 @@ export function blockscoutFeeAdapter2(chain: string) {
     } as Adapter
   }
 
+  async function validateZeroFees(startOfDay: number, fees: number[], rowIndex: number) {
+    const dateString = getTimeString(startOfDay)
+    // the stats service writes zero placeholders when indexing stops
+    const { chart: blocks } = await httpGet(`${allStatsApi}/api/v1/lines/newBlocks?resolution=DAY`, requestConfig)
+    const dayBlocks = Number(blocks?.find((row: any) => row.date === dateString)?.value)
+    if (!(dayBlocks > 0))
+      throw new Error(`${chain}: stats service counted no blocks on ${dateString}, its 0 fees row is a placeholder`)
+
+    // a trailing zero after paid days needs confirmation from the explorer
+    const isNonZero = (value: number) => value > 0
+    const recentNonZero = fees.slice(Math.max(0, rowIndex - 7), rowIndex).some(isNonZero)
+    const laterNonZero = fees.slice(rowIndex + 1).some(isNonZero)
+    if (recentNonZero && !laterNonZero && !(await explorerHasNoTransactionsSince(explorer, startOfDay, requestConfig)))
+      throw new Error(`${chain}: stats service has not computed fees for ${dateString} yet`)
+  }
+
   const adapter: Adapter = {
     version: 1,
     deadFrom,
@@ -256,7 +272,11 @@ export function blockscoutFeeAdapter2(chain: string) {
 
             todayData = gasData[chain]?.[dateString]
             todayPrice = bulkStoreCGData[CGToken][dateString]
-            if (todayData === undefined) {
+            if (todayData === 0 && allStatsApi) {
+              const dates = Object.keys(gasData[chain]).sort()
+              await validateZeroFees(startOfDay, dates.map(date => gasData[chain][date]), dates.indexOf(dateString))
+            }
+            if (todayData === undefined && !config.statsApiOnly) {
               const fees = await httpGet(`${url}&date=${dateString}`, requestConfig)
               todayData = (fees.result?.total_fees ?? fees.result) / 1e18
             }
@@ -313,22 +333,10 @@ export function blockscoutFeeAdapter2(chain: string) {
             const rowIndex = chart?.findIndex((c: any) => c.date === dateString) ?? -1
             const row = rowIndex >= 0 ? chart[rowIndex] : undefined
             if (row) {
-              if (Number(row.value) === 0) {
-                // the stats service writes a 0 placeholder for days it has not processed, and keeps writing them when the
-                // explorer stops indexing (grx: explorer node reset, nothing indexed after 2026-11-01 20:10 UTC), so after a
-                // week the look-back below runs out of nonzero days; only trust a 0 when it counted blocks for that day
-                const { chart: blocksChart } = await httpGet(`${allStatsApi}/api/v1/lines/newBlocks?resolution=DAY`, requestConfig)
-                const dayBlocks = Number(blocksChart?.find((c: any) => c.date === dateString)?.value ?? 0)
-                if (!(dayBlocks > 0))
-                  throw new Error(`${chain}: stats service counted no blocks on ${dateString}, its 0 fees row is a placeholder`)
-                // a 0 right after fee-paying days is a placeholder unless the service already computed a later day
-                // or the explorer has no transaction since the day started
-                const isNonZero = (c: any) => Number(c.value) > 0
-                const recentNonZero = chart.slice(Math.max(0, rowIndex - 7), rowIndex).some(isNonZero)
-                const laterNonZero = chart.slice(rowIndex + 1).some(isNonZero)
-                if (recentNonZero && !laterNonZero && !(await explorerHasNoTransactionsSince(explorer, startOfDay, requestConfig)))
-                  throw new Error(`${chain}: stats service has not computed fees for ${dateString} yet`)
-              }
+              // the newest row is a partial sum until the stats service finishes the day
+              if (row.is_approximate) throw new Error(`${chain}: stats service has not finished ${dateString} yet`)
+              if (Number(row.value) === 0)
+                await validateZeroFees(startOfDay, chart.map((row: any) => Number(row.value)), rowIndex)
               feesWei = Number(row.value) * 1e18
             }
           }
