@@ -27,6 +27,11 @@ const CPMM_PROGRAM = "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C";
 const CPMM_AUTHORITY = "GpMZbSM2GgvTKHJirzeGfMFoaZ8UR2X7F4v8vHTvxFbL";
 const CLMM_PROGRAM = "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK";
 
+// StonkFun's fee router. Launches that pay holders from the creator fee graduate with a router address as pool
+// creator, so the router claims their CPMM creator fee and pays the operator StonkFun's part in the same
+// transaction. The holders' part goes to the launch's own vault and never reaches the operator.
+const FEE_ROUTER_PROGRAM = "H4WHypLXipT1SZYbfH7SsAwm4iS1khnUuaueWZGHc6tn";
+
 // Receives the flywheel share of reward launches. The creator share of standard launches goes to each launch's
 // creator wallet.
 const FLYWHEEL_WALLET = "HU3bsSLMoJRzREe2qakCgrFpXky6NH2xpa3AfQfh1MaG";
@@ -137,6 +142,8 @@ const legsQuery = (start: number, end: number) => `
           THEN 'Launch Curve Platform Fee'
         WHEN is_in AND program = '${CPMM_PROGRAM}' AND from_owner = '${CPMM_AUTHORITY}' AND NOT paid_cpmm
           AND from_token_account NOT IN (SELECT vault FROM migrated_base_vaults)
+          THEN 'Graduated Pool Creator Fee'
+        WHEN is_in AND program = '${FEE_ROUTER_PROGRAM}' AND token_version <> 'native'
           THEN 'Graduated Pool Creator Fee'
         WHEN is_harvest
           THEN 'Locked LP Trading Fees'
@@ -404,7 +411,7 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "Trading fees StonkFun collects, measured when it claims them: the 1% platform fee on its Raydium LaunchLab bonding curves (every platform config whose fees it claims), the creator fee on the Raydium CPMM pools those launches graduate into, and the quote side of fees harvested from the permanently locked liquidity behind pre-LaunchLab launches. Raydium's own fee shares are excluded. Each token is valued with Dune trade prices at the hour it was received, ignoring trades priced more than 10x away from that day's median.",
+  Fees: "Trading fees StonkFun collects, measured when it claims them: the 1% platform fee on its Raydium LaunchLab bonding curves (every platform config whose fees it claims), the creator fee on the Raydium CPMM pools those launches graduate into (for launches that share it with holders through StonkFun's fee router, only the part StonkFun receives), and the quote side of fees harvested from the permanently locked liquidity behind pre-LaunchLab launches. Raydium's own fee shares are excluded. Each token is valued with Dune trade prices at the hour it was received, ignoring trades priced more than 10x away from that day's median.",
   UserFees: "Same as fees.",
   Revenue: "Fees less the creator share of standard launches and the flywheel share of reward launches, as paid out on-chain.",
   SupplySideRevenue: "Creator and flywheel shares of fees, measured when they are paid out.",
@@ -415,12 +422,12 @@ const methodology = {
 const breakdownMethodology = {
   Fees: {
     "Launch Curve Platform Fee": "1% of every LaunchLab bonding curve trade, claimed from the platform fee vaults in each pool's quote token.",
-    "Graduated Pool Creator Fee": "Creator fee on swaps in the CPMM pools graduated launches migrate into, claimed by StonkFun as pool creator; quote side only.",
+    "Graduated Pool Creator Fee": "Creator fee on swaps in the CPMM pools graduated launches migrate into, claimed by StonkFun as pool creator or received from its fee router; quote side only.",
     "Locked LP Trading Fees": "Quote-token fees harvested from the permanently locked launch positions.",
   },
   UserFees: {
     "Launch Curve Platform Fee": "1% of every LaunchLab bonding curve trade, claimed from the platform fee vaults in each pool's quote token.",
-    "Graduated Pool Creator Fee": "Creator fee on swaps in the CPMM pools graduated launches migrate into, claimed by StonkFun as pool creator; quote side only.",
+    "Graduated Pool Creator Fee": "Creator fee on swaps in the CPMM pools graduated launches migrate into, claimed by StonkFun as pool creator or received from its fee router; quote side only.",
     "Locked LP Trading Fees": "Quote-token fees harvested from the permanently locked launch positions.",
   },
   Revenue: {
