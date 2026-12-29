@@ -50,7 +50,8 @@ const fetchFees = async (options: FetchOptions) => {
     asset_prices[ADDRESSES.ton.TON_3];
 
   const startTime = new Date(options.startTimestamp * 1000).toISOString().split(".")[0];
-  const endTime = new Date(options.endTimestamp * 1000).toISOString().split(".")[0];
+  // ston includes swaps at the until second
+  const endTime = new Date(options.toTimestamp * 1000).toISOString().split(".")[0];
   const res = await postURL(`${endpoint}since=${startTime}&until=${endTime}`);
 
   let total_lp_fees = 0;
