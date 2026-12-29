@@ -23,14 +23,6 @@ const slot0AverageRevenueRatio = ({ protocolFeeRatioToken0, protocolFeeRatioToke
   return { _revenueRatio: rate, _protocolRevenueRatio: rate }
 }
 
-// BlotSwap V3: per-pool slot0().feeProtocol (1/N of the swap fee per token, collectable by the factory owner); 0 on every pool
-// checked on 2026-12-26, so LPs earn all fees; a pool whose feeProtocol cannot be read fails the run
-const blotSwapRevenueRatio = ({ protocolFeeRatioToken0, protocolFeeRatioToken1 }: UniGetRevenueRatioProps) => {
-  if (protocolFeeRatioToken0 === undefined || protocolFeeRatioToken1 === undefined) throw new Error('blotswap-v3: slot0().feeProtocol unreadable')
-  const rate = (protocolFeeRatioToken0 + protocolFeeRatioToken1) / 2
-  return { _revenueRatio: rate, _protocolRevenueRatio: rate }
-}
-
 // Kalos DEX: per-pool slot0().feeProtocol (1/N of the swap fee per token), switched to 5 (20% of the swap fee) on its
 // first pools on 2026-11-09 13:53 UTC (block 3,259,435); a pool whose feeProtocol cannot be read fails the run
 const kalosDexRevenueRatio = ({ protocolFeeRatioToken0, protocolFeeRatioToken1 }: UniGetRevenueRatioProps) => {
@@ -202,10 +194,9 @@ const theoremCustomLogic = async ({ pairObject, dailyVolume, filteredPairs, fetc
 }
 
 const configs: Record<string, Record<string, any>> = {
-  // BlotSwap V3 (https://blot.wtf): Uniswap V3 fork on Ink, factory listed on https://blot.wtf/docs/contracts, deployed at block
-  // 40962646 (2026-03-25). Pools come from the TVL adapter's PoolCreated cache: DefiLlama-Adapters registries/uniswapV3.js 'blotswap-v3'.
   "blotswap-v3": {
-    [CHAIN.INK]: { factory: '0x8FAacd578f247650dB8e8d6dEa8D4Cf0EEee5277', start: '2026-03-25', userFeesRatio: 1, protocolRevenueRatio: 0, dynamicProtocolFees: true, getRevenueRatio: blotSwapRevenueRatio },
+    // Factory: https://blot.wtf/docs/contracts
+    [CHAIN.INK]: { factory: '0x8FAacd578f247650dB8e8d6dEa8D4Cf0EEee5277', start: '2026-03-27', userFeesRatio: 1, protocolRevenueRatio: 0, dynamicProtocolFees: true, getRevenueRatio: slot0AverageRevenueRatio },
   },
   "theorem": {
     // https://app.theorem.markets/markets, Algebra Integral fork (factory Pool event, 7-field Swap event). Factory deployed at block 24924425.
@@ -887,10 +878,10 @@ const theoremMethodology = {
 const methodologyMap: Record<string, any> = {
   "blotswap-v3": {
     Volume: "Swap volume of BlotSwap V3 pools on Ink, counted on one side of each swap.",
-    Fees: "Swap fees paid by traders at each pool's fee tier (0.01%, 0.05%, 0.3% or 1%).",
-    UserFees: "Swap fees paid by traders at each pool's fee tier (0.01%, 0.05%, 0.3% or 1%).",
-    Revenue: "The protocol share of swap fees, read per pool from slot0().feeProtocol (0 on every pool checked on 2026-12-26).",
-    ProtocolRevenue: "The protocol share of swap fees, read per pool from slot0().feeProtocol (0 on every pool checked on 2026-12-26).",
+    Fees: "Swap fees paid by traders, at each pool's fee tier.",
+    UserFees: "Swap fees paid by traders, at each pool's fee tier.",
+    Revenue: "The share of swap fees BlotSwap keeps, on pools where its protocol fee is turned on.",
+    ProtocolRevenue: "The share of swap fees BlotSwap keeps, on pools where its protocol fee is turned on.",
     SupplySideRevenue: "The rest of the swap fees, earned by liquidity providers.",
   },
   "electroswap-v3": {
