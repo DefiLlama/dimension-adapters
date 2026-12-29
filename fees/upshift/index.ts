@@ -82,6 +82,59 @@ function usesNavSnapshots(vault: UpshiftVault) {
   return vault.internal_type === 'multiAssetVault' || vault.chain_type === 'stellar';
 }
 
+// BTC Lending (TokenizedAccount): no withdrawal or management fee, so totalAssets moves only by vault flows and NAV updates
+const FLOW_YIELD_VAULTS = new Set(['0x69fc3f84fd837217377d9dae0212068ceb65818e'])
+const BTC_LENDING_READY_BLOCK = 22725802 // configure(); deployed at 22725695, totalAssets reverts until this block
+const DEPOSIT_EVENT = 'event Deposit(address indexed sender, address indexed owner, uint256 assets, uint256 shares)'
+const WITHDRAW_EVENT = 'event Withdraw(address indexed sender, address indexed receiver, address indexed owner, uint256 assets, uint256 shares)'
+const REQUEST_EVENT = 'event WithdrawalRequested(address ownerAddr, address receiverAddr, uint256 shares, uint256 assets, uint256 fee, uint256 year, uint256 month, uint256 day)'
+const FEES_COLLECTED_EVENT = 'event FeesCollected(uint256 amount)'
+const EMERGENCY_WITHDRAW_EVENT = 'event OnEmergencyWithdraw(uint256 withdrawalAmount, address tokenAddr, address destinationAddr)'
+
+async function applyFlowYield(options: FetchOptions, addresses: string[], yields: { asset?: string | null, yieldAmount?: number }[], closeAssets: (string | null | undefined)[]) {
+  if (options.chain !== CHAIN.ETHEREUM) return
+  const idxs = addresses.flatMap((address, i) => FLOW_YIELD_VAULTS.has(address.toLowerCase()) ? [i] : [])
+  if (!idxs.length) return
+  const fromBlock = Number(options.fromApi.block)
+  const toBlock = Number(options.toApi.block)
+  if (!Number.isFinite(fromBlock) || fromBlock <= 0 || !Number.isFinite(toBlock) || toBlock <= 0)
+    throw new Error(`upshift: missing snapshot block (${options.fromApi.block}, ${options.toApi.block})`)
+  if (toBlock < BTC_LENDING_READY_BLOCK) { // unconfigured: book nothing
+    for (const i of idxs) if (yields[i]) yields[i].yieldAmount = undefined
+    return
+  }
+  const calls = idxs.map(i => addresses[i])
+  const opened = fromBlock >= BTC_LENDING_READY_BLOCK
+  const startAssets = opened ? await options.fromApi.multiCall({ abi: 'uint256:totalAssets', calls }) : calls.map(() => '0') // verified initial NAV
+  const startFees = opened ? await options.fromApi.multiCall({ abi: 'uint256:totalCollectableFees', calls }) : calls.map(() => '0')
+  const endFees = await options.toApi.multiCall({ abi: 'uint256:totalCollectableFees', calls })
+  for (let j = 0; j < idxs.length; j++) {
+    const i = idxs[j]
+    const vault = addresses[i]
+    const close = closeAssets[i]
+    if (close == null) throw new Error(`upshift: missing totalAssets for ${vault}`)
+    const [deposits, withdraws, requests, feesCollected, emergency] = await Promise.all([
+      options.getLogs({ target: vault, eventAbi: DEPOSIT_EVENT }),
+      options.getLogs({ target: vault, eventAbi: WITHDRAW_EVENT }),
+      options.getLogs({ target: vault, eventAbi: REQUEST_EVENT }),
+      options.getLogs({ target: vault, eventAbi: FEES_COLLECTED_EVENT }),
+      options.getLogs({ target: vault, eventAbi: EMERGENCY_WITHDRAW_EVENT }),
+    ])
+    let collected = 0n
+    for (const log of feesCollected) collected += BigInt(log.amount)
+    if (BigInt(endFees[j]) - BigInt(startFees[j]) + collected !== 0n)
+      throw new Error(`upshift: fee accrued on ${vault} so the flow identity does not apply`)
+    if (emergency.length) throw new Error(`upshift: OnEmergencyWithdraw on ${vault} so the flow identity does not apply`)
+    let yieldRaw = BigInt(close) - BigInt(startAssets[j])
+    for (const log of deposits) yieldRaw -= BigInt(log.assets)
+    for (const log of withdraws) yieldRaw += BigInt(log.assets) // instantRedeem emits Withdraw
+    for (const log of requests) yieldRaw += BigInt(log.assets) - BigInt(log.fee) // requestRedeem lowers totalAssets before payout
+    const asset = yields[i]?.asset || await options.api.call({ target: vault, abi: 'address:asset' })
+    if (!asset) throw new Error(`upshift: missing asset for ${vault}`)
+    yields[i] = { asset, yieldAmount: Number(yieldRaw) }
+  }
+}
+
 async function fetch(options: FetchOptions): Promise<FetchResultV2> {
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
@@ -100,6 +153,7 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
   const totalAssets = addresses.length
     ? await options.api.multiCall({ abi: 'uint256:totalAssets', calls: addresses, permitFailure: true })
     : [];
+  await applyFlowYield(options, addresses, yields, totalAssets);
   const onchain = new Map(erc4626Vaults.map((vault, i) =>
     [vault, { ...yields[i], totalAssets: totalAssets[i] }] as const
   ));
