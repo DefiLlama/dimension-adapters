@@ -22,7 +22,7 @@ const chainConfig: Record<string, { chainId: number; start: string }> = {
   [CHAIN.BOT_CHAIN]: { chainId: 677, start: "2026-08-26" },
   [CHAIN.HYPERLIQUID]: { chainId: 999, start: "2025-05-26" },
   [CHAIN.LISK]: { chainId: 1135, start: "2025-06-13" },
-  [CHAIN.METAL]: { chainId: 1750, start: "2025-06-13" },
+  // [CHAIN.METAL]: { chainId: 1750, start: "2025-06-13" }, // disabled: the vfat API no longer serves Metal (404 "Chain not found" for every day)
   [CHAIN.SONEIUM]: { chainId: 1868, start: "2025-06-13" },
   [CHAIN.PEAQ]: { chainId: 3338, start: "2026-06-11" },
   [CHAIN.TEMPO]: { chainId: 4217, start: "2026-08-21" },

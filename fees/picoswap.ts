@@ -1,5 +1,5 @@
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
-import { CHAINS, fetchDay, orderRowsFor, rowsFor, START } from "../aggregators/picoswap/api";
+import { CHAINS, DEAD_FROM, fetchDay, orderRowsFor, rowsFor, START } from "../aggregators/picoswap/api";
 
 // Source: aggregators/picoswap/api.ts. It records the Relay fee each wallet received per swap, so that split follows the
 // rules in force that day. Direct 0x / Jupiter route fees are not counted (the source only has an estimate for them).
@@ -47,6 +47,7 @@ const adapter: SimpleAdapter = {
   prefetch: fetchDay as any,
   chains: CHAINS,
   start: START,
+  deadFrom: DEAD_FROM,
   methodology: {
     Fees: "PicoSwap's app fee on same-chain and cross-chain swaps routed through Relay (0.2%, 0.05% on major pairs, 0% between stablecoins; 0.5% on launch day 2026-11-15), plus its 0.1% partner fee on filled CoW Protocol limit orders since 2026-11-24; excludes swaps on the direct 0x / Jupiter route and the fees charged by Relay, 0x, Jupiter, CoW and the underlying DEXs.",
     Revenue: "PicoSwap's part of the Relay app fee (30% from 2026-12-01, half before) minus the referral earnings it pays out of it, plus PicoSwap's part of the CoW limit order partner fee (30% from 2026-12-01, including the inviter share; all of it before).",

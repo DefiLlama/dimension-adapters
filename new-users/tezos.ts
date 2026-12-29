@@ -2,27 +2,23 @@ import { FetchOptions, ProtocolType, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { httpGet } from "../utils/fetchURL";
 
-// Source: TzKT Explorer stats page charts backed by DipDup stats API.
-// Timestamp.gte/.lte (unix seconds) anchor the histogram to the requested day;
-// without them the API only serves a sliding window of recent buckets, so old
-// dates fall out of range over time. Edge buckets of the requested range can be
-// trimmed, so the window is padded by 3 days beyond the two days we need.
-const ACCOUNTS_STATS_URL = "https://stats.dipdup.net/v1/histogram/accounts_stats/max/day?field=Total";
+const TZKT_API = "https://api.tzkt.io/v1";
 const ONE_DAY = 24 * 60 * 60;
-const PAD = 3 * ONE_DAY;
+
+const getLastLevelBefore = (timestamp: number) =>
+  httpGet(`${TZKT_API}/blocks/${new Date((timestamp - 1) * 1000).toISOString()}/level`);
 
 const fetch = async (options: FetchOptions) => {
-  const data = await httpGet(`${ACCOUNTS_STATS_URL}&size=12&Timestamp.gte=${options.startOfDay - ONE_DAY - PAD}&Timestamp.lte=${options.startOfDay + PAD}`);
-  const totalAt = (ts: number) => {
-    const row = data.find((item: any) => item.ts === ts);
-    if (!row) throw new Error(`No Tezos total accounts snapshot for ts ${ts}`);
-    return Number(row.value);
-  };
+  const [previousDayLevel, lastLevel] = await Promise.all([
+    getLastLevelBefore(options.startOfDay),
+    getLastLevelBefore(options.startOfDay + ONE_DAY),
+  ]);
 
-  // new users = day-over-day delta of the total account count
-  return {
-    dailyNewUsers: totalAt(options.startOfDay) - totalAt(options.startOfDay - ONE_DAY),
-  };
+  const dailyNewUsers = await httpGet(
+    `${TZKT_API}/accounts/count?firstActivity.gt=${previousDayLevel}&firstActivity.le=${lastLevel}`
+  );
+
+  return { dailyNewUsers };
 };
 
 const adapter: SimpleAdapter = {
@@ -30,7 +26,10 @@ const adapter: SimpleAdapter = {
   fetch,
   chains: [CHAIN.TEZOS],
   protocolType: ProtocolType.CHAIN,
-  start: "2018-07-01", // first day with a previous-day snapshot (data starts 2018-06-30)
+  start: "2018-07-01", // the first day, 2018-06-30, holds the genesis accounts
+  methodology: {
+    NewUsers: "Tezos accounts, including contracts, whose first on-chain activity was during the UTC day.",
+  },
 };
 
 export default adapter;

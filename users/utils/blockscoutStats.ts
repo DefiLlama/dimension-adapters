@@ -22,10 +22,10 @@ const blockscoutStatsChains: Record<string, ChainConfig> = {
   bsquared: { chain: CHAIN.BSQUARED, baseUrl: "https://explorer.bsquared.network", statsUrl: "https://stats-blockscout.bsquared.network", version: 1, start: "2024-04-15" },
   celo: { chain: CHAIN.CELO, baseUrl: "https://celo.blockscout.com", version: 2 },
   corn: { chain: CHAIN.CORN, baseUrl: "https://explorer-corn-maizenet.t.conduit.xyz", version: 1 },
-  coti: { chain: CHAIN.COTI, baseUrl: "https://mainnet.cotiscan.io", version: 2 },
+  // coti: { chain: CHAIN.COTI, baseUrl: "https://mainnet.cotiscan.io", version: 2 }, // explorer api 503 since Dec 2026; moved to RPC metrics in helpers/evmChainFees.ts
   cross: { chain: CHAIN.CROSS, baseUrl: "https://www.crossscan.io", version: 2 },
   doma: { chain: CHAIN.DOMA, baseUrl: "https://explorer.doma.xyz", version: 2 },
-  earnm: { chain: CHAIN.EARNM, baseUrl: "https://earnm-mainnet.explorer.alchemy.com", version: 2 },
+  earnm: { chain: CHAIN.EARNM, baseUrl: "https://earnm-mainnet.explorer.alchemy.com", version: 2, deadFrom: "2026-12-04" }, // L3 shut down: last batch to its Arbitrum SequencerInbox 0x38d41Ac2fbc3f13FcA7838F6638D8FbDb189e807 on 2026-12-02, no active accounts after 2026-12-03, RPC and explorer offline
   endurance: { chain: CHAIN.ACE, baseUrl: "https://explorer-endurance.fusionist.io", version: 2 },
   energyweb: { chain: CHAIN.ENERGYWEB, baseUrl: "https://explorer.energyweb.org", version: 2 },
   eni: { chain: CHAIN.ENI, baseUrl: "https://scan.eniac.network", version: 1 },
@@ -39,7 +39,7 @@ const blockscoutStatsChains: Record<string, ChainConfig> = {
   flow: { chain: CHAIN.FLOW, baseUrl: "https://evm.flow.com", version: 2, start: "2024-09-04" },
   fuse: { chain: CHAIN.FUSE, baseUrl: "https://explorer.fuse.io", version: 2 },
   harmony: { chain: CHAIN.HARMONY, baseUrl: "https://explorer.harmony.one", statsUrl: "https://stats.explorer.harmony.one", version: 1 },
-  hemi: { chain: CHAIN.HEMI, baseUrl: "https://explorer.hemi.xyz", version: 1 },
+  // hemi: { chain: CHAIN.HEMI, baseUrl: "https://explorer.hemi.xyz", version: 1 }, // stats service stopped updating on 2026-12-17; moved to RPC metrics in helpers/evmChainFees.ts
   "hashkey": { chain: CHAIN.HASHKEY, baseUrl: "https://hashkey.blockscout.com", version: 2 },
   hpp: { chain: CHAIN.HPP, baseUrl: "https://explorer.hpp.io", version: 2 },
   igra: { chain: CHAIN.IGRA, baseUrl: "https://explorer.igralabs.com", statsUrl: "https://stats.explorer.igralabs.com", version: 1 },
@@ -49,7 +49,7 @@ const blockscoutStatsChains: Record<string, ChainConfig> = {
   kub: { chain: CHAIN.BITKUB, baseUrl: "https://www.kubscan.com", version: 1 },
   lightlink: { chain: CHAIN.LIGHTLINK_PHOENIX, baseUrl: "https://phoenix.lightlink.io", version: 2 },
   lisk: { chain: CHAIN.LISK, baseUrl: "https://blockscout.lisk.com", version: 2 },
-  lumia: { chain: CHAIN.LUMIA, baseUrl: "https://explorer.lumia.org", version: 2 },
+  lumia: { chain: CHAIN.LUMIA, baseUrl: "https://explorer.lumia.org", version: 1 },
   // matchain: { chain: CHAIN.MATCHAIN, baseUrl: "https://matchscan.io", version: 2 }, // explorer no longer runs blockscout (lite mode, stats api 503 since Oct 2026); moved to RPC metrics in feeHistoryUsers.ts
   // mode: { chain: CHAIN.MODE, baseUrl: "https://explorer.mode.network", version: 2 }, // explorer no longer runs blockscout (every /api path 404 since 2026-11-29); no replacement: 15,818 of 43,200 blocks a day hold user txs, so the feeHistoryUsers route is ~1,300 receipt batches a day and did not finish in 15 minutes on the public RPCs
   neon: { chain: CHAIN.NEON, baseUrl: "https://neon.blockscout.com", version: 2 },

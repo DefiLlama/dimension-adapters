@@ -1,6 +1,7 @@
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { fetchBuilderCodeDataV2 } from "../../helpers/hyperliquid-v2";
+import { DEAD_FROM } from "./api";
 
 // PicoSwap's Hyperliquid builder address; ownership statement signed at https://picoswap.xyz/treasury and https://basescan.org/verifySig/96297
 const BUILDER_ADDRESS = "0x943f3e725c23f28fbee838fa30629cce9156365f";
@@ -36,6 +37,7 @@ export function picoswapBuilderAdapter(market: "perps" | "spot", trades: string,
     fetch,
     chains: [CHAIN.HYPERLIQUID],
     start: START,
+    deadFrom: DEAD_FROM,
     doublecounted: true,
     methodology: {
       Volume: `Notional volume of ${trades} placed through PicoSwap with its builder code.`,

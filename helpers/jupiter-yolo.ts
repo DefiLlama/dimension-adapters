@@ -9,10 +9,11 @@ const TRADE_EVENT = `${EVENT_CPI_TAG}d01500d0e9956df6`
 const TRADE_EVENT_HEX_LENGTHS = [2 * (16 + 130), 2 * (16 + 138)]
 const TRADE_EVENT_MATCH = `(LEFT(data_hex, 32) = '${TRADE_EVENT}' AND LENGTH(data_hex) IN (${TRADE_EVENT_HEX_LENGTHS.join(', ')}))`
 export const YOLO_KIND = { open: '00', close: '01', liquidation: '02', fee: '04' }
-// Events of other instructions that carry no trade and no fee, so the layout guard lets them through.
+// Events that carry no trade and no win or close fee, so the layout guard lets them through.
 const NON_TRADE_EVENTS = [
   'ad515b2fb4179337', // RebalanceEarn, since 2026-11-30: House bankroll moved between JupUSD and Jupiter Lend, e.g. tx 2KQDZXKZALKxcyyS8rtpx6FAUR5Br2hoxGSY89WGZZKtQ5B1vchETYV8cADyeEfUgU4PpSv1vCyDqUo53Wjxk3zg
   '6047908a932c9ca2', // CreateGift / ClaimGift / RefundGift, since 2026-12-08: JupUSD gifts between users held in escrow, e.g. tx 3PuWBkibHaQfUq7r25yywEYT4EW7CwFjhMrGt5fe2wqVcHAcK2fmHWLoXyBL3wdX8ddzk4qENPRaZBZDxZPXTmfE
+  'a53f691e4eac0e27', // ExecutionFeeCharged, since 2026-12-29: flat 0.2 JupUSD gas repayment on opens sent by Jupiter's relayer, not counted as a fee, e.g. tx 3SCeXFnMFA3u9xEitbhAxZtSmEzYKSrAfBMA76a7tcAUqQjXF5CVW5mu6btT1GUN8Ye6FYKk3RAuCCUSmYBfaCNj
 ]
 
 const LAYOUT_SINCE = 1791996000
