@@ -1,3 +1,4 @@
+import { ethers } from "ethers";
 import ADDRESSES from "../coreAssets.json";
 import { BridgeChainConfig, BridgeEvent } from "./index";
 
@@ -380,6 +381,8 @@ export const xswapBridge = (start?: string): BridgeChainConfig => {
     start,
     events: [
       { eventAbi: "event MessageSent(bytes32 indexed messageId, uint64 indexed destinationChainSelector, address indexed sender, bytes data, address token, uint256 tokenAmount, uint256 valueForInstantCcipRecieve, address transferedToken, uint256 transferedTokenAmount)", targets, direction: "outgoing", tokenArg: "token", amountArg: "tokenAmount" },
+      // since the 2025-04-16 router upgrade the bridged token is the third field of swapOriginData
+      { eventAbi: "event MessageSent(bytes32 indexed messageId, uint64 indexed destinationChainSelector, address indexed sender, bytes swapDestinationData, bytes swapOriginData, uint256 transferedTokenAmount)", targets, direction: "outgoing", getToken: (args) => ethers.dataSlice(args.swapOriginData, 108, 128), amountArg: "transferedTokenAmount" },
       { eventAbi: "event MessageReceived(bytes32 indexed messageId, uint64 indexed sourceChainSelector, address indexed sender, bytes data, address token, uint256 tokenAmount)", targets, direction: "incoming", tokenArg: "token", amountArg: "tokenAmount" },
     ],
   };
