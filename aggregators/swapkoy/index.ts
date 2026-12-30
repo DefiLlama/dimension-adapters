@@ -1,3 +1,4 @@
+import { ChainApi } from "@defillama/sdk";
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 
@@ -21,20 +22,27 @@ const fetch = async (options: FetchOptions) => {
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
+  // Volume is what each swap delivered (net output plus fee). The event's amountIn is the requested amount: the router
+  // refunds any input a route did not use, so amountIn could count tokens that were never swapped.
   const v1 = await options.getLogs({ target: ROUTER_V1, eventAbi: SWAPPED_V1 });
-  const v2 = await options.getLogs({ target: ROUTER_V2, eventAbi: SWAPPED_V2 });
-  [...v1, ...v2].forEach((l: any) => dailyVolume.add(l.tokenIn, l.amountIn));
+  v1.forEach((l: any) => dailyVolume.add(l.tokenOut, l.amountOut));
 
-  const charged = v2.filter((l: any) => BigInt(l.fee) > 0n);
-  if (charged.length) {
-    const shareBps = BigInt(await options.toApi.call({ target: ROUTER_V2, abi: "uint256:referrerShareBps" }));
-    charged.forEach((l: any) => {
-      const fee = BigInt(l.fee);
-      const toReferrer = l.referrer === ZERO ? 0n : (fee * shareBps) / 10000n;
-      dailyFees.add(l.tokenOut, fee, SWAP_FEES);
-      dailySupplySideRevenue.add(l.tokenOut, toReferrer, REFERRER_SHARE);
-      dailyRevenue.add(l.tokenOut, fee - toReferrer, TREASURY_SHARE);
-    });
+  const v2 = await options.getLogs({ target: ROUTER_V2, eventAbi: SWAPPED_V2, onlyArgs: false });
+  for (const log of v2) {
+    const { tokenOut, amountOut, fee, referrer } = log.args;
+    dailyVolume.add(tokenOut, BigInt(amountOut) + BigInt(fee));
+    if (BigInt(fee) === 0n) continue;
+
+    let toReferrer = 0n;
+    if (referrer !== ZERO) {
+      // the share in force at the swap, not at the end of the window
+      const api = new ChainApi({ chain: options.chain, block: Number(log.blockNumber) });
+      const shareBps = await api.call({ target: ROUTER_V2, abi: "uint256:referrerShareBps" });
+      toReferrer = (BigInt(fee) * BigInt(shareBps)) / 10000n;
+    }
+    dailyFees.add(tokenOut, fee, SWAP_FEES);
+    dailySupplySideRevenue.add(tokenOut, toReferrer, REFERRER_SHARE);
+    dailyRevenue.add(tokenOut, BigInt(fee) - toReferrer, TREASURY_SHARE);
   }
 
   return { dailyVolume, dailyFees, dailyUserFees: dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue, dailySupplySideRevenue };
@@ -47,7 +55,7 @@ const adapter: SimpleAdapter = {
   chains: [CHAIN.ETHEREUM],
   start: "2026-11-09",
   methodology: {
-    Volume: "Value of the tokens users sold through the Swapkoy routers.",
+    Volume: "Value of the tokens that swaps through the Swapkoy routers delivered, before the fee.",
     Fees: "Fee taken from the tokens users receive. It is 0 at launch and capped at 0.5% in the router contract.",
     UserFees: "All fees are paid by the users who swap.",
     Revenue: "Swap fees minus the part paid to referrers.",
