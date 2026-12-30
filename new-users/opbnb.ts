@@ -1,29 +1,19 @@
-import { Dependencies, FetchOptions, ProtocolType, SimpleAdapter } from "../adapters/types";
-import { queryDuneSql } from "../helpers/dune";
+import { FetchOptions, ProtocolType, SimpleAdapter } from "../adapters/types";
+import { queryChainTransactions } from "../helpers/indexer";
 import { CHAIN } from "../helpers/chains";
 
 const fetch = async (options: FetchOptions) => {
-  const query = `
-    SELECT
-      COALESCE(COUNT(DISTINCT "from"), 0) AS new_users
-    FROM opbnb.transactions
-    WHERE TIME_RANGE
-      AND nonce = 0
-  `;
-
-  const result = await queryDuneSql(options, query);
+  const { new_users } = await queryChainTransactions(options, 'uniqExact(from_address) AS new_users', { where: 'nonce = 0' });
 
   return {
-    dailyNewUsers: result[0].new_users,
+    dailyNewUsers: new_users,
   };
 };
 
 const adapter: SimpleAdapter = {
-  version: 1,
+  version: 1, // distinct users can't be summed across hourly runs
   fetch,
   chains: [CHAIN.OP_BNB],
-  dependencies: [Dependencies.DUNE],
-  isExpensiveAdapter: true,
   protocolType: ProtocolType.CHAIN,
   start: "2023-08-11",
 };

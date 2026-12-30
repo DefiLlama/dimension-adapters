@@ -1,6 +1,6 @@
-import { Adapter, Dependencies, FetchOptions, } from '../adapters/types';
+import { Adapter, FetchOptions, } from '../adapters/types';
 import { CHAIN } from '../helpers/chains';
-import { queryAllium } from '../helpers/allium';
+import { queryChainTransactions } from '../helpers/indexer';
 
 const PROTOCOL_FEE_LABEL = "Protocol fees";
 
@@ -61,18 +61,13 @@ const fetch = async (options: FetchOptions) => {
   }
 
   const contractList = contracts.map((c) => `'${c}'`).join(', ')
-  const selectorFilter = FEE_SELECTORS.map((s) => `LEFT(input, 10) = '${s}'`).join(' OR ')
+  const selectorList = FEE_SELECTORS.map((s) => `'${s}'`).join(', ')
 
-  const [row] = await queryAllium(`
-    SELECT COALESCE(SUM(value), 0) * ${PROTOCOL_FEE_RATE} AS protocol_fees
-    FROM ethereum.raw.transactions
-    WHERE to_address IN (${contractList})
-      AND (${selectorFilter})
-      AND block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp})
-      AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
-  `)
+  const { mint_value } = await queryChainTransactions(options, 'toString(sum(value)) AS mint_value', {
+    where: `to_address IN (${contractList}) AND substring(input, 1, 10) IN (${selectorList})`,
+  })
 
-  dailyFees.addGasToken(row?.protocol_fees ?? 0, PROTOCOL_FEE_LABEL)
+  dailyFees.addGasToken(Number(mint_value) * PROTOCOL_FEE_RATE, PROTOCOL_FEE_LABEL)
   return { dailyFees, dailyRevenue: dailyFees, dailyProtocolRevenue: dailyFees }
 }
 
@@ -100,7 +95,6 @@ const adapter: Adapter = {
   fetch,
   chains: [CHAIN.ETHEREUM],
   start: '2022-07-01',
-  dependencies: [Dependencies.ALLIUM],
   methodology,
   breakdownMethodology
 }

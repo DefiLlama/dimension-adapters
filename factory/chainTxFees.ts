@@ -6,8 +6,8 @@ import { METRIC } from "../helpers/metrics";
 import { getTimestampAtStartOfDayUTC, getTimestampAtStartOfPreviousDayUTC } from "../utils/date";
 import { createFactoryExports } from "./registry";
 
-// EVM chains read from Allium; all transaction fees count as revenue
-const alliumFeesConfigs: Record<string, { chain: CHAIN; start: string }> = {
+// EVM chains read from our indexer or Allium (see fetchTransactionFees); all transaction fees count as revenue
+const transactionFeesConfigs: Record<string, { chain: CHAIN; start: string }> = {
   "berachain": { chain: CHAIN.BERACHAIN, start: "2025-02-05" },
   "core": { chain: CHAIN.CORE, start: "2023-04-19" },
   "fraxtal": { chain: CHAIN.FRAXTAL, start: "2025-02-05" },
@@ -118,7 +118,7 @@ function coinMetricsFeesExport({ chain, assetId, cgId, start }: { chain: CHAIN; 
 }
 
 const feesProtocols: Record<string, any> = {};
-for (const [name, config] of Object.entries(alliumFeesConfigs)) {
+for (const [name, config] of Object.entries(transactionFeesConfigs)) {
   feesProtocols[name] = fetchChainTransactionFeesExport(config);
 }
 for (const [name, config] of Object.entries(alliumValidatorFeesConfigs)) {

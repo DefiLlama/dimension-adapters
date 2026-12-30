@@ -1,9 +1,9 @@
-import ADDRESSES from '../helpers/coreAssets.json'
 // pools.trade — Uniswap Labs' token launchpad on Robinhood Chain, built on the
 // Uniswap Liquidity Launcher (https://pools.trade).
-import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
-import { queryAllium } from "../helpers/allium";
+import { id } from "ethers";
+import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
+import { assertIndexed, indexerLogFilter, indexerWindow, queryClickhouse } from "../helpers/indexer";
 import { METRIC } from "../helpers/metrics";
 
 // Uniswap v4 singletons on Robinhood Chain (developers.uniswap.org v4 deployments)
@@ -14,16 +14,11 @@ const UERC20_FACTORY = "0x000000e200088d55c39a11f609e5f667729ad49b";
 
 // TokenCreated(address tokenAddress, (string,string,string,bytes) metadata)
 const TOKEN_CREATED = "0x4ef8284ecf42d4cd19686572ffd87f630858c82398911e776cb831de35eddbf4";
+const POOL_INITIALIZE = id("Initialize(bytes32,address,address,uint24,int24,address,uint160,int24)");
+const POOL_SWAP = id("Swap(bytes32,address,int128,int128,uint160,uint128,int24,uint24)");
 const ERC721_TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 
-const ZERO_ADDRESS = ADDRESSES.null;
 const LP_FEE = 2500; // InstantLaunchStrategy.LP_FEE / LBP graduation lpFee, in pips
-
-// UERC20Factory deployment (block 4516017, 2026-07-08 16:55:22 UTC): nothing
-// pools.trade-related exists on the chain before this, so all discovery scans
-// start here. Note this is a constant, NOT options.startTimestamp — a swap in
-// today's window can happen on a pool launched any day since genesis.
-const FACTORY_DEPLOY_TIMESTAMP = 1783529722;
 
 const SPLITS_ABI =
   "function getSplits() view returns (tuple(address recipient, uint256 currency0Bps, uint256 currency1Bps, uint256 mode)[])";
@@ -32,91 +27,58 @@ const fetch = async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  const query = `
-    WITH factory_tokens AS (
-      SELECT DISTINCT '0x' || LOWER(SUBSTR(data, 27, 40)) AS token
-      FROM crosschain.raw.logs
-      WHERE chain = 'robinhood'
-        AND address = '${UERC20_FACTORY}'
-        AND topic0 = '${TOKEN_CREATED}'
-        AND block_timestamp >= TO_TIMESTAMP_NTZ(${FACTORY_DEPLOY_TIMESTAMP})
-        AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
-    ),
-    -- every pools.trade pool: the canonical 0.25% hookless ETH pool of a factory
+  const chain = `chain = ${options.api.chainId}`;
+  const swapsFilter = `${chain} AND ${indexerWindow(options)} AND ${indexerLogFilter(POOL_MANAGER, POOL_SWAP)}`;
+  const word = (value: number) => value.toString(16).padStart(64, "0");
+
+  await assertIndexed(options, "logs");
+  const rows = await queryClickhouse<any>(`
+    WITH
+    -- the pools.trade pools that traded in the window: the canonical 0.25% hookless ETH pool of a factory
     -- token. Instant launches initialize it at creation, crowd launches at
     -- graduation; a pool key can only be initialized once, so this is exact.
-    pt_pools AS (
-      SELECT
-        i.params:id::STRING AS pool_id,
-        i.transaction_hash AS transaction_hash
-      FROM crosschain.decoded.logs i
-      WHERE i.chain = 'robinhood'
-        AND i.address = '${POOL_MANAGER}'
-        AND i.name = 'Initialize'
-        AND LOWER(i.params:currency0::STRING) = '${ZERO_ADDRESS}'
-        AND LOWER(i.params:hooks::STRING) = '${ZERO_ADDRESS}'
-        AND TRY_TO_NUMBER(i.params:fee::STRING) = ${LP_FEE}
-        AND i.block_timestamp >= TO_TIMESTAMP_NTZ(${FACTORY_DEPLOY_TIMESTAMP})
-        AND i.block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
-        AND LOWER(i.params:currency1::STRING) IN (SELECT token FROM factory_tokens)
-    ),
-    -- whoever the locked position NFT is minted to in the same transaction is the
-    -- pool's FeeSplitter (or the crowd locker / a third-party recipient)
-    position_recipients AS (
-      -- the position's final holder within the launch tx. Custody is two-hop on
-      -- instant launches (minted to the strategy, then transferred to the
-      -- FeeSplitter one log later), one-hop on crowd graduations (minted straight
-      -- to the locker) — so take the LAST transfer per tx, never the mint.
-      SELECT transaction_hash, recipient
-      FROM (
-        SELECT
-          transaction_hash,
-          '0x' || LOWER(SUBSTR(topic2, 27)) AS recipient,
-          ROW_NUMBER() OVER (PARTITION BY transaction_hash ORDER BY log_index DESC) AS rn
-        FROM crosschain.raw.logs
-        WHERE chain = 'robinhood'
-          AND address = '${POSITION_MANAGER}'
-          AND topic0 = '${ERC721_TRANSFER}'
-          AND block_timestamp >= TO_TIMESTAMP_NTZ(${FACTORY_DEPLOY_TIMESTAMP})
-          AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
-      )
-      WHERE rn = 1
-    ),
     pools AS (
-      SELECT p.pool_id, MIN(m.recipient) AS recipient
-      FROM pt_pools p
-      LEFT JOIN position_recipients m ON m.transaction_hash = p.transaction_hash
-      GROUP BY p.pool_id
+      SELECT topic1 AS pool_id, transaction_hash AS launch_tx
+      FROM evm_indexer.logs
+      WHERE ${chain} AND ${indexerLogFilter(POOL_MANAGER, POOL_INITIALIZE)}
+        AND topic1 IN (SELECT topic1 FROM evm_indexer.logs WHERE ${swapsFilter})
+        AND topic2 = '0x${word(0)}' -- currency0
+        AND substring(data, 3, 64) = '${word(LP_FEE)}' -- fee
+        AND substring(data, 131, 64) = '${word(0)}' -- hooks
+        AND substring(topic3, 27, 40) IN (
+          SELECT substring(data, 27, 40) FROM evm_indexer.logs
+          WHERE ${chain} AND ${indexerLogFilter(UERC20_FACTORY, TOKEN_CREATED)}
+        )
+    ),
+    -- whoever the locked position NFT ends up with in the launch tx is the pool's FeeSplitter (or the crowd
+    -- locker / a third-party recipient). Custody is two-hop on instant launches (minted to the strategy, then
+    -- transferred to the FeeSplitter one log later), one-hop on crowd graduations (minted straight to the
+    -- locker), so take the LAST transfer per tx, never the mint.
+    position_recipients AS (
+      SELECT transaction_hash, concat('0x', substring(argMax(topic2, log_index), 27, 40)) AS recipient
+      FROM evm_indexer.logs
+      WHERE ${chain} AND ${indexerLogFilter(POSITION_MANAGER, ERC721_TRANSFER)}
+        AND transaction_hash IN (SELECT launch_tx FROM pools)
+      GROUP BY transaction_hash
     ),
     swaps AS (
       SELECT
-        TO_DECIMAL(l.params:amount0::STRING, 38, 0) AS amount0,
-        TO_DECIMAL(l.params:fee::STRING, 38, 0) AS fee,
-        p.recipient AS recipient
-      FROM crosschain.decoded.logs l
-      JOIN pools p ON p.pool_id = l.params:id::STRING
-      WHERE l.chain = 'robinhood'
-        AND l.address = '${POOL_MANAGER}'
-        AND l.name = 'Swap'
-        AND l.block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp})
-        AND l.block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
-    ),
-    split AS (
-      SELECT
-        recipient,
-        ABS(amount0) * fee / 1e6 - ABS(amount0) * GREATEST(fee - ${LP_FEE}, 0) / (1 - ${LP_FEE} / 1e6) / 1e6 AS lp_fee,
-        amount0 < 0 AS is_buy
-      FROM swaps
+        topic1 AS pool_id,
+        toFloat64(reinterpretAsInt256(reverse(unhex(substring(data, 3, 64))))) AS amount0,
+        toFloat64(reinterpretAsUInt256(reverse(unhex(substring(data, 323, 64))))) AS fee,
+        abs(amount0) * fee / 1e6 - abs(amount0) * greatest(fee - ${LP_FEE}, 0) / (1 - ${LP_FEE} / 1e6) / 1e6 AS lp_fee
+      FROM evm_indexer.logs
+      WHERE ${swapsFilter}
     )
     SELECT
-      recipient,
-      SUM(lp_fee) AS lp_fee,
-      SUM(CASE WHEN is_buy THEN lp_fee ELSE 0 END) AS eth_side_lp_fee
-    FROM split
+      r.recipient AS recipient,
+      sum(s.lp_fee) AS lp_fee,
+      sumIf(s.lp_fee, s.amount0 < 0) AS eth_side_lp_fee
+    FROM swaps AS s
+    INNER JOIN pools AS p ON p.pool_id = s.pool_id
+    LEFT JOIN position_recipients AS r ON r.transaction_hash = p.launch_tx
     GROUP BY recipient
-  `;
-
-  const rows: any[] = await queryAllium(query);
+  `);
 
   const recipients = [...new Set(rows.map((r) => r.recipient).filter(Boolean))];
   const splits = await options.api.multiCall({
@@ -176,7 +138,6 @@ const adapter: SimpleAdapter = {
   chains: [CHAIN.ROBINHOOD],
   methodology,
   breakdownMethodology,
-  dependencies: [Dependencies.ALLIUM],
   doublecounted: true, // pools are plain Uniswap V4, also counted by the uniswap adapter
   start: "2026-07-30", // first Instant Launch, 2026-07-30 16:41:56 UTC
 };

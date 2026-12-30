@@ -1,7 +1,7 @@
-import { Dependencies, FetchOptions, ProtocolType, SimpleAdapter } from "../adapters/types";
-import { queryAllium } from "../helpers/allium";
+import { FetchOptions, ProtocolType, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { fetchTransactionFees } from "../helpers/getChainFees";
+import { queryChainTransactions, TX_FEE_WEI } from "../helpers/indexer";
 import { METRIC } from "../helpers/metrics";
 
 // Sonic pays gas fees through the SFC 0xFC00FACE00000000000000000000000000000000 (github.com/0xsoniclabs/sonic-sfc, SFC.sol):
@@ -44,15 +44,9 @@ const fetch = async (options: FetchOptions) => {
   const closeFees = options.createBalances();
   const fromBlock = Number(await options.getFromBlock()), toBlock = Number(options.toApi.block);
   if (fromBlock < BURN_FROM_BLOCK && toBlock >= BURN_FROM_BLOCK) {
-    const [res] = await queryAllium(`
-      SELECT
-        TO_VARCHAR(SUM(gas_price * receipt_gas_used)) AS tx_fees,
-        TO_VARCHAR(SUM(IFF(block_number >= ${BURN_FROM_BLOCK}, gas_price * receipt_gas_used, 0))) AS close_fees
-      FROM sonic.raw.transactions
-      WHERE block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp})
-        AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
-    `);
-    if (res?.tx_fees == null) throw new Error('[Pull fees transactions] Allium sonic.raw.transactions has no rows in the window');
+    const res = await queryChainTransactions(options, `
+      toString(sum(${TX_FEE_WEI})) AS tx_fees,
+      toString(sumIf(${TX_FEE_WEI}, block_number >= ${BURN_FROM_BLOCK})) AS close_fees`);
     dailyFees = options.createBalances();
     dailyFees.addGasToken(res.tx_fees, METRIC.TRANSACTION_GAS_FEES);
     openFees = options.createBalances();
@@ -98,9 +92,7 @@ const adapter: SimpleAdapter = {
   fetch,
   chains: [CHAIN.SONIC],
   start: '2025-02-05',
-  dependencies: [Dependencies.ALLIUM],
   protocolType: ProtocolType.CHAIN,
-  isExpensiveAdapter: true,
   // the FeeM residual is booked in the hour it is sent, so FeeM supply side goes negative in that hour
   allowNegativeValue: true,
   methodology: {

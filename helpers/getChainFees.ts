@@ -1,6 +1,7 @@
 import { getTimestampAtStartOfDayUTC, getTimestampAtStartOfPreviousDayUTC } from '../utils/date';
 import { httpGet } from '../utils/fetchURL';
 import { queryAllium } from '../helpers/allium';
+import { queryChainTransactions, TX_FEE_WEI } from './indexer';
 import { Balances } from '@defillama/sdk';
 import { Dependencies, FetchOptions, ProtocolType, SimpleAdapter } from '../adapters/types';
 import { CHAIN } from './chains';
@@ -15,16 +16,12 @@ export const chainMap: ChainMapping = {
   [CHAIN.BASE]: 'base',
   [CHAIN.OPTIMISM]: 'optimism',
   [CHAIN.SCROLL]: 'scroll',
-  [CHAIN.BSC]: 'bsc',
   [CHAIN.ARBITRUM]: 'arbitrum',
   [CHAIN.POLYGON]: 'polygon',
   [CHAIN.BLAST]: 'blast',
   [CHAIN.CELO]: 'celo',
-  [CHAIN.BERACHAIN]: 'berachain',
   [CHAIN.CORE]: 'core',
-  [CHAIN.SONIC]: 'sonic',
   [CHAIN.MANTLE]: 'mantle',
-  [CHAIN.LINEA]: 'linea',
   [CHAIN.SEI]: 'sei',
   [CHAIN.RIPPLE]: 'ripple',
   [CHAIN.RONIN]: 'ronin',
@@ -32,13 +29,21 @@ export const chainMap: ChainMapping = {
   [CHAIN.METIS]: 'metis',
   [CHAIN.UNICHAIN]: 'unichain',
   [CHAIN.MODE]: 'mode',
-  [CHAIN.XLAYER]: 'x_layer',
   [CHAIN.XDC]: 'xdc_network',
   [CHAIN.FANTOM]: 'fantom',
 };
 
+// Chains read from our own indexer instead of Allium
+const INDEXER_CHAINS = new Set<string>([CHAIN.BSC, CHAIN.BERACHAIN, CHAIN.SONIC, CHAIN.LINEA, CHAIN.XLAYER]);
 
 export const fetchTransactionFees = async (options: FetchOptions): Promise<Balances> => {
+  if (INDEXER_CHAINS.has(options.chain)) {
+    const { fees_wei } = await queryChainTransactions(options, `toString(sum(${TX_FEE_WEI})) AS fees_wei`);
+    const dailyFees = options.createBalances();
+    dailyFees.addGasToken(fees_wei, METRIC.TRANSACTION_GAS_FEES);
+    return dailyFees;
+  }
+
   const chainKey = chainMap[options.chain];
   if (!chainKey) {
     throw new Error('[Pull fees transactions] Chain not supported: ' + options.chain);
@@ -76,10 +81,10 @@ export function fetchChainTransactionFeesExport({ chain, start }: { chain: CHAIN
         start,
       },
     },
-    version: 1,
-    dependencies: [Dependencies.ALLIUM],
+    ...(INDEXER_CHAINS.has(chain)
+      ? { version: 2, pullHourly: true }
+      : { version: 1, dependencies: [Dependencies.ALLIUM], isExpensiveAdapter: true }),
     protocolType: ProtocolType.CHAIN,
-    isExpensiveAdapter: true,
   }
 }
 
