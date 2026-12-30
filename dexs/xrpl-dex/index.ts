@@ -7,13 +7,19 @@ import { METRIC } from "../../helpers/metrics";
 const RLUSD_CURRENCY = "524C555344000000000000000000000000000000";
 const RLUSD_ISSUER = "rMxCKbEDwqr76QuheSUMdEGf4B9xJ8m5De";
 const SWAP_FEES_TO_LPS = "Swap Fees To LPs";
+const MAX_GAP_AFTER_LAST_SWAP = 10 * 60; // swaps land every few seconds, so a longer gap means Dune hasn't indexed the full day
 
 const fetch = async (options: FetchOptions) => {
     const formattedDate = options.dateString
 
     const query = `
     WITH volume AS (
-        SELECT dex_xrp_pair_volume_xrp, amm_xrp_volume_xrp FROM xrpl.aggregated_metrics_daily WHERE date = DATE '${formattedDate}'
+        SELECT SUM(CASE
+            WHEN base_token = 'XRP' AND COALESCE(base_token_issuer, '') = '' THEN base_token_amount
+            WHEN counter_token = 'XRP' AND COALESCE(counter_token_issuer, '') = '' THEN counter_token_amount
+        END) AS volume_xrp, to_unixtime(MAX("timestamp")) AS last_swap
+        FROM xrpl.dex_swaps
+        WHERE date = DATE '${formattedDate}'
     ), swaps AS (
         SELECT
             ABS(ABS(amm_base_token_balance_delta) - counter_token_amount) < ABS(ABS(amm_base_token_balance_delta) - base_token_amount) AS flip,
@@ -42,8 +48,8 @@ const fetch = async (options: FetchOptions) => {
         WHERE b > x_out
     )
     SELECT
-        volume.dex_xrp_pair_volume_xrp,
-        volume.amm_xrp_volume_xrp,
+        volume.volume_xrp,
+        volume.last_swap,
         f.swaps,
         f.fees_xrp,
         f.fees_rlusd
@@ -64,19 +70,16 @@ const fetch = async (options: FetchOptions) => {
     ) f`;
     const queryResults = await queryDuneSql(options, query);
 
-    if (!queryResults.length) {
-        throw new Error(`no row in xrpl.aggregated_metrics_daily for ${formattedDate} yet`);
-    }
     const row = queryResults[0];
-    if (!(Number(row.swaps) > 0)) {
+    if (!(Number(row?.swaps) > 0)) {
         throw new Error(`no AMM swaps in xrpl.dex_swaps for ${formattedDate}`);
     }
-
-    const dexVolumeXrp = row.dex_xrp_pair_volume_xrp;
-    const ammVolumeXrp = row.amm_xrp_volume_xrp;
+    if (options.toTimestamp - Number(row.last_swap) > MAX_GAP_AFTER_LAST_SWAP) {
+        throw new Error(`xrpl.dex_swaps is not complete for ${formattedDate} yet`);
+    }
 
     const dailyVolume = options.createBalances();
-    dailyVolume.addCGToken("ripple", Number(ammVolumeXrp) + Number(dexVolumeXrp));
+    dailyVolume.addCGToken("ripple", Number(row.volume_xrp));
 
     const dailyFees = options.createBalances();
     const dailySupplySideRevenue = options.createBalances();
@@ -96,7 +99,7 @@ const adapter: SimpleAdapter = {
     start: '2024-03-23', // first full day of the XRPL AMM (XLS-30 went live 2024-03-22)
     isExpensiveAdapter: true,
     methodology: {
-        Volume: "XRP-paired trading volume on the XRP Ledger's native DEX: AMM pool swaps plus order book trades, from Dune's xrpl.aggregated_metrics_daily.",
+        Volume: "XRP-paired trading volume on the XRP Ledger's native DEX: AMM pool swaps plus order book trades, from Dune's xrpl.dex_swaps.",
         Fees: "Trading fees paid on XRP Ledger AMM swaps, worked out per swap from the pool's balances before and after the trade. Covers pools with an XRP or RLUSD side; order book trades pay no trading fee. Excludes the smaller fees on single-sided deposits and withdrawals and auction-slot bids.",
         Revenue: "The XRP Ledger takes no cut of AMM trading fees.",
         SupplySideRevenue: "All AMM trading fees stay in the pools and go to their liquidity providers.",

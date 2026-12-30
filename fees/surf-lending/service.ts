@@ -1,4 +1,4 @@
-import * as sdk from "@defillama/sdk";
+import { cardanoClient as cardano } from "./client";
 import { decodePlutusData } from "../../helpers/cardano";
 import { processorPayment } from "./carry";
 import { historyTx } from "./history";
@@ -7,7 +7,6 @@ import pools from "./pools.json";
 // SURF service-fee account (opening fee 1%, repayment fee 20% of interest); only outputs tied to applied orders count as fees.
 export const account = "addr1qypf9hhyc05j3wfewcsjqc43em89jg35j0dy5n8mhzfgx7q77wums6slv90ugxa2fja04j98rt2r2mv5566cj6jmnz8qd82y0y";
 const markets = new Map(pools.map(p => [p.poolId, p]));
-const cardano = sdk.chains.cardano;
 type Tx = Awaited<ReturnType<typeof cardano.getTxUtxos>>;
 type Output = Tx["outputs"][number];
 

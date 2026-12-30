@@ -371,6 +371,7 @@ const configs: Record<string, CuratorConfig> = {
     vaults: {
       [CHAIN.TAC]: {
         eulerVaultOwners: ['0x28D55817f358F7BE7505C918DaeCaA86366403f5', '0xb47a3b5ae494a20c69ff0486573ced665750dbc1', '0xB2b9a27a6160Bf9ffbD1a8d245f5de75541b1DDD'],
+        deadFrom: '2026-12-21', // TAC chain halted at block 30689463 (2026-12-21 11:21 UTC), all RPCs down
       },
     },
   },

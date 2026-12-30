@@ -78,6 +78,7 @@ const adapter: SimpleAdapter = {
   fetch,
   chains: [CHAIN.BASE],
   start: "2026-03-20",
+  deadFrom: "2026-12-25", // stTD drained and its proxy replaced with a drain-only contract by the owner key at 19:37 UTC
   methodology,
   breakdownMethodology,
   allowNegativeValue: true,

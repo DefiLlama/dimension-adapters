@@ -67,22 +67,21 @@ const fetch = async ({ createBalances, getLogs, chain }: FetchOptions) => {
   const dailyVolume = createBalances();
   const dailyFees = createBalances();
 
-  // Process V1 routers (predecessors + current V1).
-  const v1Logs = await getLogs({
-    targets: ROUTERS_V1,
-    eventAbi: SWAPPED_ABI_V1
-  })
-  for (const log of v1Logs) {
-    addOneToken({ chain, balances: dailyVolume, token0: log.tokenIn, amount0: log.amountIn, token1: log.tokenOut, amount1: log.amountOutToUser })
-    dailyFees.add(log.tokenOut, log.fee, METRIC.SWAP_FEES)
-  }
+  // One scan by topic: a request per router trips the Bitkub RPC rate limit.
+  const getSwaps = async (routers: string[], eventAbi: string) => {
+    const ownRouters = new Set(routers.map((router) => router.toLowerCase()));
+    const logs = await getLogs({ noTarget: true, eventAbi, onlyArgs: false });
+    return logs
+      .filter((log: any) => ownRouters.has(log.address.toLowerCase()))
+      .map((log: any) => log.args);
+  };
 
-  // Process V2 routers (different event ABI / topic-0 hash).
-  const v2Logs = await getLogs({
-    targets: ROUTERS_V2,
-    eventAbi: SWAPPED_ABI_V2,
-  });
-  for (const log of v2Logs) {
+  const swaps = [
+    ...(await getSwaps(ROUTERS_V1, SWAPPED_ABI_V1)),
+    ...(await getSwaps(ROUTERS_V2, SWAPPED_ABI_V2)),
+  ];
+
+  for (const log of swaps) {
     addOneToken({ chain, balances: dailyVolume, token0: log.tokenIn, amount0: log.amountIn, token1: log.tokenOut, amount1: log.amountOutToUser })
     dailyFees.add(log.tokenOut, log.fee, METRIC.SWAP_FEES)
   }

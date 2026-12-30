@@ -82,6 +82,9 @@ const DEFAULTS: any = {
   SHIBARIUM_WHITELISTED_RPC: 'https://rpc.shibarium.shib.io,https://shibariumscan.io/api/eth-rpc',
   LUKSO_WHITELISTED_RPC: 'https://rpc.mainnet.lukso.network,https://explorer.execution.mainnet.lukso.network/api/eth-rpc',
   VECHAIN_WHITELISTED_RPC: 'https://mainnet.rpc.vechain.org,https://rpc-mainnet.vechain.energy',
+  CONFLUX_WHITELISTED_RPC: 'https://evm.confluxrpc.com,https://evmmain-global.confluxrpc.com', // drops the SDK's blockpi fallback, which prunes history and lags behind head
+  CONFLUX_RPC_MAX_PARALLEL: '5', // both hosts reject bursts over 5 requests
+  CONFLUX_RPC_GET_LOGS_CONCURRENCY_LIMIT: '2',
   DOMA_ARCHIVAL_RPC: 'https://rpc.doma.xyz',
   DOMA_RPC_GET_LOGS_CONCURRENCY_LIMIT: '2',
   WEMIX_ARCHIVAL_RPC: 'https://api.wemix.com',

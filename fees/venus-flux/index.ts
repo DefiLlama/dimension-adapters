@@ -132,8 +132,6 @@ const fetch = async (options: FetchOptions) => {
     target: LIQUIDITY,
     onlyArgs: true,
     eventAbi: EVENT_ABI.logOperate,
-    skipCacheRead: true,
-    skipIndexer: true,
   });
 
   if (!logOperates?.length) return { dailyFees };

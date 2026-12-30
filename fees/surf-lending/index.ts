@@ -2,7 +2,7 @@ import rewardAccounts from "./rewards.json";
 import { httpGet } from "../../utils/fetchURL";
 import { pendingDelta, processorPath, Settlement, verifyPending } from "./carry";
 import { liquidation } from "./liquidation";
-import * as sdk from "@defillama/sdk";
+import { cardanoClient as cardano } from "./client";
 import PromisePool from "@supercharge/promise-pool";
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
@@ -19,7 +19,6 @@ const REPAY = "Repayment Service";
 // Live markets from https://surflending.org/api/getPoolIds; `from` is the pool creation block.
 type Market = typeof pools[number];
 type Utxo = { address: string; amount: { unit: string; quantity: string }[]; inline_datum: string | null };
-const cardano = sdk.chains.cardano;
 const TO_LENDERS = "Borrow Interest To Lenders";
 const TO_RESERVE = "Borrow Interest To Protocol Reserve";
 
