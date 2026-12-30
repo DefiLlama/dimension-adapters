@@ -29,9 +29,9 @@ const fetch = async (options: FetchOptions) => {
     };
   }
 
-  // Fallback for live current day if UTC close snapshot is not yet finalized.
+  // Fallback for the in-progress current UTC day only if its snapshot is not yet finalized.
   const todayStartOfDay = Math.floor(Date.now() / 86_400_000) * 86_400;
-  if (options.startOfDay >= todayStartOfDay - 86_400) {
+  if (options.startOfDay >= todayStartOfDay) {
     const markets: ValidatorMarket[] = await fetchURL(MARKETS_URL);
     let openInterestAtEnd = 0;
     for (const m of markets) {
