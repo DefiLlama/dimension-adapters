@@ -69,3 +69,18 @@ test('rejects invalid ranges, rules, rates and tolerances', () => {
     assert.throws(() => parseArgs(invalid))
   }
 })
+
+test('ignores floating-point noise at both tolerance boundaries', () => {
+  const volume = new Map([[start, 6000], [middle, 6000], [end, 6000]])
+  const fees = new Map([[start, 19.8], [middle, 16.2], [end, 19.81]])
+  assert.deepEqual(compare(options, volume, fees).findings, [
+    { date: '2026-05-15', input: 6000, actual: 19.81, expected: 18, difference: -1.81 },
+  ])
+
+  const strict = { ...options, percent: 0 }
+  const small = new Map([[start, 380], [middle, 380], [end, 380]])
+  const reported = new Map([[start, 2.14], [middle, 0.14], [end, 0.13]])
+  assert.deepEqual(compare(strict, small, reported).findings, [
+    { date: '2026-05-15', input: 380, actual: 0.13, expected: 1.14, difference: 1.01 },
+  ])
+})

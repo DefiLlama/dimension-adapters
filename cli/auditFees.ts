@@ -75,7 +75,10 @@ export function compare(options: Options, source: ReturnType<typeof series>, tar
     const expected = input * bps / 10000
     const difference = expected - actual
     // published dollar amounts can be rounded on both sides
-    if (Math.abs(difference) > Math.max(1, Math.abs(expected) * percent / 100)) {
+    const tolerance = Math.max(1, Math.abs(expected) * percent / 100)
+    // subtraction can put a value just beyond the exact boundary
+    const noise = Number.EPSILON * Math.max(1, Math.abs(expected), Math.abs(actual)) * 4
+    if (Math.abs(difference) > tolerance + noise) {
       flagged++
       findings.push({ date: date(time), input, actual, expected, difference: Number(difference.toFixed(6)) })
     }
