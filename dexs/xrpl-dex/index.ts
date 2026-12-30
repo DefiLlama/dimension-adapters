@@ -1,6 +1,7 @@
 import { CHAIN } from "../../helpers/chains";
 import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { queryDuneSql } from "../../helpers/dune";
+import { assertDuneSolanaIndexed } from "../../helpers/duneSolanaDex";
 import { METRIC } from "../../helpers/metrics";
 
 // RLUSD, Ripple's stablecoin (https://ripple.com/solutions/stablecoin/), prices the AMM pools that have no XRP side
@@ -10,6 +11,8 @@ const SWAP_FEES_TO_LPS = "Swap Fees To LPs";
 const MAX_GAP_AFTER_LAST_SWAP = 10 * 60; // swaps land every few seconds, so a longer gap means Dune hasn't indexed the full day
 
 const fetch = async (options: FetchOptions) => {
+    assertDuneSolanaIndexed(options);
+
     const formattedDate = options.dateString
 
     const query = `
