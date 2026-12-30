@@ -317,7 +317,7 @@ function getPoolKey(poolId: string): string {
 }
 
 // No indexer coverage and RPCs capped at 100,000 blocks or less per getLogs, so full-history lookups can't finish.
-const CHAINS_WITHOUT_POOL_LOOKUP = new Set<string>([CHAIN.ZORA, CHAIN.WC, CHAIN.INK, CHAIN.CELO, CHAIN.TEMPO, CHAIN.ARC, CHAIN.LINEA]);
+const CHAINS_WITHOUT_POOL_LOOKUP = new Set<string>([CHAIN.ZORA, CHAIN.WC, CHAIN.INK, CHAIN.CELO, CHAIN.TEMPO, CHAIN.ARC]);
 
 // Pools created outside Uniswap's PositionManager (mostly launchpad hooks) have no poolKeys entry there,
 // so their currencies come from the PoolManager's one-time Initialize event.
