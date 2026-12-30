@@ -4,7 +4,7 @@ import { CHAIN } from "../helpers/chains";
 // Source: https://github.com/Liquid-Protocol-Ops/liquid-protocol-v0/blob/main/src/vault/InferenceVault.sol
 const VAULT = "0xe49FA849cB37b0e7A42B2335e333fb99474167ba"; // wstDIEM
 const DIEM = "0xF4d97F2da56e8c3098f3a8D538DB630A2606a024";
-const USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+const USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"; // native USDC on Base, https://developers.circle.com/stablecoins/usdc-contract-addresses
 // Marketplaces pay the vault's inference sales to KEEPER in USDC. KEEPER sends its USDC to VENUE_ADAPTER, which swaps it
 // to DIEM and credits the vault in a follow-up tx, e.g. 0xd46b954500b0b8cb60d8d278d281c4a6279baf24c92d7048a91719a59ddfb2d8
 const KEEPER = "0x988ce72d127b8a06821bbb3708897dbdc0d66f2f";
@@ -37,6 +37,7 @@ const OWN_DEPOSITORS = new Set([
   "0x47d1f0eb7d4d76dc84c6a1fb577f5447456a9d04", // treasury subaccount, owner() is the treasury
 ]);
 
+// topic0 of the ERC-20 event Transfer(address,address,uint256)
 const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 const pad = (address: string) => "0x" + address.slice(2).toLowerCase().padStart(64, "0");
 
@@ -51,7 +52,9 @@ const abis = {
 };
 
 const txOf = (log: any): string => String(log.transactionHash ?? log.transaction_hash).toLowerCase();
-const positionOf = (log: any): number => Number(log.blockNumber ?? log.block_number) * 1e5 + Number(log.logIndex ?? log.log_index ?? log.index);
+// Orders logs by block, then by log index. Assumes fewer than 100,000 logs in a block
+const LOG_INDEX_STRIDE = 1e5;
+const positionOf = (log: any): number => Number(log.blockNumber ?? log.block_number) * LOG_INDEX_STRIDE + Number(log.logIndex ?? log.log_index ?? log.index);
 const sumBetween = (logs: any[], from: number, to: number): bigint => logs
   .filter((log: any) => positionOf(log) > from && positionOf(log) < to)
   .reduce((acc: bigint, log: any) => acc + BigInt(log.args.value), 0n);
@@ -82,8 +85,7 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
     const topUps = received.filter((log: any) => TOP_UP_WALLETS.has(log.args.from.toLowerCase()));
 
     const operatorByTx = Object.fromEntries(operatorCredits.map((log: any) => [txOf(log), BigInt(log.args.diemAmount)]));
-    const day = new Date(options.startTimestamp * 1000).toISOString().slice(0, 10);
-    const ownShareBps = BPS - BigInt(Math.round((THIRD_PARTY_SHARE[day] ?? 0) * 10_000));
+    const ownShareBps = BPS - BigInt(Math.round((THIRD_PARTY_SHARE[options.dateString] ?? 0) * 10_000));
 
     for (const credit of credits) {
       // Each credit swaps what KEEPER received between the previous credit's USDC spend and its own, so only top-ups that
