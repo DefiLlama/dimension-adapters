@@ -19,7 +19,7 @@ const RIVOLT = "0x25A8722C428943784F2942F1cc9CD7D5e392f568".toLowerCase();
 // Platform fees in any other quote asset go to the treasury.
 const FLYWHEEL = "0x1cCC13a7Fc3b58d183a3017CB445A9ccdC549Ea5";
 const FLYWHEEL_ASSETS = [ADDRESSES.avax.USDC, ADDRESSES.avax.WAVAX].map((a) => a.toLowerCase());
-const PROTOCOL_SHARE_OF_FLYWHEEL = 0.4;
+const PROTOCOL_PERCENT_OF_FLYWHEEL = 40n;
 
 const abi = {
   launched: "event LaunchedV2(address indexed token, address indexed creator, address indexed quote, address vault, bytes32 poolId, bytes32 metadataHash, (uint8 mode, uint16 buyFeeBps, uint16 sellFeeBps, uint16 creatorBps, uint16 holderBps, uint16 buybackBps, uint16 liquidityBps) policy, uint160 sqrtPriceX96)",
@@ -31,6 +31,7 @@ const LABELS = {
   platform: "Platform Swap Fees",
   token: "Token Swap Fees",
   platformToProtocol: "Platform Swap Fees To Protocol",
+  platformToBuybacks: "Platform Swap Fees To RIVOLT Buybacks",
   rivoltToProtocol: "RIVOLT Creator Fees To Protocol",
   creators: "Token Swap Fees To Creators",
   holders: "Token Swap Fees To Launched Token Holders",
@@ -61,9 +62,11 @@ const fetch = async (options: FetchOptions) => {
       dailyFees.add(quote, platform, LABELS.platform);
       dailyFees.add(quote, tokenFees, LABELS.token);
 
-      dailyRevenue.add(quote, platform, LABELS.platformToProtocol);
-      const protocolShare = FLYWHEEL_ASSETS.includes(quote.toLowerCase()) ? PROTOCOL_SHARE_OF_FLYWHEEL : 1;
-      dailyProtocolRevenue.add(quote, Number(platform) * protocolShare, LABELS.platformToProtocol);
+      const platformFee = BigInt(platform);
+      const toProtocol = FLYWHEEL_ASSETS.includes(quote.toLowerCase()) ? (platformFee * PROTOCOL_PERCENT_OF_FLYWHEEL) / 100n : platformFee;
+      dailyRevenue.add(quote, toProtocol, LABELS.platformToProtocol);
+      dailyRevenue.add(quote, platformFee - toProtocol, LABELS.platformToBuybacks);
+      dailyProtocolRevenue.add(quote, toProtocol, LABELS.platformToProtocol);
 
       const fee = BigInt(tokenFees);
       const holders = (fee * BigInt(policy.holderBps)) / 10000n;
@@ -120,7 +123,8 @@ const adapter: SimpleAdapter = {
     Fees: FEES,
     UserFees: FEES,
     Revenue: {
-      [LABELS.platformToProtocol]: "The 1% platform fee.",
+      [LABELS.platformToProtocol]: "40% of the platform fees paid in USDC or WAVAX, and all platform fees paid in other assets.",
+      [LABELS.platformToBuybacks]: "60% of the platform fees paid in USDC or WAVAX, set aside to buy $RIVOLT back.",
       [LABELS.rivoltToProtocol]: "The 0.5% creator fee on swaps of $RIVOLT, which the team launched.",
     },
     ProtocolRevenue: {
