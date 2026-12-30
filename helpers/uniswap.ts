@@ -520,7 +520,7 @@ async function scanActivePairSwaps({ getLogs, pairs, eventAbi }: { getLogs: Fetc
 
 // Per-pair logs in pairIds order. scanLogsByTopic replaces the getLogs per pair with one scan of the
 // event topic over the window, kept to these pairs (logs from other contracts are dropped).
-async function getPairLogs({ getLogs, pairIds, eventAbi, onlyArgs = true, scanLogsByTopic = false }: { getLogs: FetchOptions['getLogs'], pairIds: string[], eventAbi: string, onlyArgs?: boolean, scanLogsByTopic?: boolean }): Promise<any[][]> {
+export async function getPairLogs({ getLogs, pairIds, eventAbi, onlyArgs = true, scanLogsByTopic = false }: { getLogs: FetchOptions['getLogs'], pairIds: string[], eventAbi: string, onlyArgs?: boolean, scanLogsByTopic?: boolean }): Promise<any[][]> {
   if (!scanLogsByTopic || pairIds.length <= 1) return getLogs({ targets: pairIds, eventAbi, flatten: false, onlyArgs })
   const pairIndex: IJSON<number> = {}
   pairIds.forEach((pair, i) => { pairIndex[pair.toLowerCase()] = i })

@@ -1,9 +1,8 @@
 import * as sdk from "@defillama/sdk";
-import { Adapter, Dependencies, FetchOptions } from "../../adapters/types";
+import { Adapter, FetchOptions } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { ethers } from "ethers";
 import ADDRESSES from '../../helpers/coreAssets.json';
-import { queryDuneSql } from '../../helpers/dune';
 import { getTransactionsWithRetry } from '../../helpers/getTxReceipts';
 import { METRIC } from "../../helpers/metrics";
 
@@ -206,7 +205,22 @@ const getMiscStakingRevenue = async (options: FetchOptions) => {
   return { wethRevenue, eigenRevenue };
 }
 
-const getAdditionalRevenueStreams = async (options: FetchOptions) => {
+const COW_SETTLEMENT = '0x9008D19f58AAbD9eD0D60971565AA8510560ab41';
+const BUYBACK_SAFE = '0x2f5301a3D59388c509C65f8698f521377D41Fd0F';
+const OFFCHAIN_BUYBACKS_USD: Record<string, number> = {
+  '2024-07-31': 129000,
+  '2024-08-31': 110000,
+  '2024-09-30': 85000,
+  '2024-10-31': 118000,
+  '2024-11-30': 175000,
+  '2024-12-31': 180000,
+  '2025-01-31': 165000,
+  '2025-02-28': 120000,
+  '2025-03-31': 105000,
+  '2025-04-30': 120000,
+};
+
+const getBuybacks = async (options: FetchOptions) => {
   // Holders revenue = ETHFI bought by Safe 0x2f5301a3 (the withdrawal-fee recipient above), plus ten monthly off-chain purchases
   // (2024-07 to 2025-04) hardcoded below with no buyer address or tx hash. As of 2026-11-12 the Safe's last ETHFI buy is a CoW fill
   // on 2026-04-01 (0xb236e4a5dd02755313e3bf02dcd1c2b30afe6954d203177648821902e46bbe19), so holders revenue is 0 from 2026-04-02.
@@ -217,44 +231,22 @@ const getAdditionalRevenueStreams = async (options: FetchOptions) => {
   // were still awaiting the bridge on 2026-11-12) and paid out as card, trade and borrow cashback, which fees/etherfi-cash-cards
   // already counts as Fees and SupplySideRevenue at payout. Counting the purchases here too would show the same dollars as both
   // a cashback cost and holder income under the ether.fi parent.
-  const query = `
-     select
-         sum(amount_usd) as revenue_usd
-     from (
-         select
-             amount_usd
-         from
-         dex_aggregator.trades
-         where blockchain = 'ethereum'
-         and taker = 0x2f5301a3D59388c509C65f8698f521377D41Fd0F
-         -- only trades that buy ETHFI: the wallet also swapped USDC and WETH into USDT, e.g.
-         -- 0xad07edc030fda4111845f4903663403bc7452bd51b26d47420cb232ccec5661e, and those are not buybacks
-         and token_bought_address = ${ADDRESSES.ethereum.ETHFI}
-         and TIME_RANGE
+  // Every ETHFI buy of the Safe was a CoW Protocol order. It also swapped USDC and WETH into USDT there, e.g.
+  // 0xad07edc030fda4111845f4903663403bc7452bd51b26d47420cb232ccec5661e, and those are not buybacks.
+  const trades = await options.getLogs({
+    target: COW_SETTLEMENT,
+    eventAbi: 'event Trade(address indexed owner, address sellToken, address buyToken, uint256 sellAmount, uint256 buyAmount, uint256 feeAmount, bytes orderUid)',
+    topics: [ethers.id('Trade(address,address,address,uint256,uint256,uint256,bytes)'), ethers.zeroPadValue(BUYBACK_SAFE, 32)],
+  });
+  const buybacks = options.createBalances();
+  trades.filter((trade) => trade.buyToken.toLowerCase() === ADDRESSES.ethereum.ETHFI.toLowerCase())
+    .forEach((trade) => buybacks.add(trade.sellToken, trade.sellAmount, METRIC.TOKEN_BUY_BACK));
 
-         union all
-
-         select
-             amount_usd
-         from (
-             values
-                 ('offchain', cast('2024-07-31' as timestamp), 'ETHFI', 64824.120603, 'USDC', 129000, 129000, 0x, 0x),
-                 ('offchain', cast('2024-08-31' as timestamp), 'ETHFI', 83333.3333333, 'USDC', 110000, 110000, 0x, 0x),
-                 ('offchain', cast('2024-09-30' as timestamp), 'ETHFI', 48295.4545455, 'USDC', 85000, 85000, 0x, 0x),
-                 ('offchain', cast('2024-10-31' as timestamp), 'ETHFI', 81944.4444444, 'USDC', 118000, 118000, 0x, 0x),
-                 ('offchain', cast('2024-11-30' as timestamp), 'ETHFI', 68093.385214, 'USDC', 175000, 175000, 0x, 0x),
-                 ('offchain', cast('2024-12-31' as timestamp), 'ETHFI', 82949.3087558, 'USDC', 180000, 180000, 0x, 0x),
-                 ('offchain', cast('2025-01-31' as timestamp), 'ETHFI', 100000, 'USDC', 165000, 165000, 0x, 0x),
-                 ('offchain', cast('2025-02-28' as timestamp), 'ETHFI', 126429.975704, 'USDC', 120000, 120000, 0x, 0x),
-                 ('offchain', cast('2025-03-31' as timestamp), 'ETHFI', 181716.860902, 'USDC', 105000, 105000, 0x, 0x),
-                 ('offchain', cast('2025-04-30' as timestamp), 'ETHFI', 203245.147522, 'USDC', 120000, 120000, 0x, 0x)
-         ) as tmp_table (project, block_time, token_bought_symbol, token_bought_amount, token_sold_symbol, token_sold_amount, amount_usd, taker, tx_hash)
-         where block_time >= from_unixtime(${options.startTimestamp})
-         and block_time < from_unixtime(${options.endTimestamp})
-     )`;
-
-  const result = await queryDuneSql(options, query);
-  return { buybacks: Number(result?.[0]?.revenue_usd || 0) };
+  Object.entries(OFFCHAIN_BUYBACKS_USD).forEach(([date, usd]) => {
+    const timestamp = Date.parse(date) / 1000;
+    if (timestamp >= options.startTimestamp && timestamp < options.endTimestamp) buybacks.addUSDValue(usd, METRIC.TOKEN_BUY_BACK);
+  });
+  return buybacks;
 }
 
 /**
@@ -325,13 +317,8 @@ const fetch = async (options: FetchOptions) => {
   dailyRevenue.add(EIGEN, eigenRevenue, MetricLabels.EIGEN_STAKING_REWARDS);
   dailyFees.add(EIGEN, eigenRevenue, MetricLabels.EIGEN_STAKING_REWARDS);
 
-  const additionalRevenues = await getAdditionalRevenueStreams(options);
-
   // ether.fi buybacks (counted as holders revenue)
-  const dailyHoldersRevenue = options.createBalances();
-  if (additionalRevenues.buybacks > 0) {
-    dailyHoldersRevenue.addUSDValue(additionalRevenues.buybacks, METRIC.TOKEN_BUY_BACK);
-  }
+  const dailyHoldersRevenue = await getBuybacks(options);
 
   // stETH holding rewards from Lido rebasing (protocol keeps revenue portion, stakers get fees)
   dailyFees.add(STETH, stethFees + stethRevenue, MetricLabels.stETH_STAKING_REWARDS);
@@ -357,7 +344,6 @@ const adapter: Adapter = {
   version: 1,
   fetch,
   chains: [CHAIN.ETHEREUM],
-  dependencies: [Dependencies.DUNE],
   start: '2024-03-13',
   allowNegativeValue: true, // validator slashing makes an oracle report's staking rewards negative
   methodology: {
