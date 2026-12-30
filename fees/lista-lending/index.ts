@@ -70,6 +70,7 @@ const LISUSD_POOL_SET_BSC = "0x37DB1AE9B24055D1F9fE973Aea40B7EB2995D0Bf"; // sLi
 const SLISUSD_COST_TO_LENDING = 1790899200; // 2026-10-02 00:00 UTC
 const RATE_SCALE = 10n ** 27n;
 const LSR_SAVINGS_COST = "sLisUSD Savings Cost";
+const DAO_POSITION_YIELD = "DAO Vault Yield To Protocol";
 const VAULT_PAGE_SIZE = 100;
 const vaultListUrl = (chain: string, page: number) =>
   `https://api.lista.org/api/moolah/vault/list?page=${page}&pageSize=${VAULT_PAGE_SIZE}&sort=depositsUsd&order=desc&chain=${chain}`;
@@ -324,13 +325,13 @@ const fetch = async (options: FetchOptions) => {
     });
     // The DAO's own position yield kept by the protocol -> ProtocolRevenue; remove it from the
     // supply side. It is not a LISTA buy-back, so it is NOT holders revenue. Fees stay the same.
-    dailyRevenue.addBalances(daoYield, METRIC.BORROW_INTEREST);
-    dailyProtocolRevenue.addBalances(daoYield, METRIC.BORROW_INTEREST);
+    dailyRevenue.addBalances(daoYield, DAO_POSITION_YIELD);
+    dailyProtocolRevenue.addBalances(daoYield, DAO_POSITION_YIELD);
     dailySupplySideRevenue.addBalances(daoYield.clone(-1), METRIC.BORROW_INTEREST);
   }
 
   // ---- sLisUSD savings interest: totalSupply x change in the getRate() index ----
-  // Netted under Borrow Interest, the label of the DAO yield that funds it.
+  // Netted under Borrow Interest: the DAO yield label arrives in claims and would go negative between them.
   if (moolahVaultAccount && options.startTimestamp >= SLISUSD_COST_TO_LENDING) {
     const [rateFrom, rateTo, poolSupply] = await Promise.all([
       options.fromApi.call({ target: LISUSD_POOL_SET_BSC, abi: "uint256:getRate" }),
@@ -366,12 +367,14 @@ const breakdownMethodology = {
     [METRIC.LIQUIDATION_FEES]: "Liquidation profit: proceeds the liquidation contracts send to the profit receiver (RevenueCollector) after selling seized collateral.",
   },
   Revenue: {
-    [METRIC.BORROW_INTEREST]: "Market protocol fee (interest × market fee), the fixed-term InterestRelayer fee, plus the DAO's own MoolahVault position yield kept by the protocol, net of the interest paid to sLisUSD depositors from 2026-10-02.",
+    [METRIC.BORROW_INTEREST]: "Market protocol fee (interest × market fee) and the fixed-term InterestRelayer fee, net of the interest paid to sLisUSD depositors from 2026-10-02.",
+    [DAO_POSITION_YIELD]: "The DAO's own MoolahVault position yield kept by the protocol (sent to the treasury or used to fund the sLisUSD savings pool).",
     [METRIC.MANAGEMENT_FEES]: "Management fee on self-operated MoolahVaults (feeRecipient = Lista's LendingFeeRecipient).",
     [METRIC.LIQUIDATION_FEES]: "Liquidation profit: proceeds the liquidation contracts send to the profit receiver (RevenueCollector) after selling seized collateral.",
   },
   ProtocolRevenue: {
-    [METRIC.BORROW_INTEREST]: "Market protocol fee (interest × market fee), the fixed-term InterestRelayer fee, plus the DAO's own MoolahVault position yield kept by the protocol, net of the interest paid to sLisUSD depositors from 2026-10-02.",
+    [METRIC.BORROW_INTEREST]: "Market protocol fee (interest × market fee) and the fixed-term InterestRelayer fee, net of the interest paid to sLisUSD depositors from 2026-10-02.",
+    [DAO_POSITION_YIELD]: "The DAO's own MoolahVault position yield kept by the protocol (sent to the treasury or used to fund the sLisUSD savings pool).",
     [METRIC.MANAGEMENT_FEES]: "Management fee on self-operated MoolahVaults.",
     [METRIC.LIQUIDATION_FEES]: "Liquidation profit: proceeds the liquidation contracts send to the profit receiver (RevenueCollector) after selling seized collateral.",
   },
