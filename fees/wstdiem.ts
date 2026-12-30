@@ -56,6 +56,8 @@ const sumBetween = (logs: any[], from: number, to: number): bigint => logs
   .filter((log: any) => positionOf(log) > from && positionOf(log) < to)
   .reduce((acc: bigint, log: any) => acc + BigInt(log.args.value), 0n);
 
+const lastBefore = (logs: any[], position: number): number => Math.max(0, ...logs.map(positionOf).filter((p: number) => p < position));
+
 const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
@@ -84,12 +86,13 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
     const ownShareBps = BPS - BigInt(Math.round((THIRD_PARTY_SHARE[day] ?? 0) * 10_000));
 
     for (const credit of credits) {
-      // Each credit swaps what KEEPER received since the previous one, so top-ups in between are part of this credit
+      // Each credit swaps what KEEPER received between the previous credit's USDC spend and its own, so only top-ups that
+      // arrived in between are part of it
       const position = positionOf(credit);
-      const previous = Math.max(0, ...earlierCredits.map(positionOf).filter((p: number) => p < position));
+      const previous = lastBefore(earlierCredits, position);
       const spent = sumBetween(spends, previous, position);
       if (!spent) throw new Error(`wstDIEM: no USDC spend found for credit ${txOf(credit)}`);
-      const topUp = sumBetween(topUps, previous, position);
+      const topUp = sumBetween(topUps, lastBefore(spends, previous), lastBefore(spends, position));
       const sales = topUp < spent ? spent - topUp : 0n;
       const ownSales = (amount: bigint) => (amount * sales * ownShareBps) / (spent * BPS);
 
