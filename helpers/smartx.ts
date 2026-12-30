@@ -13,6 +13,8 @@ const FEE_WALLET = "oKS5uMcFcj6bNNhaMfDDe1pRK9NsFqF8odRiGpwiJtL";
 const GAS_SPONSORS = ["HCtoN4tNSMN4kiWRUsHNNtvmYEeix4GQTmzUc4t5Vi4w", "3qVcRdwc19DHthaj1VodQ6fYXwX2ojuGftujnUiy7Ckg"];
 // app fee recipient on Relay; the Solana transactions of its traders are paid by GAS_SPONSORS
 const RELAY_FEE_WALLET = "0xc7dc076ab1a6b025d364169f9444398e7be13af7";
+// pays referrers their commissions on all chains, e.g. https://solscan.io/tx/qiRkQzyprKKFKYzDHTc8PCucJQwb1J3wLHoyrmDdKfmtMAyZLhZd31nCbCeFUzPKkkAAC6TSFVoq2Rv9nfJjBm3
+const REFERRAL_WALLET = "AUehZByfdb8u5qMawMycNsEa8LQe3phXgALPPg423zYS";
 const SOLANA_RELAY_ID = 792703809;
 const USDC = ADDRESSES.solana.USDC;
 
@@ -55,6 +57,10 @@ const solanaSwapsSql = (options: FetchOptions) => `
   SELECT
     COALESCE(SUM(fees), 0) AS fees,
     COALESCE(SUM(IFF(swaps >= ${ROUND_TRIP_MIN_SWAPS} AND ABS(bought - sold) <= ${ROUND_TRIP_MAX_NET} * (bought + sold), 0, bought + sold)), 0) AS volume,
+    COALESCE((
+      SELECT SUM(raw_amount) FROM solana.assets.transfers
+      WHERE ${timeFilter(options)} AND mint = '${USDC}' AND from_address = '${REFERRAL_WALLET}'
+    ), 0) AS referrals,
     EXISTS (
       SELECT 1 FROM solana.assets.transfers
       WHERE block_timestamp >= TO_TIMESTAMP_NTZ(${options.endTimestamp}) AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp + 900})
@@ -68,7 +74,7 @@ export const prefetchSmartx = async (options: FetchOptions): Promise<any> => {
 
   // Relay trades are USDC on Solana to or from a token on another chain, and are booked on that chain
   // (on Solana for a chain not listed above)
-  const relay: Record<string, { volume: number; fees: number }> = {};
+  const relay: Record<string, Record<string, number>> = {};
   for (const { fromChainId, toChainId, inUsd, outUsd, feeUsd } of await getRelayRequestsPayingAppFee(options, RELAY_FEE_WALLET)) {
     const isBuy = fromChainId === SOLANA_RELAY_ID;
     const tokenChain = RELAY_CHAINS[(isBuy ? toChainId : fromChainId) as number];
@@ -79,7 +85,7 @@ export const prefetchSmartx = async (options: FetchOptions): Promise<any> => {
   return { solana, relay };
 };
 
-export const getSmartxBalances = (options: FetchOptions, metric: "volume" | "fees", label?: string) => {
+export const getSmartxBalances = (options: FetchOptions, metric: "volume" | "fees" | "referrals", label?: string) => {
   const { solana, relay } = options.preFetchedResults;
   const balances = options.createBalances();
   if (options.chain === CHAIN.SOLANA) balances.add(USDC, solana[metric], label);
