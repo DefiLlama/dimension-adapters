@@ -166,8 +166,6 @@ async function _runAdapter({
   // const isHourly = isHourlyAdapter(module)
   // const WINDOW_SECONDS = isHourly ? 60 * 60 : ONE_DAY_IN_SECONDS
   const WINDOW_SECONDS = runWindowInSeconds
-  // hourly values are added together before the daily total is displayed
-  const metricValue = WINDOW_SECONDS === 3600 ? Number : roundValue
 
   const chainBlocks: ChainBlocks = {} // we need it as it is used in the v1 adapters
   const { prefetch, allowNegativeValue = false, } = module
@@ -346,7 +344,7 @@ async function _runAdapter({
             const breakData = breakdownByLabelByChain[recordType]
 
             for (let [label, labelValue] of Object.entries(labelBreakdown)) {
-              labelValue = metricValue(labelValue)
+              labelValue = roundValue(labelValue)
               aggData[label] = (aggData[label] || 0) + labelValue
               if (!breakData[label]) breakData[label] = {}
               breakData[label][chain] = labelValue
@@ -354,7 +352,7 @@ async function _runAdapter({
           }
         }
 
-        result[recordType] = metricValue(result[recordType])
+        result[recordType] = roundValue(result[recordType])
         if (!aggregated[recordType]) aggregated[recordType] = { value: 0, chains: {} }
         aggregated[recordType].value += result[recordType]
         aggregated[recordType].chains[chain] = result[recordType]
