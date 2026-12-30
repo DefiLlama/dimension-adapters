@@ -450,6 +450,11 @@ const RP13_ADDRESS = addressByChain('0x82595Fc9B72C0A3e5E0D4d83759cB3E56191BeFb'
   CHAIN.XLAYER, CHAIN.ROBINHOOD,
 ])
 
+// Route events whose amountIn is not in tokenIn units
+const MISREPORTED_TXS = new Set([
+  '0x923803c65783f3d817e91cadffc11a9223a15b821fd3906b016fce6c84a3ba8a', // Base, 10 USDC swap logged with its WETH wei amount as USDC
+])
+
 interface Log {
   from: string;
   to: string;
@@ -533,7 +538,8 @@ const fetch: FetchV2 = async ({ getLogs, createBalances, chain }): Promise<Fetch
 
   async function addRouteLogs(target: string | undefined, eventAbi: string) {
     if (!target) return
-    const routeLogs = await getLogs({ target, eventAbi, onlyArgs: false })
+    const routeLogs = (await getLogs({ target, eventAbi, onlyArgs: false }))
+      .filter((log: any) => !MISREPORTED_TXS.has(log.transactionHash))
     logs = logs.concat(routeLogs.map((log: any) => ({ ...log, ...log.args })))
   }
 
