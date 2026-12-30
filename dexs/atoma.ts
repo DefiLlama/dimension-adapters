@@ -8,10 +8,7 @@ import { httpGet } from "../utils/fetchURL";
 // runs on their own exchange accounts. Every trade counted here is an order placed by ATOMA's bots, for a vault or for
 // a user account.
 //
-// Lighter and Lighter on Robinhood Chain: the orders carry ATOMA's integrator account, so the volume is read from
-// Lighter's partnerStats, from the first day it attributes volume to the account. The integrator account was 383032 on
-// zkLighter and 1226 on Robinhood Chain until 2026-12-22, and is 771954 on zkLighter and 56357 on Robinhood Chain from
-// that day, when the orders moved from the old accounts to the new ones.
+// Lighter partnerStats of ATOMA's integrator: 383032 (zkLighter), 1226 (Robinhood) until 2026-12-22, then 771954, 56357.
 //
 // Hyperliquid (trade[XYZ] and Entropy): the orders carry ATOMA's builder code since 2026-11-24 21:54 UTC, so the volume
 // is read from the builder data from 2026-11-25, the first full day.
