@@ -12,11 +12,11 @@ const GRADUATED_EVENT = "event Graduated(address indexed token, address indexed 
 const POT_EVENT = "event PotAddedToLiquidity(address indexed token, uint256 amount)";
 const CURVES_ABI = "function curves(address) view returns (uint128 vQuote, uint128 vBase, uint128 realBase, uint128 realQuote, address creator, uint64 launchTime, bool graduated, bool feeEdited, uint16 creatorFeeBps, uint256 targetRaise)";
 
-// Curve trades pay the protocol 0.8% (params.protocolFeeBps, no setter) plus a creator fee that is
-// stored per token (0.2% by default). The Trade event has the sum, so it is split with the token's rate.
-const PROTOCOL_FEE_BPS = 80;
-// 1.5% of the raise is kept when a curve completes (params.migrationFeeBps), the other 98.5% seeds the pool.
-const GRADUATION_FEE = 0.015;
+// All values are uint16 or uint32 in the contracts and ABI-encoded as full words, so one ABI reads every version.
+const PARAMS_ABI = "function params() view returns (uint256 curveSupply, uint256 lpSupply, uint256 floorVBase, uint256 protocolFeeBps, uint256 creatorFeeBps, uint256 maxCreatorFeeBps, uint256 referrerShareBps, uint256 migrationFeeBps, uint256 snipeTaxBps, uint256 snipeWindow, uint256 minCurveSeconds, uint256 walletCap)";
+const REFERRER_APPROVED_ABI = "function referrerApproved(address) view returns (bool)";
+const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
+const BPS = 10000n;
 
 const LABELS = {
   CURVE_FEES: "Bonding Curve Fees",
@@ -26,6 +26,7 @@ const LABELS = {
   ROUTER_FEES: "Pool Router Fees",
   PROTOCOL: "Fees To Protocol",
   CREATORS: "Fees To Creators",
+  REFERRERS: "Fees To Referrers",
   RESERVE: "Opening Tax To Token Reserve",
 };
 
@@ -55,16 +56,29 @@ const fetch = async (options: FetchOptions) => {
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  const tradesByPad: any[][] = await options.getLogs({ targets: launchpads, eventAbi: TRADE_EVENT, flatten: false });
-  const trades = tradesByPad.flatMap((logs, i) => logs.map((log) => ({ log, pad: launchpads[i] })));
+  const withPad = (logsByPad: any[][]) => logsByPad.flatMap((logs, i) => logs.map((log) => ({ log, pad: launchpads[i] })));
+  const trades = withPad(await options.getLogs({ targets: launchpads, eventAbi: TRADE_EVENT, flatten: false }));
+  const graduated = withPad(await options.getLogs({ targets: launchpads, eventAbi: GRADUATED_EVENT, flatten: false }));
 
-  const curveKeys = [...new Set(trades.map(({ log, pad }) => `${pad}|${log.token}`))];
-  const curves = await options.api.multiCall({
-    abi: CURVES_ABI,
-    calls: curveKeys.map((key) => { const [target, token] = key.split("|"); return { target, params: [token] }; }),
-  });
-  const creatorBps: Record<string, bigint> = {};
-  curveKeys.forEach((key, i) => { creatorBps[key] = BigInt(curves[i].creatorFeeBps); });
+  // Fee rates are fixed per launchpad at deployment (params has no setter)
+  const activePads = [...new Set([...trades, ...graduated].map(({ pad }) => pad))];
+  const paramsList = await options.api.multiCall({ abi: PARAMS_ABI, calls: activePads });
+  const params: Record<string, any> = {};
+  activePads.forEach((pad, i) => { params[pad] = paramsList[i]; });
+
+  const readByPad = async (abi: string, keys: string[]) => {
+    const values = await options.api.multiCall({
+      abi,
+      calls: keys.map((key) => { const [target, param] = key.split("|"); return { target, params: [param] }; }),
+    });
+    return Object.fromEntries(keys.map((key, i) => [key, values[i]]));
+  };
+
+  // The creator's rate is stored per token, and a creator can change it once
+  const curves = await readByPad(CURVES_ABI, [...new Set(trades.map(({ log, pad }) => `${pad}|${log.token}`))]);
+  // The contract pays a referrer only when the owner approved that address and it is not the trader
+  const hasReferrer = ({ log }: any) => log.referrer !== ZERO_ADDRESS && log.referrer.toLowerCase() !== log.trader.toLowerCase();
+  const approved = await readByPad(REFERRER_APPROVED_ABI, [...new Set(trades.filter(hasReferrer).map(({ log, pad }) => `${pad}|${log.referrer}`))]);
 
   trades.forEach(({ log, pad }) => {
     const fee = BigInt(log.feePaid);
@@ -73,12 +87,19 @@ const fetch = async (options: FetchOptions) => {
     // quoteAmount is after fee and tax on a buy, and before the fee on a sell
     dailyVolume.addGasToken(log.isBuy ? quote + fee + tax : quote);
 
-    const bps = creatorBps[`${pad}|${log.token}`];
-    const toCreator = (fee * bps) / (bps + BigInt(PROTOCOL_FEE_BPS));
+    // Same steps as _splitFee in the contract: creator first, then the referrer's share of the rest
+    const creatorBps = BigInt(curves[`${pad}|${log.token}`].creatorFeeBps);
+    const totalBps = creatorBps + BigInt(params[pad].protocolFeeBps);
+    const toCreator = totalBps === 0n ? 0n : (fee * creatorBps) / totalBps;
+    const rest = fee - toCreator;
+    const isReferred = hasReferrer({ log }) && approved[`${pad}|${log.referrer}`];
+    const toReferrer = isReferred ? (rest * BigInt(params[pad].referrerShareBps)) / BPS : 0n;
+
     dailyFees.addGasToken(fee, LABELS.CURVE_FEES);
     dailyFees.addGasToken(tax, LABELS.OPENING_TAX);
-    dailyRevenue.addGasToken(fee - toCreator, LABELS.PROTOCOL);
+    dailyRevenue.addGasToken(rest - toReferrer, LABELS.PROTOCOL);
     dailySupplySideRevenue.addGasToken(toCreator, LABELS.CREATORS);
+    dailySupplySideRevenue.addGasToken(toReferrer, LABELS.REFERRERS);
     dailySupplySideRevenue.addGasToken(tax, LABELS.RESERVE);
   });
 
@@ -88,13 +109,14 @@ const fetch = async (options: FetchOptions) => {
     dailyRevenue.addGasToken(log.amount, LABELS.LAUNCH_FEES);
   });
 
-  const graduated = await options.getLogs({ targets: launchpads, eventAbi: GRADUATED_EVENT });
   const pots = await options.getLogs({ targets: launchpads, eventAbi: POT_EVENT });
   // A creator can add their fees to the pool: that part was never charged the graduation fee.
   const potOf: Record<string, number> = {};
   pots.forEach((log: any) => { potOf[log.token] = Number(log.amount); });
-  graduated.forEach((log: any) => {
-    const fee = ((Number(log.quoteSeeded) - (potOf[log.token] ?? 0)) * GRADUATION_FEE) / (1 - GRADUATION_FEE);
+  graduated.forEach(({ log, pad }) => {
+    // The event has what is left of the raise after the fee
+    const rate = Number(params[pad].migrationFeeBps) / Number(BPS);
+    const fee = ((Number(log.quoteSeeded) - (potOf[log.token] ?? 0)) * rate) / (1 - rate);
     dailyFees.addGasToken(fee, LABELS.GRADUATION_FEES);
     dailyRevenue.addGasToken(fee, LABELS.GRADUATION_FEES);
   });
@@ -119,9 +141,9 @@ const methodology = {
   Volume: "Buys and sells on the FLIP.WF bonding curves. Trades in Uniswap V2 and PancakeSwap V2 pools are not counted, because those DEXs already report them.",
   Fees: "Bonding curve trading fees, the opening tax on buys in the first minutes of a launch, launch fees, the 1.5% kept when a curve completes, and the site fee on pool trades routed through FLIP.WF.",
   UserFees: "All fees are paid by the people who launch and trade.",
-  Revenue: "The protocol's part of curve and router fees, plus launch and graduation fees. An approved referrer can receive up to 25% of the protocol's part of a curve fee; that is not deducted.",
-  ProtocolRevenue: "All revenue goes to the protocol.",
-  SupplySideRevenue: "The creators' part of the trading fees, and the opening tax, which stays in the token's own reserve and ends up in its burned liquidity.",
+  Revenue: "The protocol's part of curve and router fees, plus launch and graduation fees. The share paid to approved referrers is deducted.",
+  ProtocolRevenue: "All revenue goes to the protocol, after creators and approved referrers are paid.",
+  SupplySideRevenue: "The creators' and approved referrers' parts of the trading fees, and the opening tax, which stays in the token's own reserve and ends up in its burned liquidity.",
 };
 
 const breakdownMethodology = {
@@ -140,17 +162,18 @@ const breakdownMethodology = {
     [LABELS.ROUTER_FEES]: "Site fee on Uniswap V2 and PancakeSwap V2 trades made through the FLIP.WF router.",
   },
   Revenue: {
-    [LABELS.PROTOCOL]: "The protocol's part of curve and router fees.",
+    [LABELS.PROTOCOL]: "The protocol's part of curve and router fees, after creators and approved referrers are paid.",
     [LABELS.LAUNCH_FEES]: "Launch fees go to the protocol.",
     [LABELS.GRADUATION_FEES]: "1.5% of the amount raised goes to the protocol.",
   },
   ProtocolRevenue: {
-    [LABELS.PROTOCOL]: "The protocol's part of curve and router fees.",
+    [LABELS.PROTOCOL]: "The protocol's part of curve and router fees, after creators and approved referrers are paid.",
     [LABELS.LAUNCH_FEES]: "Launch fees go to the protocol.",
     [LABELS.GRADUATION_FEES]: "1.5% of the amount raised goes to the protocol.",
   },
   SupplySideRevenue: {
     [LABELS.CREATORS]: "The token creator's part of curve and router fees.",
+    [LABELS.REFERRERS]: "The share of the protocol's part of curve fees that the contract pays to approved referrers.",
     [LABELS.RESERVE]: "The opening tax is added to the token's own reserve, not paid to the protocol.",
   },
 };
