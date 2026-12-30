@@ -21,7 +21,11 @@ const comptrollerABI = {
   exchangeRateStored: "uint256:exchangeRateStored",
   exchangeRateCurrent: "uint256:exchangeRateCurrent",
   totalSupply: "uint256:totalSupply",
+  liquidationIncentive: "uint256:liquidationIncentiveMantissa",
+  protocolSeizeShare: "uint256:protocolSeizeShareMantissa",
 };
+
+export const LIQUIDATION_FEES_TO_LIQUIDATORS = 'Liquidation Fees To Liquidators'
 
 const emptyResult = (options: FetchOptions) => ({
   dailyFees: options.createBalances(),
@@ -105,7 +109,7 @@ export async function getFees(market: string, { createBalances, api, getLogs, ch
     dailyRevenue!.add(underlying, log.interestAccumulated * Number(reserveFactors[marketIndex]) / 1e18, METRIC.BORROW_INTEREST);
   })
 
-  return { dailyFees, dailyRevenue }
+  return { dailyFees, dailyRevenue, markets }
 }
 
 /**
@@ -123,7 +127,7 @@ export async function getFees(market: string, { createBalances, api, getLogs, ch
  * @param market - The Comptroller contract address
  * @param options - FetchOptions providing block range APIs and balance builders
  * @param extra - Optional parameters including custom balances, ABIs, and market blacklists
- * @returns Object containing dailyFees and dailyRevenue Balances
+ * @returns Object containing dailyFees and dailyRevenue Balances and the markets they cover
  */
 export async function getFeesUseExchangeRates(market: string, { createBalances, api, fromApi, toApi, }: FetchOptions, {
   dailyFees,
@@ -173,7 +177,41 @@ export async function getFeesUseExchangeRates(market: string, { createBalances, 
     }
   }
 
-  return { dailyFees, dailyRevenue }
+  return { dailyFees, dailyRevenue, markets }
+}
+
+/** Adds the liquidation penalty: debt repaid x (liquidation incentive - 1), in the repaid token so a wrong collateral price cannot inflate it. */
+export async function addLiquidationFees(comptroller: string, markets: string[], { api, getLogs, chain }: FetchOptions, { dailyFees, dailyRevenue, dailySupplySideRevenue }: {
+  dailyFees: sdk.Balances,
+  dailyRevenue: sdk.Balances,
+  dailySupplySideRevenue: sdk.Balances,
+}) {
+  const logsPerMarket: any[][] = await getLogs({
+    targets: markets,
+    flatten: false,
+    eventAbi: LiquidateBorrowEvent,
+    maxBlockRange: maxLogBlockRange[chain],
+  })
+  const liquidations = logsPerMarket.flatMap((logs, index) => logs.map((log) => ({ repaidMarket: markets[index], seizedMarket: log.cTokenCollateral, repaid: Number(log.repayAmount) })))
+  if (!liquidations.length) return
+
+  const repaidMarkets = [...new Set(liquidations.map((liquidation) => liquidation.repaidMarket))]
+  const seizedMarkets = [...new Set(liquidations.map((liquidation) => liquidation.seizedMarket))]
+  const liquidationIncentive = await api.call({ target: comptroller, abi: comptrollerABI.liquidationIncentive }) / 1e18
+  const underlyings = await api.multiCall({ calls: repaidMarkets, abi: comptrollerABI.underlying, permitFailure: true })
+  // older cTokens have no protocol share, their liquidators keep the whole penalty
+  const protocolSeizeShares = await api.multiCall({ calls: seizedMarkets, abi: comptrollerABI.protocolSeizeShare, permitFailure: true })
+  const repaidTokens = Object.fromEntries(repaidMarkets.map((market, index) => [market, underlyings[index] ?? ADDRESSES.null]))
+  const reserveShares = Object.fromEntries(seizedMarkets.map((market, index) => [market, Number(protocolSeizeShares[index] ?? 0) / 1e18]))
+
+  liquidations.forEach(({ repaidMarket, seizedMarket, repaid }) => {
+    const token = repaidTokens[repaidMarket]
+    const penalty = repaid * (liquidationIncentive - 1)
+    const toReserves = repaid * liquidationIncentive * reserveShares[seizedMarket]
+    dailyFees.add(token, penalty, METRIC.LIQUIDATION_FEES)
+    dailyRevenue.add(token, toReserves, METRIC.LIQUIDATION_FEES)
+    dailySupplySideRevenue.add(token, penalty - toReserves, LIQUIDATION_FEES_TO_LIQUIDATORS)
+  })
 }
 
 export function getFeesExport(market: string) {
@@ -189,6 +227,65 @@ export function getFeesExport(market: string) {
   })
 }
 
+const interestMethodology = {
+  methodology: {
+    Fees: "Total interest paid by borrowers",
+    Revenue: "Protocol and holders share of interest",
+    ProtocolRevenue: "Protocol's share of interest into treasury",
+    HoldersRevenue: "Share of interest into protocol governance token holders.",
+    SupplySideRevenue: "Interest paid to lenders in liquidity pools"
+  },
+  breakdownMethodology: {
+    Fees: {
+      [METRIC.BORROW_INTEREST]: 'Total interest paid by borrowers',
+    },
+    Revenue: {
+      [METRIC.BORROW_INTEREST]: 'Share of borrow interest to treasury',
+    },
+    ProtocolRevenue: {
+      [METRIC.BORROW_INTEREST]: 'Share of borrow interest to protocol',
+    },
+    HoldersRevenue: {
+      [METRIC.BORROW_INTEREST]: 'Share of borrow interest to token holders',
+    },
+    SupplySideRevenue: {
+      [METRIC.BORROW_INTEREST]: 'Borrow interest distributed to suppliers, lenders',
+    },
+  },
+}
+
+const liquidationFeesMethodology = {
+  methodology: {
+    Fees: "Total interest paid by borrowers and the penalties paid by liquidated borrowers.",
+    Revenue: "Protocol and holders share of interest, and the part of liquidation penalties added to market reserves.",
+    ProtocolRevenue: "Protocol's share of interest, and the part of liquidation penalties added to market reserves.",
+    HoldersRevenue: "Share of interest and liquidation penalties paid to governance token holders, if any.",
+    SupplySideRevenue: "Interest paid to lenders in liquidity pools, and the part of liquidation penalties paid to liquidators.",
+  },
+  breakdownMethodology: {
+    Fees: {
+      ...interestMethodology.breakdownMethodology.Fees,
+      [METRIC.LIQUIDATION_FEES]: 'Collateral that liquidated borrowers lose above the debt repaid for them',
+    },
+    Revenue: {
+      ...interestMethodology.breakdownMethodology.Revenue,
+      [METRIC.LIQUIDATION_FEES]: 'Part of the seized collateral that the market adds to its reserves',
+    },
+    ProtocolRevenue: {
+      ...interestMethodology.breakdownMethodology.ProtocolRevenue,
+      [METRIC.LIQUIDATION_FEES]: 'Protocol share of the seized collateral that the market adds to its reserves',
+    },
+    HoldersRevenue: {
+      ...interestMethodology.breakdownMethodology.HoldersRevenue,
+      [METRIC.LIQUIDATION_FEES]: 'Token holders share, if any, of the seized collateral that the market adds to its reserves',
+    },
+    SupplySideRevenue: {
+      ...interestMethodology.breakdownMethodology.SupplySideRevenue,
+      [LIQUIDATION_FEES_TO_LIQUIDATORS]: 'Liquidation penalty left to liquidators after the part added to market reserves',
+    },
+  },
+}
+
 interface CompoundV2ExportOptions {
   start?: string | IJSON<string>;
   deadFrom?: IJSON<string>;
@@ -196,6 +293,7 @@ interface CompoundV2ExportOptions {
   useExchangeRate?: boolean;
   protocolRevenueRatio?: number;
   holdersRevenueRatio?: number;
+  liquidationFees?: boolean; // count the liquidation penalty, enable per fork after checking its liquidations
   methodology?: string | IJSON<string>;
   breakdownMethodology?: Record<string, string | IJSON<string>>;
 }
@@ -203,6 +301,7 @@ interface CompoundV2ExportOptions {
 export function compoundV2Export(config: IJSON<string>, exportOptions?: CompoundV2ExportOptions) {
   const exportObject: BaseAdapter = {}
   let starts: IJSON<string> = {}
+  const defaults = exportOptions?.liquidationFees ? liquidationFeesMethodology : interestMethodology
   if (typeof exportOptions?.start === 'object')  starts = exportOptions.start
 
   Object.entries(config).map(([chain, market]) => {
@@ -230,18 +329,21 @@ export function compoundV2Export(config: IJSON<string>, exportOptions?: Compound
           blacklists = [...blacklists, ...listedMarkets];
         }
 
-        const { dailyFees, dailyRevenue } = exportOptions && exportOptions.useExchangeRate 
+        const { dailyFees, dailyRevenue, markets } = exportOptions && exportOptions.useExchangeRate 
           ? await getFeesUseExchangeRates(market, options, {
             blacklists,
           }) 
           : await getFees(market, options, { blacklists })
-        const dailyProtocolRevenue = exportOptions && exportOptions.protocolRevenueRatio !== undefined ? dailyRevenue.clone(exportOptions.protocolRevenueRatio) : undefined
-        const dailyHoldersRevenue = exportOptions && exportOptions.holdersRevenueRatio !== undefined ? dailyRevenue.clone(exportOptions.holdersRevenueRatio) : undefined
         const dailySupplySideRevenue = options.createBalances()
         dailySupplySideRevenue.addBalances(dailyFees)
         Object.entries(dailyRevenue.getBalances()).forEach(([token, balance]) => {
           dailySupplySideRevenue.addTokenVannila(token, Number(balance) * -1, METRIC.BORROW_INTEREST)
         })
+        if (exportOptions?.liquidationFees) {
+          await addLiquidationFees(market, markets, options, { dailyFees, dailyRevenue, dailySupplySideRevenue })
+        }
+        const dailyProtocolRevenue = exportOptions && exportOptions.protocolRevenueRatio !== undefined ? dailyRevenue.clone(exportOptions.protocolRevenueRatio) : undefined
+        const dailyHoldersRevenue = exportOptions && exportOptions.holdersRevenueRatio !== undefined ? dailyRevenue.clone(exportOptions.holdersRevenueRatio) : undefined
         return { dailyFees, dailyRevenue, dailySupplySideRevenue, dailyProtocolRevenue, dailyHoldersRevenue }
       }),
     }
@@ -251,30 +353,8 @@ export function compoundV2Export(config: IJSON<string>, exportOptions?: Compound
     adapter: exportObject,
     version: 2,
     pullHourly: true,
-    methodology: exportOptions && exportOptions.methodology ? exportOptions.methodology : {
-      Fees: "Total interest paid by borrowers",
-      Revenue: "Protocol and holders share of interest",
-      ProtocolRevenue: "Protocol's share of interest into treasury",
-      HoldersRevenue: "Share of interest into protocol governance token holders.",
-      SupplySideRevenue: "Interest paid to lenders in liquidity pools"
-    },
-    breakdownMethodology: exportOptions && exportOptions.breakdownMethodology ? exportOptions.breakdownMethodology : {
-      Fees: {
-        [METRIC.BORROW_INTEREST]: 'Total interest paid by borrowers',
-      },
-      Revenue: {
-        [METRIC.BORROW_INTEREST]: 'Share of borrow interest to treasury',
-      },
-      ProtocolRevenue: {
-        [METRIC.BORROW_INTEREST]: 'Share of borrow interest to protocol',
-      },
-      HoldersRevenue: {
-        [METRIC.BORROW_INTEREST]: 'Share of borrow interest to token holders',
-      },
-      SupplySideRevenue: {
-        [METRIC.BORROW_INTEREST]: 'Borrow interest distributed to suppliers, lenders',
-      },
-    },
+    methodology: exportOptions?.methodology ?? defaults.methodology,
+    breakdownMethodology: exportOptions?.breakdownMethodology ?? defaults.breakdownMethodology,
   } as SimpleAdapter
 }
 

@@ -26,7 +26,8 @@ const configs: Record<string, Config> = {
   },
   "benqi-lending": {
     chains: { [CHAIN.AVAX]: { comptroller: "0x486Af39519B4Dc9a7fCcd318217352830E8AD9b4", start: '2021-08-18' } },
-    options: { holdersRevenueRatio: 0, protocolRevenueRatio: 1 },
+    // liquidations checked on-chain: the borrower loses 10%, and 3% of the seized collateral goes to reserves
+    options: { holdersRevenueRatio: 0, protocolRevenueRatio: 1, liquidationFees: true },
   },
   "canto-lending": {
     chains: { [CHAIN.CANTO]: { comptroller: "0x5E23dC409Fc2F832f83CEc191E245A191a4bCc5C", start: '2022-08-18' } },
