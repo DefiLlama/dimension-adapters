@@ -111,12 +111,13 @@ const fetch = async (options: FetchOptions) => {
 
   const pots = await options.getLogs({ targets: launchpads, eventAbi: POT_EVENT });
   // A creator can add their fees to the pool: that part was never charged the graduation fee.
-  const potOf: Record<string, number> = {};
-  pots.forEach((log: any) => { potOf[log.token] = Number(log.amount); });
+  const potOf: Record<string, bigint> = {};
+  pots.forEach((log: any) => { potOf[log.token] = BigInt(log.amount); });
   graduated.forEach(({ log, pad }) => {
     // The event has what is left of the raise after the fee
-    const rate = Number(params[pad].migrationFeeBps) / Number(BPS);
-    const fee = ((Number(log.quoteSeeded) - (potOf[log.token] ?? 0)) * rate) / (1 - rate);
+    // fee = raised * bps / BPS, rounded down, so from the rest: fee = rest * bps / (BPS - bps), rounded down
+    const feeBps = BigInt(params[pad].migrationFeeBps);
+    const fee = ((BigInt(log.quoteSeeded) - (potOf[log.token] ?? 0n)) * feeBps) / (BPS - feeBps);
     dailyFees.addGasToken(fee, LABELS.GRADUATION_FEES);
     dailyRevenue.addGasToken(fee, LABELS.GRADUATION_FEES);
   });
