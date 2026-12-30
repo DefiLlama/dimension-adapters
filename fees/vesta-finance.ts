@@ -9,6 +9,11 @@ const event_liq_event = 'event Liquidation(address indexed _asset,uint256 _liqui
 const event_reward_staker = 'event RewardReceived(uint256 reward)';
 
 const VST_ADDRESS = "0x64343594ab9b56e99087bfa6f2335db24c2d1f17";
+// 2026-12-25 exploit: unbacked VST drawn against VST collateral, e.g. 0x26beb123ffeb9a554e86019b8202b3645e67564fbcf99480a6d5a78413a4ec4e
+const EXPLOIT_BLOCKS: [number, number][] = [[536542307, 536613785]];
+const isExploitTrove = (asset: string, block: number) =>
+  asset.toLowerCase() === VST_ADDRESS && EXPLOIT_BLOCKS.some(([from, to]) => block >= from && block <= to);
+
 const GMX_STAKER = "0xB9b8f95568D5a305c6D70D10Cc1361d9Df3e9F9a";
 const GLP_STAKER = "0xDB607928F10Ca503Ee6678522567e80D8498D759";
 
@@ -28,8 +33,9 @@ const invest_addres: TAddress = {
 
 const fetch = async ({ createBalances, getLogs, chain }: FetchOptions): Promise<FetchResultFees> => {
   const dailyFees = createBalances();
-  (await getLogs({ target: address[chain], eventAbi: event_borrow_fees_paid })).forEach((e: any) => {
-    dailyFees.add(VST_ADDRESS, e._VSTFee)
+  (await getLogs({ target: address[chain], eventAbi: event_borrow_fees_paid, onlyArgs: false })).forEach((log: any) => {
+    if (isExploitTrove(log.args._asset, Number(log.blockNumber))) return;
+    dailyFees.add(VST_ADDRESS, log.args._VSTFee)
   });
 
   (await getLogs({ target: invest_addres[chain], eventAbi: event_interate_mint })).forEach((e: any) => {
