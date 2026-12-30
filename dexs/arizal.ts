@@ -7,7 +7,10 @@ const ARIZAL_EXCHANGES_LEGACY = [
   "0xdAafA03dE2D4aC854AbB7Ec7b3D05060F3f6cb3d", // v2.4
   "0x2f8858F82e72E11E340d469adeaEB197f3bF6638", // v2.5
 ];
-const ARIZAL_EXCHANGE_V2_6 = "0x07f75be10dFba1a67f945Bb9D35F9d01f231ADBE"; // v2.6
+const ARIZAL_EXCHANGES_V2_6_PLUS = [
+  "0x07f75be10dFba1a67f945Bb9D35F9d01f231ADBE", // v2.6
+  "0x549Fc35fe005970959d295efac9BbB1392816D3C", // v2.8
+];
 const USDC = ADDRESSES.arbitrum.USDC_CIRCLE;
 const PRICE_SCALE = 1000n;
 const TAKER_SIDE_YES = 0;
@@ -35,8 +38,8 @@ async function fetch(options: FetchOptions) {
   const [fillLogsLegacy, closeLogsLegacy, fillLogsV26, closeLogsV26] = await Promise.all([
     options.getLogs({ targets: ARIZAL_EXCHANGES_LEGACY, eventAbi: ABI.FILL_SETTLED_LEGACY }),
     options.getLogs({ targets: ARIZAL_EXCHANGES_LEGACY, eventAbi: ABI.CLOSE_SETTLED_LEGACY }),
-    options.getLogs({ target: ARIZAL_EXCHANGE_V2_6, eventAbi: ABI.FILL_SETTLED_V2_6 }),
-    options.getLogs({ target: ARIZAL_EXCHANGE_V2_6, eventAbi: ABI.CLOSE_SETTLED_V2_6 }),
+    options.getLogs({ targets: ARIZAL_EXCHANGES_V2_6_PLUS, eventAbi: ABI.FILL_SETTLED_V2_6 }),
+    options.getLogs({ targets: ARIZAL_EXCHANGES_V2_6_PLUS, eventAbi: ABI.CLOSE_SETTLED_V2_6 }),
   ]);
 
   const addTakerFee = (takerFee: bigint, makerRebate: bigint = 0n) => {
@@ -73,7 +76,7 @@ const methodology = {
   Volume:
     "USDC paid by takers for outcome shares: on new YES/NO matches the taker's payment at the resting order's price, and on trades of existing shares the USDC the buyer pays the seller.",
   NotionalVolume: "Face value ($1 per share) of the outcome shares bought by takers and of existing shares traded.",
-  Fees: "Trading fees paid in USDC by takers on every matched trade; makers pay no fee and may earn rebates on v2.6.",
+  Fees: "Trading fees paid in USDC by takers on every matched trade; makers pay no fee and may earn rebates from v2.6 on.",
   Revenue: "Taker trading fees net of maker rebates, kept by the protocol.",
   ProtocolRevenue: "Taker trading fees net of maker rebates, sent to the protocol fee account.",
   SupplySideRevenue: "Part of the taker trading fee paid back to makers as rebates, from v2.6 on.",
