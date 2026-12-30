@@ -260,6 +260,12 @@ const Configs: Record<string, IUniswapConfig> = {
     source: 'LOGS',
     start: '2026-11-03',
   },
+  [CHAIN.LINEA]: {
+    poolManager: '0x248083fb965359d82b06c1f5322480dcfc1ad857',
+    positionManager: '0xddcad5775b2816a87495f207731b3571d7ee3c76',
+    source: 'LOGS',
+    start: '2026-02-19',
+  },
 }
 
 // export const UNISWAP_V4_DUNE_QUERY = (fromTime: number, toTime: number) => {
@@ -311,7 +317,7 @@ function getPoolKey(poolId: string): string {
 }
 
 // No indexer coverage and RPCs capped at 100,000 blocks or less per getLogs, so full-history lookups can't finish.
-const CHAINS_WITHOUT_POOL_LOOKUP = new Set<string>([CHAIN.ZORA, CHAIN.WC, CHAIN.INK, CHAIN.CELO, CHAIN.TEMPO, CHAIN.ARC]);
+const CHAINS_WITHOUT_POOL_LOOKUP = new Set<string>([CHAIN.ZORA, CHAIN.WC, CHAIN.INK, CHAIN.CELO, CHAIN.TEMPO, CHAIN.ARC, CHAIN.LINEA]);
 
 // Pools created outside Uniswap's PositionManager (mostly launchpad hooks) have no poolKeys entry there,
 // so their currencies come from the PoolManager's one-time Initialize event.
