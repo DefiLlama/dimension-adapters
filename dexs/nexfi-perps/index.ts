@@ -39,6 +39,9 @@ const fetchOndo = async (options: FetchOptions) => {
 const adapter: SimpleAdapter = {
   version: 1, // both sources serve daily summaries
   doublecounted: true, // the trades are already counted in the Hyperliquid and Ondo Perps listings
+  // Gross fees only: part of the builder fees can go to referrers and neither source reports that split,
+  // so no revenue or supply-side figure is given.
+  skipBreakdownValidation: true,
   adapter: {
     // first day with fills in Hyperliquid's daily builder archive
     [CHAIN.HYPERLIQUID]: { fetch: fetchHyperliquid, start: "2026-12-26" },
@@ -46,7 +49,7 @@ const adapter: SimpleAdapter = {
     [CHAIN.OFF_CHAIN]: { fetch: fetchOndo, start: "2026-12-10" },
   },
   methodology: {
-    Volume: "Executed notional of perpetual orders placed by NexFi's bots for its users on Hyperliquid and Ondo Perps with NexFi's builder code. Includes the rotation bot, which holds opposite index positions and flips them with resting limit orders.",
+    Volume: "Executed notional of perpetual orders placed by NexFi's bots for its users on Hyperliquid and Ondo Perps with NexFi's builder code. Counts every fill that carries the builder code, maker and taker, the same way as the other Hyperliquid builder code listings, because the bots mostly use resting limit orders. Includes the rotation bot, which holds opposite index positions and flips them with resting limit orders.",
     Fees: "Builder code fees NexFi users pay on those orders, on top of the exchange's own trading fee. Excludes the exchanges' trading fees.",
   },
   breakdownMethodology: {
