@@ -62,9 +62,9 @@ const fetch = async ({ createBalances, api, chain, fromApi, toApi }: FetchOption
         if (!market) return
         return{
           token: market[0].token,
-          borrowIndex: market[0].index.borrow,
+          borrowIndex: market[1].borrow,
           borrowPar: market[0].totalPar.borrow,
-          borrowWei: BigInt(market[0].totalPar.borrow) * BigInt(market[0].index.borrow) / BigInt(1e18),
+          borrowWei: BigInt(market[0].totalPar.borrow) * BigInt(market[1].borrow) / BigInt(1e18),
           earningsRate: market[0].earningsRateOverride.value != 0 ? market[0].earningsRateOverride.value : earningRate,
           borrowInterestRateAPR: market[3] * 31536000
         }
@@ -75,9 +75,9 @@ const fetch = async ({ createBalances, api, chain, fromApi, toApi }: FetchOption
         if (!market) return
         return{
         token: market[0].token,
-        borrowIndex: market[0].index.borrow,
+        borrowIndex: market[1].borrow,
         borrowPar: market[0].totalPar.borrow,
-        borrowWei: BigInt(market[0].totalPar.borrow) * BigInt(market[0].index.borrow) / BigInt(1e18),
+        borrowWei: BigInt(market[0].totalPar.borrow) * BigInt(market[1].borrow) / BigInt(1e18),
         earningsRate: market[0].earningsRateOverride.value != 0 ? market[0].earningsRateOverride.value : earningRate,
         borrowInterestRateAPR: market[3] * 31536000
     }})
