@@ -1354,6 +1354,20 @@ const builderConfigs: Record<string, BuilderConfig> = {
     // Half of the fee on referred users' trades goes to the referrer, which the builder data doesn't show.
     extraReturnFields: { dailyRevenue: undefined, dailyProtocolRevenue: undefined },
   },
+  "vanta-perps": {
+    // VANTA Ghost Terminal (https://vantadark.xyz/trade), a privacy-first Hyperliquid perps interface funded via Elysium.
+    // Verifiable: the address's Hyperliquid `referral` state holds the referral code VANTA.
+    addresses: ["0x8cb91d2e9e93fdad729836011dfda100a259d459"],
+    // First day with a file at https://stats-data.hyperliquid.xyz/Mainnet/builder_fills/<address>/<YYYYMMDD>.csv.lz4
+    start: "2026-12-21",
+    methodology: {
+      Volume: "Notional volume of Hyperliquid perpetual trades placed through VANTA Ghost Terminal with its builder code.",
+      Fees: "Builder code fees (0.02%) paid by users on Hyperliquid perpetual trades placed through VANTA Ghost Terminal; excludes Hyperliquid's own trading fees.",
+      Revenue: "All builder code fees go to VANTA.",
+      ProtocolRevenue: "All builder code fees go to VANTA.",
+    },
+    breakdownFees: true,
+  },
   "inolah-perps": {
     addresses: ["0x5c351ec169f98beed8fb2913cf4cca110d332383"],
     start: "2026-12-15",
