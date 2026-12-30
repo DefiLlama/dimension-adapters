@@ -1,16 +1,18 @@
 import { Dependencies, FetchOptions, SimpleAdapter, FetchV2 } from "../../adapters/types";
 import { CONFIG_FLUID, FLUID_METRICS } from "./config";
 import { getDailyFees } from "./fees";
+import { getDailyLiquidationFees } from "./liquidations";
 import { getDailyRevenue, getDailyHoldersRevenue } from "./revenue";
 import { CHAIN } from "../../helpers/chains";
 import { getJupLendRevenueSplit, queryJupLendRows } from "../jupiter-lend";
 import { fetchSui } from "./sui";
 
 const fetch: FetchV2 = async (options: FetchOptions) => {
-  const [dailyFees, dailyRevenue, dailyHoldersRevenue] = await Promise.all([
+  const [dailyFees, dailyRevenue, dailyHoldersRevenue, liquidationFees] = await Promise.all([
     getDailyFees(options),
     getDailyRevenue(options),
-    getDailyHoldersRevenue(options)
+    getDailyHoldersRevenue(options),
+    getDailyLiquidationFees(options),
   ])
 
   const dailyFeesUSD = await dailyFees.getUSDValue()
@@ -18,7 +20,11 @@ const fetch: FetchV2 = async (options: FetchOptions) => {
   
   const dailySupplySideRevenue = options.createBalances()
   dailySupplySideRevenue.addUSDValue(dailyFeesUSD - dailyRevenueUSD, FLUID_METRICS.BorrowInterestToLenders)
-  
+
+  // added after the lenders' share is computed: liquidators take the whole liquidation fee
+  dailyFees.addBalances(liquidationFees, FLUID_METRICS.LiquidationFees)
+  dailySupplySideRevenue.addBalances(liquidationFees, FLUID_METRICS.LiquidationFeesToLiquidators)
+
   return {
     dailyFees,
     dailyRevenue,
@@ -62,16 +68,17 @@ const adapter: SimpleAdapter = {
     },
   },
   methodology: {
-    Fees: "Interest paid by borrowers on Fluid + revenue share from JupLend",
+    Fees: "Interest paid by borrowers on Fluid, liquidation fees (not counted on Solana and Sui) + revenue share from JupLend",
     Revenue: "Percentage of interest going to treasury",
     ProtocolRevenue: "Percentage of interest going to treasury",
-    SupplySideRevenue: "Percentage of interest are distributed to lenders.",
+    SupplySideRevenue: "Percentage of interest are distributed to lenders, and liquidation fees (not counted on Solana and Sui) go to liquidators.",
     HoldersRevenue: "Token buyback from the treasury",
   },
   breakdownMethodology: {
     Fees: {
       [FLUID_METRICS.BorrowInterest]: "All interests paid by borrowers.",
       [FLUID_METRICS.RevenueShareFromJupLend]: "Revenue share from JupLend.",
+      [FLUID_METRICS.LiquidationFees]: "Collateral that liquidated borrowers lose above the debt it repays.",
     },
     Revenue: {
       [FLUID_METRICS.BorrowInterestToTreasury]: "Percentage of interest going to treasury.",
@@ -83,6 +90,7 @@ const adapter: SimpleAdapter = {
     },
     SupplySideRevenue: {
       [FLUID_METRICS.BorrowInterestToLenders]: "Amount of interests are distributed to lenders.",
+      [FLUID_METRICS.LiquidationFeesToLiquidators]: "All liquidation fees go to liquidators.",
     },
     HoldersRevenue: {
       [FLUID_METRICS.TokenBuyBack]: "FLUID token buyback from the treasury.",

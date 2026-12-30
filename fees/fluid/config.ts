@@ -22,6 +22,8 @@ export const FLUID_METRICS = {
   BorrowInterestToTreasury: 'Borrow Interest To Treasury',
   BorrowInterestToLenders: 'Borrow Interest To Lenders',
   RevenueShareFromJupLend: 'Revenue Share From Jupiter Lend',
+  LiquidationFees: METRIC.LIQUIDATION_FEES,
+  LiquidationFeesToLiquidators: 'Liquidation Fees To Liquidators',
 }
 
 export const CONFIG_FLUID: IConfig = {
@@ -63,6 +65,12 @@ export const CONFIG_FLUID: IConfig = {
 };
 
 export const ABI: any = {
+  // liquidation price first, then the oracle's other getters: a guarded price can revert during a crash
+  oraclePrice: [
+    "uint256:getExchangeRateLiquidate",
+    "uint256:getExchangeRateOperate",
+    "uint256:getExchangeRate",
+  ],
   revenueResolver: {
     calcRevenueSimulatedTime: "function calcRevenueSimulatedTime(uint256 totalAmounts_,uint256 exchangePricesAndConfig_,uint256 liquidityTokenBalance_,uint256 simulatedTimestamp_) public view returns (uint256 revenueAmount_)",
     getRevenue: "function getRevenue(address token_) public view returns (uint256 revenueAmount_)",
@@ -97,7 +105,9 @@ export const ABI: any = {
 export const EVENT_ABI: any = {
   logOperate: "event LogOperate(address indexed user,address indexed token,int256 supplyAmount,int256 borrowAmount,address withdrawTo,address borrowTo,uint256 totalAmounts,uint256 exchangePricesAndConfig)",
   logCollectRevenue: "event LogCollectRevenue(address indexed token, uint256 indexed amount)",
-  logRebalance: "event LogRebalance(int colAmt_, int debtAmt_)"
+  logRebalance: "event LogRebalance(int colAmt_, int debtAmt_)",
+  logLiquidate: "event LogLiquidate(address liquidator_, uint256 colAmt_, uint256 debtAmt_, address to_)",
+  logAbsorb: "event LogAbsorb(uint256 colAbsorbedRaw_, uint256 debtAbsorbedRaw_)",
 }
 
 export const TOPIC0: any = {
