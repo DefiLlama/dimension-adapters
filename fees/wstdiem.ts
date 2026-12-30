@@ -31,6 +31,12 @@ const THIRD_PARTY_SHARE: Record<string, number> = {
   "2026-12-24": 0.5692,
 };
 
+// Deposits owned by these wallets are the protocol's own money, so the deposit fee on them is not a fee paid by users
+const OWN_DEPOSITORS = new Set([
+  ...TOP_UP_WALLETS,
+  "0x47d1f0eb7d4d76dc84c6a1fb577f5447456a9d04", // treasury subaccount, owner() is the treasury
+]);
+
 const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 const pad = (address: string) => "0x" + address.slice(2).toLowerCase().padStart(64, "0");
 
@@ -100,7 +106,7 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   const deposits = await options.getLogs({ target: VAULT, eventAbi: abis.deposit });
   for (const deposit of deposits) {
     const owner = deposit.owner.toLowerCase();
-    if (owner === treasury.toLowerCase() || TOP_UP_WALLETS.has(owner)) continue;
+    if (owner === treasury.toLowerCase() || OWN_DEPOSITORS.has(owner)) continue;
     const fee = (BigInt(deposit.assets) * BigInt(depositFeeBps)) / BPS;
     dailyFees.add(DIEM, fee, "Deposit Fees");
     dailyRevenue.add(DIEM, fee, "Deposit Fees To Treasury");
@@ -115,7 +121,7 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
 };
 
 const methodology = {
-  Fees: "Venice inference credit earned by the vault's staked DIEM and compounded back into the vault as DIEM, plus the deposit fee (2.5% at launch, 0.25% from July 16 2026, 0.05% from October 22 2026). Deposits by the treasury and the team Safe, USDC the team adds to the vault, and resold third-party inference credit are excluded.",
+  Fees: "Venice inference credit earned by the vault's staked DIEM and compounded back into the vault as DIEM, plus the deposit fee (2.5% at launch, 0.25% from July 16 2026, 0.05% from October 22 2026). Deposits by the treasury, its subaccount and the team Safe, USDC the team adds to the vault, and resold third-party inference credit are excluded.",
   Revenue: "A 5% yield fee on the compounded inference credit, an operator fee on the same yield (10% at launch, 5% from July 16 2026, none since October 22 2026), and the deposit fee (2.5% at launch, 0.25% from July 16 2026, 0.05% from October 22 2026), all paid to the treasury as wstDIEM.",
   ProtocolRevenue: "A 5% yield fee on the compounded inference credit, an operator fee on the same yield (10% at launch, 5% from July 16 2026, none since October 22 2026), and the deposit fee (2.5% at launch, 0.25% from July 16 2026, 0.05% from October 22 2026), all kept by the treasury as wstDIEM.",
   SupplySideRevenue: "Compounded inference credit left after fees, earned by wstDIEM holders through a rising share price.",
@@ -124,7 +130,7 @@ const methodology = {
 const breakdownMethodology = {
   Fees: {
     "Inference Yield": "Venice inference credit earned by the vault's staked DIEM and compounded back into the vault as DIEM, before fees. Excludes USDC the team adds to the vault and resold third-party inference credit.",
-    "Deposit Fees": "Fee on DIEM deposited into the vault: 2.5% at launch, 0.25% from July 16 2026, 0.05% from October 22 2026. Deposits by the treasury and the team Safe are excluded.",
+    "Deposit Fees": "Fee on DIEM deposited into the vault: 2.5% at launch, 0.25% from July 16 2026, 0.05% from October 22 2026. Deposits by the treasury, its subaccount and the team Safe are excluded.",
   },
   Revenue: {
     "Inference Yield Fee To Treasury": "5% yield fee on each compounded credit, plus an operator fee on the same yield (10% at launch, 5% from July 16 2026, none since October 22 2026), paid to the treasury as wstDIEM.",
