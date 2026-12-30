@@ -83,7 +83,9 @@ const fetch = async (options: FetchOptions) => {
   for (const log of trades) {
     const quote = quoteOf[log.token.toLowerCase()]
     if (!QUOTES.includes(quote)) continue
-    add(dailyVolume, quote, BigInt(log.quoteIn) > 0n ? log.quoteIn : log.quoteOut)
+    // A buy's quoteIn already includes the fee; a sell's quoteOut is net of it, so add the fee back.
+    const quoteIn = BigInt(log.quoteIn)
+    add(dailyVolume, quote, quoteIn > 0n ? quoteIn : BigInt(log.quoteOut) + BigInt(log.fee))
   }
 
   for (const log of feeLogs) {
@@ -149,7 +151,7 @@ const fetch = async (options: FetchOptions) => {
 }
 
 const methodology = {
-  Volume: 'Quote Token side ($OFT or DAI) of every buy and sell on an oft.fun bonding curve (gross of fees on buys, net on sells). Trading after a token graduates to RocketSwap V3 is counted by RocketSwap V3, not here.',
+  Volume: 'Quote Token side ($OFT or DAI) of every buy and sell on an oft.fun bonding curve (gross of fees). Trading after a token graduates to RocketSwap V3 is counted by RocketSwap V3, not here.',
   Fees: 'A 1% fee on every bonding-curve buy and sell, an anti-sniper surcharge on buys in the first two minutes after launch (from 50% decaying to the 1% fee), the fixed launch fee paid in $OFT for every new token, and the 1% RocketSwap V3 fees collected by oft.fun\'s locked Graduated Pool positions. Collected fees in the Launched Token are counted when a Fee Harvest sells them for the Quote Token.',
   UserFees: 'Traders pay the 1% bonding-curve fee, the anti-sniper surcharge and the 1% Graduated Pool fee; token creators pay the launch fee.',
   Revenue: 'The Burn share and the Treasury share of bonding-curve and collected Graduated Pool fees, plus the launch fee.',
