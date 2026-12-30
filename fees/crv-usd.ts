@@ -30,6 +30,8 @@ const LABELS = {
   StakingRewards: 'crvUSD Rewards To scrvUSD Stakers',
   TreasuryFees: 'crvUSD Fees To Treasury',
   veCRVHoldersRevenue: 'crvUSD Fees To veCRV Holders',
+  AmmSwapFees: 'crvUSD AMM Swap Fees',
+  AmmSwapFeesToBorrowers: 'crvUSD AMM Swap Fees To Borrowers',
 }
 
 const fetch = async (options: FetchOptions) => {
@@ -46,21 +48,9 @@ const fetch = async (options: FetchOptions) => {
   const fromBlock = await getFromBlock();
   const toBlock = await getToBlock();
 
-  // Get all controllers dynamically from factory
-  const n_collaterals = await fromApi.call({
-    target: chainConfig.factory,
-    abi: "uint256:n_collaterals"
-  });
-
-  const controllers: string[] = [];
-  for (let i = 0; i < Number(n_collaterals); i++) {
-    const controller = await fromApi.call({
-      target: chainConfig.factory,
-      abi: "function controllers(uint256) view returns (address)",
-      params: [i]
-    });
-    controllers.push(controller);
-  }
+  // Get all controllers and AMMs dynamically from factory
+  const controllers: string[] = await fromApi.fetchList({ target: chainConfig.factory, lengthAbi: 'n_collaterals', itemAbi: 'controllers' });
+  const amms: string[] = await fromApi.fetchList({ target: chainConfig.factory, lengthAbi: 'n_collaterals', itemAbi: 'amms' });
 
   // check if we're before or after FeeSplitter deployment
   // https://etherscan.io/tx/0x19d099a74fd61daa11073aa182bc61b2e8dcaebe3f8db81fbdc0ebf2613a0735
@@ -133,6 +123,28 @@ const fetch = async (options: FetchOptions) => {
   const dailySupplySideRevenue = createBalances();
   dailySupplySideRevenue.addBalances(tempBalance, LABELS.StakingRewards);
 
+  // added after the split above, as swap fees stay with the borrowers and not with scrvUSD stakers (admin_fee is at most 1e-18)
+  const ammFees = await toApi.multiCall({ abi: "uint256:fee", calls: amms });
+  const swapLogs = await getLogs({
+    targets: amms,
+    eventAbi: 'event TokenExchange(address indexed buyer, uint256 sold_id, uint256 tokens_sold, uint256 bought_id, uint256 tokens_bought)',
+    fromBlock,
+    toBlock,
+    flatten: false,
+  });
+
+  swapLogs.forEach((logs: any[], i: number) => {
+    const fee = Number(ammFees[i]) / 1e18;
+    for (const log of logs) {
+      // coin 0 is crvUSD; a fee paid in collateral is valued at the swap's own price, as sfrxETH has days without a price
+      const swapFee = Number(log.sold_id) === 0
+        ? Number(log.tokens_sold) * fee
+        : Number(log.tokens_bought) * fee / (1 - fee);
+      dailyFees.add(chainConfig.crvusd, swapFee, LABELS.AmmSwapFees);
+      dailySupplySideRevenue.add(chainConfig.crvusd, swapFee, LABELS.AmmSwapFeesToBorrowers);
+    }
+  });
+
   return {
     dailyFees,
     dailyRevenue,
@@ -148,18 +160,19 @@ const adapter: SimpleAdapter = {
   pullHourly: true,
   fetch,
   chains: [CHAIN.ETHEREUM],
-  start: '2023-05-14',
+  start: '2023-05-15',
   methodology: {
-    Fees: 'All borrow interest paid by borrowers.',
+    Fees: 'All borrow interest paid by borrowers, plus swap fees from the LLAMMA liquidation AMMs, without the higher fee charged after a fast price move.',
     Revenue: 'All borrow interest go to protocol treasury + veCRV holders.',
     ProtocolRevenue: 'Revenue share to protocol treasury.',
     HoldersRevenue: 'Revenue share to veCRV holders.',
-    SupplySideRevenue: 'Revenue share to scrvUSD stakers.',
+    SupplySideRevenue: 'Revenue share to scrvUSD stakers, plus AMM swap fees, which go to borrowers.',
   },
   breakdownMethodology: {
     Fees: {
       [LABELS.BorrowInterest]: 'Borrow interest fees collected and distributed through the FeeSplitter contract (post Oct 2024) and from controller contracts via CollectFees events (pre FeeSplitter).',
       [LABELS.ManagementFees]: 'Uncollected admin fees accrued in controller contracts between start and end of the period.',
+      [LABELS.AmmSwapFees]: 'Swap fees paid by traders in the LLAMMA liquidation AMMs, at the fee set in each AMM contract. The higher fee charged after a fast price move is not counted.',
     },
     Revenue: {
       [LABELS.BorrowInterest]: 'Borrow interest fees collected and distributed through the FeeSplitter contract (post Oct 2024) and from controller contracts via CollectFees events (pre FeeSplitter).',
@@ -167,6 +180,7 @@ const adapter: SimpleAdapter = {
     },
     SupplySideRevenue: {
       [LABELS.StakingRewards]: 'Revenue share to scrvUSD stakers.',
+      [LABELS.AmmSwapFeesToBorrowers]: 'AMM swap fees, which stay in the AMM for the borrowers whose collateral is in it.',
     },
     HoldersRevenue: {
       [LABELS.veCRVHoldersRevenue]: 'Revenue share to veCRV holders.',
