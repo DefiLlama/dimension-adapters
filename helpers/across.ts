@@ -58,14 +58,27 @@ export type AcrossDeposit = {
   id: number;
   originChainId: number;
   destinationChainId: number | null;
+  recipient: string;
   inputToken: string;
   inputAmount: string;
   outputToken: string;
   outputAmount: string;
   status: string;
   bridgeFeeUsd?: string | number | null;
+  depositBlockNumber: number;
   depositBlockTimestamp?: string;
 };
+
+// Deposits the Across indexer accepted although no tokens moved on the origin chain, one entry per exploit.
+const forgedDeposits = [
+  // events emitted by lookalike program 4ACJMgcm2s1q7GCGefKXatniBRtWqosMZDX7QV2c3Cut
+  { chain: CHAIN.SOLANA, fromBlock: 433417811, toBlock: 433427471, recipient: "0xa6fb971f3b7a9b9f76eda76bc89268fe26560189" },
+];
+
+const isForgedDeposit = (chain: string, deposit: AcrossDeposit) => forgedDeposits.some((forged) =>
+  forged.chain === chain && deposit.depositBlockNumber >= forged.fromBlock && deposit.depositBlockNumber <= forged.toBlock &&
+  deposit.recipient.toLowerCase() === forged.recipient
+);
 
 const toUnix = (iso?: string) => (iso ? Math.floor(new Date(iso).getTime() / 1000) : NaN);
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -123,7 +136,7 @@ async function fetchOriginDeposits(chain: string, options: FetchOptions): Promis
   // the block range is inclusive and block timestamps are coarser than the window, so trim to the half-open window
   return deposits.filter((d) => {
     const ts = toUnix(d.depositBlockTimestamp);
-    return ts >= options.startTimestamp && ts < options.endTimestamp;
+    return ts >= options.startTimestamp && ts < options.endTimestamp && !isForgedDeposit(chain, d);
   });
 }
 
