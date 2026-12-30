@@ -36,7 +36,7 @@ const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
   fetch,
-  chains: [CHAIN.TRAVIX],
+  chains: [CHAIN.MONAD],
   start: "2026-12-12",
   methodology: {
     Volume: "USD notional (price times quantity) of all confirmed perpetual fills on Travix, each fill counted once.",
