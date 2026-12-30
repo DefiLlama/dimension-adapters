@@ -33,12 +33,20 @@ const chainConfig: Record<string, { id: number, start: string, deadFrom?: string
   [CHAIN.RONIN]: { id: 2020, start: '2026-09-23' },
 };
 
+// Swaps the API counts at a wrong token price; reportedUsd is AmountOutUSD from the router's ClientData event
+const mispricedTxs = [
+  { chain: CHAIN.BSC, day: '2026-12-28', reportedUsd: 23639632.83, tx: '0x0138fa81c0e767f7a536f836fdf2b279772cd3c8079766072156376f354c5065' }, // USBT -> KP3RB, real value $0.08
+];
+
 const fetch = async (options: FetchOptions) => {
   const headers = { origin: "https://common-service.kyberswap.com" };
   const url = `https://common-service.kyberswap.com/api/v1/aggregator/volume/daily?chainId=${chainConfig[options.chain].id}&timestamps=${options.startOfDay}`;
-  const dailyVolume = (await httpGet(url, { headers })).data?.volumes?.[0].value;
+  const reportedVolume = (await httpGet(url, { headers })).data?.volumes?.[0].value;
+  const mispricedVolume = mispricedTxs
+    .filter(({ chain, day }) => chain === options.chain && day === options.dateString)
+    .reduce((sum, { reportedUsd }) => sum + reportedUsd, 0);
 
-  return { dailyVolume };
+  return { dailyVolume: reportedVolume - mispricedVolume };
 };
 
 const adapter: SimpleAdapter = {
