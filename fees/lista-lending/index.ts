@@ -331,7 +331,7 @@ const fetch = async (options: FetchOptions) => {
   }
 
   // ---- sLisUSD savings interest: totalSupply x change in the getRate() index ----
-  // Netted under Borrow Interest: the DAO yield label arrives in claims and would go negative between them.
+  // Netted under the DAO yield that funds it.
   if (moolahVaultAccount && options.startTimestamp >= SLISUSD_COST_TO_LENDING) {
     const [rateFrom, rateTo, poolSupply] = await Promise.all([
       options.fromApi.call({ target: LISUSD_POOL_SET_BSC, abi: "uint256:getRate" }),
@@ -342,8 +342,8 @@ const fetch = async (options: FetchOptions) => {
     const cost = options.createBalances();
     cost.add(LISUSD_BSC, savingsInterest, LSR_SAVINGS_COST);
     dailySupplySideRevenue.addBalances(cost);
-    dailyRevenue.subtract(cost, METRIC.BORROW_INTEREST);
-    dailyProtocolRevenue.subtract(cost, METRIC.BORROW_INTEREST);
+    dailyRevenue.subtract(cost, DAO_POSITION_YIELD);
+    dailyProtocolRevenue.subtract(cost, DAO_POSITION_YIELD);
   }
 
   return {
@@ -367,14 +367,14 @@ const breakdownMethodology = {
     [METRIC.LIQUIDATION_FEES]: "Liquidation profit: proceeds the liquidation contracts send to the profit receiver (RevenueCollector) after selling seized collateral.",
   },
   Revenue: {
-    [METRIC.BORROW_INTEREST]: "Market protocol fee (interest × market fee) and the fixed-term InterestRelayer fee, net of the interest paid to sLisUSD depositors from 2026-10-02.",
-    [DAO_POSITION_YIELD]: "The DAO's own MoolahVault position yield kept by the protocol (sent to the treasury or used to fund the sLisUSD savings pool).",
+    [METRIC.BORROW_INTEREST]: "Market protocol fee (interest × market fee) and the fixed-term InterestRelayer fee.",
+    [DAO_POSITION_YIELD]: "The DAO's own MoolahVault position yield kept by the protocol (sent to the treasury or used to fund the sLisUSD savings pool), net of the interest paid to sLisUSD depositors from 2026-10-02.",
     [METRIC.MANAGEMENT_FEES]: "Management fee on self-operated MoolahVaults (feeRecipient = Lista's LendingFeeRecipient).",
     [METRIC.LIQUIDATION_FEES]: "Liquidation profit: proceeds the liquidation contracts send to the profit receiver (RevenueCollector) after selling seized collateral.",
   },
   ProtocolRevenue: {
-    [METRIC.BORROW_INTEREST]: "Market protocol fee (interest × market fee) and the fixed-term InterestRelayer fee, net of the interest paid to sLisUSD depositors from 2026-10-02.",
-    [DAO_POSITION_YIELD]: "The DAO's own MoolahVault position yield kept by the protocol (sent to the treasury or used to fund the sLisUSD savings pool).",
+    [METRIC.BORROW_INTEREST]: "Market protocol fee (interest × market fee) and the fixed-term InterestRelayer fee.",
+    [DAO_POSITION_YIELD]: "The DAO's own MoolahVault position yield kept by the protocol (sent to the treasury or used to fund the sLisUSD savings pool), net of the interest paid to sLisUSD depositors from 2026-10-02.",
     [METRIC.MANAGEMENT_FEES]: "Management fee on self-operated MoolahVaults.",
     [METRIC.LIQUIDATION_FEES]: "Liquidation profit: proceeds the liquidation contracts send to the profit receiver (RevenueCollector) after selling seized collateral.",
   },
