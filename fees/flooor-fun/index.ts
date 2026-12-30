@@ -58,18 +58,23 @@ const NFT_HOLDERS_FEE_SHARE = 450;
 const BID_QUEUE_PROTOCOL_FEE_SHARE = 100;
 const BID_QUEUE_SUPPLY_SIDE_FEE_SHARE = 400;
 
+// sales where a wallet sells to its own bid are not counted
+const getSales = async (options: FetchOptions, targets: string[]) => {
+  const logs = await options.getLogs({ eventAbi, targets, onlyArgs: false });
+  return logs.filter(({ args }) => args.seller !== args.buyer);
+}
+
+const saleKey = (log: any) => `${log.transactionHash}-${log.args.tokenId}`;
+
 const fetch = async (options: FetchOptions) => {
   const dailyVolume = options.createBalances();
   const dailyFees = options.createBalances();
   const dailyProtocolRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  const logs = await options.getLogs({
-    eventAbi,
-    targets: floorContracts[options.chain],
-  })
+  const floorSales = await getSales(options, floorContracts[options.chain]);
 
-  logs.forEach(l => {
+  floorSales.forEach(({ args: l }) => {
     dailyVolume.addGasToken(l.amount);
     dailyFees.addGasToken(l.amount * BigInt(FEE_MULTIPLIER) / BigInt(BPS), "NFT Sale Fees");
     dailyProtocolRevenue.addGasToken(l.amount * BigInt(PROTOCOL_FEE_SHARE) / BigInt(BPS), "NFT Sale Fees to Protocol");
@@ -78,10 +83,12 @@ const fetch = async (options: FetchOptions) => {
 
   const targets = bidQueueContracts[options.chain];
   if (targets) {
-    const sales = await options.getLogs({ eventAbi, targets });
-    const bidRewards = await options.getLogs({ eventAbi: bidRewardAbi, targets });
+    const sales = await getSales(options, targets);
+    const countedSales = new Set(sales.map(saleKey));
+    const bidRewards = (await options.getLogs({ eventAbi: bidRewardAbi, targets, onlyArgs: false }))
+      .filter(l => countedSales.has(saleKey(l)));
 
-    sales.forEach(l => {
+    sales.forEach(({ args: l }) => {
       dailyVolume.addGasToken(l.amount);
       dailyFees.addGasToken(l.amount * BigInt(FEE_MULTIPLIER) / BigInt(BPS), "NFT Sale Fees");
       dailyProtocolRevenue.addGasToken(l.amount * BigInt(BID_QUEUE_PROTOCOL_FEE_SHARE) / BigInt(BPS), "NFT Sale Fees to Protocol");
@@ -89,7 +96,7 @@ const fetch = async (options: FetchOptions) => {
     })
 
     // move the part paid to standing bidders out of the NFT holders share
-    bidRewards.forEach(l => {
+    bidRewards.forEach(({ args: l }) => {
       dailySupplySideRevenue.addGasToken(-l.amount, "NFT Sale Fees to NFT Holders");
       dailySupplySideRevenue.addGasToken(l.amount, "NFT Sale Fees to Bidders");
     })
@@ -106,25 +113,25 @@ const fetch = async (options: FetchOptions) => {
 }
 
 const methodology = {
-  Volume: 'Counts the total volume of NFTs sold on the platform.',
-  Fees: 'Counts the total fees charged on NFT sales (5% of the winning bid).',
-  Revenue: '1% of the winning bid goes to the protocol (0.5% on the earlier single-bid contracts).',
-  ProtocolRevenue: '1% of the winning bid goes to the protocol (0.5% on the earlier single-bid contracts).',
-  SupplySideRevenue: '4% of the winning bid goes to NFT holders and other standing bidders (4.5% to NFT holders on the earlier single-bid contracts).',
+  Volume: 'Counts the total volume of NFTs sold on the platform, excluding sales where the seller and the buyer are the same wallet.',
+  Fees: 'Counts the total fees charged on NFT sales (5% of the winning bid), excluding sales where the seller and the buyer are the same wallet.',
+  Revenue: '1% of the winning bid goes to the protocol on the bid-queue contracts (0.5% on the single-bid contracts).',
+  ProtocolRevenue: '1% of the winning bid goes to the protocol on the bid-queue contracts (0.5% on the single-bid contracts).',
+  SupplySideRevenue: '4% of the winning bid goes to NFT holders and other standing bidders on the bid-queue contracts (4.5% to NFT holders on the single-bid contracts).',
 }
 
 const breakdownMethodology = {
   Fees: {
-    'NFT Sale Fees': 'Counts the total fees charged on NFT sales (5% of the winning bid).',
+    'NFT Sale Fees': 'Counts the total fees charged on NFT sales (5% of the winning bid), excluding sales where the seller and the buyer are the same wallet.',
   },
   Revenue: {
-    'NFT Sale Fees to Protocol': '1% of the winning bid goes to the protocol (0.5% on the earlier single-bid contracts).',
+    'NFT Sale Fees to Protocol': '1% of the winning bid goes to the protocol on the bid-queue contracts (0.5% on the single-bid contracts).',
   },
   ProtocolRevenue: {
-    'NFT Sale Fees to Protocol': '1% of the winning bid goes to the protocol (0.5% on the earlier single-bid contracts).',
+    'NFT Sale Fees to Protocol': '1% of the winning bid goes to the protocol on the bid-queue contracts (0.5% on the single-bid contracts).',
   },
   SupplySideRevenue: {
-    'NFT Sale Fees to NFT Holders': '2% of the winning bid, plus any bidder share not paid out, goes to the NFT holders (4.5% on the earlier single-bid contracts).',
+    'NFT Sale Fees to NFT Holders': '2% of the winning bid, plus any bidder share not paid out, goes to the NFT holders on the bid-queue contracts (4.5% on the single-bid contracts).',
     'NFT Sale Fees to Bidders': 'Up to 2% of the winning bid is shared among the other standing bidders.',
   },
 }
