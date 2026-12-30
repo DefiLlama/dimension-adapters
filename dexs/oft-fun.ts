@@ -7,23 +7,16 @@ import { METRIC } from '../helpers/metrics'
 // oft.fun: meme-token launchpad on Anubis. Every Launched Token trades against its Quote Token ($OFT or DAI)
 // on a bonding curve (a Uniswap v4 pool under the OftHook) until it graduates into a RocketSwap V3 pool, where
 // oft.fun's liquidity is locked for good and its collected fees are split by the FeeRouter like curve fees.
+// Volume is the bonding curve only: Graduated Pool swaps belong to RocketSwap V3.
 const LAUNCHER = '0x050aCFbaeb27c4101f38A1e662782b58fE1be6A5'
 const HOOK = '0x4f6F8C83C1b238e58299777CE7E55eeF4e3A6aeC'
 const FEE_ROUTER = '0x0FaA70c076c11E2C137692269A876EdF57030986'
 const FEE_HARVESTER = '0x92c74EEF8dFcff3d3d9194c045a6b575E5551599'
-// The V3 Position Lockers that hold each Graduated Pool position for good (current one first, then earlier releases).
-const V3_LOCKERS = ['0x0Cf56557FbbFa1D86587C07Da9C27884b1c44224', '0x3c695c73359f0284EBDa03a52fA399584716f3Bb', '0xbDA88A1190824CAD76b4b42D268d72827958E13B']
-const STATUS_GRADUATED = 3
-const BATCH = 100
-
 const OFT = '0x90ba17416946622b37a833580aaebb2512558858'
 const DAI = ADDRESSES.anubi.DAI // ERC-20 mirror of gasDAI, Anubis's gas token
 const OFT_COINGECKO_ID = 'off-the-feed-token'
-// DefiLlama has a CoinGecko price for $OFT from 2026-12-26; before it, $OFT is valued in DAI at the reserves of the
-// $OFT/DAI RocketSwap V2 pair (token0 = DAI, token1 = $OFT).
+// DefiLlama has a CoinGecko price for $OFT from 2026-12-26; before it, $OFT is reported at its own address.
 const CG_PRICE_START = 1798329600 // 2026-12-27 00:00 UTC
-const OFT_DAI_PAIR = '0x5d064ebe2d7f46a11f4e238b75cb9588eb8120b1'
-const GET_RESERVES = 'function getReserves() view returns (uint112 _reserve0, uint112 _reserve1, uint32 _blockTimestampLast)'
 const QUOTES = [OFT, DAI.toLowerCase()] // the test Quote Token (VEDTFO) is left out
 
 const LABEL = {
@@ -48,32 +41,11 @@ const FEE_DISTRIBUTED_EVENT = 'event FeeDistributed(address indexed token, addre
 // Anti-sniper surcharge on early buys: `kept` goes to the token's Life Pool, `overflow` above the (pre-R13) cap to the Burn share.
 const SURCHARGE_CREDITED_EVENT = 'event SurchargeCredited(address indexed token, uint256 amount, uint256 kept, uint256 overflow)'
 const LAUNCH_FEE_EVENT = 'event LaunchFee(address indexed token, uint256 amount)'
-const V3_SWAP_EVENT = 'event Swap(address indexed sender, address indexed recipient, int256 amount0, int256 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick)'
 // Fees collected from oft.fun's locked Graduated Pool positions, split like curve fees. A Fee Harvest reports the
 // Launched-Token side it sold as one more event in the Quote Token, so every collected fee is counted once.
 const COLLECTED_FEE_DISTRIBUTED_EVENT = 'event CollectedFeeDistributed(address indexed token, address indexed asset, uint256 fee, uint256 toBuyback, uint256 toLifePool, uint256 toCreator, uint256 toReferral, uint256 toLp, uint256 toKnights, uint256 toTreasury)'
 // The Harvest Bounty paid to whoever runs a Fee Harvest comes out of the Treasury share.
 const HARVESTED_EVENT = 'event Harvested(address indexed token, address indexed caller, uint256 quoteCollected, uint256 tokensSold, uint256 quoteFromSale, uint256 bounty, bool due)'
-
-// Every graduated Launched Token and its locked Graduated Pool, read from chain state (no log history scan).
-async function getGraduatedPools(options: FetchOptions): Promise<{ token: string, pool: string }[]> {
-  const launched: string[] = []
-  for (let start = 0; ; start += BATCH) {
-    const calls = Array.from({ length: BATCH }, (_, i) => start + i)
-    const batch = await options.api.multiCall({ target: LAUNCHER, abi: 'function allTokens(uint256) view returns (address)', calls, permitFailure: true })
-    const found = batch.filter(Boolean)
-    launched.push(...found)
-    if (found.length < BATCH) break
-  }
-  const statuses = await options.api.multiCall({ target: HOOK, abi: 'function statusOf(address) view returns (uint8)', calls: launched })
-  const graduated = launched.filter((_, i) => Number(statuses[i]) === STATUS_GRADUATED)
-  const poolsByLocker = await Promise.all(V3_LOCKERS.map((target) =>
-    options.api.multiCall({ target, abi: 'function poolOf(address) view returns (address)', calls: graduated, permitFailure: true })))
-  return graduated.map((token, i) => {
-    const pool = poolsByLocker.map((pools) => pools[i]).find((p) => p && p !== ADDRESSES.null)
-    return { token: token.toLowerCase(), pool: pool?.toLowerCase() }
-  }).filter((g): g is { token: string, pool: string } => !!g.pool)
-}
 
 const fetch = async (options: FetchOptions) => {
   const dailyVolume = options.createBalances()
@@ -83,58 +55,29 @@ const fetch = async (options: FetchOptions) => {
   const dailyHoldersRevenue = options.createBalances()
   const dailySupplySideRevenue = options.createBalances()
 
-  const [trades, feeLogs, surcharges, launchFees, collectedLogs, harvests, graduations] = await Promise.all([
+  const [trades, feeLogs, surcharges, launchFees, collectedLogs, harvests] = await Promise.all([
     options.getLogs({ target: HOOK, eventAbi: TRADE_EVENT }),
     options.getLogs({ target: FEE_ROUTER, eventAbi: FEE_DISTRIBUTED_EVENT }),
     options.getLogs({ target: FEE_ROUTER, eventAbi: SURCHARGE_CREDITED_EVENT }),
     options.getLogs({ target: FEE_ROUTER, eventAbi: LAUNCH_FEE_EVENT }),
     options.getLogs({ target: FEE_ROUTER, eventAbi: COLLECTED_FEE_DISTRIBUTED_EVENT }),
     options.getLogs({ target: FEE_HARVESTER, eventAbi: HARVESTED_EVENT }),
-    getGraduatedPools(options),
   ])
 
-  const tokens = [...new Set([...trades, ...feeLogs, ...surcharges, ...collectedLogs, ...harvests].map((log) => log.token.toLowerCase())
-    .concat(graduations.map((g) => g.token)))]
+  const tokens = [...new Set([...trades, ...feeLogs, ...surcharges, ...collectedLogs, ...harvests].map((log) => log.token.toLowerCase()))]
   const quotes = tokens.length
     ? await options.api.multiCall({ target: LAUNCHER, abi: 'function quoteOf(address) view returns (address)', calls: tokens, permitFailure: true })
     : []
   const quoteOf: Record<string, string> = {}
   tokens.forEach((token, i) => { if (quotes[i]) quoteOf[token] = quotes[i].toLowerCase() })
 
-  let oftInDai: [bigint, bigint] | undefined // [daiReserve, oftReserve], set only before CG_PRICE_START
-  if (options.startTimestamp < CG_PRICE_START) {
-    const { _reserve0, _reserve1 } = await options.api.call({ target: OFT_DAI_PAIR, abi: GET_RESERVES })
-    oftInDai = [BigInt(_reserve0), BigInt(_reserve1)]
-  }
-
   const add = (balances: Balances, quote: string, amount: any, label?: string) => {
-    if (quote !== OFT) balances.add(quote, amount, label)
-    else if (oftInDai) balances.add(DAI, BigInt(amount) * oftInDai[0] / oftInDai[1], label)
+    if (quote !== OFT || options.startTimestamp < CG_PRICE_START) balances.add(quote, amount, label)
     else balances.addCGToken(OFT_COINGECKO_ID, Number(amount) / 1e18, label)
   }
   const addRevenue = (quote: string, amount: any, label: string, holders: boolean) => {
     add(dailyRevenue, quote, amount, label)
     add(holders ? dailyHoldersRevenue : dailyProtocolRevenue, quote, amount, label)
-  }
-
-  // Graduated Pools: every swap. oft.fun's locked position holds nearly all of each pool's liquidity, and a pool has
-  // no liquidity before its token graduates into it.
-  const pools = graduations
-    .map(({ token, pool }) => ({ pool, quote: quoteOf[token] }))
-    .filter(({ quote }) => QUOTES.includes(quote))
-  if (pools.length) {
-    const [token0s, swapLogs] = await Promise.all([
-      options.api.multiCall({ abi: 'address:token0', calls: pools.map((p) => p.pool), permitFailure: true }),
-      options.getLogs({ targets: pools.map((p) => p.pool), eventAbi: V3_SWAP_EVENT, flatten: false }),
-    ])
-    pools.forEach(({ quote }, i) => {
-      if (!token0s[i]) return
-      const quoteIs0 = token0s[i].toLowerCase() === quote
-      for (const log of swapLogs[i]) {
-        const amount = BigInt(quoteIs0 ? log.amount0 : log.amount1)
-        add(dailyVolume, quote, amount < 0n ? -amount : amount)
-      }
-    })
   }
 
   for (const log of trades) {
@@ -206,8 +149,8 @@ const fetch = async (options: FetchOptions) => {
 }
 
 const methodology = {
-  Volume: 'Quote Token side ($OFT or DAI) of every buy and sell on an oft.fun bonding curve (gross of fees on buys, net on sells), plus every swap after Graduation in the RocketSwap V3 pool where oft.fun locks the token\'s liquidity. That pool volume is also counted by RocketSwap V3.',
-  Fees: 'A 1% fee on every bonding-curve buy and sell, an anti-sniper surcharge on buys in the first two minutes after launch (from 50% decaying to the 1% fee), the fixed launch fee paid in $OFT for every new token, and the 1% RocketSwap V3 fees collected by oft.fun\'s locked Graduated Pool positions.',
+  Volume: 'Quote Token side ($OFT or DAI) of every buy and sell on an oft.fun bonding curve (gross of fees on buys, net on sells). Trading after a token graduates to RocketSwap V3 is counted by RocketSwap V3, not here.',
+  Fees: 'A 1% fee on every bonding-curve buy and sell, an anti-sniper surcharge on buys in the first two minutes after launch (from 50% decaying to the 1% fee), the fixed launch fee paid in $OFT for every new token, and the 1% RocketSwap V3 fees collected by oft.fun\'s locked Graduated Pool positions. Collected fees in the Launched Token are counted when a Fee Harvest sells them for the Quote Token.',
   UserFees: 'Traders pay the 1% bonding-curve fee, the anti-sniper surcharge and the 1% Graduated Pool fee; token creators pay the launch fee.',
   Revenue: 'The Burn share and the Treasury share of bonding-curve and collected Graduated Pool fees, plus the launch fee.',
   ProtocolRevenue: 'The Treasury share of bonding-curve and collected Graduated Pool fees, less Harvest Bounties (including referral shares no Referrer earned and, since R13, the Burn share of non-$OFT tokens), plus the launch fee.',
@@ -251,7 +194,7 @@ const breakdownMethodology = {
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
-  doublecounted: true, // Graduated Pool volume and fees are also counted by RocketSwap V3
+  doublecounted: true, // Graduated Pool fees are also counted by RocketSwap V3
   fetch,
   chains: [CHAIN.ANUBI],
   start: '2026-12-18',
