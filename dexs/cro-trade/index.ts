@@ -53,6 +53,7 @@ const FEE_COLLECTED_ROUTERS: Record<string, string> = {
   '0xb35e8d1e6b64b070fe443205a6b8ea791c62b902': '2026-03-06', // CroTradeRouter v7, 2026-03-06 to 2026-04-02
   '0x96558e33256ce89396439bb0ab9fb784a6ef3018': '2026-04-02', // CroTradeRouterV9, 2026-04-02 to 2026-09-22
   '0xc3e7e9e4e0923c057f1801a985eeb9b6ccffec60': '2026-09-22', // CroTradeRouterV10, fee receiver = CRONUS_BURNER (immutable)
+  '0x8d0131f98e29b458d5bbe01c24e7b5adfb30f2cb': '2026-12-30', // CroTradeRouterV11, fee receiver = CRONUS_BURNER (immutable)
   '0x2ce77a0148afec3112575f870dbd5592137c946a': '2026-03-07', // CroTradeRouterV2 (fee-on-transfer tokens)
   '0xf684a11e6caaec0fcd95da7f8bfce5401a3ea91c': '2026-03-11', // CroTradeRouterV3 (fee-on-transfer tokens), until 2026-09-22
   '0xf19a90a0e47ded86f9cdc4e8021b54bfabcc62f9': '2026-09-22', // CroTradeFotRouterV4, fee receiver = CRONUS_BURNER
@@ -86,6 +87,7 @@ const RH_ROUTERS = [
   '0x91e2e94bfc604836e208fe8ded09bd863d8a15e4', // CroTradeRouterRH, 2026-11-01
   '0x67703604015fecced592788923877f50e8f675d4', // CroTradeRouterRH2, 2026-11-04
   '0xbc6a1cc638da0273199f5fe5852845364ddb9373', // CroTradeRouterRH3, 2026-11-10 (sales paid out in ETH)
+  '0xc4792c3f2a993886d29b7dc699b70b683121e7de', // CroTradeRouterRH4, 2026-12-30 (unified packed router)
 ]
 const RH_NATIVE = ADDRESSES.null
 // lowercased: the Traded event's token addresses are compared lowercased below
