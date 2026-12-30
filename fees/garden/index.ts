@@ -213,6 +213,7 @@ const adapter: SimpleAdapter = {
     adapter: chainMapper,
     prefetch,
     allowNegativeValue: true,
+    deadFrom: '2026-12-02', // last completed swap was 2026-12-01, API host later removed from DNS
 };
 
 export default adapter;

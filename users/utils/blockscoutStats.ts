@@ -72,12 +72,12 @@ const blockscoutStatsChains: Record<string, ChainConfig> = {
   swellchain: { chain: CHAIN.SWELLCHAIN, baseUrl: "https://explorer.swellnetwork.io", version: 1 },
   syndicate: { chain: CHAIN.SYNDICATE, baseUrl: "https://explorer.syndicate.io", version: 2, deadFrom:  "2026-05-21" },
   syscoin: { chain: CHAIN.SYSCOIN, baseUrl: "https://explorer.syscoin.org", version: 1 },
-  tac: { chain: CHAIN.TAC, baseUrl: "https://explorer.tac.build", version: 2 },
+  tac: { chain: CHAIN.TAC, baseUrl: "https://explorer.tac.build", version: 2, deadFrom: "2026-12-22" }, // chain halted at block 30689463 (2026-12-21 11:21 UTC), all RPCs down
   unichain: { chain: CHAIN.UNICHAIN, baseUrl: "https://unichain.blockscout.com", version: 2 },
   worldchain: { chain: CHAIN.WC, baseUrl: "https://worldchain-mainnet.explorer.alchemy.com", version: 2 },
   gnosis: { chain: CHAIN.XDAI, baseUrl: "https://blockscout.com/xdai/mainnet", version: 2 },
   zetachain: { chain: CHAIN.ZETA, baseUrl: "https://zetachain.blockscout.com", version: 2 },
-  zilliqa: { chain: CHAIN.ZILLIQA, baseUrl: "https://zilliqa.blockscout.com", version: 2 },
+  zilliqa: { chain: CHAIN.ZILLIQA, baseUrl: "https://zilliqa.blockscout.com", version: 2, deadFrom: "2026-12-19" }, // chain shut down by its team, ZIL moved to Ethereum: last transaction 2026-12-18 18:55 UTC (block 42938443)
   "zksync-era": { chain: CHAIN.ZKSYNC, baseUrl: "https://zksync.blockscout.com", version: 2 },
   fluent: { chain: CHAIN.FLUENT, baseUrl: "https://fluentscan.xyz", statsUrl: "https://fluentscan.xyz/node-api/proxy", version: 1 },
   citrea: { chain: CHAIN.CITREA, baseUrl: "https://explorer.mainnet.citrea.xyz", statsUrl: "https://explorer-stats.mainnet.citrea.xyz", version: 1, start: "2025-11-25" },

@@ -1,13 +1,10 @@
 import axios from "axios";
-import * as sdk from "@defillama/sdk";
 import PromisePool from "@supercharge/promise-pool";
 import { Balances } from "@defillama/sdk";
 import { Adapter, FetchOptions, FetchResult } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
-import { blockfrost } from "../../helpers/cardano";
-
-const cardano = sdk.chains.cardano;
+import { blockfrost, getAddressTransactionsBetween } from "../../helpers/cardano";
 
 // Indigo V3 went live on 2026-05-28: the last V2 collector flow is at 11:34 UTC (slot 188401797) and the first
 // V3 fee tx (e4686a7b3b0e...) is at 13:32 UTC. The V2 analytics endpoints below only index the V2 treasury and
@@ -70,17 +67,16 @@ const addTotals = (balances: Balances, totals: Totals, label: string) => {
 // redeemers). Outputs created without spending one are donations, Minswap fee-sharing withdrawals ("Minswap:
 // Withdraw fee sharing" metadata) or contract-upgrade migrations, not fees paid by Indigo users. Txs that take
 // assets out (treasury spends, interest distribution) net negative and are skipped per asset.
-const getFeeInflows = async (address: string, fromBlock: number, toBlock: number, start: number, end: number) => {
-  const txs = (await cardano.getAddressTransactions({ address, from: fromBlock, to: toBlock }))
-    .filter((tx) => tx.block_time >= start && tx.block_time < end);
+const getFeeInflows = async (address: string, start: number, end: number) => {
+  const txs = await getAddressTransactionsBetween(address, start, end);
   const { results, errors } = await PromisePool.withConcurrency(5)
     .for(txs)
-    .process((tx) => cardano.getTxUtxos({ txHash: tx.tx_hash }));
+    .process((tx) => blockfrost(`/txs/${tx.tx_hash}/utxos`));
   if (errors.length) throw errors[0];
 
   const inflows: Record<string, bigint> = {};
   for (const tx of results) {
-    const spent = tx.inputs.filter((i) => !i.reference && !i.collateral && i.address === address);
+    const spent = tx.inputs.filter((i: any) => !i.reference && !i.collateral && i.address === address);
     if (!spent.length) continue;
     const net: Record<string, bigint> = {};
     for (const input of spent)
@@ -118,19 +114,15 @@ const addV3Fees = async (start: number, end: number, balances: Record<string, Ba
   if (holders.length !== 1 || holders[0].address !== current)
     throw new Error(`Indigo INTEREST_ADMIN NFT moved to ${holders.map((h) => h.address).join(',')}, add the new interest collector`);
 
-  const [fromBlock, toBlock] = await Promise.all([
-    cardano.getBlockAtTimestamp({ timestamp: start }),
-    cardano.getBlockAtTimestamp({ timestamp: end }),
-  ]);
   const collectors = INTEREST_COLLECTORS.filter((c) => c.from < end && (c.to === undefined || c.to > start));
 
-  const treasuryInflows = await getFeeInflows(TREASURY, fromBlock.number, toBlock.number, start, end);
+  const treasuryInflows = await getFeeInflows(TREASURY, start, end);
   addTotals(balances.dailyFees, treasuryInflows, LABELS.V3_CDP_FEES);
   addTotals(balances.dailyRevenue, treasuryInflows, LABELS.V3_CDP_FEES_TO_TREASURY);
   addTotals(balances.dailyProtocolRevenue, treasuryInflows, LABELS.V3_CDP_FEES_TO_TREASURY);
 
   for (const { address } of collectors) {
-    const interest = await getFeeInflows(address, fromBlock.number, toBlock.number, start, end);
+    const interest = await getFeeInflows(address, start, end);
     addTotals(balances.dailyFees, interest, METRIC.BORROW_INTEREST);
     addTotals(balances.dailyRevenue, interest, LABELS.INTEREST_TO_PROTOCOL);
     addTotals(balances.dailyProtocolRevenue, interest, LABELS.INTEREST_TO_PROTOCOL);

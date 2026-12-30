@@ -49,6 +49,7 @@ const adapter: SimpleAdapter = {
   version: 1,
   fetch: fetch,
   start: '2025-05-14',
+  deadFrom: '2026-05-05', // Monero mining closed, last burn was 2026-05-04; Dogecoin mining proceeds are not burned
   chains: [CHAIN.QUBIC],
   methodology,
 };

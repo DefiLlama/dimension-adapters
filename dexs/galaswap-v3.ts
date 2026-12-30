@@ -61,6 +61,7 @@ export default {
   version: 1,
   fetch,
   start: '2025-09-03',
+  deadFrom: '2026-12-18', // GalaChain halted after the bridge exploit, all Gala APIs down; remove once the chain restarts
   chains: [CHAIN.GALA],
   methodology,
 }

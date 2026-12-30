@@ -1,6 +1,6 @@
 import { Adapter, FetchOptions, FetchResult } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
-import { blockfrost } from "../../helpers/cardano";
+import { blockfrost, getAddressTransactionsBetween } from "../../helpers/cardano";
 
 // jpg.store v3 marketplace address: receives 2% fee outputs (ADA-only) from
 // every NFT sale settled by the ask.spend validator.
@@ -10,39 +10,22 @@ const MARKETPLACE_ADDR =
   "addr1xxzvcf02fs5e282qk3pmjkau2emtcsj5wrukxak3np90n2evjel5h55fgjcxgchp830r7h2l5msrlpt8262r3nvr8eksg6pw3p";
 
 async function getMarketplaceFees(start: number, end: number): Promise<number> {
-  let page = 1;
+  const txs = await getAddressTransactionsBetween(MARKETPLACE_ADDR, start, end);
+  const utxoResults = await Promise.all(
+    txs.map((tx) => blockfrost(`/txs/${tx.tx_hash}/utxos`))
+  );
+
   let totalLovelace = 0;
-
-  while (true) {
-    const txs = await blockfrost(
-      `/addresses/${MARKETPLACE_ADDR}/transactions?page=${page}&order=desc`
-    );
-
-    if (!txs || txs.length === 0) break;
-
-    const txsInWindow = txs.filter(
-      (tx: any) => tx.block_time >= start && tx.block_time <= end
-    );
-    const pastWindow = txs.some((tx: any) => tx.block_time < start);
-
-    const utxoResults = await Promise.all(
-      txsInWindow.map((tx: any) => blockfrost(`/txs/${tx.tx_hash}/utxos`))
-    );
-
-    for (const utxos of utxoResults) {
-      for (const output of utxos.outputs) {
-        if (output.address !== MARKETPLACE_ADDR) continue;
-        // Fee outputs are pure ADA. Listings always carry the NFT token,
-        // so any output with >1 asset is a listing/migration, not a fee.
-        if (output.amount.length !== 1) continue;
-        const lovelaceOut = output.amount[0];
-        if (lovelaceOut.unit !== "lovelace") continue;
-        totalLovelace += Number(lovelaceOut.quantity);
-      }
+  for (const utxos of utxoResults) {
+    for (const output of utxos.outputs) {
+      if (output.address !== MARKETPLACE_ADDR) continue;
+      // Fee outputs are pure ADA. Listings always carry the NFT token,
+      // so any output with >1 asset is a listing/migration, not a fee.
+      if (output.amount.length !== 1) continue;
+      const lovelaceOut = output.amount[0];
+      if (lovelaceOut.unit !== "lovelace") continue;
+      totalLovelace += Number(lovelaceOut.quantity);
     }
-
-    if (pastWindow) break;
-    page++;
   }
 
   return totalLovelace / 1_000_000;
