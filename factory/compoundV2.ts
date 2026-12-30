@@ -83,7 +83,8 @@ const configs: Record<string, Config> = {
   },
   "fluxfinance": {
     chains: { [CHAIN.ETHEREUM]: { comptroller: "0x95Af143a021DF745bc78e845b54591C53a8B3A51", start: '2023-02-02' } },
-    options: { protocolRevenueRatio: 1 },
+    // markets are often idle, so AccrueInterest logs book interest late; read exchange rates instead
+    options: { useExchangeRate: true, protocolRevenueRatio: 1 },
   },
   "hover": {
     chains: { [CHAIN.KAVA]: { comptroller: "0x3A4Ec955a18eF6eB33025599505E7d404a4d59eC", start: '2023-11-24' } },
