@@ -58,22 +58,27 @@ export type AcrossDeposit = {
   id: number;
   originChainId: number;
   destinationChainId: number | null;
-  recipient?: string;
+  recipient: string;
   inputToken: string;
   inputAmount: string;
   outputToken: string;
   outputAmount: string;
   status: string;
   bridgeFeeUsd?: string | number | null;
+  depositBlockNumber: number;
   depositBlockTimestamp?: string;
 };
 
-// 2026-07-17 05:07-06:14 UTC: 1,627 forged Solana deposits, all to this recipient. A lookalike program emitted the
-// deposit event without moving any tokens, the Across indexer accepted it and the relayer filled 581 of them, so the
-// API still lists them with a bridgeFeeUsd nobody paid. The same address also made real deposits from other chains, which
-// stay counted. Example: 4rqYidMbLoCSij4dSDy53jAexoqtp8N2bxE6zvRfCP6D6GP282YMcjz5B3Lcaon2YNkBRx8yeX4gDWLCFTKDJefD
-const FORGED_DEPOSIT_RECIPIENT = "0xa6fb971f3b7a9b9f76eda76bc89268fe26560189";
-const isForgedDeposit = (chain: string, d: AcrossDeposit) => chain === CHAIN.SOLANA && d.recipient?.toLowerCase() === FORGED_DEPOSIT_RECIPIENT;
+// Deposits the Across indexer accepted although no tokens moved on the origin chain, one entry per exploit.
+const forgedDeposits = [
+  // events emitted by lookalike program 4ACJMgcm2s1q7GCGefKXatniBRtWqosMZDX7QV2c3Cut
+  { chain: CHAIN.SOLANA, fromBlock: 433417811, toBlock: 433427471, recipient: "0xa6fb971f3b7a9b9f76eda76bc89268fe26560189" },
+];
+
+const isForgedDeposit = (chain: string, deposit: AcrossDeposit) => forgedDeposits.some((forged) =>
+  forged.chain === chain && deposit.depositBlockNumber >= forged.fromBlock && deposit.depositBlockNumber <= forged.toBlock &&
+  deposit.recipient.toLowerCase() === forged.recipient
+);
 
 const toUnix = (iso?: string) => (iso ? Math.floor(new Date(iso).getTime() / 1000) : NaN);
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
