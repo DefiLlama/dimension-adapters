@@ -22,7 +22,7 @@ const ORDER_FILLED_TOPICS = [
 ]
 const COMBO_TOKEN_PREFIX = '03' // top byte of a combo token id
 
-// Allium polygon.raw.logs filter for all Polymarket order fills except combos, which are listed separately (dexs/polymarket-combos)
+// SQL filter (Allium polygon.raw.logs or our indexer's evm_indexer.logs) for all Polymarket order fills except combos, which are listed separately (dexs/polymarket-combos)
 export const POLYMARKET_FILLS_FILTER = `address IN (${[...POLYMARKET_CTF_EXCHANGES, POLYMARKET_EXCHANGE_V3].map(a => `'${a.toLowerCase()}'`).join(', ')})
   AND topic0 IN (${ORDER_FILLED_TOPICS.map(t => `'${t}'`).join(', ')})
   AND NOT (address = '${POLYMARKET_EXCHANGE_V3.toLowerCase()}' AND SUBSTR(data, 67, 2) = '${COMBO_TOKEN_PREFIX}')`

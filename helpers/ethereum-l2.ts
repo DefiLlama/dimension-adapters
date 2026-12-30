@@ -2,8 +2,7 @@ import * as sdk from "@defillama/sdk";
 import ADDRESSES from './coreAssets.json'
 import { Adapter, Dependencies, FetchOptions, ProtocolType } from "../adapters/types";
 import { queryDuneSql } from "../helpers/dune";
-import { queryClickhouse } from "../helpers/indexer";
-import { queryAllium } from "../helpers/allium";
+import { queryChainTransactions, queryClickhouse, TX_FEE_WEI } from "../helpers/indexer";
 import { CHAIN } from './chains';
 import { METRIC } from './metrics';
 import { Row } from "./indexer";
@@ -89,25 +88,17 @@ export function L2FeesFetcher({
 		// batcher/proposer EOAs (matched as from_address), depending on the
 		// chain config — match both sides so either style works.
 		const sequencerWallets = ethereumWallets.map(w => `'${w.toLowerCase()}'`).join(', ');
-		const sequencerGas = queryAllium(`
-				SELECT
-					SUM(receipt_gas_used * receipt_effective_gas_price) AS sequencer_gas
-				FROM ethereum.raw.transactions
-				WHERE (from_address IN (${sequencerWallets}) OR to_address IN (${sequencerWallets}))
-					AND block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp})
-					AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
-			`);
-		const [dailyFees, totalSpentBySequencer] = await Promise.all([getFees(options, { feeVaults, gasToken }), sequencerGas]);
-
-		// SUM() over no matching rows is NULL — treat no matches as zero L1 cost
-		// (revenue = fees)
-		const spentBySequencer = (totalSpentBySequencer as any)?.[0]?.sequencer_gas ?? 0
+		const sequencerGas = queryChainTransactions(options, `toString(sum(${TX_FEE_WEI})) AS sequencer_gas`, {
+			chainId: 1,
+			where: `from_address IN (${sequencerWallets}) OR to_address IN (${sequencerWallets})`,
+		});
+		const [dailyFees, { sequencer_gas }] = await Promise.all([getFees(options, { feeVaults, gasToken }), sequencerGas]);
 
 		const dailyRevenue = dailyFees.clone()
 		if (gasToken)
-		dailyRevenue.addTokenVannila(gasToken, spentBySequencer * -1)
+		dailyRevenue.addTokenVannila(gasToken, `-${sequencer_gas}`)
 		else
-		dailyRevenue.addGasToken(spentBySequencer * -1)
+		dailyRevenue.addGasToken(`-${sequencer_gas}`)
 		return { dailyFees, dailyRevenue, }
   }
 }
@@ -408,7 +399,7 @@ const l2FeesDuneProtocols: Record<string, Adapter> = {
 };
 
 // OP-stack chains read from their fee vaults on the L2, with the sequencer's L1 spend (batch inbox
-// or batcher/proposer wallets on Ethereum, via Allium) subtracted from revenue. See L2FeesFetcher.
+// or batcher/proposer wallets on Ethereum, via our indexer) subtracted from revenue. See L2FeesFetcher.
 type L2FeeVaultConfig = {
 	chain: string;
 	start: string;
@@ -470,7 +461,6 @@ for (const [name, { chain, start, ethereumWallets, feeVaults, gasToken, methodol
 		pullHourly: true,
 		adapter: { [chain]: { fetch: L2FeesFetcher({ ethereumWallets, feeVaults, gasToken }), start } },
 		protocolType: ProtocolType.CHAIN,
-		dependencies: [Dependencies.ALLIUM],
 		...(methodology ? { methodology } : {}),
 		...(allowNegativeValue ? { allowNegativeValue } : {}),
 	};

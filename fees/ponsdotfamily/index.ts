@@ -1,7 +1,8 @@
 import ADDRESSES from '../../helpers/coreAssets.json'
-import { Dependencies, FetchOptions, IJSON, SimpleAdapter } from "../../adapters/types";
+import { id } from "ethers";
+import { FetchOptions, IJSON, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
-import { queryDune } from "../../helpers/dune";
+import { assertIndexed, indexerLogFilter, indexerWindow, queryClickhouse } from "../../helpers/indexer";
 import { addOneToken } from "../../helpers/prices";
 import { filterPools } from "../../helpers/uniswap";
 import { METRIC } from "../../helpers/metrics";
@@ -32,21 +33,24 @@ const UNISWAP_FEE_SHARE_1_PERCENT_TIER = 1/6;
 const tokenLaunchedEvent =
   "event TokenLaunched(address indexed token, address indexed deployer, address indexed dexFactory, address pairToken, address pool, uint256 dexId, uint256 launchConfigId, uint256 positionId, uint256 restrictionsEndBlock, uint256 initialBuyAmount)";
 
-function buildDuneQuery(options: FetchOptions): string {
-  return `
-    SELECT project_contract_address AS pool, t.token, CAST(SUM(t.amount) AS VARCHAR) AS amount
-    FROM dex.trades
-    CROSS JOIN UNNEST(
-      ARRAY[token_bought_address, token_sold_address],
-      ARRAY[token_bought_amount_raw, token_sold_amount_raw]
-    ) AS t (token, amount)
-    WHERE blockchain = 'robinhood'
-      AND project = 'uniswap'
-      AND version = '3'
-      AND block_time >= from_unixtime(${options.startTimestamp})
-      AND block_time < from_unixtime(${options.endTimestamp})
-    GROUP BY project_contract_address, t.token`;
-}
+const TOKEN_LAUNCHED_TOPIC = id("TokenLaunched(address,address,address,address,address,uint256,uint256,uint256,uint256,uint256)");
+const SWAP_TOPIC = id("Swap(address,address,int256,int256,uint160,uint128,int24)");
+
+// swapped amounts per launched Uniswap v3 pool. The pool list stays in the query: it is too long to send as addresses
+const buildSwapsQuery = (options: FetchOptions) => `
+    SELECT
+      address AS pool,
+      toString(sum(abs(reinterpretAsInt256(reverse(unhex(substring(data, 3, 64))))))) AS amount0,
+      toString(sum(abs(reinterpretAsInt256(reverse(unhex(substring(data, 67, 64))))))) AS amount1
+    FROM evm_indexer.logs
+    WHERE chain = ${options.api.chainId} AND ${indexerWindow(options)}
+      AND short_topic0 = '${SWAP_TOPIC.slice(0, 10)}' AND topic0 = '${SWAP_TOPIC}'
+      AND address IN (
+        SELECT concat('0x', substring(data, 91, 40))
+        FROM evm_indexer.logs
+        WHERE chain = ${options.api.chainId} AND (${factories.map((factory) => `(${indexerLogFilter(factory, TOKEN_LAUNCHED_TOPIC)})`).join(" OR ")})
+      )
+    GROUP BY pool`;
 
 async function fetch(options: FetchOptions) {
   const feesFromSwap = options.createBalances();
@@ -79,11 +83,8 @@ async function fetch(options: FetchOptions) {
   const pairObject: IJSON<string[]> = {};
   for (const logs of tokenLaunchedLogs) {
     for (const log of logs ?? []) {
-      const [token0, token1] =
-        log.token < log.pairToken
-          ? [log.token, log.pairToken]
-          : [log.pairToken, log.token];
-      pairObject[log.pool.toLowerCase()] = [token0.toLowerCase(), token1.toLowerCase()];
+      // the pool's own token order: lowercase addresses sort like their numeric value, checksummed ones don't
+      pairObject[log.pool.toLowerCase()] = [log.token.toLowerCase(), log.pairToken.toLowerCase()].sort();
     }
   }
 
@@ -105,38 +106,20 @@ async function fetch(options: FetchOptions) {
     };
   }
 
-  const rows: any[] = await queryDune(
-    "3996608",
-    { fullQuery: buildDuneQuery(options) },
-    options
-  );
+  await assertIndexed(options, "logs");
+  const rows = await queryClickhouse<any>(buildSwapsQuery(options));
 
-  const byPool: Record<string, { tokens: string[]; amounts: string[] }> = {};
   for (const row of rows) {
-    if (!row.pool || !row.token || !row.amount) continue;
-    const pool = row.pool.toLowerCase();
+    const { pool } = row;
     if (!filteredPools.has(pool)) continue;
-    const entry = (byPool[pool] ??= { tokens: [], amounts: [] });
-    entry.tokens.push(row.token.toLowerCase());
-    entry.amounts.push(row.amount);
-  }
-
-  for (const pool of Object.keys(byPool)) {
-    const [token0, token1] = pairObject[pool] ?? [];
-    if (!token0 || !token1) continue;
+    const [token0, token1] = pairObject[pool];
 
     const protocolShare =
       (poolsFromNewFactory.has(pool) ? protocolFeeShares[1] : protocolFeeShares[0]) / 100;
     const creatorShare = 1 - protocolShare;
 
-    const { tokens, amounts } = byPool[pool];
-    const amountByToken: Record<string, number> = {};
-    for (let i = 0; i < tokens.length; i++) {
-      amountByToken[tokens[i]] = (amountByToken[tokens[i]] ?? 0) + Number(amounts[i]);
-    }
-
-    const amount0 = amountByToken[token0] ?? 0;
-    const amount1 = amountByToken[token1] ?? 0;
+    const amount0 = Number(row.amount0);
+    const amount1 = Number(row.amount1);
 
     addOneToken({balances: feesFromSwap,token0,amount0: amount0 * SWAP_FEE,token1,amount1: amount1 * SWAP_FEE});
     addOneToken({balances: swapFeesToCreator,token0,amount0: amount0 * SWAP_FEE * creatorShare,token1,amount1: amount1 * SWAP_FEE * creatorShare});
@@ -209,11 +192,11 @@ const breakdownMethodology = {
 };
 
 const adapter: SimpleAdapter = {
+  // daily: filterPools prices every pool ever launched, hourly runs would repeat it 24 times
   version: 1,
   fetch,
   chains: [CHAIN.ROBINHOOD],
   start: "2026-07-13",
-  dependencies: [Dependencies.DUNE],
   methodology,
   breakdownMethodology,
   doublecounted: true, // uniswap

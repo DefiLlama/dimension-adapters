@@ -1,6 +1,6 @@
-import { Dependencies, SimpleAdapter, FetchOptions } from "../adapters/types";
-import { queryAllium } from "../helpers/allium";
+import { SimpleAdapter, FetchOptions } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
+import { assertIndexed, indexerWindow, queryChainTransactions, queryClickhouse, TX_FEE_WEI } from "../helpers/indexer";
 import { POLYMARKET_EXCHANGE_V3, POLYMARKET_FILLS_FILTER } from "../helpers/polymarket";
 
 // tx + gas are measured against direct interactions with these contracts
@@ -15,40 +15,25 @@ const contractAddresses = [
 ]
 
 const fetch = async (options: FetchOptions) => {
-    const window = `block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp}) AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})`
-    const [row] = await queryAllium(`
-    WITH traders AS (
-        SELECT topic2 AS trader FROM polygon.raw.logs WHERE ${POLYMARKET_FILLS_FILTER} AND ${window}
-        UNION
-        SELECT topic3 AS trader FROM polygon.raw.logs WHERE ${POLYMARKET_FILLS_FILTER} AND ${window}
-    ),
-    contract_txs AS (
-        SELECT
-            SUM(receipt_gas_used * gas_price) / 1e18 AS total_gas,
-            COUNT(*) AS total_transactions
-        FROM polygon.raw.transactions
-        WHERE to_address IN (${contractAddresses.map(a => `'${a.toLowerCase()}'`).join(', ')})
-          AND ${window}
-    )
-    SELECT
-        (SELECT COUNT(*) FROM traders) AS active_users,
-        total_gas,
-        total_transactions,
-        EXISTS (
-            SELECT 1 FROM polygon.raw.logs
-            WHERE block_timestamp >= TO_TIMESTAMP_NTZ(${options.endTimestamp})
-              AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp + 3600})
-        ) AS is_indexed
-    FROM contract_txs
-    `);
+    await assertIndexed(options, 'logs')
+    const [[fills], txs] = await Promise.all([
+        queryClickhouse<any>(`
+            SELECT uniqExactArray([topic2, topic3]) AS active_users
+            FROM evm_indexer.logs
+            WHERE chain = ${options.api.chainId} AND ${indexerWindow(options)} AND ${POLYMARKET_FILLS_FILTER}
+        `),
+        queryChainTransactions(options, `toString(sum(${TX_FEE_WEI})) AS total_gas, count() AS total_transactions`, {
+            where: `to_address IN (${contractAddresses.map(a => `'${a.toLowerCase()}'`).join(', ')})`,
+        }),
+    ])
 
-    if (!row?.is_indexed || !row.active_users)
-        throw new Error(`polymarket: Allium has no complete Polygon data for ${options.dateString}`)
+    if (!Number(fills?.active_users))
+        throw new Error(`polymarket: no fills on ${options.dateString}`)
 
     return {
-        dailyActiveUsers: row.active_users,
-        dailyTransactionsCount: row.total_transactions,
-        dailyGasUsed: row.total_gas,
+        dailyActiveUsers: fills.active_users,
+        dailyTransactionsCount: txs.total_transactions,
+        dailyGasUsed: Number(txs.total_gas) / 1e18,
     }
 }
 
@@ -57,8 +42,6 @@ const adapter: SimpleAdapter = {
     version: 1,
     fetch,
     chains: [CHAIN.POLYGON],
-    dependencies: [Dependencies.ALLIUM],
-    isExpensiveAdapter: true,
     start: "2020-09-30",
 };
 

@@ -1,32 +1,24 @@
-import { Dependencies, FetchOptions, ProtocolType, SimpleAdapter } from "../../adapters/types";
+import { FetchOptions, ProtocolType, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
-import { queryDuneSql } from "../../helpers/dune";
+import { queryChainTransactions, TX_FEE_WEI } from "../../helpers/indexer";
 
 async function fetch(options: FetchOptions) {
     const dailyFees = options.createBalances();
 
-    const query = `
-        SELECT
-            COALESCE(SUM(gas_used * gas_price) / 1e18, 0) AS daily_txn_fees
-        FROM
-            tempo.transactions
-        WHERE
-            TIME_RANGE
-    `;
+    // gas is priced in USD with 18 decimals
+    const { fees } = await queryChainTransactions(options, `toString(sum(${TX_FEE_WEI})) AS fees`);
 
-    const queryResults = await queryDuneSql(options, query);
-
-    dailyFees.addUSDValue(queryResults[0].daily_txn_fees)
+    dailyFees.addUSDValue(Number(fees) / 1e18)
 
     return { dailyFees, dailyRevenue: 0 };
 }
 
 const adapter: SimpleAdapter = {
+    version: 2,
+    pullHourly: true,
     fetch,
     chains: [CHAIN.TEMPO],
     start: '2026-01-16',
-    dependencies: [Dependencies.DUNE],
-    isExpensiveAdapter: true,
     protocolType: ProtocolType.CHAIN
 }
 
