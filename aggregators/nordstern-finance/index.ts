@@ -1,7 +1,7 @@
 import fetchURL from "../../utils/fetchURL";
 import { FetchOptions, FetchResult, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
-import { addOneToken } from "../../helpers/prices";
+import { isCoreAsset } from "../../helpers/prices";
 import ADDRESSES from "../../helpers/coreAssets.json";
 
 const URL = 'https://volume-tracking.icecreamswap.dev';
@@ -143,10 +143,14 @@ const chainConfig: Record<string, { id: number, start: string, guard?: string }>
 const fetchGuardTrades = async (options: FetchOptions, guard: string): Promise<FetchResult> => {
     const dailyVolume = options.createBalances();
     const trades = await options.getLogs({ target: guard, eventAbi: AGGREGATED_TRADE });
-    // native HYPE is booked as WHYPE so addOneToken sees it as a core asset
-    const toErc20 = (token: string) => token.toLowerCase() === ADDRESSES.GAS_TOKEN_2.toLowerCase() ? ADDRESSES.elysium.WHYPE : token;
+    const isHype = (token: string) => [ADDRESSES.GAS_TOKEN_2, ADDRESSES.elysium.WHYPE.toLowerCase()].includes(token.toLowerCase());
     trades.forEach(({ tokenIn, tokenOut, amountIn, amountOut }: any) => {
-        addOneToken({ balances: dailyVolume, token0: toErc20(tokenIn), amount0: amountIn, token1: toErc20(tokenOut), amount1: amountOut });
+        if (isHype(tokenIn) && isHype(tokenOut)) return; // wrap or unwrap, not a swap
+        const inputIsCore = isHype(tokenIn) || isCoreAsset(options.chain, tokenIn);
+        const [token, amount] = inputIsCore ? [tokenIn, amountIn] : [tokenOut, amountOut];
+        // WHYPE has no price before 2026-11-11, native HYPE does
+        if (isHype(token)) dailyVolume.addGasToken(amount);
+        else dailyVolume.add(token, amount);
     });
     return { dailyVolume };
 };
