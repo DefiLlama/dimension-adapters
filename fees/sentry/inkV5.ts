@@ -6,6 +6,11 @@ import ADDRESSES from '../../helpers/coreAssets.json';
 const ledger = '0x279B9c78E9D2D64bAe92F7eB0FF3519D958EFF6c';
 const treasury = '0xffc93474d99f07e8d0f1c7c8c5b93baa2feddd07';
 const sentryHook = '0xaDcfC6781133860F0B0aCA42dD120E5f2c44e5Cc';
+const sentry = '0x33fff28d963ecd1af7bfcffd271b688a137d46b8';
+// https://explorer.inkonchain.com/address/0xAB5DA8996B4EE1CE4e7F6515F1d7C0aE26d9A5cc?tab=contract
+const gmHook = '0xAB5DA8996B4EE1CE4e7F6515F1d7C0aE26d9A5cc';
+const gm = '0x1D6A5f9e7F00f89B764262A776FCF27159A6a0CC';
+const gmBlock = 64824814; // Dec 26 GM/SENTRY pool migration
 const eth = ADDRESSES.null;
 const splitBlock = 64357665; // Ink fund split activated on Dec 21
 const buybackBlock = 64490738; // Dec 23, before public SENTRY trading
@@ -23,25 +28,31 @@ export async function addInkV5(getLogs: FetchOptions['getLogs'], toBlock: number
     eventAbi: 'event Credited(address indexed token,address indexed asset,address indexed recipient,uint256 amount)' });
   const stocks = await getLogs({ target: ledger, eventAbi: 'event StockReserved(address indexed stock,uint256 amount)' });
   let gross = 0n, platform = 0n, fund = 0n, reserved = 0n;
-  // Before PlatformFeeSplit, slot zero was paid directly to the Safe. _accrue
-  // emits contiguous credits. A creator or optional slot can also name the Safe.
-  const creditKeys = new Set<string>();
+  // Direct treasury slots are the first of contiguous credits in the same
+  // currency. The creator or an optional slot can also name the Safe.
+  const direct = (log: any) => log.args.asset === eth ? log.blockNumber < splitBlock
+    : log.args.asset.toLowerCase() === sentry && log.args.token.toLowerCase() !== sentry;
+  const creditKey = (log: any, offset = 0) =>
+    [log.transactionHash, log.args.token, log.args.asset, Number(log.logIndex ?? log.index) + offset].join(':');
+  const creditsByIndex = new Map<string, bigint>();
   for (const log of credits) {
-    if (log.blockNumber < splitBlock && log.args.asset === eth)
-      creditKeys.add(log.transactionHash + ':' + log.args.token + ':' + Number(log.logIndex ?? log.index));
+    if (direct(log)) creditsByIndex.set(creditKey(log), BigInt(log.args.amount));
   }
   for (const log of credits) {
-    const { token, asset, recipient, amount } = log.args;
+    const { asset, recipient, amount } = log.args;
+    const first = direct(log) && recipient.toLowerCase() === treasury && !creditsByIndex.has(creditKey(log, -1));
     if (asset !== eth) {
       dailyFees.add(asset, amount, 'V5 Launch Fees');
-      dailySupplySideRevenue.add(asset, amount, 'V5 Recipient Fees');
+      // SENTRY-base launches pay equal platform and creator shares without
+      // the native split. A fee charged in a child token is never platform income.
+      if (first && creditsByIndex.get(creditKey(log, 1)) === BigInt(amount)) {
+        dailyRevenue.add(asset, amount, 'V5 Platform Fees');
+        dailyProtocolRevenue.add(asset, amount, 'V5 Platform Fees');
+      } else dailySupplySideRevenue.add(asset, amount, 'V5 Recipient Fees');
       continue;
     }
     gross += BigInt(amount);
-    if (log.blockNumber >= splitBlock) continue;
-    const key = log.transactionHash + ':' + token + ':';
-    const index = Number(log.logIndex ?? log.index);
-    if (!creditKeys.has(key + (index - 1)) && recipient.toLowerCase() === treasury) platform += BigInt(amount);
+    if (first) platform += BigInt(amount);
   }
   // Stock slot zero replaces a Credited log. Conversions and payouts are settlements.
   for (const row of stocks) {
@@ -97,7 +108,10 @@ export async function addInkV5(getLogs: FetchOptions['getLogs'], toBlock: number
   dailyFees.add(eth, gross, 'V5 Launch Fees');
   dailyFees.add(eth, hookFees, 'SENTRY Swap Fees');
   dailySupplySideRevenue.add(eth, gross - platform, 'V5 Recipient Fees');
-  dailySupplySideRevenue.add(eth, fund + hookFund, 'Ink Ecosystem Fund');
+  // This is an earmarked share of protocol revenue. FundPaid settles the
+  // allocation and must never be added to fees or revenue a second time.
+  dailyRevenue.add(eth, fund + hookFund, 'Ink Ecosystem Fund Allocation');
+  dailyProtocolRevenue.add(eth, fund + hookFund, 'Ink Ecosystem Fund Allocation');
   // Funds committed to buys are revenue at accrual. Reclassify the internal
   // fee at fill time, so recycled ETH is never added to user fees a second time.
   dailyRevenue.add(eth, retained + reserved - internal, 'V5 Platform Fees');
@@ -107,4 +121,18 @@ export async function addInkV5(getLogs: FetchOptions['getLogs'], toBlock: number
   dailyProtocolRevenue.add(eth, hookTreasury, 'SENTRY Treasury Fees');
   dailyHoldersRevenue.add(eth, staking, 'SENTRY Staker Rewards');
   dailyHoldersRevenue.add(eth, spent - internal, 'SENTRY Buybacks');
+
+  if (toBlock >= gmBlock) {
+    const accruals = await getLogs({ target: gmHook,
+      eventAbi: 'event GmFeeAccrued(address indexed sender,bool indexed gmIn,uint256 gmFee)' });
+    const fees = accruals.reduce((sum, row) => sum + BigInt(row.gmFee), 0n);
+    // convertAndDistribute splits net proceeds 50/50. Attribute the claim in
+    // GM at accrual. Later ETH conversion and distribution are settlements.
+    const rewards = fees / 2n;
+    dailyFees.add(gm, fees, 'GM/SENTRY Swap Fees');
+    dailyRevenue.add(gm, fees - rewards, 'GM/SENTRY Treasury Fees');
+    dailyProtocolRevenue.add(gm, fees - rewards, 'GM/SENTRY Treasury Fees');
+    dailyRevenue.add(gm, rewards, 'SENTRY Staker Rewards');
+    dailyHoldersRevenue.add(gm, rewards, 'SENTRY Staker Rewards');
+  }
 }

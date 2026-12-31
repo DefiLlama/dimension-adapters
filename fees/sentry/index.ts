@@ -258,30 +258,33 @@ const treasury = {
   'Router Fees To Treasury': 'Router fees less referrals, including the emitted stock exit charge.',
   'Bundle Fees To Treasury': 'Full native payment emitted by BundleFeeCollector and forwarded to treasury.',
   'SENTRY Treasury Fees': 'HookFeePaid treasury allocation from SENTRY trades, including internal buys.',
+  'GM/SENTRY Treasury Fees': 'Half the accrued GM fee is earmarked for the treasury before conversion costs.',
+  'Ink Ecosystem Fund Allocation': 'Protocol revenue earmarked for the Ink Ecosystem Fund by PlatformFeeSplit since December 21, 2026 and HookFeePaid since December 23, 2026, counted once at allocation.',
 };
-const stakers = { 'SENTRY Staker Rewards': 'ETH allocated to SENTRY stakers by HookFeePaid, including internal buys.' };
+const stakers = { 'SENTRY Staker Rewards': 'ETH allocated to SENTRY stakers by the SENTRY hook and half of accrued GM fees before conversion costs.' };
 const adapter: SimpleAdapter = {
   version: 2, pullHourly: true, fetch,
   adapter: Object.fromEntries(Object.entries(config).map(([chain, c]) => [chain, { start: c.start }])),
   doublecounted: true,
   methodology: {
-    Fees: 'Ink V5 ledger credits and stock reserves, external SENTRY hook fees and fees allocated by Sentry launch hooks and fee routers in their actual payment assets, plus actual legacy LP fee collections in both pool currencies and bundle-buy service payments. Deferred skims are recognized when FeePaid is emitted on delivery. Legacy LP fees are recognized on collection because the factory events do not expose per-swap position accrual; uncollected balances are not estimated. Later dividend distribution and compounding are not counted again. Pool fees cover factory-deployed launches only; router app fees also cover third-party tokens traded through Sentry. Excludes later treasury transfers, internal buyback fees, unmarked wallet skims, third-party fees and shared aggregator routes without attributable Sentry events.',
-    Revenue: 'Treasury and tokenholder allocations, including V5 platform fees net of the Ink fund. Buyback funds accrue on reservation, with internal swap fees reallocated to their recipients on execution.',
-    ProtocolRevenue: 'Net treasury amounts from the launchpad, SENTRY hook, routers, LP collections and bundles. Excludes buyback reserves, staker rewards and the onchain Ink fund split.',
-    HoldersRevenue: 'SENTRY staking rewards and executed SENTRY buybacks net of the internal hook fee. Pending buybacks may be filled in a later period.',
-    SupplySideRevenue: 'Creator and optional recipients, launch-token rewards, reinvestment, referrals and allocations to the external Ink Ecosystem Fund. Legacy creator LP fees count on payout. Unpriced assets remain in token units.',
+    Fees: 'Fees from Sentry launches, SENTRY and GM/SENTRY swaps, dedicated trading routes, collected legacy liquidity fees and bundle buys, excluding internal buybacks, later settlements and unattributed aggregator charges.',
+    Revenue: 'The share of fees allocated to the treasury, the Ink Ecosystem Fund, SENTRY stakers and SENTRY buybacks, excluding creator and referral payments.',
+    ProtocolRevenue: 'Treasury fees plus the separately reported Ink Ecosystem Fund allocation, excluding SENTRY staking rewards and buyback reserves.',
+    HoldersRevenue: 'SENTRY staking allocations and executed SENTRY buybacks net of internal swap fees, which can settle after the original fee accrues.',
+    SupplySideRevenue: 'Fees paid to creators, optional recipients and referrers or allocated to launch-token rewards and liquidity reinvestment.',
   },
   breakdownMethodology: {
     Fees: {
       'V5 Launch Fees': 'Credited and StockReserved amounts including any launch premium or optional fees, counted once.',
       'SENTRY Swap Fees': 'HookFeePaid on public SENTRY trades excluding fees recycled through ledger buybacks.',
+      'GM/SENTRY Swap Fees': 'GM charged in both directions since December 26, 2026, counted at accrual without counting later ETH distributions.',
       'Hook Fees': 'AppFeePaid, ReflectionPaid, LpFeeAccrued and FeePaid allocations from launch hooks.',
       'Router Fees': 'Emitted router fees plus the immutable Ink WETH router fee derived from actual buy payments/WETH withdrawals. Nested buys require verified call traces.',
       'Collected LP Fees': 'Factory/vault FeesCollected events, excluding migration principal, in both actual currencies. Recognized on collection; accrued but uncollected fees are excluded.',
       'Bundle Fees': 'Flat bundle-buy service payments, measured by BundleFeePaid rather than an assumed dollar price.',
     },
-    Revenue: { ...treasury, ...stakers, 'V5 Platform Fees': 'Platform slot after fund allocation and internal hook fees. Includes funds reserved for SENTRY purchases.' },
-    ProtocolRevenue: { ...treasury, 'V5 Platform Fees': 'Slot zero retained by the Safe after PlatformFeeSplit and BuybackReserved. Prior discretionary remittances are not new fees.' },
+    Revenue: { ...treasury, ...stakers, 'V5 Platform Fees': 'Direct platform credits and buyback reserves after separating the fund allocation and internal swap fees.' },
+    ProtocolRevenue: { ...treasury, 'V5 Platform Fees': 'Direct treasury credits in ETH or SENTRY after separating fund and buyback allocations.' },
     HoldersRevenue: { ...stakers, 'SENTRY Buybacks': 'ETH spent on BuybackFilled, less the matching internal hook fee already attributed to its recipients.' },
     SupplySideRevenue: {
       'Creator Fees': 'Exact legacy hook/router creator allocations and emitted factory/vault creator payouts.',
@@ -289,7 +292,6 @@ const adapter: SimpleAdapter = {
       'Liquidity Reinvestment': 'Hook fees earmarked for permanent launch-pool liquidity.',
       'Referral Fees': 'Referral payments from router fees.',
       'V5 Recipient Fees': 'Creator and optional credits in their emitted currency plus stock conversion allocations.',
-      'Ink Ecosystem Fund': 'PlatformFeeSplit and HookFeePaid fund shares at accrual. Subsequent transfers are excluded.',
     },
   },
 };
