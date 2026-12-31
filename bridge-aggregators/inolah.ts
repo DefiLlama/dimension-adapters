@@ -27,6 +27,10 @@ const adapter: SimpleAdapter = {
     // INOLAH started routing on Ethereum on 2026-12-18; no cross-chain transfer has left it
     // yet, but swaps do, so the source chain is covered here too.
     [CHAIN.ETHEREUM]: { start: "2026-12-18" },
+    [CHAIN.SOLANA]: { start: "2026-12-19" }, // first swap routed on Solana, by Radar
+    [CHAIN.BASE]: { start: "2026-12-20" },
+    [CHAIN.BSC]: { start: "2026-12-20" },
+    [CHAIN.ROBINHOOD]: { start: "2026-12-20" },
   },
   doublecounted: true, // transfers are executed by LI.FI, which is listed itself
   methodology: {
