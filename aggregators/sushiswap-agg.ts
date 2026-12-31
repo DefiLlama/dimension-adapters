@@ -459,7 +459,7 @@ interface Log {
   amountOut: string;
   blockNumber: number;
   logIndex: number;
-  countOutputSide?: boolean;
+  countOutputSide: boolean;
 }
 
 // A sender/recipient pair repeating near-identical losing round trips in one window is wash trading, not routed volume.
@@ -538,11 +538,8 @@ const fetch: FetchV2 = async ({ getLogs, createBalances, chain }): Promise<Fetch
     logs = logs.concat(routeLogs.map((log: any) => ({ ...log, ...log.args, countOutputSide })))
   }
 
-  await addRouteLogs(RP4_ADDRESS[chain], ROUTE_RP45_EVENT)
-  // RP5's Route.amountIn is realAmountIn: the amount used by the first route command, which is in the
-  // intermediate token's units when the caller pre-funds the router (RedSnwapper runs the first leg
-  // itself, e.g. USDC->WETH, then hands RP5 the WETH under the user's tokenIn). Count RP5 by its exact
-  // tokenOut amount instead; amountOut is the balance delta delivered to `to`.
+  // RP4/RP5 amountIn can be in an intermediate token's units instead of tokenIn's; amountOut is always in tokenOut units
+  await addRouteLogs(RP4_ADDRESS[chain], ROUTE_RP45_EVENT, true)
   await addRouteLogs(RP5_ADDRESS[chain], ROUTE_RP45_EVENT, true)
   await addRouteLogs(RP6_ADDRESS[chain], ROUTE_RP6_EVENT)
   await addRouteLogs(RP7_ADDRESS[chain], ROUTE_RP7_EVENT)
