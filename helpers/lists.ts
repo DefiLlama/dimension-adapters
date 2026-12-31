@@ -213,6 +213,23 @@ export const DefaultDexTokensBlacklisted: Record<string, Array<string>> = {
   ],
 };
 
+// Wallets of one operator trading its own fake-ticker tokens (OpenAI, Muse, Paper...) against USDC in Base Aerodrome and
+// Aero Slipstream pools, one wallet after another since 2026-07-30. Each got back the USDC it paid into the pools
+// (e.g. $540.5M in, $540.5M out for the first), and is the recipient of its swaps.
+export const AERO_WASH_WALLETS = new Set([
+  "0xc93e85f0a137c891ecd0c35682a26b2ffe3544d8", // 2026-07-30 to 2026-09-03
+  "0x2ca9c4e54c65be73809d227759274a25c6458a44", // 2026-07-30 to 2026-09-03
+  "0x06e8821b621ae30ebcbd22f2079dde7888d36792", // 2026-09-03 to 2026-09-24
+  "0x72cbf4a018ed7f4aef14b88db3714faf9e088629", // 2026-09-24 to 2026-10-03
+  "0x969f5efc408400048e921bd8d5b0a148167a77a9", // 2026-10-03 to 2026-11-10
+  "0x1b184bf6610a4af9bdd272101037d4c1a9f9ff3c", // 2026-11-11 to 2026-12-21
+  "0x56db88d636c654428935fbe7fd6ba5deac6b8277", // since 2026-12-23
+  // Second wallets trading the same pools alongside them
+  "0x6c22f865308e4d570243287ad732b889410f9f7b", // 2026-07-30 to 2026-09-03
+  "0x0dbcb4ded99b23d39316d4d922dd44fe314f326c", // 2026-09-03 to 2026-09-23
+  "0xf19efd629e1e5e76d91e4e717f60aedc04aa241e", // 2026-09-24 to 2026-10-03
+]);
+
 export function getDefaultDexTokensBlacklisted(chain: string): Array<string> {
   return DefaultDexTokensBlacklisted[chain]
     ? DefaultDexTokensBlacklisted[chain].map((item) => formatAddress(item))
