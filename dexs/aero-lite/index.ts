@@ -1,7 +1,7 @@
 import * as sdk from '@defillama/sdk'
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
-import { AERO_WASH_WALLETS, getDefaultDexTokensBlacklisted } from '../../helpers/lists';
+import { AERO_WASH_WALLETS, getDexTokensBlacklisted } from '../../helpers/lists';
 import { addOneToken } from '../../helpers/prices';
 import { formatAddress } from '../../utils/utils';
 import PromisePool from "@supercharge/promise-pool";
@@ -41,7 +41,7 @@ const TAPE_ACCUMULATORS = 'function accumulators(address) view returns ((uint40 
 
 // pool -> tokens and creation block, skipping pools with blacklisted tokens
 const getPools = async (options: FetchOptions, factory: string, fromBlock: number) => {
-  const blacklist = new Set(getDefaultDexTokensBlacklisted(options.chain))
+  const blacklist = new Set(await getDexTokensBlacklisted(options))
   const pools: Record<string, { token0: string; token1: string; block: number }> = {}
   const created = await options.getLogs({ target: factory, fromBlock, toBlock: await options.getToBlock(), eventAbi: POOL_CREATED, onlyArgs: false, cacheInCloud: true })
   for (const { args: { token0, token1, pool }, blockNumber } of created) {
