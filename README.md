@@ -46,6 +46,10 @@ the json report lists missing days separately from recorded zeros. it flags diff
 
 verify flagged dates against the original source before requesting a refill. pricing, filters and rounding can affect both series. this command only reads published data.
 
+## jupiter stats refills
+
+set `JUPITER_BULK_MODE=true` when refilling multiple dates in one process. adapters using `helpers/jupiter-stats.ts` then share one daily breakdown per utc month. each date still needs its own published rows. single-day requests remain the default.
+
 ## Adding custom RPC URLs
 
 Create an `.env` file and add custom RPC URLs using the `{CHAIN}_RPC` format (use uppercase chain name):

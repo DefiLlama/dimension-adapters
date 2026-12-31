@@ -1,3 +1,4 @@
+import { getEnv } from "./env"
 import { FetchOptions } from "../adapters/types"
 import { fetchURLAutoHandleRateLimit } from "../utils/fetchURL"
 
@@ -15,22 +16,44 @@ type StatsRow = {
   netRevenueUsd: number | null
 }
 
-const dayCache: Record<string, Promise<{ asOf: string, data: StatsRow[] }>> = {}
+type StatsResponse = { asOf: string, data: StatsRow[] }
+const cache = new Map<string, Promise<StatsResponse>>()
 
-// One call per day returns every subproduct, shared by all Jupiter adapters in the run.
 async function getDay(day: string) {
-  // Keyless calls are limited to 5 per 10 seconds; the fetch retries after a pause.
-  if (!dayCache[day]) dayCache[day] = fetchURLAutoHandleRateLimit(`${STATS_API}?breakdown=subproduct&interval=daily&from=${day}&to=${day}`, 5)
-    .catch((e: any) => { delete dayCache[day]; throw e })
-  const res = await dayCache[day]
+  const bulk = getEnv('JUPITER_BULK_MODE') === 'true'
+  const from = bulk ? day.slice(0, 7) + '-01' : day
+  let to = day
+  if (bulk) {
+    const end = new Date(from)
+    end.setUTCMonth(end.getUTCMonth() + 1, 0)
+    to = end.toISOString().slice(0, 10)
+  }
+
+  // share in-flight requests across dates and adapters in the same refill
+  const key = `${from}:${to}`
+  let request = cache.get(key)
+  if (!request) {
+    request = fetchURLAutoHandleRateLimit(`${STATS_API}?breakdown=subproduct&interval=daily&from=${from}&to=${to}`, 5)
+    cache.set(key, request)
+  }
+  try {
+    return publishedRows(await request, day)
+  } catch (error) {
+    if (cache.get(key) === request) cache.delete(key)
+    throw error
+  }
+}
+
+function publishedRows(res: StatsResponse, day: string) {
   if (!res?.asOf || !Array.isArray(res.data)) throw new Error(`Jupiter stats API: no response for ${day}`)
   // Released with a two-day lag. The asOf day itself is still being filled: on 2026-12-10 the asOf day 2026-12-07 had
   // no Perps, Lend or JupUSD rows and a fifth of the Aggregator's usual fees, so only days before asOf are published.
   if (day >= res.asOf) throw new Error(`Jupiter stats API: ${day} is not published yet (asOf ${res.asOf})`)
   // Perps and Lend have a row on every day since 2026-01-01: a day without one is not fully published.
+  const rows = res.data.filter(row => row.date === day)
   for (const anchor of ['Perps/perps', 'Lend/lend'])
-    if (!res.data.some((row) => `${row.product}/${row.subproduct}` === anchor)) throw new Error(`Jupiter stats API: ${day} has no ${anchor} row, the day is incomplete`)
-  return res.data
+    if (!rows.some((row) => `${row.product}/${row.subproduct}` === anchor)) throw new Error(`Jupiter stats API: ${day} has no ${anchor} row, the day is incomplete`)
+  return rows
 }
 
 // Throws if the day is not published yet. Called before a Dune or Allium query so an unpublished day costs nothing.
