@@ -240,13 +240,13 @@ const btrFetch = (config: BtrConfig) => async (options: FetchOptions) => {
 
 const methodology = {
   Volume:
-    "Input-token amount (amountIn) of every swap on BTR pools, read from the pool swap event (Swapped before the v14 upgrade, Swap14 from block 128886293 on) and counted once per swap, including the protocol's own coop-arbitrage fills (CoopArb). Plus every liability conversion (LiabilitySwapped), counted once on its output leg: a cross-asset withdrawal (withdrawTo into another token) counts the token it paid out, read from its paired Withdrawn; a swapLiability counts the value of the claim it minted.",
+    "Input-token amount of every swap on BTR pools, counted once and valued at market prices, including CoopArb arbitrage fills (Swapped before the v14 upgrade, Swap14 after). Liability conversions count once on their output leg: cross-asset exits at the amount paid out, and swapLiability at the minted claim's value.",
   Fees:
-    "Swap fee charged on the output token of each swap (protocol share plus LP share), read from the pool swap event (Swapped, or Swap14 from the v14 upgrade on), plus the route-only fee a liability conversion logs on LiabilitySwapped. The coverage toll a swap may pay when it drains a leg below its coverage floor, and the coverage and debit tolls a conversion logs, stay in the leg's reserves as a buffer and are not counted.",
-  UserFees: "All swap fees are paid by the swapper.",
-  Revenue: "Protocol share (protoFee) of the swap fee.",
-  ProtocolRevenue: "The protocol share (protoFee) of the swap fee goes to the BTR treasury.",
-  SupplySideRevenue: "LP share (lpFee) of the swap fee, accrued to the liquidity providers of the output leg.",
+    "Swap fee charged on the output token of each swap, split into protocol share (protoFee) and LP share (lpFee), and read from the pool swap event (Swapped or Swap14), plus the route-only fee on LiabilitySwapped when present. Coverage and debit tolls stay in leg reserves and are not counted.",
+  UserFees: "All swap and conversion fees are paid by the user.",
+  Revenue: "Protocol share (protoFee) of swap fees and liability-conversion route fees.",
+  ProtocolRevenue: "Protocol share (protoFee) of swap and conversion fees, sent to the BTR treasury.",
+  SupplySideRevenue: "LP share (lpFee) of swap and conversion fees, accrued to liquidity providers of the output leg.",
 };
 
 const breakdownMethodology = {
