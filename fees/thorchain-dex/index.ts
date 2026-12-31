@@ -123,6 +123,16 @@ const fetch: any = async (options: FetchOptions) => {
   // The denominator is restricted to the chains we track, so the shares re-normalise to 1 and the network-wide
   // total is preserved.
   const dateStr = new Date(options.startOfDay * 1000).toISOString().slice(0, 10);
+  const feeds: [string, any[] | null, string][] = [
+    ['income-expenses', incomeExpenses, 'DAY'],
+    ['swap-volume-fees-by-chain', volumeByChain, 'DATE'],
+    ['daily-affiliate-fees', affiliateByDay, 'DAY'],
+  ];
+  const unpublished = feeds
+    .filter(([, rows, key]) => rows && !rows.some((r: any) => r[key].slice(0, 10) >= dateStr))
+    .map(([name]) => name);
+  if (unpublished.length)
+    throw new Error(`thorchain-dex: raynalytics has not published ${unpublished.join(', ')} for ${dateStr} yet`);
   const incomeRow = incomeExpenses.find((r: any) => r.DAY.slice(0, 10) === dateStr);
 
   const trackedSymbols = new Set(Object.values(chainConfig).flatMap((c: any) => [c.symbol, ...(c.extraSymbols || [])]));
