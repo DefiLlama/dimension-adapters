@@ -1,6 +1,9 @@
+import { ChainApi } from "@defillama/sdk";
 import ADDRESSES from '../helpers/coreAssets.json'
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
+import { getLlammaLiquidations } from "../helpers/curve/liquidations";
+import { METRIC } from "../helpers/metrics";
 
 type ChainConfig = {
   factory: string;
@@ -32,6 +35,8 @@ const LABELS = {
   veCRVHoldersRevenue: 'crvUSD Fees To veCRV Holders',
   AmmSwapFees: 'crvUSD AMM Swap Fees',
   AmmSwapFeesToBorrowers: 'crvUSD AMM Swap Fees To Borrowers',
+  LiquidationFees: METRIC.LIQUIDATION_FEES,
+  LiquidationFeesToLiquidators: 'Liquidation Fees To Liquidators',
 }
 
 const fetch = async (options: FetchOptions) => {
@@ -145,6 +150,22 @@ const fetch = async (options: FetchOptions) => {
     }
   });
 
+  // no fixed penalty: the liquidator repays the debt and takes the position, so the borrower loses what it is worth above the debt
+  const liquidations = await getLlammaLiquidations(options, controllers);
+  const collaterals: string[] = await fromApi.fetchList({ target: chainConfig.factory, lengthAbi: 'n_collaterals', itemAbi: 'collaterals' });
+  const decimals = await toApi.multiCall({ abi: 'erc20:decimals', calls: collaterals });
+  for (const [i, logs] of liquidations.entries()) {
+    for (const { args, blockNumber } of logs) {
+      // the AMM's own price at that block, as prices move fast during liquidations and sfrxETH has days without a price
+      const price = await new ChainApi({ chain, block: blockNumber }).call({ target: amms[i], abi: 'uint256:price_oracle' });
+      const collateralValue = BigInt(args.collateral_received) * BigInt(price) / 10n ** BigInt(decimals[i]);
+      const loss = collateralValue + BigInt(args.stablecoin_received) - BigInt(args.debt);
+      if (loss <= 0n) continue; // worth less than the debt: nothing left to lose
+      dailyFees.add(chainConfig.crvusd, loss, LABELS.LiquidationFees);
+      dailySupplySideRevenue.add(chainConfig.crvusd, loss, LABELS.LiquidationFeesToLiquidators);
+    }
+  }
+
   return {
     dailyFees,
     dailyRevenue,
@@ -162,17 +183,18 @@ const adapter: SimpleAdapter = {
   chains: [CHAIN.ETHEREUM],
   start: '2023-05-15',
   methodology: {
-    Fees: 'All borrow interest paid by borrowers, plus swap fees from the LLAMMA liquidation AMMs, without the higher fee charged after a fast price move.',
+    Fees: 'All borrow interest paid by borrowers, plus swap fees from the LLAMMA liquidation AMMs, without the higher fee charged after a fast price move, plus what borrowers lose to liquidators in hard liquidations. Loans closed by their own borrower are not counted.',
     Revenue: 'All borrow interest go to protocol treasury + veCRV holders.',
     ProtocolRevenue: 'Revenue share to protocol treasury.',
     HoldersRevenue: 'Revenue share to veCRV holders.',
-    SupplySideRevenue: 'Revenue share to scrvUSD stakers, plus AMM swap fees, which go to borrowers.',
+    SupplySideRevenue: 'Revenue share to scrvUSD stakers, plus AMM swap fees, which go to borrowers, plus liquidation fees, which go to liquidators.',
   },
   breakdownMethodology: {
     Fees: {
       [LABELS.BorrowInterest]: 'Borrow interest fees collected and distributed through the FeeSplitter contract (post Oct 2024) and from controller contracts via CollectFees events (pre FeeSplitter).',
       [LABELS.ManagementFees]: 'Uncollected admin fees accrued in controller contracts between start and end of the period.',
       [LABELS.AmmSwapFees]: 'Swap fees paid by traders in the LLAMMA liquidation AMMs, at the fee set in each AMM contract. The higher fee charged after a fast price move is not counted.',
+      [LABELS.LiquidationFees]: 'What borrowers lose in hard liquidations: the value of the position that the liquidator takes, above the debt repaid for it. Loans closed by their own borrower are not counted.',
     },
     Revenue: {
       [LABELS.BorrowInterest]: 'Borrow interest fees collected and distributed through the FeeSplitter contract (post Oct 2024) and from controller contracts via CollectFees events (pre FeeSplitter).',
@@ -181,6 +203,7 @@ const adapter: SimpleAdapter = {
     SupplySideRevenue: {
       [LABELS.StakingRewards]: 'Revenue share to scrvUSD stakers.',
       [LABELS.AmmSwapFeesToBorrowers]: 'AMM swap fees, which stay in the AMM for the borrowers whose collateral is in it.',
+      [LABELS.LiquidationFeesToLiquidators]: 'What borrowers lose in hard liquidations, kept by the liquidators.',
     },
     HoldersRevenue: {
       [LABELS.veCRVHoldersRevenue]: 'Revenue share to veCRV holders.',

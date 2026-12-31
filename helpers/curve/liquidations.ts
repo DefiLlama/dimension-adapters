@@ -6,8 +6,26 @@ const Liquidate = 'event Liquidate(address indexed liquidator, address indexed u
 
 export type LlammaMarket = { controller: string; collateral: string; borrowed: string }
 
-type LiquidateEvent = { liquidator: string; user: string; collateral_received: bigint; stablecoin_received: bigint; debt: bigint }
+type LiquidateLog = {
+  blockNumber: number
+  transactionHash: string
+  args: { liquidator: string; user: string; collateral_received: bigint; stablecoin_received: bigint; debt: bigint }
+}
 type NewVaultEvent = { id: bigint; collateral_token: string; borrowed_token: string; vault: string; controller: string; amm: string; price_oracle: string; monetary_policy: string }
+
+/**
+ * Lists the hard liquidations of each LLAMMA controller in the fetch window.
+ * @param excludeTxHashes optional transaction hashes to exclude (e.g. exploit liquidations)
+ * @returns one list of Liquidate logs per controller, in the order of controllers
+ */
+export async function getLlammaLiquidations(options: FetchOptions, controllers: string[], excludeTxHashes: string[] = []): Promise<LiquidateLog[][]> {
+  const excludedTxs = new Set(excludeTxHashes.map((h) => h.toLowerCase()))
+  const logs: LiquidateLog[][] = await options.getLogs({ targets: controllers, eventAbi: Liquidate, flatten: false, onlyArgs: false })
+  return logs.map((controllerLogs) => controllerLogs.filter(({ transactionHash, args }) =>
+    !excludedTxs.has(transactionHash.toLowerCase())
+    // liquidate() called by the borrower on their own loan skips the health check, it is a voluntary close, not a liquidation
+    && args.liquidator.toLowerCase() !== args.user.toLowerCase()))
+}
 
 /**
  * Sums hard liquidations across LLAMMA controllers for the fetch window.
@@ -19,22 +37,12 @@ export async function fetchLlammaLiquidations(options: FetchOptions, markets: Ll
   const dailyCollateralLiquidated = options.createBalances()
   if (!markets.length) return { dailyCollateralLiquidated }
 
-  const excludedTxs = new Set(excludeTxHashes.map((h) => h.toLowerCase()))
-  const logs = await options.getLogs({
-    targets: markets.map((m) => m.controller),
-    eventAbi: Liquidate,
-    flatten: false,
-    onlyArgs: excludedTxs.size === 0,
-  })
-  logs.forEach((events: any[], i: number) => {
+  const liquidations = await getLlammaLiquidations(options, markets.map((m) => m.controller), excludeTxHashes)
+  liquidations.forEach((logs, i) => {
     const { collateral, borrowed } = markets[i]
-    for (const raw of events) {
-      if (excludedTxs.size > 0 && excludedTxs.has(String(raw.transactionHash).toLowerCase())) continue
-      const event: LiquidateEvent = excludedTxs.size > 0 ? raw.args : raw
-      // liquidate() called by the borrower on their own loan skips the health check, it is a voluntary close, not a liquidation
-      if (event.liquidator.toLowerCase() === event.user.toLowerCase()) continue
-      dailyCollateralLiquidated.add(collateral, event.collateral_received)
-      dailyCollateralLiquidated.add(borrowed, event.stablecoin_received)
+    for (const { args } of logs) {
+      dailyCollateralLiquidated.add(collateral, args.collateral_received)
+      dailyCollateralLiquidated.add(borrowed, args.stablecoin_received)
     }
   })
 
