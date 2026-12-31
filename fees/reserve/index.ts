@@ -186,7 +186,16 @@ const fetch = async (options: FetchOptions) => {
     permitFailure: true
   });
 
+  const stRsrSupplyBeforeList = await options.fromApi.multiCall({
+    calls: stRsrList,
+    abi: 'uint256:totalSupply',
+    permitFailure: true
+  });
+
   stRsrList.forEach((_, index: any) => {
+    // Reserve's stRSR resets its exchange rate to 1e18 while totalSupply is zero, so the rate delta
+    // across a window that starts empty is a reset, not a reward or a loss for stakers.
+    if (!Number(stRsrSupplyBeforeList[index])) return;
     const revenue = (stExchangeRateAfter[index] - stRsrExchangeRateBefore[index]) * (stRsrSupplyList[index] / 1e36);
     dailyHoldersRevenue.addCGToken("reserve-rights-token", revenue, METRIC.STAKING_REWARDS);
     dailyFees.addCGToken("reserve-rights-token", revenue, METRIC.STAKING_REWARDS);
