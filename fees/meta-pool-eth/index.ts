@@ -22,7 +22,6 @@ const BPS = 10000;
 const abi = {
     rewardsFee: 'uint16:rewardsFee',
     depositFee: 'uint16:depositFee',
-    liquidUnstakePool: 'address:liquidUnstakePool',
     deposit: 'event Deposit (address indexed sender, address indexed owner, uint256 assets, uint256 shares)',
 }
 
@@ -43,9 +42,8 @@ const fetch = async (options: FetchOptions) => {
     yields.forEach(({ asset, yieldAmount }, i) => {
         if (!asset || !yieldAmount) return
         // reportEpochs mints the fee as new shares, so the share price only grows by what is left for holders.
-        // No fee is taken when a report lowers the balance.
         const feeRate = Number(rewardsFees[i]) / BPS
-        const protocolFee = yieldAmount > 0 ? yieldAmount * feeRate / (1 - feeRate) : 0
+        const protocolFee = yieldAmount * feeRate / (1 - feeRate)
         dailyFees.add(asset, yieldAmount + protocolFee, METRIC.STAKING_REWARDS)
         dailyRevenue.add(asset, protocolFee, METRIC.STAKING_REWARDS)
         dailySupplySideRevenue.add(asset, yieldAmount, METRIC.STAKING_REWARDS)
@@ -54,11 +52,8 @@ const fetch = async (options: FetchOptions) => {
     if (spethDeployed) {
         const depositFee = Number(await options.toApi.call({ target: SPETH, abi: abi.depositFee }))
         if (depositFee > 0) {
-            // _deposit charges no fee when the protocol's own unstake pool is the caller
-            const liquidUnstakePool = String(await options.toApi.call({ target: SPETH, abi: abi.liquidUnstakePool })).toLowerCase()
             const deposits = await options.getLogs({ target: SPETH, eventAbi: abi.deposit })
-            for (const { sender, assets } of deposits) {
-                if (String(sender).toLowerCase() === liquidUnstakePool) continue
+            for (const { assets } of deposits) {
                 const fee = BigInt(assets) * BigInt(depositFee) / BigInt(BPS)
                 dailyFees.add(ADDRESSES.ethereum.WETH, fee, METRIC.DEPOSIT_WITHDRAW_FEES)
                 dailyUserFees.add(ADDRESSES.ethereum.WETH, fee, METRIC.DEPOSIT_WITHDRAW_FEES)
@@ -106,7 +101,7 @@ const adapter: SimpleAdapter = {
             [METRIC.STAKING_REWARDS]: 'ETH staking rewards left to mpETH and spETH holders.',
         },
     },
-    allowNegativeValue: true, // yields can be negative
+    allowNegativeValue: true, // a report can come in below the rewards estimated since the last one
 }
 
 export default adapter
