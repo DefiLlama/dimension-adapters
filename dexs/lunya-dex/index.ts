@@ -45,7 +45,7 @@ async function fetch(options: FetchOptions) {
   const { api, toApi, chain, createBalances } = options;
   // Queried straight through the sdk, as uniswap-v4 and zora-sofi do, so the window can be split:
   // Arc is not on the indexer and its public endpoints cap a log query well below a day of blocks.
-  const fromBlock = Number(options.fromApi.block);
+  const fromBlock = Number(await options.getFromBlock());
   const toBlock = Number(options.toApi.block);
   const dailyVolume = createBalances();
   const dailyFees = createBalances();
@@ -87,13 +87,16 @@ async function fetch(options: FetchOptions) {
   const pools = [...Object.keys(filteredNormal), ...Object.keys(filteredLowFee)];
 
   if (pools.length) {
+    const poolSet = new Set(pools);
     const feeTokens = await toApi.multiCall({ abi: abiFeeToken, calls: pools });
-    // GROUPED HERE, NOT BY THE SDK. With maxBlockRange the sdk splits by block range before it splits by
-    // target, so flatten: false nests range -> pool -> log rather than pool -> log, and an hourly window
-    // (~7,200 blocks) always splits. Take the flat list with each log's address and group it instead.
-    const swapLogs = await getEventLogs({ chain, targets: pools, eventAbi: eventSwap, fromBlock, toBlock, entireLog: true, parseLog: true, onlyArgs: false, maxBlockRange: MAX_BLOCK_RANGE });
+    // Fetch Swap events in one topic-filtered query per block slice instead of one query per pool.
+    const swapLogs = await getEventLogs({ chain, noTarget: true, eventAbi: eventSwap, fromBlock, toBlock, entireLog: true, parseLog: true, onlyArgs: false, maxBlockRange: MAX_BLOCK_RANGE });
     const logsByPool: Record<string, any[]> = {};
-    for (const log of swapLogs) (logsByPool[String(log.address ?? log.source).toLowerCase()] ??= []).push(log.args);
+    for (const log of swapLogs) {
+      const addr = String(log.address ?? log.source ?? '').toLowerCase();
+      if (!poolSet.has(addr)) continue;
+      (logsByPool[addr] ??= []).push(log.args);
+    }
 
     pools.forEach((pool, i) => {
       const logs = logsByPool[pool] ?? [];

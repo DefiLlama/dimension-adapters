@@ -1,6 +1,7 @@
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import fetchURL from "../utils/fetchURL";
+import { getOnagiSplit } from "../helpers/onagi";
 
 // Onagi (https://onagi.si) perps are Lighter perps on Robinhood Chain (the venue tracked by dexs/lighter-rh),
 // routed through Onagi's Lighter integrator account. Lighter's public partner stats return the volume of the
@@ -9,12 +10,7 @@ const PARTNER_STATS = "https://api.rh.lighter.xyz/api/v1/partnerStats";
 // Onagi's Lighter integrator account (fee recipient approved by every Onagi trader, see https://onagi.si/docs)
 const ONAGI_ACCOUNT_INDEX = 22388;
 
-// Onagi pools these fees with its other income (fees/onagi.ts, onagi-predict in factory/polymarket.ts) and splits
-// all of it the same way: 50% paid to ONAGI holders in USDG, 25% buys ONAGI and burns it, 25% treasury
-// (split.payoutBps / buybackBps / treasuryBps in https://onagi.si/data/cycles.json).
-const HOLDERS_PAYOUT_SHARE = 0.5;
-const BUYBACK_BURN_SHARE = 0.25;
-const TREASURY_SHARE = 0.25;
+// Onagi pools these fees with its other income (fees/onagi.ts, onagi-predict) and splits it per cycle (helpers/onagi.ts).
 
 const LABELS = {
   PERPS_TRADING_FEES: "Perps Trading Fees",
@@ -33,8 +29,11 @@ const fetch = async (options: FetchOptions) => {
   dailyVolume.addUSDValue(Number(stats.total_volume));
   dailyFees.addUSDValue(Number(stats.total_fees_earned), LABELS.PERPS_TRADING_FEES);
 
-  dailyHoldersRevenue.addBalances(dailyFees.clone(HOLDERS_PAYOUT_SHARE), LABELS.HOLDER_PAYOUTS);
-  dailyHoldersRevenue.addBalances(dailyFees.clone(BUYBACK_BURN_SHARE), LABELS.BUYBACK_BURN);
+  const split = await getOnagiSplit(options);
+  const dailyProtocolRevenue = options.createBalances();
+  if (split.payout) dailyHoldersRevenue.addBalances(dailyFees.clone(split.payout), LABELS.HOLDER_PAYOUTS);
+  if (split.buybackBurn) dailyHoldersRevenue.addBalances(dailyFees.clone(split.buybackBurn), LABELS.BUYBACK_BURN);
+  if (split.kept) dailyProtocolRevenue.addBalances(dailyFees.clone(split.kept), LABELS.TREASURY);
 
   return {
     dailyVolume,
@@ -42,7 +41,7 @@ const fetch = async (options: FetchOptions) => {
     dailyUserFees: dailyFees.clone(),
     dailyRevenue: dailyFees.clone(),
     dailyHoldersRevenue,
-    dailyProtocolRevenue: dailyFees.clone(TREASURY_SHARE, LABELS.TREASURY),
+    dailyProtocolRevenue,
   };
 };
 
@@ -58,8 +57,8 @@ const adapter: SimpleAdapter = {
     Fees: "Onagi's integrator fee on Lighter perps trades routed through Onagi, from Lighter's partner stats.",
     UserFees: "Onagi's integrator fee, paid by traders on top of Lighter's own fees on perps trades routed through Onagi.",
     Revenue: "All of Onagi's integrator fee on Lighter perps trades, kept by Onagi.",
-    HoldersRevenue: "75% of Onagi's perps integrator fee: 50% is paid to eligible ONAGI holders in USDG and 25% buys ONAGI and sends it to the burn address. Computed from Onagi's published split.",
-    ProtocolRevenue: "25% of Onagi's perps integrator fee goes to the Onagi treasury.",
+    HoldersRevenue: "The share of Onagi's perps integrator fee that goes to ONAGI holders: USDG paid to eligible holders and ONAGI bought and sent to the burn address. The shares are read for each period from the split Onagi records on every cycle in https://onagi.si/data/cycles.json.",
+    ProtocolRevenue: "The rest of Onagi's perps integrator fee, kept by Onagi, per the same published split.",
   },
   breakdownMethodology: {
     Fees: {
@@ -72,11 +71,11 @@ const adapter: SimpleAdapter = {
       [LABELS.PERPS_TRADING_FEES]: "All perps integrator fees, kept by Onagi.",
     },
     HoldersRevenue: {
-      [LABELS.HOLDER_PAYOUTS]: "50% of perps integrator fees, paid to eligible ONAGI holders in USDG.",
-      [LABELS.BUYBACK_BURN]: "25% of perps integrator fees, used to buy ONAGI and burn it.",
+      [LABELS.HOLDER_PAYOUTS]: "split.payoutBps share of perps integrator fees, paid to eligible ONAGI holders in USDG.",
+      [LABELS.BUYBACK_BURN]: "split.buybackBps share of perps integrator fees, used to buy ONAGI and burn it.",
     },
     ProtocolRevenue: {
-      [LABELS.TREASURY]: "25% of perps integrator fees, kept by the Onagi treasury.",
+      [LABELS.TREASURY]: "The rest of perps integrator fees (split.treasuryBps and any other share Onagi keeps).",
     },
   },
 };

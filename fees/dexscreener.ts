@@ -19,6 +19,8 @@ const sol = async (options: FetchOptions) => {
             'AJENSD55ZJBwipZnEf7UzW2pjxex1cV2jSKPz7aMwJo5',
             '21wG4F3ZR8gwGC47CkpD6ySBUgH9AABtYMBWFiYdTTgv',
         ],
+        // $2.78M in three lump USDC transfers, listing and boost payments are ~$300 to ~$4K
+        blacklists: ['Gm6JVf2okKBa3HFv5MEJztHqWoRs9RS7RP5yvP4k9Cz'],
     })
     return { dailyFees, dailyRevenue: dailyFees, dailyProtocolRevenue: dailyFees }
 }

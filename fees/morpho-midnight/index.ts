@@ -13,9 +13,11 @@ import { getConfig } from "../../helpers/cache";
 //   sellerAssets - loan tokens the borrower (seller) receives now
 // From these the whole fee decomposition is exact (see Midnight.sol: on every take
 // `claimableSettlementFee[loanToken] += buyerAssets - sellerAssets`):
-//   borrower interest   = units - sellerAssets   (face value minus what the borrower received)
+//   borrower interest   = units - sellerAssets   (face value minus what the borrower received;
+//                         booked on the new-debt share of units, see fetch)
 //   settlement fee      = buyerAssets - sellerAssets  (taker-paid spread kept by the protocol)
-//   continuous fee      = buyerPendingFeeIncrease     (per-second fee on the new lender credit)
+//   continuous fee      = buyerPendingFeeIncrease - sellerPendingFeeDecrease
+//                         (fee committed on the buyer's credit minus the seller's cancelled commitment)
 //   lender net yield    = interest - settlement fee - continuous fee
 //
 // Recognition: the interest of a zero-coupon trade is locked in at execution, so it is recognized
@@ -43,6 +45,48 @@ const MidnightConfigs: Record<string, MidnightConfig> = {
     fromBlock: 25798183,
     start: "2026-08-20",
   },
+  [CHAIN.ARBITRUM]: {
+    chainId: 42161,
+    midnight: "0xD2bBF921881c5BeF86D6181EaEd3da7c4661ccfE",
+    fromBlock: 523873663,
+    start: "2026-11-13",
+  },
+  [CHAIN.ARC]: {
+    chainId: 5042,
+    midnight: "0x208786922BE56fDE2D1Fa60e6b9eC5D723e8d7b0",
+    fromBlock: 20320779,
+    start: "2026-09-11",
+  },
+  [CHAIN.ROBINHOOD]: {
+    chainId: 4663,
+    midnight: "0x6120765Ba5336150BbdDdD0Cd9108B5bFD369632",
+    fromBlock: 65366296,
+    start: "2026-09-17",
+  },
+  [CHAIN.TEMPO]: {
+    chainId: 4217,
+    midnight: "0x31Ff800b0FA4AA42071d4ae9D0392e84f256D83D",
+    fromBlock: 42413205,
+    start: "2026-10-03",
+  },
+};
+
+// Dated surgical exclusions, same shape as fees/morpho.
+const blacklistedMarketIds: Record<string, Array<{ from: string; id: string }>> = {};
+// Undated trust overrides; treated as listed for the size check.
+const trustedMarketIds: Record<string, Array<string>> = {};
+
+const YEAR = BigInt(365 * 24 * 60 * 60);
+// 100% APR; tenor is measured from the window start and capped at one year.
+const MAX_TAKE_APR_INTEREST_USD = 1000;
+// Per-fetch-window alarm: per-chain USD cap on unlisted new-debt interest, above stored unlisted history.
+const MAX_UNLISTED_INTEREST_USD: Record<string, number> = {
+  [CHAIN.ETHEREUM]: 20000,
+  [CHAIN.BASE]: 2000,
+  [CHAIN.ARBITRUM]: 2000,
+  [CHAIN.ARC]: 2000,
+  [CHAIN.ROBINHOOD]: 2000,
+  [CHAIN.TEMPO]: 2000,
 };
 
 const eventAbis = {
@@ -54,30 +98,31 @@ const eventAbis = {
 const MORPHO_API = "https://api.morpho.org/v0/midnight";
 
 const methodology = {
-  Fees: "Total borrow interest paid by borrowers: for every trade, the face value of the debt (units) minus the loan tokens the borrower received (sellerAssets), i.e. the fixed-rate discount locked in at execution.",
-  Revenue: "Protocol fees kept by Morpho: the settlement fee (taker-paid spread on each trade) plus the continuous fee accrued on new lender credit. Both are disabled at launch, so Revenue is currently 0.",
-  ProtocolRevenue: "Same as Revenue: settlement fee plus continuous fee. Currently 0 while both fees are disabled.",
-  SupplySideRevenue: "Interest distributed to lenders: total borrow interest minus the protocol settlement and continuous fees.",
+  Fees: "Fixed-rate interest borrowers pay on new loans in every Midnight market, including unlisted markets (face value repaid at maturity minus the amount borrowed), counted in full on the day the loan is made; resales of existing loans and early repayments add none.",
+  Revenue: "Morpho's settlement fee on every trade plus its continuous fee on lender credit; both are currently 0.",
+  ProtocolRevenue: "All revenue goes to Morpho: the settlement fee on every trade plus the continuous fee on lender credit; both are currently 0.",
+  SupplySideRevenue: "Interest earned by lenders: borrower interest minus Morpho's settlement and continuous fees.",
 }
 
 const breakdownMethodology = {
   Fees: {
-    [METRIC.BORROW_INTEREST]: "Face value (units) minus proceeds to the borrower (sellerAssets) on every trade in listed markets.",
+    [METRIC.BORROW_INTEREST]: "Interest borrowers pay on new loans in every Midnight market, including unlisted markets (face value minus the amount borrowed), counted on the day the loan is made; resales and early repayments add none.",
   },
   Revenue: {
-    [METRIC.PROTOCOL_FEES]: "Settlement fee (buyerAssets - sellerAssets) plus continuous fee (buyerPendingFeeIncrease) per trade. Currently 0.",
+    [METRIC.PROTOCOL_FEES]: "Settlement fee on every trade plus the continuous fee on lender credit; currently 0.",
   },
   ProtocolRevenue: {
-    [METRIC.PROTOCOL_FEES]: "Settlement fee plus continuous fee per trade. Currently 0.",
+    [METRIC.PROTOCOL_FEES]: "Settlement fee on every trade plus the continuous fee on lender credit, kept by Morpho; currently 0.",
   },
   SupplySideRevenue: {
-    [METRIC.BORROW_INTEREST]: "Borrow interest net of protocol settlement and continuous fees, distributed to lenders.",
+    [METRIC.BORROW_INTEREST]: "Borrower interest minus Morpho's settlement and continuous fees, earned by lenders.",
   },
 }
 
-// Scope mirrors the Part-1 TVL adapter (DefiLlama-Adapters projects/morpho-midnight): only markets
-// flagged `listed` by the Morpho API trust layer. This is a single filter that can be dropped later
-// to cover every Midnight market (DefiLlama blacklist-style).
+const isBytes32MarketId = (id: unknown): id is string =>
+  typeof id === "string" && /^0x[0-9a-fA-F]{64}$/.test(id);
+
+// Current Morpho listed set, used only to mark trusted markets.
 async function getListedMarketIds(chainId: number): Promise<Set<string>> {
   const marketIds = await getConfig(`morpho-midnight/markets-${chainId}`, undefined, {
     fetcher: async () => {
@@ -88,7 +133,12 @@ async function getListedMarketIds(chainId: number): Promise<Set<string>> {
         const query = new URLSearchParams({ chain_ids: String(chainId), listed: "true", limit: "100" });
         if (cursor) query.set("cursor", cursor);
         const body = await httpGet(`${MORPHO_API}/markets?${query}`, { headers: { accept: "application/json" } });
-        for (const market of body.data) ids.add(String(market.market_id).toLowerCase());
+        if (!Array.isArray(body.data)) throw new Error("Morpho Midnight listed markets feed is malformed");
+        for (const market of body.data) {
+          const id = market?.market_id;
+          if (!isBytes32MarketId(id)) throw new Error("Morpho Midnight listed markets feed returned a row without market_id");
+          ids.add(id.toLowerCase());
+        }
         cursor = body.cursor ?? undefined;
         if (cursor && seenCursors.has(cursor)) throw new Error("Morpho Midnight API returned a repeated cursor");
         if (cursor) seenCursors.add(cursor);
@@ -97,11 +147,13 @@ async function getListedMarketIds(chainId: number): Promise<Set<string>> {
     },
   });
   if (!Array.isArray(marketIds)) throw new Error("Morpho Midnight listed markets config is unavailable");
+  if (marketIds.some((id: unknown) => !isBytes32MarketId(id)))
+    throw new Error("Morpho Midnight listed markets feed returned a row without market_id");
   return new Set(marketIds);
 }
 
-// Maps each created market id to its loan token, enumerated purely from MarketCreated logs.
-async function getMarketLoanTokens(options: FetchOptions): Promise<Map<string, string>> {
+// Maps each created market id to its loan token and maturity, enumerated purely from MarketCreated logs.
+async function getCreatedMarkets(options: FetchOptions): Promise<Map<string, { loanToken: string; maturity: bigint }>> {
   const { midnight, fromBlock } = MidnightConfigs[options.chain];
   const logs = await options.getLogs({
     target: midnight,
@@ -109,9 +161,14 @@ async function getMarketLoanTokens(options: FetchOptions): Promise<Map<string, s
     fromBlock,
     cacheInCloud: true,
   });
-  const loanTokens = new Map<string, string>();
-  for (const log of logs) loanTokens.set(String(log.id_).toLowerCase(), log.market.loanToken);
-  return loanTokens;
+  const markets = new Map<string, { loanToken: string; maturity: bigint }>();
+  for (const log of logs) {
+    markets.set(String(log.id_).toLowerCase(), {
+      loanToken: log.market.loanToken,
+      maturity: BigInt(log.market.maturity),
+    });
+  }
+  return markets;
 }
 
 const fetch: FetchV2 = async (options: FetchOptions) => {
@@ -120,35 +177,90 @@ const fetch: FetchV2 = async (options: FetchOptions) => {
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  const [loanTokens, listedIds, takes] = await Promise.all([
-    getMarketLoanTokens(options),
+  const [markets, listedIds, takes] = await Promise.all([
+    getCreatedMarkets(options),
     getListedMarketIds(cfg.chainId),
     options.getLogs({ target: cfg.midnight, eventAbi: eventAbis.take }),
   ]);
+  const blacklistedIds = new Set(
+    blacklistedMarketIds[options.chain]?.filter(item => item.from <= options.dateString).map(item => item.id.toLowerCase()) ?? [],
+  );
+  const trustedIds = new Set(
+    (trustedMarketIds[options.chain] ?? []).map(id => id.toLowerCase()),
+  );
+  const windowStart = BigInt(options.fromTimestamp);
+  const highRateInterest: Record<string, { token: string; amount: bigint }> = {};
+  const unlistedInterest = options.createBalances();
+  const unlistedByMarket: Record<string, { token: string; amount: bigint }> = {};
 
   for (const take of takes) {
     const id = String(take.id_).toLowerCase();
-    // Restrict to listed markets that were also created on the configured Midnight contract, so a
-    // listing entry from another deployment can never widen scope.
-    if (!listedIds.has(id)) continue;
-    const loanToken = loanTokens.get(id);
-    if (!loanToken) continue;
+    if (blacklistedIds.has(id)) continue;
+    const market = markets.get(id);
+    if (!market) continue;
 
     const units = BigInt(take.units);
     const buyerAssets = BigInt(take.buyerAssets);
     const sellerAssets = BigInt(take.sellerAssets);
 
-    // Borrower interest: fixed-rate discount locked in at the trade. Recognized on all takes; on
-    // rare secondary trades between lenders this reprices an existing claim rather than originating
-    // new debt (Take.totalUnitsDelta > 0 marks new debt), which is negligible at launch.
-    const interest = units - sellerAssets;
-    // Protocol revenue realized at the trade: settlement-fee spread plus the continuous fee charged
-    // on the new lender credit. Both are 0 while the fees are disabled.
-    const protocolRevenue = (buyerAssets - sellerAssets) + BigInt(take.buyerPendingFeeIncrease);
+    // Borrower interest: fixed-rate discount locked in at the trade, booked only on the share of
+    // units that is new debt. totalUnitsDelta = seller debt increase - buyer debt decrease, so a
+    // take that moves existing credit or debt (0) or repays debt early (< 0) books nothing: its
+    // interest was already booked when that debt was originated.
+    const totalUnitsDelta = BigInt(take.totalUnitsDelta);
+    const newUnits = totalUnitsDelta > 0n ? totalUnitsDelta : 0n;
+    const interest = units > 0n ? (units - sellerAssets) * newUnits / units : 0n;
+    if (newUnits > 0n && units > sellerAssets) {
+      const tradeInterest = units - sellerAssets;
+      let remaining = market.maturity > windowStart ? market.maturity - windowStart : 0n;
+      if (remaining > YEAR) remaining = YEAR;
+      const highApr = sellerAssets === 0n || remaining === 0n
+        || tradeInterest * YEAR > sellerAssets * remaining;
+      if (highApr) {
+        const prev = highRateInterest[id]?.amount ?? 0n;
+        highRateInterest[id] = { token: market.loanToken, amount: prev + interest };
+      }
+      if (!listedIds.has(id) && !trustedIds.has(id)) {
+        unlistedInterest.add(market.loanToken, interest);
+        const prev = unlistedByMarket[id]?.amount ?? 0n;
+        unlistedByMarket[id] = { token: market.loanToken, amount: prev + interest };
+      }
+    }
+    // Protocol revenue realized at the trade: settlement-fee spread plus the continuous fee the buyer
+    // commits net of the seller's cancelled commitment (0 when negative, like early repayments above).
+    // Both are 0 while the fees are disabled.
+    const netPendingFee = BigInt(take.buyerPendingFeeIncrease) - BigInt(take.sellerPendingFeeDecrease);
+    const continuousFee = netPendingFee > 0n ? netPendingFee : 0n;
+    const protocolRevenue = (buyerAssets - sellerAssets) + continuousFee;
 
-    dailyFees.add(loanToken, interest, METRIC.BORROW_INTEREST);
-    dailyRevenue.add(loanToken, protocolRevenue, METRIC.PROTOCOL_FEES);
-    dailySupplySideRevenue.add(loanToken, interest - protocolRevenue, METRIC.BORROW_INTEREST);
+    dailyFees.add(market.loanToken, interest, METRIC.BORROW_INTEREST);
+    dailyRevenue.add(market.loanToken, protocolRevenue, METRIC.PROTOCOL_FEES);
+    dailySupplySideRevenue.add(market.loanToken, interest - protocolRevenue, METRIC.BORROW_INTEREST);
+  }
+
+  const brokenMarkets: Array<string> = [];
+  for (const [id, row] of Object.entries(highRateInterest)) {
+    const balances = options.createBalances();
+    balances.add(row.token, row.amount);
+    const usd = await balances.getUSDValue();
+    if (usd > MAX_TAKE_APR_INTEREST_USD) brokenMarkets.push(`${id} ($${Math.round(usd)})`);
+  }
+  if (brokenMarkets.length)
+    throw new Error(`morpho-midnight ${options.chain}: new-debt Take failed the rate sanity check in ${brokenMarkets.join(', ')}, check the market and add it to blacklistedMarketIds`);
+
+  const unlistedUsd = await unlistedInterest.getUSDValue();
+  const unlistedCap = MAX_UNLISTED_INTEREST_USD[options.chain];
+  if (unlistedCap == null) throw new Error(`morpho-midnight ${options.chain}: missing unlisted interest cap`);
+  if (unlistedUsd > unlistedCap) {
+    const ranked: Array<{ id: string; usd: number }> = [];
+    for (const [id, row] of Object.entries(unlistedByMarket)) {
+      const balances = options.createBalances();
+      balances.add(row.token, row.amount);
+      ranked.push({ id, usd: await balances.getUSDValue() });
+    }
+    ranked.sort((a, b) => b.usd - a.usd);
+    const top = ranked.slice(0, 2).map(row => `${row.id} ($${Math.round(row.usd)})`).join(', ');
+    throw new Error(`morpho-midnight ${options.chain}: unlisted new-debt interest $${Math.round(unlistedUsd)} is above the window cap in ${top}; verify the market; if genuine add it to trustedMarketIds, otherwise to blacklistedMarketIds`);
   }
 
   return {

@@ -1,15 +1,13 @@
-// Changes to this adapter's revenue methodology require further approval before merging:
-// a Trueo market depends on this data.
-
 import { CHAIN } from "../helpers/chains";
 import { FetchOptions, FetchV2, SimpleAdapter } from "../adapters/types";
 import { addOneToken } from "../helpers/prices";
 import { queryDune } from "../helpers/dune";
 import { httpPost } from "../utils/fetchURL";
 import { DUNE_DEX_BLACKLIST_TABLE, getDexTokensBlacklisted } from "../helpers/lists";
+import { METRIC } from "../helpers/metrics";
 import {
-  getEstablishedTokens, getUniV3LogAdapter, washDayStart, WASH_DUST_USD, WASH_MIN_TRADES,
-  WASH_MIN_USD, WASH_TRADES_PER_EOA, WASH_USD_MIN_TRADES_PER_EOA, WASH_USD_PER_EOA,
+  getEstablishedTokens, getPoolsFromSwapLogs, getUniBurnRevenue, getUniV3LogAdapter, uniBurnBreakdownMethodology, uniBurnMethodology, washDayStart, WASH_DUST_USD,
+  WASH_MIN_TRADES, WASH_MIN_USD, WASH_TRADES_PER_EOA, WASH_USD_MIN_TRADES_PER_EOA, WASH_USD_PER_EOA,
 } from "../helpers/uniswap";
 
 // Hybrid variant of old dexs/uniswap-v3.ts.
@@ -19,47 +17,8 @@ import {
 //    rule drops scam/unpriceable tokens, guarding against price manipulation).
 //  - fetchFromOku: long-tail chains Dune lacks, via the Oku API.
 // `blockchain` is the source's own chain slug (Dune name / Oku slug), so both
-// fetchers just read config.blockchain. Buyback/holders-revenue is shared with
-// the on-chain adapter.
-
-const HOLDERS_REVENUE_CONFIG: Record<string, { feeSwitchDate: string | null; firepit: string | null }> = {
-  [CHAIN.ETHEREUM]: { feeSwitchDate: "2025-12-29", firepit: '0x0D5Cd355e2aBEB8fb1552F56c965B867346d6721' },
-  [CHAIN.OPTIMISM]: { feeSwitchDate: "2026-03-08", firepit: '0x94460443Ca27FFC1baeCa61165fde18346C91AbD' },
-  [CHAIN.ARBITRUM]: { feeSwitchDate: "2026-03-08", firepit: '0xB8018422bcE25D82E70cB98FdA96a4f502D89427' },
-  [CHAIN.BASE]: { feeSwitchDate: "2026-03-08", firepit: '0xFf77c0ED0B6b13A20446969107E5867abc46f53a' },
-  [CHAIN.CELO]: { feeSwitchDate: "2026-06-02", firepit: '0x2758FbaA228D7d3c41dD139F47dab1a27bF9bc25' },
-  [CHAIN.WC]: { feeSwitchDate: "2026-03-08", firepit: '0x455e844D286631566cF98D6cb2996149734618C6' },
-  [CHAIN.ZORA]: { feeSwitchDate: "2026-03-08", firepit: '0x2f98eD4D04e633169FbC941BFCc54E785853b143' },
-  [CHAIN.XLAYER]: { feeSwitchDate: "2026-03-08", firepit: '0xe122E231cb52aea99690963Fd73E91e33E97468f' },
-  [CHAIN.BSC]: { feeSwitchDate: "2026-06-02", firepit: '0xa59FfbB55D91Fc32b44A06F0b9cc6036a4afbcE2' },
-  [CHAIN.POLYGON]: { feeSwitchDate: "2026-06-02", firepit: '0xa59FfbB55D91Fc32b44A06F0b9cc6036a4afbcE2' },
-  [CHAIN.ROBINHOOD]: { feeSwitchDate: "2026-07-27", firepit: '0x7A8F74C2585F84C781F951B7F2FF21337D5B630B' },
-  [CHAIN.UNICHAIN]: { feeSwitchDate: "2026-01-09", firepit: '0xe0A780E9105aC10Ee304448224Eb4A2b11A77eeB' },
-  // Releaser from github.com/Uniswap/protocol-fees .records/Arc.json; fee switch relayed 2026-10-05 (tx 0x2d42e5e9...5c49), first Released 2026-10-18
-  [CHAIN.ARC]: { feeSwitchDate: "2026-10-05", firepit: '0xe1Adf3f130Abf616a7aB04AEeBf8D0470F6B6a16' },
-}
-
-const THRESHOLD_FUNCTION_ABI = 'uint256:threshold'
-const RELEASED_EVENT_ABI = 'event Released (uint256 indexed nonce, address indexed recipient, address[] assets)'
-
-async function fetchHoldersRevenue(options: FetchOptions) {
-  const dailyHoldersRevenue = options.createBalances()
-  const { feeSwitchDate, firepit } = HOLDERS_REVENUE_CONFIG[options.chain] ?? {}
-  if (!firepit || !feeSwitchDate || options.dateString < feeSwitchDate) {
-    return dailyHoldersRevenue
-  }
-
-  const [releaseLogs, threshold] = await Promise.all([
-    options.getLogs({ target: firepit, eventAbi: RELEASED_EVENT_ABI }),
-    options.api.call({ target: firepit, abi: THRESHOLD_FUNCTION_ABI }),
-  ])
-
-  if (!releaseLogs.length || !threshold) return dailyHoldersRevenue
-
-  const amount = Number(releaseLogs.length) * Number(threshold) / 1e18
-  dailyHoldersRevenue.addCGToken("uniswap", amount)
-  return dailyHoldersRevenue
-}
+// fetchers just read config.blockchain. The UNI burn (holders revenue) is split
+// across v2/v3/v4 in helpers/uniswap.ts.
 
 // raw per-pool, per-token traded amount from dex.trades, for one or more Dune
 // blockchains. UNNEST explodes each swap's bought + sold legs into one row each,
@@ -90,7 +49,7 @@ function buildQuery(blockchains: string[], options: FetchOptions): string {
     GROUP BY d.blockchain, d.project_contract_address, t.token`;
 }
 
-// Same wash test the v4 adapter runs (see there). v3 is barely exposed - 0.4% of
+// Tests A and B of the v4 adapter's wash filter (see there). v3 is barely exposed - 0.4% of
 // volume vs 19.1% - but it's one extra Dune query and stops the scam factories
 // migrating here once v4 is filtered. Measured over the whole UTC day.
 async function fetchWashPools(blockchains: string[], options: FetchOptions): Promise<Record<string, Set<string>>> {
@@ -133,10 +92,11 @@ async function fetchWashPools(blockchains: string[], options: FetchOptions): Pro
 // probably truncated, so we bail and let each chain query its own slice.
 const DUNE_ROW_LIMIT = 32000;
 
+type DuneWindow = { byChain: Record<string, any[]> | null; washPools: Record<string, Set<string>> };
+
 // Pull every Dune chain in one query so a run makes a single Dune call instead
-// of ~24. Result is grouped per chain and handed to each fetch via
-// options.preFetchedResults. Returns null (→ per-chain fallback) if truncated.
-const prefetch: any = async (options: FetchOptions) => {
+// of ~24, grouped per chain. byChain is null (→ per-chain fallback) if truncated.
+async function queryAllDuneChains(options: FetchOptions): Promise<DuneWindow> {
   const blockchains = Object.values(chainConfig)
     .filter((c) => c.fetch === fetchFromDune)
     .map((c) => c.blockchain);
@@ -145,7 +105,7 @@ const prefetch: any = async (options: FetchOptions) => {
     fetchWashPools(blockchains, options),
   ]);
   if (rows.length >= DUNE_ROW_LIMIT) {
-    console.error(`uniswap-v3: prefetch returned ${rows.length} rows (>= ${DUNE_ROW_LIMIT} cap), falling back to per-chain queries`);
+    console.error(`uniswap-v3: combined query returned ${rows.length} rows (>= ${DUNE_ROW_LIMIT} cap), falling back to per-chain queries`);
     // null byChain sends each chain to its own query; the wash list still applies
     return { byChain: null, washPools };
   }
@@ -157,13 +117,21 @@ const prefetch: any = async (options: FetchOptions) => {
   return { byChain, washPools };
 }
 
+// Called by the Dune chains' fetches instead of a `prefetch`, so they share one query
+// per window and runs of log/Oku chains alone (e.g. a zora refill) never pay for it.
+let duneWindow: { key: string; result: Promise<DuneWindow> } | undefined;
+function getDuneWindow(options: FetchOptions): Promise<DuneWindow> {
+  const key = `${options.startTimestamp}-${options.endTimestamp}`;
+  if (duneWindow?.key !== key) duneWindow = { key, result: queryAllDuneChains(options) };
+  return duneWindow.result;
+}
+
 async function fetchFromDune(options: FetchOptions) {
   const dailyVolume = options.createBalances();
   const dailyFees = options.createBalances();
 
   const { blockchain } = chainConfig[options.chain];
-  // use the prefetched all-chains result when present, else query just this chain
-  const byChain = options.preFetchedResults?.byChain;
+  const { byChain, washPools: washPoolsByChain } = await getDuneWindow(options);
   const rows: any[] = byChain
     ? (byChain[blockchain] ?? [])
     : await queryDune('3996608', { fullQuery: buildQuery([blockchain], options) }, options);
@@ -180,7 +148,7 @@ async function fetchFromDune(options: FetchOptions) {
   // drop wash pools, except ones where both sides are established (core asset
   // or CoinGecko-listed) - see getEstablishedTokens. Done after grouping
   // because it needs both sides; one batched price lookup for all flagged pools.
-  const washPools: Set<string> = options.preFetchedResults?.washPools?.[blockchain] ?? new Set();
+  const washPools: Set<string> = washPoolsByChain[blockchain] ?? new Set();
   const flagged = Object.keys(byPool).filter((pool) => washPools.has(pool.toLowerCase()));
   if (flagged.length) {
     const established = await getEstablishedTokens(options.chain, flagged.flatMap((pool) => byPool[pool].tokens));
@@ -206,21 +174,14 @@ async function fetchFromDune(options: FetchOptions) {
     // one priceable side = swap volume (mirrors the on-chain adapter)
     addOneToken({ chain: options.chain, balances: dailyVolume, token0, token1, amount0, amount1 });
     const fee = poolFees[i] ? Number(poolFees[i]) / 1e6 : 0;
-    if (fee) addOneToken({ chain: options.chain, balances: dailyFees, token0, token1, amount0: Number(amount0) * fee, amount1: Number(amount1) * fee });
+    if (fee) addOneToken({ chain: options.chain, balances: dailyFees, token0, token1, amount0: Number(amount0) * fee, amount1: Number(amount1) * fee, label: METRIC.SWAP_FEES });
   });
-
-  const dailyHoldersRevenue = await fetchHoldersRevenue(options);
-  const dailyRevenue = await dailyHoldersRevenue.getUSDValue();
-  const dailySupplySideRevenue = (await dailyFees.getUSDValue()) - dailyRevenue;
 
   return {
     dailyVolume,
     dailyFees,
     dailyUserFees: dailyFees,
-    dailyRevenue,
-    dailyProtocolRevenue: 0,
-    dailyHoldersRevenue,
-    dailySupplySideRevenue,
+    ...(await getUniBurnRevenue(options, 'v3', dailyFees)),
   }
 }
 
@@ -230,28 +191,18 @@ async function fetchFromOku(options: FetchOptions) {
   const { blockchain } = chainConfig[options.chain];
   const url = `https://omni.icarus.tools/${blockchain}/cush/analyticsProtocolHistoric`;
   const body = { params: [options.startTimestamp * 1000, options.endTimestamp * 1000, 3600000] };
-  let response: IOkuResponse[] | undefined;
-  try {
-    response = (await httpPost(url, body))?.result;
-  } catch (e) {
-    console.error(`uniswap-v3-dune: Oku request failed on ${options.chain}`, (e as any)?.message);
-  }
-  // Oku returns no `result` for some windows/chains; degrade to empty instead of crashing.
-  if (!Array.isArray(response)) return {};
+  const response: IOkuResponse[] | undefined = (await httpPost(url, body))?.result;
+  if (!Array.isArray(response)) throw new Error(`uniswap-v3: Oku returned no data for ${options.chain}`);
 
   const dailyVolume = response.reduce((acc, item) => acc + item.volume, 0);
-  const dailyFees = response.reduce((acc, item) => acc + item.fees, 0);
-  const dailyHoldersRevenue = await fetchHoldersRevenue(options);
-  const dailyRevenue = await dailyHoldersRevenue.getUSDValue();
-
+  const fees = response.reduce((acc, item) => acc + item.fees, 0);
+  const dailyFees = options.createBalances();
+  dailyFees.addUSDValue(fees, METRIC.SWAP_FEES);
   return {
     dailyVolume,
     dailyFees,
     dailyUserFees: dailyFees,
-    dailySupplySideRevenue: dailyFees - dailyRevenue,
-    dailyRevenue,
-    dailyProtocolRevenue: 0,
-    dailyHoldersRevenue,
+    ...(await getUniBurnRevenue(options, 'v3', dailyFees)),
   }
 }
 
@@ -261,7 +212,16 @@ const factoryConfig: Record<string, string> ={
   [CHAIN.SCROLL]: "0x70C62C8b8e801124A4Aa81ce07b637A3e83cb919",
   [CHAIN.BLAST]: "0x792edAdE80af5fC680d96a2eD80A44247D2Cf6Fd",
   [CHAIN.ARC]: "0xf0db7b58379503491d857db50ac9ece64c653918",
+  // https://gov.uniswap.org/t/official-uniswap-v3-deployments-list/24323/9
+  [CHAIN.ETHERLINK]: "0xcb2436774C3e191c85056d248EF4260ce5f27A9D",
   [CHAIN.ELYSIUM]: "0x1707327F626496A7b5b3872e7E4d2879Df7d7a9f",
+  // https://gov.uniswap.org/t/official-uniswap-v3-deployments-list/24323/3
+  [CHAIN.BOBA]: "0xFFCd7Aed9C627E82A765c3247d562239507f6f1B",
+  [CHAIN.FILECOIN]: "0xB4C47eD546Fc31E26470a186eC2C5F19eF09BA41",
+  // owner() is the UniswapWormholeMessageReceiver from https://gov.uniswap.org/t/rfc-deploy-uniswap-v3-on-xdc-network/25489
+  [CHAIN.XDC]: "0xcb2436774C3e191c85056d248EF4260ce5f27A9D",
+  // https://docs.uniswap.org/contracts/v3/reference/deployments/zora-deployments
+  [CHAIN.ZORA]: "0x7145F8aeef1f6510E92164038E1B6F8cB2c42Cbb",
 }
 
 async function fetchFromLogs(options: FetchOptions) {
@@ -270,8 +230,8 @@ async function fetchFromLogs(options: FetchOptions) {
     throw new Error(`uniswap-v3: factory not found for chain ${options.chain}`);
   }
 
-  const { dailyVolume, dailyFees, dailyUserFees } = await getUniV3LogAdapter({
-    factory,
+  const { dailyVolume, dailyFees } = await getUniV3LogAdapter({
+    ...(chainConfig[options.chain]?.poolsFromSwapLogs ? { pools: await getPoolsFromSwapLogs(options, factory) } : { factory }),
     userFeesRatio: 1,
     revenueRatio: 0,
     protocolRevenueRatio: 0,
@@ -279,19 +239,11 @@ async function fetchFromLogs(options: FetchOptions) {
     blacklistTokens: await getDexTokensBlacklisted(options),
   })(options);
 
-  const dailyHoldersRevenue = await fetchHoldersRevenue(options);
-  const feesToLps = (await dailyFees.getUSDValue()) - (await dailyHoldersRevenue.getUSDValue());
-  const dailySupplySideRevenue = options.createBalances();
-  dailySupplySideRevenue.addUSDValue(feesToLps, "LP fees");
-
   return {
     dailyVolume,
     dailyFees,
-    dailyUserFees,
-    dailyRevenue: dailyHoldersRevenue,
-    dailyProtocolRevenue: 0,
-    dailyHoldersRevenue,
-    dailySupplySideRevenue,
+    dailyUserFees: dailyFees,
+    ...(await getUniBurnRevenue(options, 'v3', dailyFees)),
   };
 }
 
@@ -299,7 +251,7 @@ async function fetchFromLogs(options: FetchOptions) {
 // or Oku slug). start = first uni-v3 data on that source:
 //  - Dune rows: MIN(block_time) in dex.trades
 //  - Oku rows:  first month with volume in analyticsProtocolHistoric
-const chainConfig: Record<string, { blockchain: string; start: string; fetch: FetchV2 }> = {
+const chainConfig: Record<string, { blockchain: string; start: string; fetch: FetchV2; poolsFromSwapLogs?: boolean }> = {
   // Dune dex.trades
   [CHAIN.ETHEREUM]: { blockchain: 'ethereum', start: '2021-05-04', fetch: fetchFromDune },
   [CHAIN.ARBITRUM]: { blockchain: 'arbitrum', start: '2021-06-01', fetch: fetchFromDune },
@@ -314,7 +266,8 @@ const chainConfig: Record<string, { blockchain: string; start: string; fetch: Fe
   [CHAIN.LINEA]: { blockchain: 'linea', start: '2023-11-11', fetch: fetchFromDune },
   [CHAIN.XDAI]: { blockchain: 'gnosis', start: '2023-11-28', fetch: fetchFromDune },
   [CHAIN.BLAST]: { blockchain: 'blast', start: '2024-03-05', fetch: fetchFromLogs },
-  [CHAIN.ZORA]: { blockchain: 'zora', start: '2024-03-26', fetch: fetchFromDune },
+  // Dune has no zora rows after 2025-10-08; no PoolCreated cache for its factory
+  [CHAIN.ZORA]: { blockchain: 'zora', start: '2024-03-03', fetch: fetchFromLogs, poolsFromSwapLogs: true },
   [CHAIN.MANTLE]: { blockchain: 'mantle', start: '2024-05-16', fetch: fetchFromDune },
   [CHAIN.WC]: { blockchain: 'worldchain', start: '2024-08-28', fetch: fetchFromDune },
   [CHAIN.INK]: { blockchain: 'ink', start: '2024-12-20', fetch: fetchFromDune },
@@ -327,42 +280,53 @@ const chainConfig: Record<string, { blockchain: string; start: string; fetch: Fe
   [CHAIN.ROBINHOOD]: { blockchain: 'robinhood', start: '2026-05-22', fetch: fetchFromDune },
 
   // Oku API (chains Dune has no uni-v3 data for)
-  [CHAIN.BOBA]: { blockchain: 'boba', start: '2023-07-22', fetch: fetchFromOku },
   [CHAIN.ROOTSTOCK]: { blockchain: 'rootstock', start: '2023-11-19', fetch: fetchFromOku },
-  [CHAIN.FILECOIN]: { blockchain: 'filecoin', start: '2024-02-17', fetch: fetchFromOku },
   [CHAIN.SEI]: { blockchain: 'sei', start: '2024-05-17', fetch: fetchFromOku },
   [CHAIN.BOB]: { blockchain: 'bob', start: '2024-08-15', fetch: fetchFromOku },
   [CHAIN.GOAT]: { blockchain: 'goat', start: '2025-02-11', fetch: fetchFromOku },
   [CHAIN.HEMI]: { blockchain: 'hemi', start: '2025-02-11', fetch: fetchFromOku },
   [CHAIN.SAGA]: { blockchain: 'saga', start: '2025-02-11', fetch: fetchFromOku },
-  [CHAIN.XDC]: { blockchain: 'xdc', start: '2025-04-12', fetch: fetchFromOku },
   [CHAIN.NIBIRU]: { blockchain: 'nibiru', start: '2025-05-12', fetch: fetchFromOku },
-  [CHAIN.ETHERLINK]: { blockchain: 'etherlink', start: '2025-05-12', fetch: fetchFromOku },
   [CHAIN.REDBELLY]: { blockchain: 'redbelly', start: '2025-02-19', fetch: fetchFromOku },
 
   // On-chain logs (no Dune dex.trades or Oku API coverage)
   [CHAIN.OG]: { blockchain: '0g', start: '2025-09-24', fetch: fetchFromLogs },
+  // Oku stopped returning etherlink after 2026-09-22 while the pools kept trading, so the whole range reads the pools
+  [CHAIN.ETHERLINK]: { blockchain: 'etherlink', start: '2025-05-12', fetch: fetchFromLogs },
   [CHAIN.ARC]: { blockchain: 'arc', start: '2026-05-28', fetch: fetchFromLogs },
   [CHAIN.ELYSIUM]: { blockchain: 'elysium', start: '2026-11-03', fetch: fetchFromLogs },
+  // Oku's Cloudflare refuses most automated requests from 2026-10-21, so the whole range reads the pools
+  [CHAIN.BOBA]: { blockchain: 'boba', start: '2023-07-22', fetch: fetchFromLogs },
+  [CHAIN.FILECOIN]: { blockchain: 'filecoin', start: '2024-02-17', fetch: fetchFromLogs, poolsFromSwapLogs: true }, // no PoolCreated cache for its factory
+  [CHAIN.XDC]: { blockchain: 'xdc', start: '2025-04-12', fetch: fetchFromLogs },
 }
 
 const methodology = {
   Volume: "Swap volume, excluding wash trading: pools whose daily trades come from too few distinct addresses to be organic, unless every pool token is a core asset or CoinGecko-listed.",
   Fees: "Swap fees from paid by users.",
   UserFees: "User pays fees on each swap.",
-  Revenue: 'From 28 Dec 2025, a portion of fees a collected to buy back and burn UNI on Ethereum, From 8 Mar 2026, on Optimism, Arbitrum, Base, WC, Zora, XLayer, From 2 Jun 2026, on Polygon, BSC, Celo, From 27 Jul 2026, on Robinhood, From 5 Oct 2026, on Arc',
   ProtocolRevenue: 'Protocol make no revenue.',
-  SupplySideRevenue: 'Fees distributed to LPs post protocol fee collection',
-  HoldersRevenue: 'From 28 Dec 2025, a portion of fees a collected to buy back and burn UNI on Ethereum, From 8 Mar 2026, on Optimism, Arbitrum, Base, WC, Zora, XLayer, From 2 Jun 2026, on Polygon, BSC, Celo, From 27 Jul 2026, on Robinhood, From 5 Oct 2026, on Arc',
+  ...uniBurnMethodology('v3'),
+}
+
+const breakdownMethodology = {
+  Fees: {
+    [METRIC.SWAP_FEES]: 'Swap fees paid by users.',
+  },
+  UserFees: {
+    [METRIC.SWAP_FEES]: 'Swap fees paid by users.',
+  },
+  ...uniBurnBreakdownMethodology('v3'),
 }
 
 const adapter: SimpleAdapter = {
+  note: "Changes to this adapter's revenue methodology require further approval before merging: a Trueo market depends on this data.",
   version: 2,
   pullHourly: true,
   methodology,
+  breakdownMethodology,
   adapter: chainConfig,
-  prefetch,
-  // supply side can be negative on days revenue (v2+v3 buyback) exceeds v3 fees
+  // burns land in lumps (2,000-4,000 UNI per release), so the burn share of an hourly window can exceed its swap fees and push supply side negative
   allowNegativeValue: true,
 }
 

@@ -30,6 +30,10 @@ const vaults: Record<string, { vault: string, asset: string, decimals: number }[
         vault: "0xc46efCc8e39c8f02425e367423871cD4633b7908", // UltraYield ETH
         asset: ADDRESSES.ethereum.WETH,
         decimals: 18,
+    }, {
+        vault: "0x36bdaefd92579da58bfe207e16dafa39835bbcb3", // Edge Credit Vault
+        asset: ADDRESSES.ethereum.USDC,
+        decimals: 6,
     }]
 };
 

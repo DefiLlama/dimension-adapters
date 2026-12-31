@@ -7,6 +7,8 @@ const NFT_CONTRACT = "0x133CAEecA096cA54889db71956c7f75862Ead7A0";
 const ANCHOR_CONTRACT = "0x22043fDdF353308B4F2e7dA2e5284E4D087449e1";
 const BITGET_ANCHOR = "0x0302a72409b88da559693a3ca51978f136f46a08";
 const MINT_START_BLOCK = 298189162;
+const IMMERSVE_FUNDS_MANAGER = "0xcd1c3d1c12437bd0375e3c4331771b31220125bd";
+const BITGET_IMMERSVE_STORAGE = "0xdb8e22661d68ca61a97907a89ab3db6d9b8806bf"; // FundsStorage "bcbc0e3121 Live Base USDC"
 
 const SPEND_EVENT = "event Authorized (string authorizationToken, uint256 indexed tokenId, address indexed sender, string cardId, address cardCurrency, uint256 paidAmount)";
 const APPROVAL_EVENT = "event Approval(address indexed owner, address indexed spender, uint256 value)";
@@ -14,6 +16,7 @@ const TRANSFER_EVENT = "event Transfer (address indexed from, address indexed to
 const APPROVAL_TOPIC = "0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925";
 const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 const ZERO_TOPIC = "0x0000000000000000000000000000000000000000000000000000000000000000";
+const SETTLEMENT_EVENT = "event Settlement(address from, uint256 amount, uint256 nonce)";
 const CURRENT_DECIMALS = 2;
 
 const FIAT24_CURRENCIES = new Set([
@@ -114,15 +117,29 @@ const fetch = async (options: FetchOptions) => {
   return { dailyVolume };
 };
 
+// Immersve card spend is settled from the Bitget Wallet Card USDC storage to Immersve's settlement address
+const fetchImmersve = async (options: FetchOptions) => {
+  const dailyVolume = options.createBalances();
+  const logs = await options.getLogs({ target: IMMERSVE_FUNDS_MANAGER, eventAbi: SETTLEMENT_EVENT });
+  for (const log of logs) {
+    if (log.from.toLowerCase() !== BITGET_IMMERSVE_STORAGE) continue;
+    dailyVolume.add(ADDRESSES.base.USDC, log.amount);
+  }
+  return { dailyVolume };
+};
+
 const methodology = {
-  Volume: "Total USD value spent by Bitget Wallet card holders via Fiat24 issuer.",
+  Volume: "Total USD value spent by Bitget Wallet card holders: Fiat24 card spend on Arbitrum, and Immersve card spend settled in USDC from Bitget Wallet Card's funds storage on Base.",
 };
 
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
   fetch,
-  adapter: chainConfig,
+  adapter: {
+    ...chainConfig,
+    [CHAIN.BASE]: { fetch: fetchImmersve, start: "2025-06-08" }, // first Settlement from the storage
+  },
   methodology,
 };
 

@@ -5,6 +5,8 @@ import fetchURL, { fetchURLAutoHandleRateLimit } from "../../utils/fetchURL";
 import { sleep } from "../../utils/utils";
 
 const BASE_URL = "https://api.qfex.com";
+// Frankfurter publishes ECB reference rates; weekend and holiday dates return the latest rate before the date.
+const FX_BASE_URL = "https://api.frankfurter.dev/v1";
 const MINUTES_PER_DAY = 1440;
 const DAILY_CANDLE_RESOLUTION = "1DAY";
 const QFEX_API_CONCURRENCY = 2;
@@ -32,13 +34,29 @@ async function fetch(options: FetchOptions) {
   const toISO = new Date(options.endTimestamp * 1000).toISOString();
 
   const refdataRes = await fetchURL(`${BASE_URL}/refdata`);
-  const symbols: string[] = (refdataRes.data ?? [])
+  const markets: { symbol: string; quote: string }[] = (refdataRes.data ?? [])
     .filter((s: any) => s.status === "ACTIVE")
-    .map((s: any) => s.symbol);
+    .map((s: any) => {
+      const quote = String(s.quote_asset ?? "").toUpperCase();
+      if (!quote) throw new Error(`Missing quote asset for QFEX market ${s.symbol}`);
+      return { symbol: s.symbol, quote };
+    });
+
+  const fxRates: Record<string, number> = { USD: 1 };
+  const fxCurrencies = [...new Set(markets.map((m) => m.quote).filter((q) => q !== "USD"))];
+  if (fxCurrencies.length > 0) {
+    const fxRes = await fetchURL(`${FX_BASE_URL}/${options.dateString}?base=USD&symbols=${fxCurrencies.join(",")}`);
+    for (const currency of fxCurrencies) {
+      const rate = Number(fxRes.rates?.[currency]);
+      if (!Number.isFinite(rate) || rate <= 0) throw new Error(`Missing USD FX rate for ${currency} on ${options.dateString}`);
+      fxRates[currency] = rate;
+    }
+  }
 
   // no need to handle errors as symbols active today may not be active yesterday
-  const { results } = await PromisePool.withConcurrency(QFEX_API_CONCURRENCY).for(symbols).process(async (symbol) => {
+  const { results } = await PromisePool.withConcurrency(QFEX_API_CONCURRENCY).for(markets).process(async ({ symbol, quote }) => {
     const encoded = encodeURIComponent(symbol);
+    const usdRate = fxRates[quote];
     const [volRes, oiRes, candleRes] = await Promise.all([
       fetchURLAutoHandleRateLimit(`${BASE_URL}/taker-volume/${encoded}?intervalMinutes=${MINUTES_PER_DAY}&fromISO=${fromISO}&toISO=${toISO}`)
         .then((r) => (r.data ?? []) as TakerVolumePoint[]),
@@ -48,7 +66,7 @@ async function fetch(options: FetchOptions) {
         .then((r) => (r.candles ?? []) as CandlePoint[]),
     ]);
 
-    const dailyVolumeUSD = volRes.reduce((sum, p) => sum + (p.takerBuyNotional ?? 0) + (p.takerSellNotional ?? 0), 0);
+    const dailyVolumeUSD = volRes.reduce((sum, p) => sum + (p.takerBuyNotional ?? 0) + (p.takerSellNotional ?? 0), 0) / usdRate;
     let openInterestAtEndUSD = 0;
 
     if (oiRes.length > 0) {
@@ -58,7 +76,7 @@ async function fetch(options: FetchOptions) {
       if (Number.isFinite(openInterest)) {
         if (!Number.isFinite(closePrice)) throw new Error(`Missing close price for ${symbol}`);
         // QFEX open interest counts both sides of each contract, so halve it for one-sided OI.
-        openInterestAtEndUSD = openInterest * closePrice / 2;
+        openInterestAtEndUSD = openInterest * closePrice / 2 / usdRate;
       }
     }
 
@@ -79,8 +97,8 @@ async function fetch(options: FetchOptions) {
 }
 
 const methodology = {
-  Volume: "Taker notional volume across all perpetual futures markets on QFEX (buy-side + sell-side taker notional, no double-counting of maker volume).",
-  OpenInterest: "Open interest is reported in contracts, and converted to USD using the matching QFEX candle close for the requested daily window and single-sided.",
+  Volume: "Taker notional volume across all perpetual futures markets on QFEX (buy-side + sell-side taker notional, no double-counting of maker volume). Non-USD markets are converted to USD at the daily ECB reference rate for the market's quote currency.",
+  OpenInterest: "Open interest is reported in contracts, converted to USD using the matching QFEX candle close and the daily ECB reference rate for non-USD quote currencies, and single-sided.",
 };
 
 const adapter: SimpleAdapter = {

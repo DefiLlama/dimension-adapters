@@ -78,12 +78,12 @@ const buildQuery = (fromTimestamp: number, toTimestamp: number) => `
       SELECT OI.chain, TIMESERIES.TIMESTAMP AS TIMESTAMP, COALESCE(SUM(OI.OI_USD), 0) AS OI_USD
       FROM DUNE.CONTANGO_XYZ.RESULT_DAILY_TIMESTAMPS AS TIMESERIES
       LEFT JOIN OI_USD as OI ON OI.TIMESTAMP = TIMESERIES.TIMESTAMP
-      WHERE TIMESERIES.TIMESTAMP > DATE_TRUNC('day', from_unixtime(${fromTimestamp})) AND TIMESERIES.TIMESTAMP <= DATE_TRUNC('day', from_unixtime(${toTimestamp}))
+      WHERE TIMESERIES.TIMESTAMP = DATE_TRUNC('day', from_unixtime(${toTimestamp}))
       GROUP BY 1, 2
   )
-  SELECT volume.chain, volume.VOL_USD, oi.OI_USD
+  SELECT COALESCE(volume.chain, oi.chain) AS chain, volume.VOL_USD, oi.OI_USD
   FROM volume
-  LEFT JOIN oi ON oi.chain = volume.chain
+  FULL OUTER JOIN oi ON oi.chain = volume.chain
 `;
 
 const prefetch = async (options: FetchOptions) => {

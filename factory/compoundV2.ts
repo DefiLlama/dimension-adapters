@@ -5,18 +5,29 @@ import { createFactoryExports } from "./registry";
 type ChainConfig = {
   comptroller: string;
   start?: string;
+  deadFrom?: string;
 };
 
 type Config = {
   chains: Record<string, ChainConfig>;
   options?: Record<string, any>;
   deadFrom?: string;
+  skipLiquidations?: boolean; // no derived liquidations entry (the fork does not emit the standard LiquidateBorrow)
 };
 
 const configs: Record<string, Config> = {
+  "aurumlend": {
+    // Comptrollers from the aurumlend TVL adapter (DefiLlama-Adapters registries/compound.js)
+    // No revenue ratios: the split of reserves between treasury and token holders is not documented.
+    chains: {
+      [CHAIN.ARC]: { comptroller: "0x966168Ecd30bf368acB7d18f1c64afEE34941233", start: '2026-10-26' },
+      [CHAIN.ROBINHOOD]: { comptroller: "0xdbDB6Ae4ACEe87D30772d1c62954443Fc70dfF80", start: '2026-12-03' },
+    },
+  },
   "benqi-lending": {
     chains: { [CHAIN.AVAX]: { comptroller: "0x486Af39519B4Dc9a7fCcd318217352830E8AD9b4", start: '2021-08-18' } },
-    options: { holdersRevenueRatio: 0, protocolRevenueRatio: 1 },
+    // liquidations checked on-chain: the borrower loses 10%, and 3% of the seized collateral goes to reserves
+    options: { holdersRevenueRatio: 0, protocolRevenueRatio: 1, liquidationFees: true },
   },
   "canto-lending": {
     chains: { [CHAIN.CANTO]: { comptroller: "0x5E23dC409Fc2F832f83CEc191E245A191a4bCc5C", start: '2022-08-18' } },
@@ -36,6 +47,36 @@ const configs: Record<string, Config> = {
     },
     options: { holdersRevenueRatio: 1 },
   },
+  "basic": {
+    // Comptroller from the basic TVL adapter (DefiLlama-Adapters registries/compound.js)
+    // No revenue ratios: the split of reserves between treasury and token holders is not documented.
+    chains: { [CHAIN.IOTEX]: { comptroller: "0x47D7B83947Aa12fEb95f5f55527Dc9B32E4ec009" } },
+  },
+  "tropykus": {
+    // No revenue ratios: the split of reserves between treasury and token holders is not documented.
+    // Public Rootstock RPCs do not serve eth_getLogs, so interest is read from exchange rate growth
+    // and the log-based liquidations entry is skipped.
+    chains: { [CHAIN.ROOTSTOCK]: { comptroller: "0x962308fEf8edFaDD705384840e7701F8f39eD0c0" } },
+    options: { useExchangeRate: true },
+    skipLiquidations: true,
+  },
+  "reactorfusion": {
+    // Comptrollers from the reactorfusion TVL adapter (DefiLlama-Adapters registries/compound.js)
+    // Era deployed 2023-04-21: https://explorer.zksync.io/tx/0x9064096e0af5a5d99cd267161a2c3f93a0bf27e0f6ab93d432874c2b85a43073
+    // Era start is the first day every stable market can be priced: coins.llama.fi has no historical price
+    // for Era USDT before 2024-02-03 or Era USDC (0x3355df6d...) before 2024-02-15, so earlier days undercount.
+    // Telos deployed at block 313919328 (2023-12-07)
+    // AccrueInterest and LiquidateBorrow are emitted by the comptroller with an extra indexed cToken field, not by the rf tokens
+    // (verified source: https://explorer.zksync.io/address/0xC5db68F30D21cBe0C9Eac7BE5eA83468d69297e6#contract),
+    // so interest is read from exchange rate growth and the log-based liquidations entry is skipped.
+    // No revenue ratios: the split of reserves between treasury and token holders is not documented.
+    chains: {
+      [CHAIN.ERA]: { comptroller: "0x23848c28Af1C3AA7B999fA57e6b6E8599C17F3f2", start: '2024-02-15' },
+      [CHAIN.TELOS]: { comptroller: "0x19646a04BfDcf3553Adc8fAAf8B16D76EC41E494", start: '2023-12-07' },
+    },
+    options: { useExchangeRate: true },
+    skipLiquidations: true,
+  },
   "elara": {
     chains: { [CHAIN.ZIRCUIT]: { comptroller: "0x695aCEf58D1a10Cf13CBb4bbB2dfB7eDDd89B296", start: '2024-11-20' } },
     options: { protocolRevenueRatio: 1 },
@@ -43,7 +84,8 @@ const configs: Record<string, Config> = {
   },
   "fluxfinance": {
     chains: { [CHAIN.ETHEREUM]: { comptroller: "0x95Af143a021DF745bc78e845b54591C53a8B3A51", start: '2023-02-02' } },
-    options: { protocolRevenueRatio: 1 },
+    // markets are often idle, so AccrueInterest logs book interest late; read exchange rates instead
+    options: { useExchangeRate: true, protocolRevenueRatio: 1 },
   },
   "hover": {
     chains: { [CHAIN.KAVA]: { comptroller: "0x3A4Ec955a18eF6eB33025599505E7d404a4d59eC", start: '2023-11-24' } },
@@ -62,6 +104,8 @@ const configs: Record<string, Config> = {
   },
   "morpho-compound": {
     chains: { [CHAIN.ETHEREUM]: { comptroller: "0x930f1b46e1d081ec1524efd95752be3ece51ef67", start: '2023-07-01' } },
+    // its markets are Compound V2 cTokens, so the LiquidateBorrow logs are Compound V2's own liquidations
+    skipLiquidations: true,
   },
   "qie-lend": {
     chains: { [CHAIN.QIEV3]: { comptroller: "0x69a31E3D361C69B37463aa67Ef93067dC760fBD4" } },
@@ -72,7 +116,8 @@ const configs: Record<string, Config> = {
   },
   "sumer": {
     chains: {
-      [CHAIN.METER]: { comptroller: "0xcB4cdDA50C1B6B0E33F544c98420722093B7Aa88", start: '2023-11-13' },
+      // Meter chain halted after a hack in Sep 2026; RPCs down
+      [CHAIN.METER]: { comptroller: "0xcB4cdDA50C1B6B0E33F544c98420722093B7Aa88", start: '2023-11-13', deadFrom: '2026-09-24' },
       [CHAIN.BASE]: { comptroller: "0x611375907733D9576907E125Fb29704712F0BAfA", start: '2024-01-09' },
       [CHAIN.ARBITRUM]: { comptroller: "0xBfb69860C91A22A2287df1Ff3Cdf0476c5aab24A", start: '2023-12-04' },
       [CHAIN.ETHEREUM]: { comptroller: "0x60A4570bE892fb41280eDFE9DB75e1a62C70456F", start: '2024-07-07' },
@@ -89,6 +134,8 @@ const configs: Record<string, Config> = {
   "takara-lend": {
     chains: { [CHAIN.SEI]: { comptroller: "0x71034bf5eC0FAd7aEE81a213403c8892F3d8CAeE", start: '2025-02-13' } },
     options: { useExchangeRate: true, protocolRevenueRatio: 1 },
+    // the liquidations entry reads LiquidateBorrow logs, and getLogs is disabled for sei in adapters/utils/runAdapter.ts
+    skipLiquidations: true,
   },
   "traderjoe-lend": {
     chains: { [CHAIN.AVAX]: { comptroller: "0xdc13687554205E5b89Ac783db14bb5bba4A1eDaC", start: '2021-10-11' } },
@@ -161,19 +208,21 @@ const feesProtocols: Record<string, any> = {};
 for (const [name, { chains, options, deadFrom }] of Object.entries(configs)) {
   const comptrollers: Record<string, string> = {};
   const starts: Record<string, string> = {};
-  for (const [chain, { comptroller, start }] of Object.entries(chains)) {
+  const deadFroms: Record<string, string> = {};
+  for (const [chain, { comptroller, start, deadFrom: chainDeadFrom }] of Object.entries(chains)) {
     comptrollers[chain] = comptroller;
     if (start) starts[chain] = start;
+    if (chainDeadFrom) deadFroms[chain] = chainDeadFrom;
   }
   // per-chain start dates from `chains` unless the options already carry a start
-  feesProtocols[name] = compoundV2Export(comptrollers, { ...options, start: options?.start ?? starts });
+  feesProtocols[name] = compoundV2Export(comptrollers, { ...options, start: options?.start ?? starts, deadFrom: deadFroms });
   if (deadFrom) feesProtocols[name].deadFrom = deadFrom;
 }
 
 export const { protocolList, getAdapter } = createFactoryExports(feesProtocols);
 
 // Liquidations
-type LiquidationConfig = Record<string, { comptroller: string; start?: string }>;
+type LiquidationConfig = Record<string, { comptroller: string; start?: string; deadFrom?: string }>;
 
 const liquidationConfigs: Record<string, LiquidationConfig> = {
   "compound-v2": {
@@ -181,10 +230,11 @@ const liquidationConfigs: Record<string, LiquidationConfig> = {
   },
 };
 
-for (const [name, { chains }] of Object.entries(configs)) {
+for (const [name, { chains, skipLiquidations }] of Object.entries(configs)) {
+  if (skipLiquidations) continue;
   const config: LiquidationConfig = {};
-  for (const [chain, { comptroller, start }] of Object.entries(chains)) {
-    config[chain] = { comptroller, start };
+  for (const [chain, { comptroller, start, deadFrom }] of Object.entries(chains)) {
+    config[chain] = { comptroller, start, deadFrom };
   }
   if (Object.keys(config).length > 0) {
     liquidationConfigs[name] = config;

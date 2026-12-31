@@ -1,3 +1,4 @@
+import { ethers } from "ethers";
 import ADDRESSES from "../coreAssets.json";
 import { BridgeChainConfig, BridgeEvent } from "./index";
 
@@ -158,10 +159,20 @@ const symbiosisSynthesis = (targets: string[]): BridgeEvent[] => [
   { eventAbi: "event SynthesizeCompleted(bytes32 indexed id, address indexed to, bytes32 indexed crossChainID, uint256 amount, uint256 bridgingFee, address token)", targets, direction: "incoming", tokenArg: "token", amountArg: "amount" },
 ];
 
-export const symbiosisBridge = (contracts: { portal?: string; synthesis?: string }, start?: string, mapTokens?: Record<string, string>): BridgeChainConfig => ({
+// SynthesisBTC: burn releases BTC on Bitcoin (out), mint is for a BTC deposit (in); amounts in satoshis
+const symbiosisSynthesisBTC = (targets: string[]): BridgeEvent[] => [
+  { eventAbi: "event BurnRequestBTC(uint64 burnSerial, address indexed from, bytes to, uint256 amount, uint256 stableBridgingFee, address indexed rtoken)", targets, direction: "outgoing", fixedToken: ADDRESSES.ethereum.WBTC, amountArg: "amount" },
+  { eventAbi: "event BTCSynthesizeCompleted(bytes32 indexed id, address indexed to, uint256 amount, uint64 serial, uint256 bridgingFee, address indexed token)", targets, direction: "incoming", fixedToken: ADDRESSES.ethereum.WBTC, amountArg: "amount" },
+];
+
+// several portals where it was redeployed; a retired portal stops emitting
+export const symbiosisBridge = (contracts: { portal?: string | string[]; synthesis?: string; synthesisBTC?: string }, start?: string, mapTokens?: Record<string, string>): BridgeChainConfig => ({
   start,
-  events: [...(contracts.portal ? symbiosisPortal([contracts.portal]) : []), ...(contracts.synthesis ? symbiosisSynthesis([contracts.synthesis]) : [])]
-    .map((event) => (mapTokens ? { ...event, mapTokens } : event)),
+  events: [
+    ...(contracts.portal ? symbiosisPortal([contracts.portal].flat()) : []),
+    ...(contracts.synthesis ? symbiosisSynthesis([contracts.synthesis]) : []),
+    ...(contracts.synthesisBTC ? symbiosisSynthesisBTC([contracts.synthesisBTC]) : []),
+  ].map((event) => (mapTokens ? { ...event, mapTokens } : event)),
 });
 
 // ---------------------------------------------------------------------------------------------------
@@ -173,6 +184,7 @@ export const crossCurveBridge = (start?: string): BridgeChainConfig => {
   const synthesis = ["0xf370D9Ed0141207e81321158393Eea5D8a50CC72"];
   return {
     start,
+    deadFrom: "2026-02-02", // CrossCurve shut down after the 2026-02-01 bridge exploit; no user deposits since, app and API offline
     events: [
       { eventAbi: "event Locked(address token, uint256 amount, address from, address to)", targets: portal, direction: "outgoing", tokenArg: "token", amountArg: "amount" },
       { eventAbi: "event Unlocked(address token, uint256 amount, address from, address to)", targets: portal, direction: "incoming", tokenArg: "token", amountArg: "amount" },
@@ -275,9 +287,10 @@ export const agglayerBridge = (start?: string, deadFrom?: string): BridgeChainCo
 // or OFT adapter (lockbox) contract, `token` the asset it moves on that chain.
 // https://docs.layerzero.network/v2/developers/evm/oft/quickstart
 // ---------------------------------------------------------------------------------------------------
-export const oftEvents = (oapp: string, token: string): BridgeEvent[] => [
-  { eventAbi: "event OFTSent(bytes32 indexed guid, uint32 dstEid, address indexed fromAddress, uint256 amountSentLD, uint256 amountReceivedLD)", targets: [oapp], direction: "outgoing", fixedToken: token, amountArg: "amountSentLD" },
-  { eventAbi: "event OFTReceived(bytes32 indexed guid, uint32 srcEid, address indexed toAddress, uint256 amountReceivedLD)", targets: [oapp], direction: "incoming", fixedToken: token, amountArg: "amountReceivedLD" },
+// `tokenChain`: price `token` as an address on that chain, for OFTs whose local token has no price.
+export const oftEvents = (oapp: string, token: string, tokenChain?: string): BridgeEvent[] => [
+  { eventAbi: "event OFTSent(bytes32 indexed guid, uint32 dstEid, address indexed fromAddress, uint256 amountSentLD, uint256 amountReceivedLD)", targets: [oapp], direction: "outgoing", fixedToken: token, amountArg: "amountSentLD", tokenChain },
+  { eventAbi: "event OFTReceived(bytes32 indexed guid, uint32 srcEid, address indexed toAddress, uint256 amountReceivedLD)", targets: [oapp], direction: "incoming", fixedToken: token, amountArg: "amountReceivedLD", tokenChain },
 ];
 
 // ---------------------------------------------------------------------------------------------------
@@ -368,6 +381,8 @@ export const xswapBridge = (start?: string): BridgeChainConfig => {
     start,
     events: [
       { eventAbi: "event MessageSent(bytes32 indexed messageId, uint64 indexed destinationChainSelector, address indexed sender, bytes data, address token, uint256 tokenAmount, uint256 valueForInstantCcipRecieve, address transferedToken, uint256 transferedTokenAmount)", targets, direction: "outgoing", tokenArg: "token", amountArg: "tokenAmount" },
+      // since the 2025-04-16 router upgrade the bridged token is the third field of swapOriginData
+      { eventAbi: "event MessageSent(bytes32 indexed messageId, uint64 indexed destinationChainSelector, address indexed sender, bytes swapDestinationData, bytes swapOriginData, uint256 transferedTokenAmount)", targets, direction: "outgoing", getToken: (args) => ethers.dataSlice(args.swapOriginData, 108, 128), amountArg: "transferedTokenAmount" },
       { eventAbi: "event MessageReceived(bytes32 indexed messageId, uint64 indexed sourceChainSelector, address indexed sender, bytes data, address token, uint256 tokenAmount)", targets, direction: "incoming", tokenArg: "token", amountArg: "tokenAmount" },
     ],
   };
@@ -567,14 +582,18 @@ export const zkBridge = (contracts: [string, Record<number, string>][], start?: 
 // ---------------------------------------------------------------------------------------------------
 // XY Finance: yBridge (SwapRequested out, SwappedForUser in) and XYRouter requests routed through other
 // bridges (yBridge-routed requests are skipped, its own events count them). Native is 0xEeee...EEeE.
+// yBridge was upgraded on 2024-12-09 and SwapRequested gained an address after _swapId (new topic0), so both
+// versions are read. XY sunset its services on 2025-10-17; the last yBridge flows (wind-down) are on 2025-11-26.
 // https://docs.xy.finance/smart-contract/addresses
 // ---------------------------------------------------------------------------------------------------
 const XY_NATIVE = { [ADDRESSES.GAS_TOKEN_2]: ADDRESSES.null };
 export const xyBridge = (contracts: { yBridge: string; router: string }, start?: string): BridgeChainConfig => ({
   start,
+  deadFrom: "2025-11-27",
   events: [
     { eventAbi: "event XYRouterRequested(uint256 xyRouterRequestId, address indexed sender, address srcToken, uint256 amountIn, address indexed bridgeAddress, address bridgeToken, uint256 bridgeAmount, uint256 dstChainId, bytes bridgeAssetReceiver, ((bool hasTip, address tipReceiver) tipInfo, (bool hasDstChainSwap, ((address srcToken, address dstToken, uint256 minReturnAmount, address receiver) swapRequest, address dexAddress, address approveToAddress, bytes dexCalldata) swapAction) dstChainSwapInfo, (bool hasIM, address xApp, address refundReceiver, bytes message) imInfo) dstChainAction, address indexed affiliate)", targets: [contracts.router], direction: "outgoing", tokenArg: "bridgeToken", amountArg: "bridgeAmount", mapTokens: XY_NATIVE, filter: (args: any) => String(args.bridgeAddress).toLowerCase() !== contracts.yBridge.toLowerCase() },
     { eventAbi: "event SwapRequested(uint256 _swapId, address indexed _aggregatorAdaptor, (uint32 dstChainId, address dstChainToken, address dstAggregatorAdaptor, uint256 expectedDstChainTokenAmount, uint32 slippage) _dstChainDesc, address _srcToken, address indexed _vaultToken, uint256 _vaultTokenAmount, address _receiver, uint256 _srcTokenAmount, uint256 _expressFeeAmount, address indexed _referrer)", targets: [contracts.yBridge], direction: "outgoing", tokenArg: "_vaultToken", amountArg: "_vaultTokenAmount", mapTokens: XY_NATIVE },
+    { eventAbi: "event SwapRequested(uint256 _swapId, address indexed _aggregatorAdaptor, address _caller, (uint32 dstChainId, address dstChainToken, address dstAggregatorAdaptor, uint256 expectedDstChainTokenAmount, uint32 slippage) _dstChainDesc, address _srcToken, address indexed _vaultToken, uint256 _vaultTokenAmount, address _receiver, uint256 _srcTokenAmount, uint256 _expressFeeAmount, address indexed _referrer)", targets: [contracts.yBridge], direction: "outgoing", tokenArg: "_vaultToken", amountArg: "_vaultTokenAmount", mapTokens: XY_NATIVE },
     { eventAbi: "event SwappedForUser(address indexed _aggregatorAdaptor, address indexed _srcToken, uint256 _srcTokenAmount, address _dstToken, uint256 _dstTokenAmountOut, address _receiver)", targets: [contracts.yBridge], direction: "incoming", tokenArg: "_dstToken", amountArg: "_dstTokenAmountOut", mapTokens: XY_NATIVE },
   ],
 });
@@ -669,3 +688,31 @@ export const anubisBridge = (tokens: Record<string, string>, counterpartDomains:
     }))),
   };
 };
+
+// ---------------------------------------------------------------------------------------------------
+// SkyLink: Sky's own token bridges for USDS and sUSDS. OP-stack chains use an L1TokenBridge /
+// L2TokenBridge pair that emits the standard-bridge events, Arbitrum an L1TokenGateway / L2TokenGateway
+// pair. Events read on an L2 are priced as the Ethereum token they name.
+// https://github.com/sky-ecosystem/op-token-bridge https://github.com/sky-ecosystem/arbitrum-token-bridge
+// ---------------------------------------------------------------------------------------------------
+const skyLinkOpStackEvents = (bridge: string, l2: boolean): BridgeEvent[] => {
+  const token = l2 ? { tokenArg: "remoteToken", tokenChain: "ethereum" } : { tokenArg: "localToken" };
+  return [
+    { eventAbi: "event ERC20BridgeInitiated(address indexed localToken, address indexed remoteToken, address indexed from, address to, uint256 amount, bytes extraData)", targets: [bridge], direction: "outgoing", amountArg: "amount", ...token },
+    { eventAbi: "event ERC20BridgeFinalized(address indexed localToken, address indexed remoteToken, address indexed from, address to, uint256 amount, bytes extraData)", targets: [bridge], direction: "incoming", amountArg: "amount", ...token },
+  ];
+};
+/** Ethereum side: the L1TokenBridge of every OP-stack chain and the Arbitrum L1TokenGateway. */
+export const skyLinkEthereumEvents = (contracts: { opStackBridges: string[]; arbitrumGateway: string }): BridgeEvent[] => [
+  ...contracts.opStackBridges.flatMap((bridge) => skyLinkOpStackEvents(bridge, false)),
+  { eventAbi: "event DepositInitiated(address l1Token, address indexed _from, address indexed _to, uint256 indexed _sequenceNumber, uint256 _amount)", targets: [contracts.arbitrumGateway], direction: "outgoing", tokenArg: "l1Token", amountArg: "_amount" },
+  { eventAbi: "event WithdrawalFinalized(address l1Token, address indexed _from, address indexed _to, uint256 indexed _exitNum, uint256 _amount)", targets: [contracts.arbitrumGateway], direction: "incoming", tokenArg: "l1Token", amountArg: "_amount" },
+];
+export const skyLinkOpStackL2Bridge = (bridge: string, start?: string): BridgeChainConfig => ({ start, events: skyLinkOpStackEvents(bridge, true) });
+export const skyLinkArbitrumL2Bridge = (gateway: string, start?: string): BridgeChainConfig => ({
+  start,
+  events: [
+    { eventAbi: "event WithdrawalInitiated(address l1Token, address indexed _from, address indexed _to, uint256 indexed _l2ToL1Id, uint256 _exitNum, uint256 _amount)", targets: [gateway], direction: "outgoing", tokenArg: "l1Token", amountArg: "_amount", tokenChain: "ethereum" },
+    { eventAbi: "event DepositFinalized(address indexed l1Token, address indexed _from, address indexed _to, uint256 _amount)", targets: [gateway], direction: "incoming", tokenArg: "l1Token", amountArg: "_amount", tokenChain: "ethereum" },
+  ],
+});

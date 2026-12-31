@@ -31,6 +31,7 @@ const chainConfig = {
     [CHAIN.XDC]: { start: '2025-08-21' },
     [CHAIN.INK]: { start: '2025-08-21' },
     [CHAIN.MONAD]: { start: '2025-09-15' },
+    [CHAIN.ARC]: { start: '2026-05-29' },
     [CHAIN.STELLAR]: { start: '2026-04-16', fetch: fetchStellar },
     [CHAIN.STARKNET]: { start: '2025-10-29', fetch: fetchStarknet },
     [CHAIN.SOLANA]: { start: '2025-05-29', fetch: fetchSolana },

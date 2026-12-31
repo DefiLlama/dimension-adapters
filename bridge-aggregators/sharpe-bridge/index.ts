@@ -1,55 +1,27 @@
-import { Chain } from "../../adapters/types";
-import { FetchOptions, FetchResultVolume, SimpleAdapter } from "../../adapters/types";
+import { FetchOptions, SimpleAdapter } from "../../adapters/types";
+import { fetchIntegratorVolumeFromLIFIAPI } from "../../helpers/aggregators/lifi";
 import { CHAIN } from "../../helpers/chains";
 
-type IContract = {
-  [c: string | Chain]: string;
-}
+const INTEGRATORS = ['sharpe.ai'];
 
-const contract: IContract = {
-  [CHAIN.AURORA]: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
-  [CHAIN.ARBITRUM]: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
-  [CHAIN.OPTIMISM]: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
-  [CHAIN.BASE]: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
-  [CHAIN.ETHEREUM]: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
-  [CHAIN.AVAX]: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
-  [CHAIN.BSC]: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
-  [CHAIN.LINEA]: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
-  [CHAIN.MANTA]: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
-  [CHAIN.POLYGON]: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
-  [CHAIN.POLYGON_ZKEVM]: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
-  [CHAIN.FANTOM]: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
-  [CHAIN.MODE]: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
-  [CHAIN.SCROLL]: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
-  [CHAIN.ZKSYNC]: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
-  [CHAIN.METIS]: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
-  [CHAIN.XDAI]: '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae',
-}
-
-const fetch = async ({ chain, getLogs, createBalances, }: FetchOptions) => {
-  const dailyVolume = createBalances();
-  const data: any[] = await getLogs({
-    target: contract[chain],
-    eventAbi: 'event LiFiTransferStarted(bytes32 indexed transactionId, string bridge, string integrator, address referrer, address sendingAssetId, address receiver, uint256 minAmount, uint256 destinationChainId,bool hasSourceSwaps,bool hasDestinationCall )'
-  });
-  data.forEach((e: any) => {
-    if (e.integrator === 'sharpe.ai') {
-      dailyVolume.add(e.sendingAssetId, e.minAmount);
-    }
-  });
-
-  return { dailyBridgeVolume: dailyVolume };
+// LI.FI's on-chain bridge events no longer carry the integrator name, so volume is read from its analytics API
+const fetch = async (options: FetchOptions) => {
+  const dailyBridgeVolume = await fetchIntegratorVolumeFromLIFIAPI(options.chain, options.startTimestamp, options.endTimestamp, INTEGRATORS, 'cross-chain');
+  return { dailyBridgeVolume };
 };
 
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
-  adapter: Object.keys(contract).reduce((acc, chain) => {
-    return {
-      ...acc,
-      [chain]: { fetch, start: '2024-04-01', }
-    }
-  }, {})
+  fetch,
+  chains: [
+    CHAIN.ARBITRUM, CHAIN.OPTIMISM, CHAIN.BASE, CHAIN.ETHEREUM, CHAIN.AVAX, CHAIN.BSC, CHAIN.LINEA, CHAIN.POLYGON,
+    CHAIN.POLYGON_ZKEVM, CHAIN.MODE, CHAIN.SCROLL, CHAIN.ERA, CHAIN.XDAI, CHAIN.BLAST, CHAIN.MANTLE, CHAIN.SEI,
+  ],
+  start: '2024-04-01',
+  methodology: {
+    BridgeVolume: 'USD value sent in cross-chain transfers Sharpe routes through LI.FI (integrator "sharpe.ai"), counted on the sending chain.',
+  },
 };
 
 export default adapter;

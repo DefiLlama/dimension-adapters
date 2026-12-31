@@ -3,7 +3,7 @@ import BigNumber from "bignumber.js";
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { accountSuite, Baseline, Fee } from "./accounting";
 import { chainConfig, DEFAULT_MAX_BLOCK_RANGE, Market, Suite, ZERO } from "./config";
-import { EventKind, events, Log, lower } from "./events";
+import { EventKind, events, Log, lower, taxCreditKinds } from "./events";
 
 /**
  * Opening-block state readers. Every suite generation exposes the same state the adapter used
@@ -29,6 +29,8 @@ const labels = (market: Market) => ({
   launchProtocol: `${market} Launch Fees To Protocol`,
   creator: `${market} Swap Fees To Creators`,
   referrer: `${market} Swap Fees To Referrers`,
+  dividend: `${market} Swap Fees To Token Holders`,
+  integrator: `${market} Swap Fees To Integrators`,
 });
 
 const suiteAddresses = (suite: Suite) => new Set([suite.factory, suite.hook, suite.escrow].map(lower));
@@ -104,9 +106,13 @@ async function collectSuites(options: FetchOptions, suites: Suite[], fromBlock: 
   /** One call for this kind across the suites that emit it. */
   const read = (kind: EventKind, group: Suite[]) =>
     readLogs(options, kind, group.map(suite => emitter(kind, suite)), fromBlock, toBlock, maxBlockRange);
+  const legacyFees = suites.filter(suite => !suite.feeLayout);
+  const taxHooks = suites.filter(suite => suite.feeLayout === "inclusive-tax").map(suite => suite.hook);
   let logs: Log[] = [];
-  for (const kind of ["trade", "credit", "launch"] as EventKind[]) logs = logs.concat(await read(kind, suites));
-  logs = logs.concat(await read("component", suites.filter(suite => suite.minimal)));
+  for (const kind of ["trade", "launch"] as const) logs = logs.concat(await read(kind, suites));
+  logs = logs.concat(await read("credit", legacyFees));
+  logs = logs.concat(await read("component", legacyFees.filter(suite => suite.minimal)));
+  for (const kind of taxCreditKinds) logs = logs.concat(await readLogs(options, kind, taxHooks, fromBlock, toBlock, maxBlockRange));
   logs = logs.concat(await read("launchFee", suites.filter(suite => !suite.minimal && suite.launchFee !== "none")));
   logs = logs.concat(await read("nativeLaunchFee", suites.filter(suite => suite.minimal && suite.launchFee !== "none")));
   if (!logs.length) return [];
@@ -148,8 +154,7 @@ async function resolveBaseline(options: FetchOptions, suite: Suite, logs: Log[],
   const of = (kind: EventKind) => logs.filter(log => log.kind === kind);
   const launchedHere = new Set(of("launch").map(log => lower(log.args.poolId)));
 
-  // Historical suites attribute credits by creator and treasury; minimal suites use component
-  // ids and never read either, so they need no pool lookup at all.
+  // Historical suites identify credits by recipient. Newer suites identify them in the events.
   if (!suite.minimal) {
     const traded = [...new Set(of("trade").map(log => lower(log.args.poolId)))].filter(id => !launchedHere.has(id));
     if (traded.length) {
@@ -253,26 +258,27 @@ async function addFees(options: FetchOptions, fees: Fee[]) {
     add(dailyRevenue, fee.revenue, fee.launch ? names.launchProtocol : names.protocol);
     add(dailySupplySideRevenue, fee.creator, names.creator);
     add(dailySupplySideRevenue, fee.referrer, names.referrer);
+    if (fee.dividend) add(dailySupplySideRevenue, fee.dividend, names.dividend);
+    if (fee.integrator) add(dailySupplySideRevenue, fee.integrator, names.integrator);
   }
-  return { dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue, dailySupplySideRevenue };
+  return { dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue.clone(), dailySupplySideRevenue };
 }
 
 /**
  * Collect and account for every configured suite on the requested chain.
- * @param options V2 fetch context; its starting boundary block is excluded and ending block included.
+ * @param options V2 fetch context with inclusive bounds and a snapshot before the window.
  * @returns Fee and revenue dimensions aggregated across the chain's historical deployments.
  * @throws On unsupported chains, invalid block ranges, or any collection, accounting or pricing failure.
  */
 const fetch = async (options: FetchOptions) => {
   const config = chainConfig[options.chain];
   if (!config) throw new Error(`Unsupported o1 Launchpad chain ${options.chain}`);
-  // The start block is the previous period's ending block. Exclude it so adjacent
-  // hourly windows cannot count the same block twice.
-  const previousBlock = await options.getFromBlock();
+  // The runner already advances past the previous window's final block.
+  const fromBlock = await options.getFromBlock();
   const toBlock = await options.getToBlock();
-  if (!Number.isInteger(previousBlock) || previousBlock <= 0 || !Number.isInteger(toBlock) || toBlock < previousBlock)
+  const previousBlock = fromBlock - 1;
+  if (!Number.isInteger(fromBlock) || fromBlock <= 0 || !Number.isInteger(toBlock) || toBlock < previousBlock)
     throw new Error("Invalid o1 Launchpad block interval");
-  const fromBlock = previousBlock + 1;
   const suites = config.suites.filter(suite => suite.firstBlock <= toBlock);
   const logs = await collectSuites(options, suites, fromBlock, toBlock);
   let fees: Fee[] = [];
@@ -287,10 +293,10 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "Quote-denominated swap fees from Hook Trade events plus token-launch payment events across configured suites. Legacy launch-token-denominated swap fees are excluded because reliable historical USD valuation is unavailable. Crypto uses token balances; Stocks use the event-time factory tick reference price under the documented $4,000 opening-cap convention, with historical DefiLlama prices only when that reference is unavailable.",
-  Revenue: "Actual platform and protocol-owned fixed-component swap credits, plus token-launch fees. Includes anti-snipe surcharges, referral fallback and rounding retained by the protocol. Claims do not count again.",
+  Fees: "Quote-denominated swap fees from Hook Trade events plus token-launch payment events across configured suites, including Tax v2. Launch-token-denominated legacy fees and Tax token burns are excluded. Crypto uses token balances; Stocks use the event-time factory tick reference price under the documented $4,000 opening-cap convention, with historical DefiLlama prices only when that reference is unavailable.",
+  Revenue: "Actual protocol swap credits plus token-launch fees. Includes protocol-owned fixed components, anti-snipe surcharges, referral fallback, rounding retained by the protocol and Tax dividends redirected when no holder qualifies. Claims do not count again.",
   ProtocolRevenue: "Swap and launch fees retained by the protocol treasury.",
-  SupplySideRevenue: "Actual swap credits allocated to creators and referrers, including amounts still unclaimed.",
+  SupplySideRevenue: "Actual swap credits allocated to creators, referrers, eligible holders and integrators, including amounts still unclaimed.",
 };
 const revenueBreakdown = Object.fromEntries(markets.flatMap(m => [
   [labels(m).protocol, `${m} swap fees credited to the protocol, including treasury-owned fixed components.`],
@@ -312,6 +318,8 @@ const adapter: SimpleAdapter = {
     SupplySideRevenue: Object.fromEntries(markets.flatMap(m => [
       [labels(m).creator, `${m} swap fees credited to token creators.`],
       [labels(m).referrer, `${m} swap fees credited to valid referrers.`],
+      [labels(m).dividend, `${m} Tax swap fees accrued to eligible holders of the launched token.`],
+      [labels(m).integrator, `${m} Tax swap fees credited to launch integrators.`],
     ])),
   },
 };

@@ -5,6 +5,7 @@ import { FetchOptions, SimpleAdapter } from '../../adapters/types'
 const MOOLAH: Record<string, string> = {
   [CHAIN.BSC]: '0x8F73b65B4caAf64FBA2aF91cC5D4a2A1318E5D8C',
   [CHAIN.ETHEREUM]: '0xf820fB4680712CD7263a0D3D024D5b5aEA82Fd70',
+  [CHAIN.ROBINHOOD]: '0xE4153Eb04417bE05b8d6B2222E4Cdd8AE674ee76',
 }
 
 const abis = {
@@ -41,6 +42,7 @@ const adapter: SimpleAdapter = {
   adapter: {
     [CHAIN.BSC]: { start: '2025-04-16' },
     [CHAIN.ETHEREUM]: { start: '2025-10-02' },
+    [CHAIN.ROBINHOOD]: { start: '2026-11-04' }, // first Moolah markets created at block 105594769
   },
   methodology: {
     CollateralLiquidated: 'Total USD value of collateral seized in Moolah Liquidate events, priced in each market\'s collateral token.',

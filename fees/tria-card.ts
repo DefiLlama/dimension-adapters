@@ -1,27 +1,35 @@
-import ADDRESSES from '../helpers/coreAssets.json'
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
-import { addTokensReceived } from "../helpers/token";
 
 const LABEL = 'Card Service Fees';
 
-const FEE_RECIPIENT = '0xea8cd5684f2a44a593975cf42f5a88f27f21c513';
-const SOURCE_ADDRESSES = [
-  '0xa66b23D9a8a46C284fa5b3f2E2b59Eb5cc3817F4', //crossmint treasury
-  '0x9C8B5b82FD99c6e46c9DA84d9A1bf176AAbdc16D', //daimo pay executor
-  '0xa7F0804632966D94292fe0deb8F2a93f202e2527', //tria core sale
-  '0x123ae52505570Ba1300aA4519722f5963aeDE10e', //tria card booking
+const CARD_BOOKING = '0x123ae52505570Ba1300aA4519722f5963aeDE10e';
+const PAYMENT_EVENTS = [
+  {
+    eventAbi: 'event CardBooked((address recipient, uint256 cardTypeId, address tokenAddress, uint256 amount, string triaName, address payer, string paymentMethod, uint256 timestamp, string orderId, string promoCode) payment)',
+    amountField: 'amount',
+  },
+  {
+    eventAbi: 'event MembershipBooked((address recipient, uint256[] membershipTypeIds, uint256[] quantities, address tokenAddress, uint256 totalAmount, address payer, string paymentMethod, uint256 timestamp, string orderId, string accessCode) payment)',
+    amountField: 'totalAmount',
+  },
+  {
+    eventAbi: 'event CardRenewed((string paymentId, string paymentMethod, address member, address payer, address tokenAddress, uint256 amountQuoted, uint256 amountPaid, uint256 renewalTokenId, uint256 deadline, uint256 timestamp) payment)',
+    amountField: 'amountPaid',
+  },
+  {
+    eventAbi: 'event FeePaid((address feeRecipient, uint256 cardTypeId, address tokenAddress, uint256 feeAmount, address payer, string paymentMethod, uint256 timestamp, string orderId) payment)',
+    amountField: 'feeAmount',
+  },
 ];
-const USDC = ADDRESSES.optimism.USDC_CIRCLE;
 
 const fetch = async (options: FetchOptions) => {
-  const received = await addTokensReceived({
-    options,
-    fromAdddesses: SOURCE_ADDRESSES,
-    target: FEE_RECIPIENT,
-    token: USDC,
-  })
-  const dailyFees = received.clone(1, LABEL)
+  const dailyFees = options.createBalances();
+
+  for (const { eventAbi, amountField } of PAYMENT_EVENTS) {
+    const logs = await options.getLogs({ target: CARD_BOOKING, eventAbi });
+    logs.forEach(({ payment }) => dailyFees.add(payment.tokenAddress, payment[amountField], LABEL));
+  }
 
   return {
     dailyFees,
@@ -37,14 +45,14 @@ const adapter: SimpleAdapter = {
   chains: [CHAIN.OPTIMISM],
   start: '2025-06-05',
   methodology: {
-    Fees: 'Total fees from membership bookings and card purchases Virtual, Signature, Premium',
-    Revenue: 'Total fees from membership bookings and card purchases Virtual, Signature, Premium',
-    ProtocolRevenue: 'Total fees from membership bookings and card purchases Virtual, Signature, Premium',
+    Fees: 'Total fees from membership bookings, card purchases (Virtual, Signature, Premium) and card renewals',
+    Revenue: 'Total fees from membership bookings, card purchases (Virtual, Signature, Premium) and card renewals',
+    ProtocolRevenue: 'Total fees from membership bookings, card purchases (Virtual, Signature, Premium) and card renewals',
   },
   breakdownMethodology: {
-    Fees: { [LABEL]: 'Total fees from membership bookings and card purchases Virtual, Signature, Premium' },
-    Revenue: { [LABEL]: 'Total fees from membership bookings and card purchases Virtual, Signature, Premium' },
-    ProtocolRevenue: { [LABEL]: 'Total fees from membership bookings and card purchases Virtual, Signature, Premium' },
+    Fees: { [LABEL]: 'Total fees from membership bookings, card purchases (Virtual, Signature, Premium) and card renewals' },
+    Revenue: { [LABEL]: 'Total fees from membership bookings, card purchases (Virtual, Signature, Premium) and card renewals' },
+    ProtocolRevenue: { [LABEL]: 'Total fees from membership bookings, card purchases (Virtual, Signature, Premium) and card renewals' },
   },
 };
 

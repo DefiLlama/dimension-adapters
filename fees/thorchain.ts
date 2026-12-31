@@ -9,10 +9,17 @@ interface IRow {
 
 const fetch = async ({ dateString, createBalances }: FetchOptions) => {
   // THORChain's native L1 transaction fee (NativeTransactionFee, 0.02 RUNE/tx) in USD; it accrues to the Reserve.
-  // Source: raynalytics income statement (NETWORK_FEE), the only field that is the native chain fee rather than
-  // the outbound/swap mechanics. Days with no row = no native txs (e.g. network halt) -> 0.
+  // Raynalytics reports native transaction fees separately from outbound and swap fees.
   const rows: IRow[] = await httpGet("https://raynalytics.net/api/income-expenses");
   const dayData = rows.find((r) => r.DAY.slice(0, 10) === dateString);
+
+  // An absent date is only a historical gap once the source has reported a later day.
+  if (!dayData && !rows.some((r) => r.DAY.slice(0, 10) > dateString)) {
+    throw new Error(`THORChain: Raynalytics has not published native fees for ${dateString} yet`);
+  }
+  if (dayData && !Number.isFinite(dayData.NETWORK_FEE)) {
+    throw new Error(`THORChain: invalid native fees for ${dateString}`);
+  }
 
   const dailyFees = createBalances();
   dailyFees.addUSDValue(dayData?.NETWORK_FEE ?? 0, "Network Fees");

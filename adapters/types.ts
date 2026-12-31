@@ -32,14 +32,17 @@ export type FetchOptions = {
   toTimestamp: number;
   fromTimestamp: number;
   startOfDay: number;
+  /** First block in the window, inclusive for event queries. */
   getFromBlock: () => Promise<number>;
   getToBlock: () => Promise<number>;
   chain: string,
   api: ChainApi,
+  /** Reads state at the block immediately before the window. */
   fromApi: ChainApi,
   toApi: ChainApi,
   startTimestamp: number,
   endTimestamp: number,
+  /** Alias for getFromBlock. */
   getStartBlock: () => Promise<number>,
   getEndBlock: () => Promise<number>,
   dateString: string,
@@ -114,6 +117,7 @@ export enum Dependencies {
 
 
 export type AdapterBase = {
+  note?: string; // a note will be shown when running
   timetravel?: boolean
   isExpensiveAdapter?: boolean,
   dependencies?: Dependencies[]
@@ -175,6 +179,7 @@ export type FetchResultFees = FetchResultBase & {
 // INCENTIVES
 export type FetchResultIncentives = FetchResultBase & {
   tokenIncentives?: FetchResponseValue
+  dailyTokenIncentives?: FetchResponseValue
 };
 
 // AGGREGATORS
@@ -242,7 +247,7 @@ export const whitelistedDimensionKeys = new Set([
 
   'dailyVolume', 'shortOpenInterestAtEnd', 'longOpenInterestAtEnd', 'openInterestAtEnd', 'dailyBridgeVolume', 'dailyNormalizedVolume', 'dailyActiveLiquidity',
   'totalFees', 'dailyFees', 'dailyUserFees', 'dailyRevenue', 'dailyProtocolRevenue', 'dailyHoldersRevenue', 'dailySupplySideRevenue', 'dailyBribesRevenue', 'dailyTokenTaxes',
-  'tokenIncentives',
+  'tokenIncentives', 'dailyTokenIncentives',
   'dailyOtherIncome', 'dailyOperatingIncome', 'dailyNetIncome',, 'dailyPremiumVolume', 'dailyNotionalVolume',
   'dailyActiveUsers', 'dailyNewUsers', 'dailyTransactionsCount', 'dailyGasUsed',
   'dailyCollateralLiquidated', 'dailyLiquidationVolume',

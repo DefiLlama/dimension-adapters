@@ -457,9 +457,11 @@ export const evmReceivedGasAndTokens = (receiverWallet: string, tokens: string[]
  * @param targets - Array of Solana addresses to query (alternative to target)
  * @param blacklists - Optional array of addresses to exclude from the sender side
  * @param blacklist_signers - Optional array of transaction signers to exclude
+ * @param blacklist_tx_senders - Optional. Exclude every transfer in a tx in which one of these addresses also sends tokens
+ * @param exclude_direct_transfers - Optional. Count only transfers made by a program (inner instructions), skipping direct wallet transfers
  * @returns The balances object with added USD value from received tokens
  */
-export async function getSolanaReceived({ options, balances, target, targets, mints, blacklists, blacklist_signers, blacklist_mints, fromAddress, fromAddresses }: {
+export async function getSolanaReceived({ options, balances, target, targets, mints, blacklists, blacklist_signers, blacklist_tx_senders, blacklist_mints, fromAddress, fromAddresses, exclude_direct_transfers }: {
   options: FetchOptions;
   balances?: sdk.Balances;
   target?: string;
@@ -467,9 +469,11 @@ export async function getSolanaReceived({ options, balances, target, targets, mi
   mints?: string[];
   blacklists?: string[];
   blacklist_signers?: string[];
+  blacklist_tx_senders?: string[];
   blacklist_mints?: string[];
   fromAddress?: string;
   fromAddresses?: string[];
+  exclude_direct_transfers?: boolean;
 }) {
   // Initialize balances if not provided
   if (!balances) balances = options.createBalances();
@@ -508,6 +512,19 @@ export async function getSolanaReceived({ options, balances, target, targets, mi
     blacklist_signersCondition = `AND signer NOT IN (${formattedBlacklist})`;
   }
 
+  // Build SQL condition to exclude txs in which these addresses also send tokens (e.g. the target's own swaps)
+  let blacklist_tx_sendersCondition = '';
+
+  if (blacklist_tx_senders && blacklist_tx_senders.length > 0) {
+    const formattedBlacklist = blacklist_tx_senders.map(addr => `'${addr}'`).join(', ');
+    blacklist_tx_sendersCondition = `AND NOT EXISTS (
+      SELECT 1 FROM solana.assets.transfers o
+      WHERE o.txn_id = t.txn_id
+      AND o.from_address IN (${formattedBlacklist})
+      AND o.block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp}) AND o.block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
+    )`;
+  }
+
   // Build SQL condition to exclude blacklisted tokens
   let blacklist_mintsCondition = '';
 
@@ -522,14 +539,16 @@ export async function getSolanaReceived({ options, balances, target, targets, mi
   // Construct SQL query to get sum of received token values in USD and native amount
   const query = `
     SELECT mint as token, SUM(raw_amount) as amount
-    FROM solana.assets.transfers
+    FROM solana.assets.transfers t
     WHERE to_address IN (${formattedAddresses})
     AND block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp}) AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
     ${mintsCondition}
     ${blacklistCondition}
     ${blacklist_signersCondition}
+    ${blacklist_tx_sendersCondition}
     ${blacklist_mintsCondition}
     ${fromAddressesCondition}
+    ${exclude_direct_transfers ? 'AND inner_instruction_index IS NOT NULL' : ''}
     GROUP BY mint
   `;
 
@@ -671,9 +690,12 @@ export async function getSolanaReceivedDune({ options, balances, target, targets
  * @param target - Optional. Single address to track
  * @param targets - Optional. Array of addresses to track
  * @param notFromSenders - Optional. Exclude transfers from these addresses (in addition to self-transfers)
+ * @param notTxFromSenders - Optional. Exclude transfers in transactions initiated by these addresses (tx.from)
+ * @param notInTxs - Optional. Exclude transfers made in these transaction hashes
+ * @param fromSenders - Optional. Only count transfers sent by these addresses
  * @returns Balances object with native token amounts received
  */
-export async function getETHReceived({ options, balances, target, targets = [], notFromSenders = [] }: { options: FetchOptions, balances?: sdk.Balances, target?: string, targets?: string[], notFromSenders?: string[] }) {
+export async function getETHReceived({ options, balances, target, targets = [], notFromSenders = [], notTxFromSenders = [], notInTxs = [], fromSenders = [] }: { options: FetchOptions, balances?: sdk.Balances, target?: string, targets?: string[], notFromSenders?: string[], notTxFromSenders?: string[], notInTxs?: string[], fromSenders?: string[] }) {
   if (!balances) balances = options.createBalances()
 
   if (!target && !targets?.length) return balances
@@ -685,6 +707,9 @@ export async function getETHReceived({ options, balances, target, targets = [], 
 
   notFromSenders = notFromSenders.map(i => i.toLowerCase())
   notFromSenders = [...new Set(notFromSenders)]
+
+  notTxFromSenders = notTxFromSenders.map(i => i.toLowerCase())
+  notTxFromSenders = [...new Set(notTxFromSenders)]
 
   const excludeSenders = targets.concat(notFromSenders)
 
@@ -732,6 +757,17 @@ export async function getETHReceived({ options, balances, target, targets = [], 
   let query = ``
   const targetList = '( ' + targets.map(i => `'${i}'`).join(', ') + ' )'
   const excludeSenderList = '( ' + excludeSenders.map(i => `'${i}'`).join(', ') + ' )'
+  const notInTxsFilter = notInTxs.length ? `AND transaction_hash NOT IN ( ${notInTxs.map(i => `'${i.toLowerCase()}'`).join(', ')} )` : ''
+  const notTxFromList = notTxFromSenders.length ? '( ' + notTxFromSenders.map(i => `'${i}'`).join(', ') + ' )' : ''
+  const notTxFromNativeFilter = notTxFromList ? `AND COALESCE(transaction_from_address, '') NOT IN ${notTxFromList}` : ''
+  const notTxFromTracesFilter = notTxFromList ? `AND transaction_hash NOT IN (
+        SELECT hash FROM ${getAlliumChain(options.chain)}.raw.transactions
+        WHERE from_address IN ${notTxFromList}
+          AND hash IS NOT NULL
+          AND block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp}) AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
+      )` : ''
+  // only count transfers sent by these addresses (when given)
+  const fromSendersFilter = fromSenders.length ? `AND from_address IN ( ${fromSenders.map(i => `'${i.toLowerCase()}'`).join(', ')} )` : ''
   const chainKey = chainMap[options.chain]
   if (chainKey) {
     query = `
@@ -739,7 +775,10 @@ export async function getETHReceived({ options, balances, target, targets = [], 
       FROM ${chainKey}${tableMap[options.chain] ? `.assets.${tableMap[options.chain]}` : '.assets.native_token_transfers'}
       WHERE to_address in ${targetList} 
       ${excludeSenders.length > 0 ? `AND from_address not in ${excludeSenderList} ` : ' '}
+      ${notTxFromNativeFilter}
       AND transfer_type = 'value_transfer'
+      ${notInTxsFilter}
+      ${fromSendersFilter}
       AND block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp}) AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
       `
   } else {
@@ -752,6 +791,9 @@ export async function getETHReceived({ options, balances, target, targets = [], 
       WHERE to_address in ${targetList} 
       AND status = 1
       ${excludeSenders.length > 0 ? `AND from_address not in ${excludeSenderList} ` : ' '}
+      ${notTxFromTracesFilter}
+      ${notInTxsFilter}
+      ${fromSendersFilter}
       AND block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp}) AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
       `
   }
@@ -805,6 +847,7 @@ type GetEVMTokenTransfersParams = {
   blacklistToAddresses?: string[];
   blacklistTxFromAddresses?: string[];
   blacklistTxToAddresses?: string[];
+  blacklistTxsWithTransferFrom?: string[];
 }
 
 /**
@@ -832,6 +875,7 @@ type GetEVMTokenTransfersParams = {
  * @param params.blacklistToAddresses - Optional. Exclude transfers to these addresses
  * @param params.blacklistTxFromAddresses - Optional. Exclude transactions from these addresses
  * @param params.blacklistTxToAddresses - Optional. Exclude transactions to these addresses
+ * @param params.blacklistTxsWithTransferFrom - Optional. Exclude transactions in which any of these addresses also sends a token (Transfer event 'from'), whoever sent the transaction
  * @returns Balances object with aggregated token amounts
  * @throws Error if none of toAddresses, fromAddresses, txFromAddresses, or txToAddresses is provided
  */
@@ -848,6 +892,7 @@ export async function getEVMTokenTransfers(params: GetEVMTokenTransfersParams) {
     blacklistToAddresses = [],
     blacklistTxFromAddresses = [],
     blacklistTxToAddresses = [],
+    blacklistTxsWithTransferFrom = [],
   } = params;
 
   const balances = inputBalances || options.createBalances();
@@ -868,6 +913,7 @@ export async function getEVMTokenTransfers(params: GetEVMTokenTransfersParams) {
   const blacklistTo = blacklistToAddresses.length ? normalizeAddresses(blacklistToAddresses) : [];
   const blacklistTxFrom = blacklistTxFromAddresses.length ? normalizeAddresses(blacklistTxFromAddresses) : [];
   const blacklistTxTo = blacklistTxToAddresses.length ? normalizeAddresses(blacklistTxToAddresses) : [];
+  const blacklistTxsWithFrom = blacklistTxsWithTransferFrom.length ? normalizeAddresses(blacklistTxsWithTransferFrom) : [];
 
   const formatList = (addrs: string[]) => 
     '( ' + addrs.map(a => `'${a}'`).join(', ') + ' )';
@@ -919,6 +965,15 @@ export async function getEVMTokenTransfers(params: GetEVMTokenTransfersParams) {
 
   if (blacklistTxTo.length) {
     query += `\n    AND transaction_to_address NOT IN ${formatList(blacklistTxTo)}`;
+  }
+
+  if (blacklistTxsWithFrom.length) {
+    query += `\n    AND transaction_hash NOT IN (
+      SELECT transaction_hash FROM crosschain.assets.transfers
+      WHERE chain = '${chainKey}'
+      AND block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp}) AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
+      AND from_address IN ${formatList(blacklistTxsWithFrom)} AND transaction_hash IS NOT NULL
+    )`;
   }
 
   query += `

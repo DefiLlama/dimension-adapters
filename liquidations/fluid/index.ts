@@ -25,7 +25,9 @@ const fetch = async (options: FetchOptions) => {
   const vaults: string[] = await resolver.getAllVaultsAddresses()
   if (!vaults.length) return { dailyCollateralLiquidated }
 
-  const logs: any[] = await options.getLogs({ targets: vaults, eventAbi: abis.LogLiquidate, entireLog: true, parseLog: true })
+  const vaultSet = new Set(vaults.map((v) => v.toLowerCase()))
+  const rawLogs: any[] = await options.getLogs({ noTarget: true, eventAbi: abis.LogLiquidate, entireLog: true, parseLog: true })
+  const logs = rawLogs.filter((l) => vaultSet.has(String(l.address ?? l.source ?? '').toLowerCase()))
   if (!logs.length) return { dailyCollateralLiquidated }
 
   const liquidatedVaults = [...new Set(logs.map((l) => l.address.toLowerCase()))]

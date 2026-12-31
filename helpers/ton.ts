@@ -66,6 +66,8 @@ export const runGetMethod = ton.runGetMethod
 export const callGetMethod = ton.call
 // raw toncenter POST, e.g. v2 runGetMethod at a past seqno
 export const toncenterPost = ton.toncenterPost
+// raw toncenter GET (v3 by default), e.g. `traces`
+export const toncenterGet = ton.toncenterGet
 
 // address codec
 export const Address = ton.Address
@@ -75,3 +77,10 @@ export const toRawAddress = ton.toRawAddress
 export const compareAddress = ton.compareAddress
 export const isAddress = ton.isAddress
 export const addressToInt = ton.addressToInt
+// friendly address held in a base64 cell or slice, as returned in a get method stack
+export const readAddressFromSlice = ton.readAddressFromSlice
+
+// BoC codec, for message bodies toncenter does not decode
+export const decodeBase64 = ton.decodeBase64
+export const parseBoc = ton.parseBoc
+export const BitReader = ton.BitReader

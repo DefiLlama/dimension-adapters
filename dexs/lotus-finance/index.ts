@@ -66,6 +66,7 @@ const adapter: SimpleAdapter = {
   fetch,
   chains: [CHAIN.SUI],
   start: "2025-06-28",
+  deadFrom: "2026-10-18", // Lotus v1 vaults sunset; last volume on 2026-10-17
 };
 
 export default adapter;

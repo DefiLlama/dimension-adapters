@@ -15,7 +15,25 @@ const interfaces = {
 };
 
 const ETH_ASSET_CLASS = "0xaaaebeba"; // keccak256("ETH")
-const NFT_CLASSES = new Set(["0x73ad2146", "0x973bb640"]); // [keccak256("ERC721"), keccak256("ERC1155")]
+const ERC20_ASSET_CLASS = "0x8ae85d84"; // keccak256("ERC20")
+const PAYMENT_CLASSES = new Set([ETH_ASSET_CLASS, ERC20_ASSET_CLASS]);
+const LAZY_NFT_CLASSES = new Set(["0xd8f960c1", "0x1cdfaa40"]); // [keccak256("ERC721_LAZY"), keccak256("ERC1155_LAZY")]
+
+// NFT identity from an asset's data. ERC721 / ERC1155 / CRYPTO_PUNKS data is (address, uint256 id); lazy-mint data is
+// (address, mint struct) whose first word is the token id. Anything else (e.g. COLLECTION, address only) has no
+// token id, so it gets the zero address and the royalties lookup for it simply finds nothing.
+function decodeNft(assetClass: string, data: string): { nftContract: string; nftTokenId: bigint } {
+  try {
+    const [nftContract, second] = ethers.AbiCoder.defaultAbiCoder().decode(["address", "uint256"], data);
+    if (!LAZY_NFT_CLASSES.has(assetClass)) return { nftContract, nftTokenId: second };
+    const start = 2 + Number(second) * 2;
+    const word = data.slice(start, start + 64);
+    if (word.length !== 64) throw new Error("lazy mint data too short");
+    return { nftContract, nftTokenId: BigInt("0x" + word) };
+  } catch {
+    return { nftContract: ethers.ZeroAddress, nftTokenId: 0n };
+  }
+}
 
 export const MATCH_ORDERS_ID = "0xe99a3f80";
 export const DIRECT_PURCHASE_ID = "0x0d5f7d35";
@@ -37,33 +55,22 @@ function parseOriginFees(data: string): { account: string; bps: bigint }[] {
 /** Decodes Rarible matchOrders calldata, returning payment token, amount, seller, NFT identity, and origin fees. */
 export function decodeMatchOrders(input: string) {
   const { orderLeft, orderRight } = interfaces.matchOrders.parseTransaction({ data: input })!.args;
-  // payment token is whichever side is not an NFT — check left makeAsset first, then right
-  const leftClass = orderLeft.makeAsset.assetType.assetClass;
-  const isLeftNft = NFT_CLASSES.has(leftClass);
-  let nftAsset;
-  let payAsset;
-  let seller;
-  if (isLeftNft) {
-    nftAsset = orderLeft.makeAsset;
-    payAsset = orderRight.makeAsset;
-    seller = orderLeft.maker;
-  } else {
-    nftAsset = orderRight.makeAsset;
-    payAsset = orderLeft.makeAsset;
-    seller = orderRight.maker;
-  };
-  const decoded = ethers.AbiCoder.defaultAbiCoder().decode(["address", "uint256"], nftAsset.assetType.data);
-  const nftContract: string = decoded[0];
-  const nftTokenId: bigint = decoded[1];
-  const payClass: string = payAsset.assetType.assetClass;
-  let paymentToken: string;
-  if (payClass === ETH_ASSET_CLASS) {
-    paymentToken = ethers.ZeroAddress;
-  } else {
-    paymentToken = ethers.AbiCoder.defaultAbiCoder().decode(["address"], payAsset.assetType.data)[0];
-  };
-  const amount: bigint = payAsset.value;
+  // The payment side is the one whose makeAsset is ETH or an ERC20. Picking the NFT side by class instead breaks on
+  // every NFT class outside plain ERC721/ERC1155 (lazy mints, punks): the ETH side, whose data is empty, got decoded
+  // as the NFT and threw BUFFER_OVERRUN for the whole day.
+  const leftPays = PAYMENT_CLASSES.has(orderLeft.makeAsset.assetType.assetClass);
+  const rightPays = PAYMENT_CLASSES.has(orderRight.makeAsset.assetType.assetClass);
+  const payAsset = leftPays ? orderLeft.makeAsset : orderRight.makeAsset;
+  const nftAsset = leftPays ? orderRight.makeAsset : orderLeft.makeAsset;
+  const seller: string = leftPays ? orderRight.maker : orderLeft.maker;
+  const { nftContract, nftTokenId } = decodeNft(nftAsset.assetType.assetClass, nftAsset.assetType.data);
   const originFees = [...parseOriginFees(orderLeft.data), ...parseOriginFees(orderRight.data)];
+  // NFT-for-NFT (or a class pair that is not a sale): nothing was paid, so no volume and no fees
+  if (leftPays === rightPays) return { paymentToken: ethers.ZeroAddress, amount: 0n, seller, nftContract, nftTokenId, originFees };
+  const paymentToken: string = payAsset.assetType.assetClass === ETH_ASSET_CLASS
+    ? ethers.ZeroAddress
+    : ethers.AbiCoder.defaultAbiCoder().decode(["address"], payAsset.assetType.data)[0];
+  const amount: bigint = payAsset.value;
   return { paymentToken, amount, seller, nftContract, nftTokenId, originFees };
 };
 
@@ -71,7 +78,7 @@ export function decodeMatchOrders(input: string) {
 export function decodeDirectPurchase(input: string) {
   const { direct } = interfaces.directPurchase.parseTransaction({ data: input })!.args;
   const paymentToken: string = direct.paymentToken;
-  const [nftContract, nftTokenId] = ethers.AbiCoder.defaultAbiCoder().decode(["address", "uint256"], direct.nftData);
+  const { nftContract, nftTokenId } = decodeNft(direct.nftAssetClass, direct.nftData);
   const originFees = [...parseOriginFees(direct.sellOrderData), ...parseOriginFees(direct.buyOrderData)];
   return { paymentToken, amount: direct.buyOrderPaymentAmount as bigint, seller: direct.sellOrderMaker as string, nftContract, nftTokenId, originFees };
 };
@@ -79,7 +86,7 @@ export function decodeDirectPurchase(input: string) {
 /** Decodes Rarible directAcceptBid calldata, returning payment token, amount, NFT identity, and origin fees. */
 export function decodeDirectAcceptBid(input: string) {
   const { direct } = interfaces.directAcceptBid.parseTransaction({ data: input })!.args;
-  const [nftContract, nftTokenId] = ethers.AbiCoder.defaultAbiCoder().decode(["address", "uint256"], direct.nftData);
+  const { nftContract, nftTokenId } = decodeNft(direct.nftAssetClass, direct.nftData);
   const originFees = [...parseOriginFees(direct.bidData), ...parseOriginFees(direct.sellOrderData)];
   return { paymentToken: direct.paymentToken as string, amount: direct.bidPaymentAmount as bigint, seller: "", nftContract, nftTokenId, originFees };
 };

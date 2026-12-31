@@ -3,6 +3,7 @@ import { CHAIN } from "../../helpers/chains";
 interface FactoryConfig {
   address: string;
   fromBlock: number;
+  isBeacon?: boolean;
 }
 
 interface InfraConfig {
@@ -10,7 +11,6 @@ interface InfraConfig {
     start: string;
 
     factories: Array<FactoryConfig>;
-    feeRegistry: string;
 
     // custom vaults
     vaults: Array<string>;
@@ -26,11 +26,11 @@ export const InfraConfigs: InfraConfig = {
         fromBlock: 22940919,
       },
       {
-        address: '0x09C8803f7Dc251f9FaAE5f56E3B91f8A6d0b70ee', // beaconFactory
+        address: '0x09C8803f7Dc251f9FaAE5f56E3B91f8A6d0b70ee',
         fromBlock: 22218451,
+        isBeacon: true,
       },
     ],
-    feeRegistry: '0x6dA4D1859bA1d02D095D2246142CdAd52233e27C',
     vaults: [
       '0x07ed467acD4ffd13023046968b0859781cb90D9B', // 9Summits Flagship ETH
       '0x03D1eC0D01b659b89a87eAbb56e4AF5Cb6e14BFc', // 9Summits Flagship USDC
@@ -53,9 +53,9 @@ export const InfraConfigs: InfraConfig = {
       {
         address: '0x58a7729125acA9e5E9C687018E66bfDd5b2D4490',
         fromBlock: 324144504,
+        isBeacon: true,
       },
     ],
-    feeRegistry: '0x6dA4D1859bA1d02D095D2246142CdAd52233e27C',
     vaults: [
       '0x99CD0b8b32B15922f0754Fddc21323b5278c5261',
     ],
@@ -70,9 +70,9 @@ export const InfraConfigs: InfraConfig = {
       {
         address: '0x5E231C6D030a5c0f51Fa7D0F891d3f50A928C685',
         fromBlock: 62519141,
+        isBeacon: true,
       },
     ],
-    feeRegistry: '0xD7F69ba99c6981Eab5579Aa16871Ae94c509d578',
     vaults: [],
   },
   [CHAIN.BASE]: {
@@ -85,9 +85,9 @@ export const InfraConfigs: InfraConfig = {
       {
         address: '0xC953Fd298FdfA8Ed0D38ee73772D3e21Bf19c61b',
         fromBlock: 29100401,
+        isBeacon: true,
       },
     ],
-    feeRegistry: '0x6dA4D1859bA1d02D095D2246142CdAd52233e27C',
     vaults: [
       "0xFCE2064B4221C54651B21c868064a23695E78f09", // 722Capital-ETH
       "0x8092cA384D44260ea4feaf7457B629B8DC6f88F0", // DeTrade Core USDC
@@ -102,7 +102,6 @@ export const InfraConfigs: InfraConfig = {
         fromBlock: 23119208,
       },
     ],
-    feeRegistry: '0xC81Dd51239119Db80D5a6E1B7347F3C3BC8674d9',
     vaults: [],
   },
   [CHAIN.MONAD]: {
@@ -113,7 +112,6 @@ export const InfraConfigs: InfraConfig = {
         fromBlock: 36249718,
       },
     ],
-    feeRegistry: '0xBf994c358f939011595AB4216AC005147863f9D6',
     vaults: [],
   },
   //  [CHAIN.BERACHAIN]: {

@@ -1,5 +1,6 @@
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
+import { addOneToken } from "../../helpers/prices";
 import {METRIC} from "../../helpers/metrics";
 
 const swapEvent =
@@ -24,7 +25,7 @@ const fetch = async (options: FetchOptions) => {
   });
 
   for (const log of logs) {
-    dailyVolume.add(log.tokenIn, log.amountIn);
+    addOneToken({ chain: options.chain, balances: dailyVolume, token0: log.tokenIn, amount0: log.amountIn, token1: log.tokenOut, amount1: log.amountOut });
     dailyFees.add(log.tokenOut, log.fee, METRIC.SWAP_FEES);
     dailyRevenue.add(log.tokenOut, log.fee, "Swap fees to protocol");
   }
@@ -59,6 +60,20 @@ const chainConfig: Record<string, ChainConfig> = {
     routers: ["0x0B00004Ccc39408Fa289e9F6853BFE4eac3E52c8"],
     // Deployment: https://elysium.kinetiq.xyz/tx/0x307ca55b530986098020ad5a88a60e1d1a63553d445e467962d9f993d4e13264
     start: "2026-11-10",
+    fetch,
+  },
+  // AKKA Lean Router on BNB Chain; source: https://docs.akka.finance/smart-contracts
+  [CHAIN.BSC]: {
+    routers: ["0x4cd347763e3306924Ef720109Fac1112eB5bAa77"],
+    // Deployment: https://bscscan.com/tx/0xfc1323722b41fd4027dbd13358bb60bb357b6be5f2b5fb597c00a2a60946ab1f
+    start: "2026-11-19",
+    fetch,
+  },
+  // AKKA Lean Router on Base; source: https://basescan.org/address/0x4cd347763e3306924Ef720109Fac1112eB5bAa77
+  [CHAIN.BASE]: {
+    routers: ["0x4cd347763e3306924Ef720109Fac1112eB5bAa77"],
+    // Deployment: https://basescan.org/tx/0xf3ed54416a1f7d2f11a6e0b63b69a3a8eec7184445b2b2e90197be50f743b644
+    start: "2026-11-23",
     fetch,
   },
   // AKKA Router on HyperEVM; source: https://docs.akka.finance/smart-contracts

@@ -1,6 +1,3 @@
-// Changes to this adapter's revenue methodology require further approval before merging:
-// a Trueo market depends on this data.
-
 // import { FetchOptions, SimpleAdapter } from "../adapters/types";
 // import { httpGet } from "../utils/fetchURL";
 
@@ -57,14 +54,16 @@
 
 import * as sdk from "@defillama/sdk";
 import { BaseAdapter, FetchOptions, SimpleAdapter } from "../adapters/types";
+import { getCache, setCache } from "../helpers/cache";
 import { CHAIN } from "../helpers/chains";
 import ADDRESSES from '../helpers/coreAssets.json';
 import { queryDune } from "../helpers/dune";
 import { getDexTokensBlacklisted } from "../helpers/lists";
+import { METRIC } from "../helpers/metrics";
 import { isCoreAsset } from "../helpers/prices";
 import {
-  getEstablishedTokens, getPhantomSwapKeys, phantomSwapKey, washDayStart, WASH_DUST_USD, WASH_MIN_TRADES, WASH_MIN_USD,
-  WASH_TRADES_PER_EOA, WASH_USD_MIN_TRADES_PER_EOA, WASH_USD_PER_EOA,
+  getEstablishedTokens, getPhantomSwapKeys, getUniBurnRevenue, phantomSwapKey, uniBurnBreakdownMethodology, uniBurnMethodology, washDayStart, WASH_DUST_USD,
+  WASH_MIN_TRADES, WASH_MIN_USD, WASH_TOP_EOA_MIN_TRADES, WASH_TOP_EOA_SHARE, WASH_TRADES_PER_EOA, WASH_USD_MIN_TRADES_PER_EOA, WASH_USD_PER_EOA,
 } from "../helpers/uniswap";
 import { formatAddress } from "../utils/utils";
 
@@ -74,6 +73,9 @@ interface IUniswapConfig {
   source: 'LOGS';
   start: string;
   blacklistPoolIds?: Array<string>;
+  blacklistSenderDeployers?: Array<string>;
+  blacklistPoolDeployers?: Array<string>;
+  blacklistTxTo?: Array<string>;
 }
 
 interface IPool {
@@ -85,6 +87,7 @@ interface IPool {
 
 const SwapEvent = 'event Swap(bytes32 indexed id, address indexed sender, int128 amount0, int128 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick, uint24 fee)';
 const ModifyLiquidityEvent = 'event ModifyLiquidity(bytes32 indexed id, address indexed sender, int24 tickLower, int24 tickUpper, int256 liquidityDelta, bytes32 salt)';
+const InitializeEvent = 'event Initialize(bytes32 indexed id, address indexed currency0, address indexed currency1, uint24 fee, int24 tickSpacing, address hooks, uint160 sqrtPriceX96, int24 tick)';
 const FunctionPoolKeys = 'function poolKeys(bytes25) view returns(address currency0, address currency1, uint24 fee, int24 tickSpacing, address hooks)';
 
 const Configs: Record<string, IUniswapConfig> = {
@@ -99,6 +102,7 @@ const Configs: Record<string, IUniswapConfig> = {
       '0xab3c835c894b0fabcf7d2f44a6322217deceb6b6e5f7b0a7706a9d085935539f', //TARA/USDC
       '0x3A1687AF1B8C0ABAA67BE1F17DF378CA69BDA27C2EEA008BCD7BF30A3D293EA0', //DOT/USDC
     ],
+    blacklistTxTo: ['0xcc856ec1175464e6ddb101a9d34099f596c16c73'], // the Base operator below, since 2026-12-27
   },
   [CHAIN.UNICHAIN]: {
     poolManager: '0x1f98400000000000000000000000000000000004',
@@ -117,6 +121,19 @@ const Configs: Record<string, IUniswapConfig> = {
     positionManager: '0x7c5f5a4bbd8fd63184577525326123b519429bdc',
     source: 'LOGS',
     start: '2025-01-24',
+    // One operator's contracts: its wallets open the pools, hold their liquidity and trade in them, so the fees return to it.
+    blacklistTxTo: [
+      '0x987d5db84d105c1f49391af409cc34c6050fb1d0', // 2026-10-14, 2026-10-15 and 2026-12-03 to 2026-12-13
+      '0x015810204645a126c9a928c61d3384d6efe6d22b', // since 2026-12-11
+      '0xcc856ec1175464e6ddb101a9d34099f596c16c73', // since 2026-12-27
+      '0xb4a1490b82a6102f093a655d121717bb42f7da39',
+      '0xae3cb1bd566a87b8d663e2e567594dd6e5303597',
+      '0xadbd859297f45fc90f5e27fe910a5a6d9ded2e59',
+      // Other operators, same setup
+      '0xe264430807f0b62688420ac17faad06b3ed40873', // its deployer's 0xf4ff6e74.. funded 194 of the liquidity wallets
+      '0x0c1c68713d64e28aa2ed1a6ecef05c551d66eabb', // one sender funded 960 of its 965 trading wallets
+      '0x987c68e7e84ffef3f9a8980aa6bb470b72ed9eb3', // same deployer as 0x0c1c6871..
+    ],
   },
   [CHAIN.ARBITRUM]: {
     poolManager: '0x360e68faccca8ca495c1b759fd9eee466db9fb32',
@@ -153,6 +170,14 @@ const Configs: Record<string, IUniswapConfig> = {
     source: 'LOGS',
     positionManager: '0x1b35d13a2e2528f192637f14b05f0dc0e7deb566',
     start: '2025-01-29',
+    // One deployer; its 0xf07b210c.. funded 7,487 of the 9,354 wallets trading through these two
+    blacklistTxTo: [
+      '0xd451ca013592ea1b90a1666f05864f6a28440f1c',
+      '0xc841fb97a61111589ff7ced0451a8c9f752b692f',
+    ],
+    // Deploys the launchers and hooks of ~3,700 pools since 2026-12-25 and replaces them every few days. 99.9% of the volume is
+    // the pool creators and ~120 wallets that each trade 100+ of the pools and end flat. Same operator as on X Layer below.
+    blacklistPoolDeployers: ['0x2b8ba315062f35b3c34c3a651cc2dc4bd9ffdae7'],
   },
   [CHAIN.SONEIUM]: {
     poolManager: '0x360e68faccca8ca495c1b759fd9eee466db9fb32',
@@ -171,6 +196,14 @@ const Configs: Record<string, IUniswapConfig> = {
     source: 'LOGS',
     positionManager: '0x7a4a5c919ae2541aed11041a1aeee68f1287f95b',
     start: '2025-01-24',
+    // Wallets that deploy a new router contract every few days for the same same-block round trips through the
+    // USDT/USDC pools: $2.1B of volume since 2026-12-13. Other users of those pools are organic, so only swaps
+    // sent by these wallets' contracts are skipped.
+    blacklistSenderDeployers: [
+      '0x5801e808c1a6febd2b697e7217c011e26703c332',
+      '0x5a8b4ce875d389430d88e718b5107b311bf3aec9',
+      '0xfa9d84063cf66cb4c22ccbfeb46bc501aba93347',
+    ],
   },
   [CHAIN.MONAD]: {
     poolManager: '0x188d586ddcf52439676ca21a244753fa19f9ea8e',
@@ -182,7 +215,8 @@ const Configs: Record<string, IUniswapConfig> = {
     poolManager: '0x360E68faCcca8cA495c1B759Fd9EEe466db9FB32',
     source: 'LOGS',
     positionManager: '0xcf1eafc6928dc385a342e7c6491d371d2871458b',
-    start: '2026-01-07'
+    start: '2026-01-07',
+    blacklistPoolDeployers: ['0x2d83eb8ec3fb55f8236888ed90b58a20e74a62cb'], // see Ink, since 2026-12-28
   },
   [CHAIN.CELO]: {
     poolManager: '0x288dc841a52fca2707c6947b3a777c5e56cd87bc',
@@ -207,18 +241,45 @@ const Configs: Record<string, IUniswapConfig> = {
     positionManager: '0x58daec3116aae6d93017baaea7749052e8a04fa7',
     source: 'LOGS',
     start: '2026-01-01',
+    // Wash-traded against liquidity owned by the pool creator, who gets the fees back:
+    // $713M of volume and $6.4M of fees on 2026-10-02..2026-12-28.
+    blacklistPoolIds: [
+      '0x5291cfd042d8a771a510534ee31090bc4f4dc72724871e8f321aecfd12332a9a', // MOW/ETH, 1% fee
+      '0x9393ffca63441abe27cb24cfe860dff25d276b85c60008332e91651a280406bd', // BLORB/ETH, 1% fee
+      '0x4a11435798bc4dcba6308f8c8f3bed41c9cef8f05037abc0187b1023569b98cc', // HPHONE/ETH, 0.0001% fee
+      '0x8468662bb6410e5e12c49459b563a8ac56be1295f2bb964f200c3852da49f1a2', // HINE/ETH, 0.0001% fee
+    ],
+    // Contracts whose operator funds the trading wallets, and for most of them the pools' liquidity wallets too
+    blacklistTxTo: [
+      '0xcc856ec1175464e6ddb101a9d34099f596c16c73', // the Base operator above, since 2026-12-28
+      '0xd6d35b56237a05afd4cd7e441226fefc3f78c4e6', // 0xf341c935.. (same deployer) funded all 2,550 trading and 153 liquidity wallets
+      '0x41a0efd33ecd5cd5855164d192b467834c40185a', // one sender funded 1,878 of 1,908 trading wallets within 10 minutes
+      '0x1cbaf24d53fe930fce8eff149fa797d2611da149', // funded 839 liquidity wallets itself
+      '0x64b0c90355123c5f518e8154b1f71add2ff3b18b', // 3,361 of 3,381 trading wallets funded within 8 minutes
+      '0x80e49ed118b932d9538ec817ef8b29fbac31e080', // its deployer funded 1,447 trading wallets
+      '0x7feb3ecbacbd0cc23ec46659d541636d58749a97', // same deployer as 0x80e49ed1..
+      '0x85ce78329f7449fde7c46658bf646b1cedb59858', // same deployer as 0x80e49ed1..
+      '0x75379d5d2ea4c98aeaa57f32e233707550ab03f0', // its deployer funded liquidity wallets
+    ],
   },
   [CHAIN.ARC]: {
     poolManager: '0x8366a39cc670b4001a1121b8f6a443a643e40951',
     positionManager: '0x6049c9a0e26405c0985f9e3685c87d0ae917f82b',
     source: 'LOGS',
     start: '2026-05-28',
+    blacklistTxTo: ['0x934412cf3a409f009e8c4cc546a4bc03c300e51f'], // funded all 100 trading and 413 liquidity wallets it used on 2026-12-23 to 2026-12-25
   },
   [CHAIN.ELYSIUM]: {
     poolManager: '0xE2e105d3F7209A9DA11f83cCf3E7398a753823F1',
     positionManager: '0x1d1C51b9d07fD27d36412A2b66CC23D19Eb3E518',
     source: 'LOGS',
     start: '2026-11-03',
+  },
+  [CHAIN.LINEA]: {
+    poolManager: '0x248083fb965359d82b06c1f5322480dcfc1ad857',
+    positionManager: '0xddcad5775b2816a87495f207731b3571d7ee3c76',
+    source: 'LOGS',
+    start: '2026-02-19',
   },
 }
 
@@ -270,6 +331,46 @@ function getPoolKey(poolId: string): string {
   return poolId.slice(0, 52);
 }
 
+// No indexer coverage and RPCs capped at 100,000 blocks or less per getLogs, so full-history lookups can't finish.
+const CHAINS_WITHOUT_POOL_LOOKUP = new Set<string>([CHAIN.ZORA, CHAIN.WC, CHAIN.INK, CHAIN.CELO, CHAIN.TEMPO, CHAIN.ARC]);
+
+// Pools created outside Uniswap's PositionManager (mostly launchpad hooks) have no poolKeys entry there,
+// so their currencies come from the PoolManager's one-time Initialize event.
+async function getUnregisteredPoolCurrencies(options: FetchOptions, poolManager: string, poolIds: string[]): Promise<Record<string, [string, string]>> {
+  const { chain } = options;
+  if (!poolIds.length || CHAINS_WITHOUT_POOL_LOOKUP.has(chain)) return {};
+
+  const cacheKey = 'uniswap-v4-unregistered-pools';
+  const currencies = await getCache(cacheKey, chain);
+  const getMissingIds = () => poolIds.filter(id => !currencies[id]);
+  const getRequested = () => Object.fromEntries(poolIds.map(id => [id, currencies[id]]));
+  if (!getMissingIds().length) return getRequested();
+
+  const lookupPool = async (id: string) => {
+    const [pool] = await sdk.getEventLogs({
+      chain,
+      target: poolManager,
+      eventAbi: InitializeEvent,
+      extraTopics: [id],
+      fromBlock: 1,
+      toBlock: Number(options.toApi.block),
+      onlyArgs: true,
+      skipCache: true,
+      onlyIndexer: sdk.indexer.isIndexerEnabled(chain),
+    });
+    if (pool) currencies[id] = [pool.currency0, pool.currency1];
+  };
+  const maxAttempts = 3;
+  for (let attempt = 0; attempt < maxAttempts && getMissingIds().length; attempt++) {
+    await sdk.util.runInPromisePool({ items: getMissingIds(), concurrency: 10, permitFailure: true, processor: lookupPool });
+  }
+  await setCache(cacheKey, chain, currencies);
+
+  const unresolved = getMissingIds().length;
+  if (unresolved) throw new Error(`Uniswap v4: ${unresolved} pools without currencies on ${chain}`);
+  return getRequested();
+}
+
 // Wash-trading filter. The scam here is a fake-ticker token (several unrelated
 // contracts all called "OpenAI"/"Claude") paired against real USDC, churned by a
 // handful of bots for a day or two, then rugged. The core-asset pricing from
@@ -281,11 +382,23 @@ function getPoolKey(poolId: string): string {
 // and none separate wash from a hot memecoin launch - only EOA concentration
 // does, which needs tx.from, hence Dune. Concentration alone also can't tell
 // wash from MM/relayer churn on a real token, so flagged pools whose sides are
-// all established (core asset or CoinGecko-listed) are spared, and priced-but-
-// dust pools (creator-coin bot churn) are never flagged - see helpers/uniswap.ts.
+// all established (core asset or CoinGecko-listed) are spared, and tests A and B
+// skip priced-but-dust pools (creator-coin bot churn) - see helpers/uniswap.ts.
 //
 // Live, a pool only trips once it clears the daily floor, so its first hours can
 // still land; refilling the day drops them.
+
+// Pools outside the PositionManager also attract washing by a few wallets making large trades in a new 0%-fee pool,
+// too few trades for the shared thresholds, so they count only once this many wallets traded them that day.
+// Wallet counts come from raw swaps, which reach Dune within minutes; dex.trades USD lags about an hour.
+const UNREGISTERED_POOL_MIN_WALLETS = 20;
+
+// Share of a pool's daily currency0 through blacklistTxTo that drops the whole pool.
+// Until 2026-12-27 the operator on Base sold through the public router, so its contracts carry only about half of a pool's volume.
+const BLACKLIST_TX_TO_SHARE = 0.25;
+
+// First contract of the blacklistPoolDeployers. Bounds the Dune scans, move it back when adding an older deployer.
+const POOL_DEPLOYERS_SINCE = '2026-12-25';
 
 // uniswap_v4_multichain's own chain slugs. Chains absent from Dune (zora,
 // blast, soneium, megaeth) simply get no filter.
@@ -315,13 +428,36 @@ const DUNE_CHAIN: Record<string, string> = {
 const prefetch: any = async (options: FetchOptions) => {
   const dayStart = washDayStart(options);
   const chains = Object.values(DUNE_CHAIN).map(c => `'${c}'`).join(',');
+  const isBlacklistedTxTo = Object.entries(Configs).filter(([, config]) => config.blacklistTxTo)
+    .map(([chain, config]) => `(chain = '${DUNE_CHAIN[chain]}' AND evt_tx_to IN (${config.blacklistTxTo!.join(',')}))`).join(' OR ') || 'false';
+  const poolDeployerContracts = Object.entries(Configs).filter(([, config]) => config.blacklistPoolDeployers)
+    .map(([chain, config]) => `SELECT '${DUNE_CHAIN[chain]}' AS chain, t.address
+      FROM ${DUNE_CHAIN[chain]}.transactions x JOIN ${DUNE_CHAIN[chain]}.creation_traces t ON t.tx_hash = x.hash
+      WHERE x."from" IN (${config.blacklistPoolDeployers!.join(',')})
+        AND x.block_time >= TIMESTAMP '${POOL_DEPLOYERS_SINCE}' AND t.block_time >= TIMESTAMP '${POOL_DEPLOYERS_SINCE}'`).join(' UNION ALL ');
   const fullQuery = `
-    WITH ev AS (
-      SELECT chain, id, COUNT(*) AS trades, COUNT(DISTINCT evt_tx_from) AS eoas
+    WITH operator_pools AS (
+      SELECT DISTINCT i.chain, i.id
+      FROM uniswap_v4_multichain.poolmanager_evt_initialize i
+      JOIN (${poolDeployerContracts}) c ON c.chain = i.chain AND c.address IN (i.hooks, i.evt_tx_to)
+      WHERE i.evt_block_time >= TIMESTAMP '${POOL_DEPLOYERS_SINCE}'
+    ),
+    eoa_ev AS (
+      SELECT chain, id, evt_tx_from, COUNT(*) AS trades,
+        SUM(CAST(ABS(amount0) AS DOUBLE)) AS amount0, SUM(CAST(ABS(amount1) AS DOUBLE)) AS amount1,
+        SUM(IF(${isBlacklistedTxTo}, CAST(ABS(amount0) AS DOUBLE), 0)) AS blacklisted_amount0
       FROM uniswap_v4_multichain.poolmanager_evt_swap
       WHERE chain IN (${chains})
         AND evt_block_time >= from_unixtime(${dayStart})
         AND evt_block_time < from_unixtime(${dayStart + 86400})
+      GROUP BY chain, id, evt_tx_from
+    ),
+    ev AS (
+      SELECT chain, id, SUM(trades) AS trades, COUNT(evt_tx_from) AS eoas,
+        MAX_BY(trades, amount0) AS top_eoa_trades,
+        LEAST(MAX(amount0) / NULLIF(SUM(amount0), 0), MAX_BY(amount1, amount0) / NULLIF(SUM(amount1), 0)) AS top_eoa_share,
+        SUM(blacklisted_amount0) > ${BLACKLIST_TX_TO_SHARE} * SUM(amount0) AS is_blacklisted
+      FROM eoa_ev
       GROUP BY chain, id
     ),
     usd AS (
@@ -334,10 +470,7 @@ const prefetch: any = async (options: FetchOptions) => {
         AND block_time < from_unixtime(${dayStart + 86400})
       GROUP BY blockchain, maker
     )
-    SELECT ev.chain, CAST(ev.id AS VARCHAR) AS id
-    FROM ev
-    LEFT JOIN usd u ON u.blockchain = ev.chain AND u.maker = ev.id
-    WHERE ((
+    SELECT ev.chain, CAST(ev.id AS VARCHAR) AS id, ev.eoas, ev.is_blacklisted OR op.id IS NOT NULL OR (((
       ev.trades >= ${WASH_MIN_TRADES}
       AND ev.trades / CAST(ev.eoas AS DOUBLE) >= ${WASH_TRADES_PER_EOA}
     ) OR (
@@ -345,16 +478,38 @@ const prefetch: any = async (options: FetchOptions) => {
       AND COALESCE(u.usd, 0) / CAST(ev.eoas AS DOUBLE) >= ${WASH_USD_PER_EOA}
       AND ev.trades / CAST(ev.eoas AS DOUBLE) >= ${WASH_USD_MIN_TRADES_PER_EOA}
     ))
-    -- priced-but-dust pools are noise either way; NULL usd (unpriced by Dune) stays flagged
-    AND NOT (u.usd IS NOT NULL AND u.usd < ${WASH_DUST_USD})`;
+    -- A and B skip priced-but-dust pools; NULL usd (unpriced by Dune) stays flagged
+    AND NOT (u.usd IS NOT NULL AND u.usd < ${WASH_DUST_USD})) OR (
+      -- test C: raw amounts and no dust guard, so it works before dex.trades has the pool's USD
+      ev.trades >= ${WASH_MIN_TRADES}
+      AND ev.top_eoa_share >= ${WASH_TOP_EOA_SHARE}
+      AND ev.top_eoa_trades >= ${WASH_TOP_EOA_MIN_TRADES}
+    ) AS is_wash
+    FROM ev
+    LEFT JOIN usd u ON u.blockchain = ev.chain AND u.maker = ev.id
+    LEFT JOIN operator_pools op ON op.chain = ev.chain AND op.id = ev.id
+    WHERE ev.eoas >= ${UNREGISTERED_POOL_MIN_WALLETS} OR ev.trades >= ${WASH_USD_MIN_TRADES_PER_EOA} OR ev.is_blacklisted OR op.id IS NOT NULL`;
 
-  const rows: any[] = await queryDune('3996608', { fullQuery }, options);
+  const deployers = Object.entries(Configs).filter(([, config]) => config.blacklistSenderDeployers);
+  const deployersQuery = deployers.map(([chain, config]) => `SELECT '${chain}' AS chain, CAST(address AS VARCHAR) AS address
+    FROM ${DUNE_CHAIN[chain]}.creation_traces WHERE "from" IN (${config.blacklistSenderDeployers!.join(',')})`).join(' UNION ALL ');
+  // extraUIDKey keeps DUNE_BULK_MODE from UNION ALLing the two different-shaped queries
+  const [rows, senders]: any[][] = await Promise.all([
+    queryDune('3996608', { fullQuery }, options),
+    queryDune('3996608', { fullQuery: deployersQuery }, options, { extraUIDKey: 'senders' }),
+  ]);
+  const skipSenders: Record<string, Set<string>> = {};
+  for (const { chain, address } of senders) (skipSenders[chain] ??= new Set()).add(String(address).toLowerCase());
+  for (const [chain] of deployers) if (!skipSenders[chain]) throw new Error(`Uniswap v4: no contracts found for the blacklisted deployers on ${chain}`);
   const washPools: Record<string, Set<string>> = {};
+  const broadPools: Record<string, Set<string>> = {};
   for (const row of rows) {
     if (!row.chain || !row.id) continue;
-    (washPools[row.chain] ??= new Set()).add(String(row.id).toLowerCase());
+    const id = String(row.id).toLowerCase();
+    if (row.is_wash) (washPools[row.chain] ??= new Set()).add(id);
+    if (Number(row.eoas) >= UNREGISTERED_POOL_MIN_WALLETS) (broadPools[row.chain] ??= new Set()).add(id);
   }
-  return { washPools };
+  return { washPools, broadPools, skipSenders };
 }
 
 async function fetch(options: FetchOptions) {
@@ -370,7 +525,7 @@ async function fetch(options: FetchOptions) {
     const logParams = {
       chain: options.chain,
       target: config.poolManager,
-      fromBlock: Number(options.fromApi.block),
+      fromBlock: Number(await options.getFromBlock()),
       toBlock: Number(options.toApi.block),
       maxBlockRange: 10000,
       onlyArgs: false, // tx hash needed to group a tx's swaps per pool
@@ -379,7 +534,11 @@ async function fetch(options: FetchOptions) {
     const liquidityLogs = await sdk.getEventLogs({ ...logParams, eventAbi: ModifyLiquidityEvent });
     // swaps the singleton settled with no tokens changing hands - see getPhantomSwapKeys
     const phantom = getPhantomSwapKeys(swapLogs, liquidityLogs);
-    const events = swapLogs.filter(log => !phantom.has(phantomSwapKey(log))).map(log => log.args);
+    const skipSenders: Set<string> | undefined = options.preFetchedResults?.skipSenders?.[options.chain];
+    const events = swapLogs
+      .filter(log => !phantom.has(phantomSwapKey(log)))
+      .filter(log => !skipSenders?.has(String(log.args.sender).toLowerCase()))
+      .map(log => log.args);
 
     if (events.length > 0) {
       const skipPools = new Set((config.blacklistPoolIds ?? []).map(i => i.toLowerCase()))
@@ -406,25 +565,23 @@ async function fetch(options: FetchOptions) {
         permitFailure: true,
       })
 
-      for (let i = 0; i < poolIds.length; i++) {
-        if (poolKeys[i]) {
-          // uniswap v4 supports hooks execute before and after swap
-          // so poolManager may be emit Swap event without the liquidity pool was even existed
-          // these logics are likely can be ignored because it didn't work as LP or swap from users
-          // to check a valid liquidity pool, we need atleast one token is not null address
-          if (poolKeys[i].currency0 !== ADDRESSES.null || poolKeys[i].currency1 !== ADDRESSES.null) {
-            pools[poolIds[i]] = {
-              poolId: poolIds[i],
-              poolKey: getPoolKey(poolIds[i]),
-              currency0: String(poolKeys[i].currency0),
-              currency1: String(poolKeys[i].currency1),
-            }
-          }
-        }
-      }
+      const isRegistered = (key: any) => key && (key.currency0 !== ADDRESSES.null || key.currency1 !== ADDRESSES.null)
+      const duneChain = DUNE_CHAIN[options.chain]
+      const broadPools = options.preFetchedResults?.broadPools?.[duneChain]
+      const isBroad = (id: string) => !duneChain || broadPools?.has(id.toLowerCase())
+      const unregisteredIds = poolIds.filter((id, i) => !isRegistered(poolKeys[i]) && isBroad(id))
+      const unregisteredCurrencies = await getUnregisteredPoolCurrencies(options, config.poolManager, unregisteredIds)
+
+      poolIds.forEach((poolId, i) => {
+        const [currency0, currency1] = isRegistered(poolKeys[i])
+          ? [poolKeys[i].currency0, poolKeys[i].currency1]
+          : unregisteredCurrencies[poolId] ?? []
+        if (!currency0) return
+        pools[poolId] = { poolId, poolKey: getPoolKey(poolId), currency0: String(currency0), currency1: String(currency1) }
+      })
 
       const blacklistTokens = new Set(await getDexTokensBlacklisted(options))
-      const washPools = options.preFetchedResults?.washPools?.[DUNE_CHAIN[options.chain]]
+      const washPools = options.preFetchedResults?.washPools?.[duneChain]
       // flagged pools whose sides are all established (core or CG-listed) are
       // spared - one batched price lookup, see getEstablishedTokens
       let establishedTokens = new Set<string>()
@@ -453,7 +610,7 @@ async function fetch(options: FetchOptions) {
           const useToken0 = currency0 === ADDRESSES.null || isCoreAsset(options.chain, currency0) || !isCoreAsset(options.chain, currency1)
           const token = useToken0 ? currency0 : currency1
           const amount = Math.abs(Number(useToken0 ? event.amount0 : event.amount1))
-          dailyFees.add(token, amount * (Number(event.fee) / 1e6))
+          dailyFees.add(token, amount * (Number(event.fee) / 1e6), METRIC.SWAP_FEES)
           dailyVolume.add(token, amount)
         }
       }
@@ -464,14 +621,12 @@ async function fetch(options: FetchOptions) {
     dailyVolume,
     dailyFees,
     dailyUserFees: dailyFees,
-    dailySupplySideRevenue: dailyFees,
-    dailyRevenue: 0, // tracked in uniswap-v3 adapter
-    dailyProtocolRevenue: 0,
-    dailyHoldersRevenue: 0, // tracked in uniswap-v3 adapter
+    ...(await getUniBurnRevenue(options, 'v4', dailyFees)),
   }
 }
 
 const adapter: SimpleAdapter = {
+  note: "Changes to this adapter's revenue methodology require further approval before merging: a Trueo market depends on this data.",
   version: 2,
   pullHourly: true,
   adapter: {},
@@ -480,11 +635,20 @@ const adapter: SimpleAdapter = {
     Volume: 'Swap volume, excluding wash trading and swaps settled with no tokens changing hands.',
     Fees: 'Swap fees paid by users, excluding wash trading and swaps settled with no tokens changing hands.',
     UserFees: 'Swap fees paid by users, excluding wash trading and swaps settled with no tokens changing hands.',
-    Revenue: 'Fee switch enabled on 27 Jul 2026 (tracked in uniswap-v3 adapter), a part of fees collected to buy back and burn UNI.',
     ProtocolRevenue: 'Protocol makes no revenue.',
-    SupplySideRevenue: 'Part of fees distributed to LPs after protocol cut. (It was 100% of fees before fee switch(27 Jul 2026)).',
-    HoldersRevenue: 'Fee switch enabled on 27 Jul 2026 (tracked in uniswap-v3 adapter), a part of fees collected to buy back and burn UNI.',
+    ...uniBurnMethodology('v4'),
   },
+  breakdownMethodology: {
+    Fees: {
+      [METRIC.SWAP_FEES]: 'Swap fees paid by users, excluding wash trading and swaps settled with no tokens changing hands.',
+    },
+    UserFees: {
+      [METRIC.SWAP_FEES]: 'Swap fees paid by users, excluding wash trading and swaps settled with no tokens changing hands.',
+    },
+    ...uniBurnBreakdownMethodology('v4'),
+  },
+  // burns land in lumps (2,000-4,000 UNI per release), so the burn share of an hourly window can exceed its swap fees and push supply side negative
+  allowNegativeValue: true,
   fetch,
 };
 

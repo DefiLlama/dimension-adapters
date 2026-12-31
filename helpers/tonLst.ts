@@ -48,7 +48,7 @@ interface PoolSnapshot {
 // times, so retry that error a few more rounds. Match the prefix, the sdk cuts the message short.
 const STATE_GC_ROUNDS = 6;
 
-async function runGetMethodAtSeqno(payload: any) {
+export async function runGetMethodAtSeqno(payload: any) {
   for (let round = 1; ; round++) {
     try {
       return await toncenterPost({ path: 'runGetMethod', body: payload, version: 2 });

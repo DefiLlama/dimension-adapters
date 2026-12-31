@@ -1,6 +1,6 @@
 // Changes to this helper's revenue logic require further approval before merging:
 // Trueo markets depend on the Hyperliquid revenue it feeds (Perps, Spot, Outcomes, HLP) and on
-// the fomo Perps, Spot and Outcome builder revenue (exportBuilderAdapterV2).
+// the Pump.fun Perps builder revenue (exportBuilderAdapterV2).
 
 import { Balances } from "@defillama/sdk";
 import axios from "axios";
@@ -9,11 +9,10 @@ import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { httpGet } from "../utils/fetchURL";
 import { CHAIN } from "./chains";
 import { getEnv } from "./env";
-import { BuilderAddressConfig, CoinGeckoMaps, getUnitDeployedCoins, LLAMA_HL_INDEXER_FROM_TIME } from "./hyperliquid";
+import { BuilderAddressConfig, CoinGeckoMaps, getSpotFeeTokenOwners, LLAMA_HL_INDEXER_FROM_TIME } from "./hyperliquid";
 
-// Daily summaries from the /v2 routes of the DefiLlama Hyperliquid indexer, documented at
-// https://hl-indexer.llama.rip/llms.txt. The indexer sums the 24 hourly rows of a UTC day itself,
-// replacing the client-side summing of /v1/data/hourly in queryHyperliquidIndexer.
+// Daily summaries from the /v2 routes of the DefiLlama Hyperliquid indexer. The indexer sums the 24 hourly
+// rows of a UTC day itself, replacing the client-side summing of /v1/data/hourly in queryHyperliquidIndexer.
 
 type TokenMap = Record<string, number>;
 
@@ -30,7 +29,14 @@ interface FeesDailyResponse {
   perpsBuildersFees: TokenMap;
   spotBuildersFees: TokenMap;
   outcomeBuildersFees: TokenMap;
+  // HYPE, null when an hour of the day was aggregated without it
+  writePriorityFeeHype?: number | null;
+  readPriorityFeeHype?: number | null;
 }
+
+// first days a priority fee was charged, before them the fee did not exist
+export const HYPERLIQUID_WRITE_PRIORITY_FEE_START = 1776038400; // 2026-04-13
+export const HYPERLIQUID_READ_PRIORITY_FEE_START = 1776643200; // 2026-04-20
 
 interface VolumeDailyResponse {
   hours: number;
@@ -59,6 +65,8 @@ export interface QueryHyperliquidIndexerV2Result {
   // by Unit go to Unit, the rest is Hyperliquid's
   dailySpotFees: Balances;
   dailyUnitFees: Balances;
+  // the HIP-1 deployer's share of dailySpotFees paid in its token, net of builder fees
+  dailySpotDeployerFees: Balances;
   // spot volume of tokens deployed by Unit, priced from the base-token units traded
   dailyUnitVolume: Balances;
 
@@ -78,13 +86,18 @@ export interface QueryHyperliquidIndexerV2Result {
 
   // perp fees kept by Hyperliquid: perp fees - perp builder fees - HIP-3 deployer fees - perp maker rebates
   dailyHyperliquidRevenue: Balances;
-  // spot fees kept by Hyperliquid: dailySpotFees - dailySpotBuildersFees - dailySpotMakerRebates
+  // spot fees kept by Hyperliquid: dailySpotFees - dailySpotBuildersFees - dailySpotMakerRebates - dailySpotDeployerFees
   dailySpotHyperliquidRevenue: Balances;
 
   // AQAv2 reserve yield accrued that day, summed over the tracked stablecoins, 0 before 2026-08-27
   dailyAqav2Yield: Balances;
   // USD the Assistance Fund spent buying HYPE that day
   dailyAssistanceFundBuyBack: Balances;
+
+  // HYPE paid (and burned) for order write priority (priorityGas on fills) and gossip read priority auctions.
+  // 0 before the fee existed, null when the indexer has not aggregated it for every hour of the day
+  dailyWritePriorityFees: Balances | null;
+  dailyReadPriorityFees: Balances | null;
 }
 
 const responses: Record<string, Promise<any>> = {};
@@ -119,7 +132,7 @@ function addTokenMap(balances: Balances, tokenMap: TokenMap = {}, include: (toke
 export async function queryHyperliquidIndexerV2(options: FetchOptions): Promise<QueryHyperliquidIndexerV2Result> {
   const fees = await requestDaily<FeesDailyResponse>("fees", options);
   const volume = await requestDaily<VolumeDailyResponse>("volume", options);
-  const coinsDeployedByUnit = await getUnitDeployedCoins();
+  const { coinsDeployedByUnit, deployerFeeShares } = await getSpotFeeTokenOwners();
 
   const usd = (value: number) => {
     const balances = options.createBalances();
@@ -141,6 +154,12 @@ export async function queryHyperliquidIndexerV2(options: FetchOptions): Promise<
     return balances;
   };
   const hyperliquidTokens = (tokenMap: TokenMap) => tokens(tokenMap, (token) => !coinsDeployedByUnit[token]);
+  const hype = (amount: number | null | undefined, start: number) => {
+    if (amount == null) return options.startOfDay < start ? options.createBalances() : null;
+    const balances = options.createBalances();
+    balances.addCGToken(CoinGeckoMaps.HYPE, Number(amount));
+    return balances;
+  };
 
   const dailyPerpFees = tokens(fees.perpsFees);
   const dailyPerpDeployersFees = usd(fees.perpsDeployersFeesUsd);
@@ -151,6 +170,10 @@ export async function queryHyperliquidIndexerV2(options: FetchOptions): Promise<
   const dailyUnitFees = unitTokens(fees.spotFees);
   const dailySpotBuildersFees = hyperliquidTokens(fees.spotBuildersFees);
   const dailyUnitBuildersFees = unitTokens(fees.spotBuildersFees);
+  const dailySpotDeployerFees = options.createBalances();
+  for (const [token, share] of Object.entries(deployerFeeShares)) {
+    dailySpotDeployerFees.addCGToken(CoinGeckoMaps[token], share * await queryHyperliquidSpotDeployerFeesV2(options, token));
+  }
   // rebates paid in Unit tokens are paid by Hyperliquid too, so they are not netted against Unit's fees
   const dailySpotMakerRebates = hyperliquidTokens(fees.spotMakerRebates);
   dailySpotMakerRebates.add(unitTokens(fees.spotMakerRebates));
@@ -165,6 +188,7 @@ export async function queryHyperliquidIndexerV2(options: FetchOptions): Promise<
     await dailySpotFees.getUSDValue()
     - await dailySpotBuildersFees.getUSDValue()
     - await dailySpotMakerRebates.getUSDValue()
+    - await dailySpotDeployerFees.getUSDValue()
   );
 
   return {
@@ -177,6 +201,7 @@ export async function queryHyperliquidIndexerV2(options: FetchOptions): Promise<
     dailyPerpDeployersFees,
     dailySpotFees,
     dailyUnitFees,
+    dailySpotDeployerFees,
     dailyUnitVolume: unitTokens(volume.spotVolumeByTokens),
     dailyOutcomeFees: tokens(fees.outcomeFees),
     dailyPerpBuildersFees,
@@ -189,6 +214,8 @@ export async function queryHyperliquidIndexerV2(options: FetchOptions): Promise<
     dailySpotHyperliquidRevenue,
     dailyAqav2Yield: usd(fees.aqav2YieldUsd),
     dailyAssistanceFundBuyBack: usd(fees.afBuyBackHypeUsd),
+    dailyWritePriorityFees: hype(fees.writePriorityFeeHype, HYPERLIQUID_WRITE_PRIORITY_FEE_START),
+    dailyReadPriorityFees: hype(fees.readPriorityFeeHype, HYPERLIQUID_READ_PRIORITY_FEE_START),
   };
 }
 

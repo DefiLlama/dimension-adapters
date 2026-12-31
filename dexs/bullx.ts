@@ -2,6 +2,7 @@ import ADDRESSES from '../helpers/coreAssets.json';
 import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { queryDuneSql } from "../helpers/dune";
+import { SOLANA_FLAT_TRANSFER_LAMPORTS } from "../helpers/solana";
 
 const chainConfig = {
   [CHAIN.SOLANA]: {
@@ -33,6 +34,7 @@ const fetch: any = async (options: FetchOptions) => {
         AND CONTAINS(account_keys, '${feeWallet}')
         AND account_keys[i] = '${feeWallet}'
         AND post_balances[i] > pre_balances[i]
+        AND post_balances[i] - pre_balances[i] NOT IN (${SOLANA_FLAT_TRANSFER_LAMPORTS})
     ),
     bot_trades AS (
       SELECT
@@ -74,6 +76,9 @@ const adapter: SimpleAdapter = {
   adapter: chainConfig,
   dependencies: [Dependencies.DUNE],
   isExpensiveAdapter: true,
+  // BullX suspended trading in its app from 2026-06-01 (wallet functions only); its fee-sized receipts mostly end by 08:00 UTC that day.
+  // The runner still runs the deadFrom day, so 2026-06-01 is the last day counted.
+  deadFrom: '2026-06-01',
   methodology: {
     Volume: "Total swap volume traded on BullX.",
   },

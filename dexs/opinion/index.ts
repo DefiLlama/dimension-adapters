@@ -59,6 +59,27 @@ const WASH_TRADING_BLACKLIST = new Set(
   ].map((addr) => addr.toLowerCase())
 )
 
+type OwnerStats = { buy: number, sell: number, fills: number, mintMergeFills: number }
+
+// Same thresholds as dexs/predictstreet isMintMergeFarmer.
+const isMintMergeFarmer = (owner: OwnerStats) =>
+  owner.buy > 0 &&
+  owner.sell > 0 &&
+  Math.max(owner.buy, owner.sell) <= 2 * Math.min(owner.buy, owner.sell) &&
+  owner.buy + owner.sell >= 200 &&
+  owner.mintMergeFills >= 0.9 * owner.fills
+
+// makerAssetId 0: this order gives collateral (a buy). takerAssetId 0: it receives collateral (a sell).
+const paysCollateral = (order: any) => order.makerAssetId == 0
+const receivesCollateral = (order: any) => order.takerAssetId == 0
+const collateralOf = (order: any) => Number(paysCollateral(order) ? order.makerAmountFilled : order.takerAmountFilled) / 1e18
+const notionalOf = (order: any) => Number(paysCollateral(order) ? order.takerAmountFilled : order.makerAmountFilled) / 1e18
+
+// Mint: every order in the match pays collateral. Merge: every order receives it.
+const isMintMerge = (orders: any[]) => orders.length > 1 && (orders.every(paysCollateral) || orders.every(receivesCollateral))
+
+const ownerOf = (order: any) => order.maker.toLowerCase()
+
 // fees = trade fees - rebate fees
 async function fetch(options: FetchOptions): Promise<FetchResult> {
   const dailyVolume = options.createBalances()
@@ -69,6 +90,8 @@ async function fetch(options: FetchOptions): Promise<FetchResult> {
   const orderFilledLogs = await options.getLogs({
     eventAbi: ORDER_FILLED_EVENT,
     target: OPINION_EXCHANGE_CONTRACT,
+    entireLog: true,
+    parseLog: true,
   })
 
   const rebateEarnedLogs = await options.getLogs({
@@ -76,21 +99,44 @@ async function fetch(options: FetchOptions): Promise<FetchResult> {
     target: OPINION_FEE_MANAGER_CONTRACT,
   })
 
-  orderFilledLogs.forEach((order: any) => {
-    tradeFees.addUSDValue(Number(order.fee) / 1e18)
+  // the exchange settles one match per transaction
+  const matches = new Map<string, any[]>()
+  for (const log of orderFilledLogs) {
+    if (!matches.has(log.transactionHash)) matches.set(log.transactionHash, [])
+    matches.get(log.transactionHash)!.push(log.args)
+  }
 
-    const maker = (order.maker || '').toString().toLowerCase()
-    const taker = (order.taker || '').toString().toLowerCase()
-
-    if (WASH_TRADING_BLACKLIST.has(maker) || WASH_TRADING_BLACKLIST.has(taker)) {
-      return
+  const owners = new Map<string, OwnerStats>()
+  for (const orders of matches.values()) {
+    const mintMerge = isMintMerge(orders)
+    for (const order of orders) {
+      const owner = ownerOf(order)
+      let stats = owners.get(owner)
+      if (!stats) owners.set(owner, (stats = { buy: 0, sell: 0, fills: 0, mintMergeFills: 0 }))
+      if (paysCollateral(order)) stats.buy += collateralOf(order)
+      else stats.sell += collateralOf(order)
+      stats.fills++
+      if (mintMerge) stats.mintMergeFills++
     }
+  }
 
-    const tradeVolume = Number(order.makerAssetId == 0 ? order.makerAmountFilled : order.takerAmountFilled) / 1e18
-    const notionalVolume = Number(order.makerAssetId == 0 ? order.takerAmountFilled : order.makerAmountFilled) / 1e18
-    dailyVolume.addUSDValue(Number(tradeVolume) / 2)
-    dailyNotionalVolume.addUSDValue(notionalVolume / 2)
-  })
+  const flagged = new Set([...owners].filter(([, stats]) => isMintMergeFarmer(stats)).map(([owner]) => owner))
+
+  for (const orders of matches.values()) {
+    // round-trippers still pay real fees; only their volume is excluded
+    for (const order of orders) tradeFees.addUSDValue(Number(order.fee) / 1e18)
+
+    if (orders.every((order) => flagged.has(ownerOf(order)))) continue
+
+    for (const order of orders) {
+      const maker = ownerOf(order)
+      const taker = order.taker.toLowerCase()
+      if (WASH_TRADING_BLACKLIST.has(maker) || WASH_TRADING_BLACKLIST.has(taker)) continue
+
+      dailyVolume.addUSDValue(collateralOf(order) / 2)
+      dailyNotionalVolume.addUSDValue(notionalOf(order) / 2)
+    }
+  }
 
   rebateEarnedLogs.forEach((log: any) => {
     rebateFees.addUSDValue(Number(log.amount) / 1e18)
@@ -115,20 +161,22 @@ async function fetch(options: FetchOptions): Promise<FetchResult> {
 }
 
 const methodology = {
-  Volume: 'Total value traded on Opinion prediction markets each day, and excluding wallets identified as wash trading.',
+  Volume: 'Total value traded on Opinion prediction markets each day, excluding wallets identified as wash trading and round-trip trades in which the same accounts create and then redeem the same outcome shares to farm volume.',
+  NotionalVolume: 'Outcome shares traded on Opinion prediction markets each day, each worth $1 if its outcome wins, with the same wash-trading and round-trip exclusions as volume.',
   Fees: 'Fees charged to traders when they fill an order. Only the side taking the trade pays a fee.',
-  UserFees: 'Same as Fees — the fees traders pay.',
+  UserFees: 'Fees traders pay when they fill an order on Opinion.',
   Revenue: 'The fees Opinion keeps after paying out referral rebates.',
-  ProtocolRevenue: 'Same as Revenue — the net fees go to the protocol.',
+  ProtocolRevenue: 'Trading fees kept by the Opinion protocol after referral rebates are paid out.',
   SupplySideRevenue: 'Rebates paid out to referrers for bringing in trades.',
 }
 
 const adapter: SimpleAdapter = {
   version: 2,
-  pullHourly: true,
+  // a mint and the merge unwinding it often fall in different hours, so the filter needs the whole day
+  pullHourly: false,
   fetch,
   methodology,
-  allowNegativeValue: true,  // Fees can be negative if rebate fees exceed trade fees in a given hour
+  allowNegativeValue: true,  // Fees can be negative if rebate fees exceed trade fees in a given day
   chains: [CHAIN.BSC],
   start: '2025-10-22',
 }

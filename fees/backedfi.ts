@@ -1,7 +1,6 @@
 import ADDRESSES from '../helpers/coreAssets.json'
-import { SimpleAdapter, FetchOptions, Dependencies } from "../adapters/types";
+import { SimpleAdapter, FetchOptions } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
-import { queryDuneSql } from "../helpers/dune";
 import { METRIC } from "../helpers/metrics";
 import { getConfig } from "../helpers/cache";
 
@@ -212,7 +211,6 @@ const adapters: SimpleAdapter = {
     [CHAIN.SOLANA]: { fetch: fetchSolana, start: '2025-06-10' },
   },
   //prefetch: prefetch as any,
-  dependencies: [Dependencies.DUNE],
   methodology: {
     Fees: "Up to 0.50% of your investment's value is charged when entering and exiting the investment (0 fees as of now)",
     Revenue: 'All fees are revenue for the protocol',

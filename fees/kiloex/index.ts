@@ -1,78 +1,57 @@
-import fetchURL from "../../utils/fetchURL"
-import { Chain, FetchOptions } from "../../adapters/types";
-import { FetchResult, SimpleAdapter } from "../../adapters/types";
-import { CHAIN } from "../../helpers/chains";
+import { FetchOptions, SimpleAdapter } from "../../adapters/types";
+import { METRIC } from "../../helpers/metrics";
+import { chainConfig, getPositionEvents } from "../../dexs/kiloex";
 
+const fetch = async (options: FetchOptions) => {
+  const dailyFees = options.createBalances();
+  const dailyRevenue = options.createBalances();
+  const dailySupplySideRevenue = options.createBalances();
 
-type ChainMap = {
-  [chain: string | Chain]: string;
-}
-const endpoints: ChainMap = {
-  [CHAIN.BSC]: "https://api.kiloex.io/common/queryTradeSummary",
-  [CHAIN.OP_BNB]: "https://opapi.kiloex.io/common/queryTradeSummary",
-  [CHAIN.MANTA]: "https://mantaapi.kiloex.io/common/queryTradeSummary",
-  [CHAIN.TAIKO]: "https://taikoapi.kiloex.io/common/queryTradeSummary",
-  [CHAIN.BSQUARED]: "https://b2api.kiloex.io/common/queryTradeSummary",
-  [CHAIN.BASE]: "https://baseapi.kiloex.io/common/queryTradeSummary"
-};
+  const events = await getPositionEvents(options);
+  // fee has 8 decimals
+  const openCloseFees = events.reduce((sum, event) => sum + Number(event.fee) / 1e8, 0);
 
-interface IFee {
-  time: number;
-  dayTradeFee: string;
-  totalTradeFee: string
-}
-
-const fetch = async (options: FetchOptions): Promise<FetchResult> => {
-  const fees: IFee[] = (await fetchURL(endpoints[options.chain]));
-
-  const record = fees.find(item => item.time === options.startOfDay)
-  if (!record) return {}
-
-  const dailyFees = Number(record.dayTradeFee)
-  const dailyRevenue = dailyFees * 0.7
-  const dailySupplySideRevenue = dailyFees * 0.3
+  dailyFees.addUSDValue(openCloseFees, METRIC.OPEN_CLOSE_FEES);
+  dailyRevenue.addUSDValue(openCloseFees * 0.7, "Open/Close Fees To Protocol");
+  dailySupplySideRevenue.addUSDValue(openCloseFees * 0.3, "Open/Close Fees To Vault");
 
   return {
     dailyFees,
     dailyRevenue,
     dailySupplySideRevenue,
-    dailyProtocolRevenue: dailyRevenue
+    dailyProtocolRevenue: dailyRevenue,
   };
 };
 
-
 const methodology = {
-  Fees: "Trading fees collected from traders",
-  Revenue: "70% of trading fees retained by the protocol",
-  ProtocolRevenue: "70% of trading fees retained by the protocol",
-  SupplySideRevenue: "30% of trading fees distributed to vault liquidity providers",
+  Fees: "Commissions traders pay when opening and closing KiloEx perpetual positions.",
+  Revenue: "70% of opening and closing commissions, kept by the protocol.",
+  ProtocolRevenue: "70% of opening and closing commissions, kept by the protocol.",
+  SupplySideRevenue: "30% of opening and closing commissions, paid to vault liquidity providers.",
+};
+
+const breakdownMethodology = {
+  Fees: {
+    [METRIC.OPEN_CLOSE_FEES]: "Commissions traders pay when opening and closing perpetual positions.",
+  },
+  Revenue: {
+    "Open/Close Fees To Protocol": "70% of opening and closing commissions, kept by the protocol.",
+  },
+  ProtocolRevenue: {
+    "Open/Close Fees To Protocol": "70% of opening and closing commissions, kept by the protocol.",
+  },
+  SupplySideRevenue: {
+    "Open/Close Fees To Vault": "30% of opening and closing commissions, paid to vault liquidity providers.",
+  },
 };
 
 const adapter: SimpleAdapter = {
-  version: 1,
+  version: 2,
+  pullHourly: true,
   fetch,
   methodology,
-  adapter: {
-    [CHAIN.BSC]: {
-      start: '2023-06-12'
-    },
-    [CHAIN.OP_BNB]: {
-      start: '2023-10-07'
-    },
-    [CHAIN.MANTA]: {
-      start: '2023-11-01',
-      deadFrom: '2026-05-12'
-    },
-    [CHAIN.TAIKO]: {
-      start: '2024-05-30', deadFrom: '2026-02-10'
-    },
-    [CHAIN.BSQUARED]: {
-      start: '2024-07-30', deadFrom: '2026-02-24'
-    },
-    [CHAIN.BASE]: {
-      start: '2024-10-09'
-    },
-  },
+  breakdownMethodology,
+  adapter: chainConfig,
 };
 
 export default adapter;

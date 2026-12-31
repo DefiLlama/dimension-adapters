@@ -10,19 +10,34 @@ const fetch = async (options: FetchOptions) => {
     throw new Error("End timestamp is less than 10 hours ago, skipping due to dune indexing delay");
   }
 
+  // dex_solana.trades has one row per pool hop. A Titan swap instruction that chains hops (X -> SOL -> USDC)
+  // would be counted once per hop, so each instruction is valued once, on the mint its first hop sells:
+  // hops selling that mint are summed (split legs in full), the later hops of the route are left out.
   const data = await queryDuneSql(
     options,
     `
-    SELECT
-      COALESCE(SUM(amount_usd), 0) AS volume
-    FROM dex_solana.trades
-    WHERE TIME_RANGE
-      AND trade_source = '${TITAN_PROGRAM}'
+    WITH hops AS (
+      SELECT tx_id, outer_instruction_index, inner_instruction_index, token_sold_mint_address, amount_usd
+      FROM dex_solana.trades
+      WHERE TIME_RANGE
+        AND trade_source = '${TITAN_PROGRAM}'
+    ),
+    entry AS (
+      SELECT tx_id, outer_instruction_index, min_by(token_sold_mint_address, inner_instruction_index) AS entry_mint
+      FROM hops
+      GROUP BY 1, 2
+    )
+    SELECT SUM(h.amount_usd) AS volume
+    FROM hops h
+    JOIN entry e
+      ON e.tx_id = h.tx_id
+      AND e.outer_instruction_index = h.outer_instruction_index
+      AND e.entry_mint = h.token_sold_mint_address
   `,
   );
 
   const row = data[0];
-  if (!row) throw new Error(`Dune query failed: ${JSON.stringify(data)}`);
+  if (!row || row.volume == null) throw new Error(`Dune query failed: ${JSON.stringify(data)}`);
   return { dailyVolume: row.volume };
 };
 
@@ -35,7 +50,7 @@ const adapter: SimpleAdapter = {
   isExpensiveAdapter: true,
   methodology: {
     Volume:
-      "USD volume of swaps routed through Titan Exchange on Solana, sourced from dex_solana.trades where trade_source is the Titan program.",
+      "USD volume of swaps routed through Titan Exchange on Solana, sourced from dex_solana.trades where trade_source is the Titan program. Each swap instruction is counted once, on the token it starts from: split legs are counted in full and the later hops of a multi-hop route are left out.",
   },
 };
 

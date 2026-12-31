@@ -1,7 +1,8 @@
 import { CHAIN } from "../helpers/chains";
-import { Adapter, ProtocolType, FetchOptions, Dependencies } from "../adapters/types";
-import { queryDuneSql } from "../helpers/dune";
+import { Adapter, ProtocolType, FetchOptions } from "../adapters/types";
+import { queryChainTransactions, TX_FEE_WEI } from "../helpers/indexer";
 import { METRIC } from "../helpers/metrics";
+import ADDRESSES from "../helpers/coreAssets.json";
 
 // Polygon PoS is an L1, not a rollup: revenue is the burned EIP-1559 base fee, as for ethereum, monad and imx.
 // The base fee goes to Bor's burntContract (genesis-mainnet-v1.json): 0x70bca57f4579f58670ab2d18ef16e02c17553c38
@@ -15,46 +16,23 @@ import { METRIC } from "../helpers/metrics";
 const PRIORITY_FEES_TO_VALIDATORS_AND_STAKERS = 'Transaction Priority Fees To Validators And Stakers';
 
 const fetch = async (options: FetchOptions) => {
-    const query = `
-        WITH fees_cte AS (
-            SELECT
-                SUM(tx_fee_raw) AS daily_fees
-            FROM gas.fees
-            WHERE blockchain = 'polygon'
-                AND block_time >= from_unixtime(${options.startTimestamp})
-                AND block_time < from_unixtime(${options.endTimestamp})
-        ),
-        burn_cte AS (
-            SELECT
-                SUM(COALESCE(CAST(base_fee_per_gas AS double), 0) * CAST(gas_used AS double)) AS daily_burn
-            FROM polygon.blocks
-            WHERE time >= from_unixtime(${options.startTimestamp})
-                AND time < from_unixtime(${options.endTimestamp})
-        )
-        SELECT
-            f.daily_fees,
-            b.daily_burn
-        FROM fees_cte AS f
-        CROSS JOIN burn_cte AS b
-    `
-    const res = await queryDuneSql(options, query);
-    if (!res?.[0] || res[0].daily_fees == null || res[0].daily_burn == null)
-        throw new Error(`polygon: no fee or block row for ${options.dateString}`);
-
-    const totalFees = Number(res[0].daily_fees);
-    const baseFees = Number(res[0].daily_burn);
+    const row = await queryChainTransactions(options, `toString(sum(${TX_FEE_WEI})) AS fees_wei`);
+    const totalFees = BigInt(row.fees_wei);
+    const baseFees = BigInt(row.base_fees_wei);
     const priorityFees = totalFees - baseFees;
-    if (priorityFees < 0)
-        throw new Error(`polygon: fees below base fee for ${options.dateString}, Dune data incomplete`);
+    if (priorityFees < 0n)
+        throw new Error(`polygon: fees below base fee for ${options.dateString}, indexer data incomplete`);
 
     const dailyFees = options.createBalances();
     const dailyRevenue = options.createBalances();
     const dailySupplySideRevenue = options.createBalances();
 
-    dailyFees.addGasToken(baseFees, METRIC.TRANSACTION_BASE_FEES);
-    dailyFees.addGasToken(priorityFees, METRIC.TRANSACTION_PRIORITY_FEES);
-    dailyRevenue.addGasToken(baseFees, METRIC.TRANSACTION_BASE_FEES);
-    dailySupplySideRevenue.addGasToken(priorityFees, PRIORITY_FEES_TO_VALIDATORS_AND_STAKERS);
+    // not addGasToken: coins.llama.fi prices polygon:0x000... only from 2023-10-25 (the POL series), WPOL keeps the MATIC history back to 2021-02
+    const WPOL = ADDRESSES.polygon.WMATIC_2;
+    dailyFees.add(WPOL, baseFees, METRIC.TRANSACTION_BASE_FEES);
+    dailyFees.add(WPOL, priorityFees, METRIC.TRANSACTION_PRIORITY_FEES);
+    dailyRevenue.add(WPOL, baseFees, METRIC.TRANSACTION_BASE_FEES);
+    dailySupplySideRevenue.add(WPOL, priorityFees, PRIORITY_FEES_TO_VALIDATORS_AND_STAKERS);
 
     return {
         dailyFees,
@@ -65,13 +43,12 @@ const fetch = async (options: FetchOptions) => {
 }
 
 const adapter: Adapter = {
-    version: 1,
+    version: 2,
+    pullHourly: true,
     fetch,
     chains: [CHAIN.POLYGON],
     start: '2020-05-30',
-    dependencies: [Dependencies.DUNE],
     protocolType: ProtocolType.CHAIN,
-    isExpensiveAdapter: true,
     methodology: {
         Fees: 'Total transaction fees paid by users',
         Revenue: 'EIP-1559 base fees, which are burned in tranches through the EIP-1559 burn contract. Under PIP-82 (capped at $1M, until 2026-12-31) a small part, 0.7% of the base fee swept from March to October 2026, is recycled to x402 facilitators instead of burned. It is only paid out when the account is swept, every few months, so it is counted here.',

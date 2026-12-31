@@ -13,14 +13,17 @@ const ABIs: TABI = {
 const fetch = async ({ createBalances, getLogs, api }: FetchOptions) => {
   const dailyFees = createBalances()
   const lpTokens = await api.fetchList({ lengthAbi: ABIs.allPairsLength, itemAbi: ABIs.allPairs, target: FACTORY_ADDRESS });
+  const lpSet = new Set(lpTokens.map((a: string) => a.toLowerCase()));
 
   const logs = await getLogs({
-    targets: lpTokens,
+    noTarget: true,
     eventAbi: "event GaugeFees (address indexed token, uint256 amount, address externalBribe)",
-    entireLog: true
+    entireLog: true,
+    parseLog: true,
   })
 
   logs.forEach((log: any) => {
+    if (!lpSet.has(log.address.toLowerCase())) return
     dailyFees.add(log.args.token, log.args.amount)
   })
 

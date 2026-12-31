@@ -23,6 +23,16 @@ const excludedBorrowers: IJSON<{ account: string, start: string }[]> = {
     base: [{ account: "0x719eae70d4a83f35bf82a2740699f5db84be919d", start: "2026-08-28" }],
 };
 
+// Liquidations seizing collateral while that market's oracle price was broken. The incentive below values the
+// seized collateral at its market price, so collateral the oracle prices near zero turns the borrowers' loss into
+// "liquidation fees". Blocks are inclusive.
+// Base: tx 0xd26baf29dcba7bf66db4be17b46a49bb4dacca41ace968c98c8a5b09a03ae812 (block 42194663, 2026-02-15 18:04 UTC)
+// set cbETH to ~$1.12 instead of ~$2,200 until tx 0xd1c363dec8e159b5db38799fed885ad5a157aa1e237ccc74b312df7fad8043c5
+// (block 42538949, 2026-02-23 17:20 UTC).
+const excludedLiquidations: IJSON<{ collateral: string, fromBlock: number, toBlock: number }[]> = {
+    base: [{ collateral: "0x3bf93770f2d4a794c3d9ebefbaebae2a8f09a5e5", fromBlock: 42194663, toBlock: 42538948 }],
+};
+
 const baseUnitroller = "0xfBb21d0380beE3312B33c4353c8936a0F13EF26C";
 const moonbeamUnitroller = "0x8E00D5e02E65A19337Cdba98bbA9F84d4186a180";
 const moonriverUnitroller = "0x0b7a0EAA884849c6Af7a129e899536dDDcA4905E";
@@ -80,16 +90,20 @@ async function getFees(market: string, { createBalances, api, getLogs, fromApi, 
         }));
     }).flat()
 
+    const excluded = excludedLiquidations[chain] ?? []
     const liquidateBorrowLogs: any[] = (await getLogs({
         targets: markets,
         flatten: false,
         eventAbi: comptrollerABI.liquidateBorrow,
-    })).map((log: any, index: number) => {
-        return log.map((i: any) => ({
-            ...i,
-            seizeTokens: Number(i.seizeTokens),
-            marketIndex: markets.indexOf(i.mTokenCollateral),
-        }));
+        entireLog: true,
+    })).map((log: any) => {
+        return log.filter((l: any) => !excluded.some(e => l.args.mTokenCollateral.toLowerCase() === e.collateral
+            && Number(l.blockNumber) >= e.fromBlock && Number(l.blockNumber) <= e.toBlock))
+            .map((l: any) => ({
+                ...l.args,
+                seizeTokens: Number(l.args.seizeTokens),
+                marketIndex: markets.indexOf(l.args.mTokenCollateral),
+            }));
     }).flat()
 
     logs.forEach((log: any) => {

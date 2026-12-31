@@ -2,10 +2,11 @@ import { queryAllium } from "../helpers/allium";
 import fetchURL, { httpGet } from "../utils/fetchURL";
 import { ProtocolType } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
-import { createEvmChainNewUsersFetcher, createEvmChainUsersFetcher, EVM_CHAIN_METRIC_CONFIGS } from "../helpers/evmChainFees";
+import { createEvmChainNewUsersFetcher, createEvmChainUsersFetcher, createUrlRpcSenders, EVM_CHAIN_METRIC_CONFIGS } from "../helpers/evmChainFees";
 import { blockscoutStatsExports } from "./utils/blockscoutStats";
 import { feeHistoryUsersExports } from "./utils/feeHistoryUsers";
 import { routescanStatsExports } from "./utils/routescanStats";
+import { somniaStatsExports } from "./utils/somniaStats";
 import { subscanStatsExports } from "./utils/subscanStats";
 
 async function solanaUsers(start: number, end: number) {
@@ -111,10 +112,14 @@ const alliumChainMap: Record<string, string> = {
   metis: CHAIN.METIS,
 }
 
-const alliumExports = Object.keys(alliumChainMap).map(c => ({ name: c, id: c, getUsers: getAlliumUsersChain(c), getNewUsers: getAlliumNewUsersChain(c), chain: alliumChainMap[c], type: 'chain' }))
+const alliumDeadFrom: Record<string, string> = {
+  educhain: "2026-12-23", // EDU Chain sunset
+}
 
-const evmChainMetricConfigKeys = ["core", "bifrost-network"] as const;
-const evmChainNewUsersConfigKeys: string[] = ["bifrost-network"];
+const alliumExports = Object.keys(alliumChainMap).map(c => ({ name: c, id: c, getUsers: getAlliumUsersChain(c), getNewUsers: getAlliumNewUsersChain(c), chain: alliumChainMap[c], type: 'chain', deadFrom: alliumDeadFrom[c] }))
+
+const evmChainMetricConfigKeys = ["core", "bifrost-network", "coti", "hemi"] as const;
+const evmChainNewUsersConfigKeys: string[] = ["bifrost-network", "coti", "hemi"];
 const evmChainMetricExports = evmChainMetricConfigKeys.map((name) => {
   const config = EVM_CHAIN_METRIC_CONFIGS[name];
   return {
@@ -128,6 +133,16 @@ const evmChainMetricExports = evmChainMetricConfigKeys.map((name) => {
 });
 
 export default [
+  {
+    name: "adi",
+    id: "adi",
+    chain: CHAIN.ADI,
+    start: "2025-11-25",
+    getUsers: createEvmChainUsersFetcher({
+      chain: CHAIN.ADI,
+      rpcSenders: createUrlRpcSenders(["https://rpc.adifoundation.ai"]), // adi.drpc.org free plan rejects JSON-RPC batches over 3 calls
+    }),
+  },
   {
     name: "solana",
     chain: CHAIN.SOLANA,
@@ -213,4 +228,4 @@ export default [
   type: "chain",
   chain: chain.chain,
   getUsers: (start: number, end: number) => chain.getUsers(start, end).then(u => typeof u === "object" ? u : ({ all: { users: u } })),
-} as ChainUserConfig)).concat(alliumExports, blockscoutStatsExports, feeHistoryUsersExports, routescanStatsExports, subscanStatsExports, evmChainMetricExports)
+} as ChainUserConfig)).concat(alliumExports, blockscoutStatsExports, feeHistoryUsersExports, routescanStatsExports, somniaStatsExports, subscanStatsExports, evmChainMetricExports)

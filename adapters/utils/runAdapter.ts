@@ -16,6 +16,12 @@ function getUnixTimeNow() {
   return Math.floor(Date.now() / 1000)
 }
 
+// the sdk throws a plain object without a message when every RPC fails; url paths are cut because they can hold API keys
+function getErrorMessage(error: any): string {
+  if (!error?.llamaRPCError) return String(error?.message ?? error)
+  return sdk.util.formError(error).message.replace(/(https?:\/\/[^\/\s]+)\/\S*/g, '$1')
+}
+
 function genUID(length: number = 10): string {
   const characters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
   let result = ''
@@ -96,6 +102,7 @@ export function isPlainDateArg(rawTimeArg?: string) {
 type AdapterRunOptions = {
   deadChains?: Set<string>, // chains that are dead and should be skipped
   onlyChains?: Set<string>, // if set, run only these chains, used for chain level refills
+  allowChainFailures?: boolean, // if true (needs withMetadata), a failing chain does not fail the run: its data is left out and it is listed in failedChains
   module: SimpleAdapter,
   endTimestamp: number,
   name?: string,
@@ -147,9 +154,12 @@ async function _runAdapter({
   withMetadata = false,
   deadChains = new Set(),
   onlyChains,
+  allowChainFailures = false,
   runWindowInSeconds = ONE_DAY_IN_SECONDS,
   metadata = {},
 }: AdapterRunOptions) {
+  allowChainFailures = allowChainFailures && withMetadata
+  const failedChains: { chain: string, error: string }[] = []
   const cleanCurrentDayTimestamp = endTimestamp
   const adapterVersion = module.version
   const moduleUID = module._randomUID
@@ -241,8 +251,36 @@ async function _runAdapter({
   }
 
 
-  if (withMetadata) return { response, adaptorRecordV2JSON, breakdownByToken }
+  if (withMetadata) return { response: response.filter(i => i), adaptorRecordV2JSON, breakdownByToken, failedChains }
   return response
+
+  // a chain can fail after part of its data was added, take all of it out again
+  function removeChainData(chain: string) {
+    Object.entries(aggregated).forEach(([recordType, metric]: any) => {
+      if (!(chain in metric.chains)) return
+      delete metric.chains[chain]
+      const values: number[] = Object.values(metric.chains)
+      if (!values.length) delete aggregated[recordType]
+      else metric.value = values.reduce((acc, value) => acc + value, 0)
+    })
+    delete breakdownByToken[chain]
+    Object.entries(breakdownByLabelByChain).forEach(([recordType, labels]: any) => {
+      Object.entries(labels).forEach(([label, chainValues]: any) => {
+        if (!(chain in chainValues)) return
+        delete chainValues[chain]
+        const values: number[] = Object.values(chainValues)
+        if (values.length) {
+          breakdownByLabel[recordType][label] = values.reduce((acc, value) => acc + value, 0)
+          return
+        }
+        delete labels[label]
+        delete breakdownByLabel[recordType][label]
+      })
+      if (Object.keys(labels).length) return
+      delete breakdownByLabelByChain[recordType]
+      delete breakdownByLabel[recordType]
+    })
+  }
 
   async function getChainResult(chain: string) {
     const startTime = getUnixTimeNow()
@@ -348,7 +386,11 @@ async function _runAdapter({
 
         (error as any).chain = chain
       } catch { }
-      throw error
+      if (!allowChainFailures) throw error
+
+      removeChainData(chain)
+      failedChains.push({ chain, error: getErrorMessage(error).slice(0, 2000) })
+      return undefined
     }
   }
 
@@ -368,8 +410,9 @@ async function _runAdapter({
     // getBlock(fromTimestamp) and getBlock(previous toTimestamp) usually resolve to the same block, so
     // that block's logs were counted in both windows (every hourly slot on ethereum). Start this window
     // one block after the previous window's end block instead. Non-EVM chains return null, keep that.
+    const getSnapshotBlock = () => getBlock(fromTimestamp - 1, chain)
     const getFromBlock = async () => {
-      const previousToBlock = await getBlock(fromTimestamp - 1, chain)
+      const previousToBlock = await getSnapshotBlock()
       return typeof previousToBlock === 'number' ? previousToBlock + 1 : previousToBlock
     }
     const getToBlock = async () => await getBlock(toTimestamp, chain, chainBlocks)
@@ -433,7 +476,7 @@ async function _runAdapter({
     let fromBlock, toBlock
     // we fetch current block and previous blocks only for evm chains/ chains we have RPC for
     if (getProvider(chain)) {
-      fromBlock = await getFromBlock()
+      fromBlock = await getSnapshotBlock()
       toBlock = await getToBlock()
     }
     const fromApi = new ChainApi({ chain, timestamp: fromTimestamp, block: fromBlock })

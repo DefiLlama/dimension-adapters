@@ -1,5 +1,6 @@
 // https://etherfi.gitbook.io/etherfi/liquid/technical-documentation#fees
 import { Adapter, FetchOptions } from "../../adapters/types";
+import { Balances } from "@defillama/sdk";
 import { CHAIN } from "../../helpers/chains";
 import ADDRESSES from '../../helpers/coreAssets.json';
 import { METRIC } from "../../helpers/metrics";
@@ -43,9 +44,55 @@ const LIQUID_VAULTS = {
   },
 }
 
+// Vaults with no management fee line that still earn yield for depositors (getRate growth).
+// From the vault/accountant list of the etherfi-liquid TVL adapter, without the weETH vaults (see WEETH_BACKED_VAULTS).
+const ETHEREUM_YIELD_ONLY_VAULTS = [
+  { target: '0x83599937c2C9bEA0E0E8ac096c6f32e86486b410', accountant: '0x04B8136820598A4e50bEe21b8b6a23fE25Df9Bd8' }, // Liquid Bera ETH
+  { target: '0xca8711dAF13D852ED2121E4bE3894Dae366039E4', accountant: '0xb53244f7716dC83811C8fB1a91971dC188C1C5aA' }, // Liquid Move ETH
+  { target: '0xC673ef7791724f0dcca38adB47Fbb3AEF3DB6C80', accountant: '0xF44BD12956a0a87c2C20113DdFe1537A442526B5' }, // Liquid Bera BTC
+  { target: '0x352180974C71f84a934953Cf49C4E538a6F9c997', accountant: '0xBae19b38Bf727Be64AF0B578c34985c3D612e2Ba' }, // Liquid Elixir
+]
+
+const chainConfig: Record<string, { start: string, vaults: { name: string, target: string, accountant: string, version: string }[] }> = {
+  [CHAIN.ETHEREUM]: {
+    start: '2024-03-13',
+    vaults: Object.values(LIQUID_VAULTS),
+  },
+  [CHAIN.OPTIMISM]: {
+    // USD and BTC accountants deployed 2026-03-31; the ETH vault held only dust on Optimism before
+    start: '2026-04-01',
+    vaults: [
+      { ...LIQUID_VAULTS.ETHVault, version: 'v1' },
+      { ...LIQUID_VAULTS.USDVault, version: 'v1' },
+      LIQUID_VAULTS.BTCVault,
+    ],
+  },
+  [CHAIN.SCROLL]: {
+    // first shares minted on 2025-03-27 (Scroll tx 0x5b7c3cf2...); ether.fi Cash moved to Optimism on 2026-04-08, leaving dust
+    start: '2025-03-28',
+    vaults: [
+      { ...LIQUID_VAULTS.ETHVault, version: 'v1' },
+      { ...LIQUID_VAULTS.USDVault, version: 'v1' },
+      LIQUID_VAULTS.BTCVault,
+    ],
+  },
+}
+
+// ether.fi Liquid tokens on Optimism issued through Midas (not BoringVaults), each priced by its Midas oracle (8 decimals).
+// Deployed 2026-04-06 (liquidRWA minted from 2026-05-28). weEUR's oracle quotes EUR, the other two USD.
+const OPTIMISM_MIDAS_TOKENS: { token: string, oracle: string, cgDenomination?: string }[] = [
+  { token: '0x17bC8Ffd82b8a36e737Ca1141C025089589B915e', oracle: '0xd5aaE6ac1a9ed4BE5DcC1fc172EDeFFd5B6d8080' }, // liquidRWA
+  { token: '0xca5921DF65E2e1b0B98Ae91c0187BA80D4124898', oracle: '0x58dDf77A329CcbE2F4C2114C64ed9E12Ec8a1356' }, // liquidRESERVE
+  { token: '0xcC476B1a49bcDf5192561e87b6Fb8ea78aa28C13', oracle: '0x01b910C1aa51cdC4a2a84d76CB255C4974Bf8A19', cgDenomination: 'euro-coin' }, // weEUR
+]
+
 const MetricLabels = {
   MANAGEMENT_FEES: METRIC.MANAGEMENT_FEES,
+  VAULT_YIELD: 'Liquid Vaults Yield',
+  VAULT_YIELD_TO_DEPOSITORS: 'Liquid Vaults Yield To Depositors',
   stETH_STAKING_REWARDS: 'Liquid Vaults stETH Staking Rewards',
+  MIDAS_TOKEN_YIELD: 'Liquid Midas Tokens Yield',
+  MIDAS_TOKEN_YIELD_TO_HOLDERS: 'Liquid Midas Tokens Yield To Holders',
 }
 
 const getTotalSupply = async (options: FetchOptions, target: string) => {
@@ -136,11 +183,85 @@ const getPayoutDetails = async (options: FetchOptions, target: string) => {
   return [asset_eth, rate_eth];
 };
 
+// Depositor yield = shares outstanding at the start of the day x growth of the accountant's getRate().
+// getRate() is net of fees: management fees accrue in feesOwedInBase and leave the vault on claimFees.
+// Counted per chain with that chain's own share supply and accountant: shares bridged between Ethereum,
+// Optimism and Scroll are burned on one chain and minted on the other, so the two supplies never overlap.
+//
+// Not counted for the weETH-backed vaults: Liquid ETH (every chain), Super Symbiotic LRT (weETHs
+// 0x917ceE801a67f933F2e6b33fC0cD1ED2d5909D88) and King Karak LRT (weETHk 0x7223442cad8e9cA474fC40109ab981608F8c4273).
+// Their yield is the eETH staking reward on the weETH they hold, and fees/ether-fi-stake already books the staking
+// rewards on all eETH, so counting it here would show the same rewards twice under the ether.fi parent.
+// On 2026-12-05 Liquid ETH had 427.8k weETH supplied on Aave v3 core, about 3.5x the vault's own value on Ethereum
+// (a leveraged weETH position). The stETH held by weETHs and weETHk is not eETH and is counted from the Lido rebase below.
+const WEETH_BACKED_VAULTS = [LIQUID_VAULTS.ETHVault.target];
+
+const addVaultYield = async (options: FetchOptions, dailyFees: Balances, dailySupplySideRevenue: Balances) => {
+  const vaults: { target: string, accountant: string }[] = [
+    ...chainConfig[options.chain].vaults.filter((v) => !WEETH_BACKED_VAULTS.includes(v.target)),
+    ...(options.chain === CHAIN.ETHEREUM ? ETHEREUM_YIELD_ONLY_VAULTS : []),
+  ];
+  const targets = vaults.map((v) => v.target);
+  const accountants = vaults.map((v) => v.accountant);
+  const [supplies, decimals, bases, ratesBefore, ratesAfter] = await Promise.all([
+    options.fromApi.multiCall({ abi: 'uint256:totalSupply', calls: targets, permitFailure: true }),
+    options.api.multiCall({ abi: 'uint8:decimals', calls: targets, permitFailure: true }),
+    options.api.multiCall({ abi: 'address:base', calls: accountants, permitFailure: true }),
+    options.fromApi.multiCall({ abi: 'uint256:getRate', calls: accountants, permitFailure: true }),
+    options.toApi.multiCall({ abi: 'uint256:getRate', calls: accountants, permitFailure: true }),
+  ]);
+  vaults.forEach((_, i) => {
+    // No supply at the start of the day: vault not deployed yet or empty, nothing to book
+    if (!supplies[i] || BigInt(supplies[i]) === 0n) return;
+    if (!decimals[i] || !bases[i] || !ratesBefore[i] || !ratesAfter[i])
+      throw new Error(`ether.fi liquid: failed to read rate for active vault ${vaults[i].target} on ${options.chain}`);
+    const yieldRaw = BigInt(supplies[i]) * (BigInt(ratesAfter[i]) - BigInt(ratesBefore[i])) / (10n ** BigInt(decimals[i]));
+    dailyFees.add(bases[i], yieldRaw, MetricLabels.VAULT_YIELD);
+    dailySupplySideRevenue.add(bases[i], yieldRaw, MetricLabels.VAULT_YIELD_TO_DEPOSITORS);
+  });
+};
+
+// Holder yield of the Midas-issued tokens = supply at the start of the day x growth of the oracle's lastAnswer().
+// The Liquid BoringVaults' own holdings are left out: their yield is already in the vault's getRate() (addVaultYield).
+const addMidasTokenYield = async (options: FetchOptions, dailyFees: Balances, dailySupplySideRevenue: Balances) => {
+  const tokens = OPTIMISM_MIDAS_TOKENS.map((t) => t.token);
+  const oracles = OPTIMISM_MIDAS_TOKENS.map((t) => t.oracle);
+  const balanceCalls = OPTIMISM_MIDAS_TOKENS.flatMap((t) => chainConfig[options.chain].vaults.map((v) => ({ target: t.token, params: [v.target] })));
+  const [supplies, vaultBalances, decimals, oracleDecimals, pricesBefore, pricesAfter] = await Promise.all([
+    options.fromApi.multiCall({ abi: 'uint256:totalSupply', calls: tokens, permitFailure: true }),
+    options.fromApi.multiCall({ abi: 'erc20:balanceOf', calls: balanceCalls, permitFailure: true }),
+    options.api.multiCall({ abi: 'uint8:decimals', calls: tokens, permitFailure: true }),
+    options.api.multiCall({ abi: 'uint8:decimals', calls: oracles, permitFailure: true }),
+    options.fromApi.multiCall({ abi: 'int256:lastAnswer', calls: oracles, permitFailure: true }),
+    options.toApi.multiCall({ abi: 'int256:lastAnswer', calls: oracles, permitFailure: true }),
+  ]);
+  const vaultCount = chainConfig[options.chain].vaults.length;
+  OPTIMISM_MIDAS_TOKENS.forEach((t, i) => {
+    // No supply at the start of the day: token not deployed yet or not minted, nothing to book
+    if (!supplies[i] || BigInt(supplies[i]) === 0n) return;
+    const heldByVaults = vaultBalances.slice(i * vaultCount, (i + 1) * vaultCount);
+    if (decimals[i] == null || oracleDecimals[i] == null || !pricesBefore[i] || !pricesAfter[i] || heldByVaults.some((b: any) => b == null))
+      throw new Error(`ether.fi liquid: failed to read Midas token ${t.token} on ${options.chain}`);
+    const supply = BigInt(supplies[i]) - heldByVaults.reduce((acc: bigint, b: any) => acc + BigInt(b), 0n);
+    const yieldRaw = supply * (BigInt(pricesAfter[i]) - BigInt(pricesBefore[i])) / (10n ** BigInt(decimals[i]));
+    const dailyYield = Number(yieldRaw) / 10 ** Number(oracleDecimals[i]);
+    if (t.cgDenomination) {
+      dailyFees.addCGToken(t.cgDenomination, dailyYield, MetricLabels.MIDAS_TOKEN_YIELD);
+      dailySupplySideRevenue.addCGToken(t.cgDenomination, dailyYield, MetricLabels.MIDAS_TOKEN_YIELD_TO_HOLDERS);
+    } else {
+      dailyFees.addUSDValue(dailyYield, MetricLabels.MIDAS_TOKEN_YIELD);
+      dailySupplySideRevenue.addUSDValue(dailyYield, MetricLabels.MIDAS_TOKEN_YIELD_TO_HOLDERS);
+    }
+  });
+};
+
 /**
  * EtherFi Liquid Revenue Stream Categories:
  *
  * LIQUID_VAULT_FEES: Management fees from vault products (protocol only)
- * stETH_STAKING_REWARDS: Lido stETH rebasing rewards on vault holdings
+ * VAULT_YIELD: net yield paid to depositors, from accountant getRate() growth
+ *   (weETH-backed vaults excluded, ether.fi Stake already counts their staking rewards)
+ * stETH_STAKING_REWARDS: Lido stETH rebasing rewards on the weETHs/weETHk holdings
  *   (2.5% to protocol, rest to vault depositors)
  *
  * Note: Different revenue streams have different protocol vs supply side splits
@@ -150,12 +271,8 @@ const fetch = async (options: FetchOptions) => {
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  const totalSteth = await getTotalSteth(options);
-  const stethFees = await getStethFees(options, totalSteth);
-  const stethRevenue = totalSteth * 3.5 / 100 * 0.025 / 365
-
   // liquid earnings
-  for (const vault of Object.values(LIQUID_VAULTS)) {
+  for (const vault of chainConfig[options.chain].vaults) {
     let accountStateAbi = ''
     if (vault.version == 'v1') {
       accountStateAbi = accountStateV1Abi
@@ -165,7 +282,8 @@ const fetch = async (options: FetchOptions) => {
     const vaultState = await options.fromApi.call({
       abi: accountStateAbi,
       target: vault.accountant,
-      permitFailure: true
+      // some Ethereum accountants postdate its start
+      permitFailure: options.chain === CHAIN.ETHEREUM,
     });
 
     if (vaultState) {
@@ -186,10 +304,19 @@ const fetch = async (options: FetchOptions) => {
     }
   }
 
-  // stETH holding rewards from Lido rebasing (protocol keeps revenue portion, vault depositors get fees)
-  dailyFees.add(STETH, stethFees + stethRevenue, MetricLabels.stETH_STAKING_REWARDS);
-  dailyRevenue.add(STETH, stethRevenue, MetricLabels.stETH_STAKING_REWARDS); // Protocol share (2.5%)
-  dailySupplySideRevenue.add(STETH, stethFees, MetricLabels.stETH_STAKING_REWARDS); // Depositor share (rebasing rewards)
+  await addVaultYield(options, dailyFees, dailySupplySideRevenue);
+  if (options.chain === CHAIN.OPTIMISM) await addMidasTokenYield(options, dailyFees, dailySupplySideRevenue);
+
+  // stETH holding rewards from Lido rebasing (protocol keeps revenue portion, vault depositors get fees).
+  // weETHs and weETHk are left out of addVaultYield, so their stETH rebase is counted here.
+  if (options.chain === CHAIN.ETHEREUM) {
+    const totalSteth = await getTotalSteth(options);
+    const stethFees = await getStethFees(options, totalSteth);
+    const stethRevenue = totalSteth * 3.5 / 100 * 0.025 / 365
+    dailyFees.add(STETH, stethFees + stethRevenue, MetricLabels.stETH_STAKING_REWARDS);
+    dailyRevenue.add(STETH, stethRevenue, MetricLabels.stETH_STAKING_REWARDS); // Protocol share (2.5%)
+    dailySupplySideRevenue.add(STETH, stethFees, MetricLabels.stETH_STAKING_REWARDS); // Depositor share (rebasing rewards)
+  }
 
   return {
     dailyFees,
@@ -202,26 +329,32 @@ const fetch = async (options: FetchOptions) => {
 const adapter: Adapter = {
   version: 1,
   pullHourly: false,
+  // A vault's getRate() can fall (UltraUSD -1.41% on 2025-01-23, USD vault -0.04% on 2025-02-21): depositors lost value
+  // that day, so the yield, and with it fees and supply side revenue, is negative. Losses are counted, not clamped.
+  allowNegativeValue: true,
   fetch,
-  chains: [CHAIN.ETHEREUM],
-  start: '2024-03-13',
+  adapter: chainConfig,
   methodology: {
-    Fees: "Total rewards generated from ether.fi liquid vaults: management fees and staking rewards on vault holdings",
+    Fees: "Yield generated by ether.fi liquid vaults: yield paid to depositors (accountant getRate growth), management fees, stETH rewards on vault holdings, and the yield of the Liquid tokens issued through Midas on Optimism (liquidRWA, liquidRESERVE, weEUR). Excludes the depositor yield of the weETH-backed vaults (Liquid ETH, weETHs, weETHk), which is eETH staking reward already counted under ether.fi Stake.",
     Revenue: "Protocol's share of fees including liquid vault management fees",
-    ProtocolRevenue: "Same as Revenue - all protocol earnings retained by ether.fi.",
-    SupplySideRevenue: "Portion of fees distributed to vault depositors.",
+    ProtocolRevenue: "Liquid vault management fees and the protocol's 2.5% share of stETH rewards on vault holdings, all retained by ether.fi.",
+    SupplySideRevenue: "Yield paid to vault depositors, measured as shares outstanding x daily growth of the accountant getRate() (net of fees), plus stETH rewards on vault holdings, plus the yield of liquidRWA, liquidRESERVE and weEUR holders on Optimism (supply outside the Liquid vaults x daily growth of the Midas oracle price). Excludes the weETH-backed vaults (Liquid ETH, weETHs, weETHk), whose yield is eETH staking reward already counted under ether.fi Stake.",
   },
   breakdownMethodology: {
     Fees: {
-      [MetricLabels.MANAGEMENT_FEES]: 'Annualized management fees charged on the TVL of the liquid vaults, prorated daily.',
+      [MetricLabels.MANAGEMENT_FEES]: 'Annualized management fees charged on the TVL of the liquid vaults on Ethereum, Optimism and Scroll, prorated daily.',
+      [MetricLabels.VAULT_YIELD]: 'Yield earned by vault depositors: shares outstanding at the start of the day x the change in the accountant getRate() over the day. The rate is net of fees. Negative on days a vault loses value. Excludes the weETH-backed vaults (Liquid ETH, weETHs, weETHk).',
       [MetricLabels.stETH_STAKING_REWARDS]: 'Lido rebasing rewards accrued on the stETH/wstETH held by the weETHs and weETHk vaults, including their restaked wstETH positions.',
+      [MetricLabels.MIDAS_TOKEN_YIELD]: 'Yield of the ether.fi Liquid tokens issued through Midas on Optimism (liquidRWA, liquidRESERVE, weEUR): supply at the start of the day, less what the Liquid vaults hold, x the change in the Midas oracle price over the day. weEUR is priced in EUR. Negative on days the price falls.',
     },
     Revenue: {
       [MetricLabels.MANAGEMENT_FEES]: 'All liquid vault management fees are retained by the protocol.',
       [MetricLabels.stETH_STAKING_REWARDS]: 'Protocol keeps a 2.5% share of the stETH staking rewards on vault holdings.',
     },
     SupplySideRevenue: {
+      [MetricLabels.VAULT_YIELD_TO_DEPOSITORS]: 'All vault yield reflected in getRate() goes to depositors. Excludes the weETH-backed vaults (Liquid ETH, weETHs, weETHk).',
       [MetricLabels.stETH_STAKING_REWARDS]: 'stETH rebasing rewards passed on to vault depositors (everything above the 2.5% protocol share).',
+      [MetricLabels.MIDAS_TOKEN_YIELD_TO_HOLDERS]: 'All growth of the Midas oracle price of liquidRWA, liquidRESERVE and weEUR goes to their holders.',
     },
   }
 };

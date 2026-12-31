@@ -2,6 +2,7 @@ import { Dependencies, FetchOptions, FetchResult, SimpleAdapter } from "../../ad
 import { queryDuneSql } from "../../helpers/dune";
 import { CHAIN } from "../../helpers/chains";
 import { getAllDexTokensBlacklisted } from "../../helpers/lists";
+import ADDRESSES from "../../helpers/coreAssets.json";
 
 const chainConfig: Record<string, { start: string; duneChain: string; address: string }> = {
   [CHAIN.ETHEREUM]: { start: "2025-01-01", duneChain: "ethereum", address: "0xb300000b72DEAEb607a12d5f54773D1C19c7028d" },
@@ -18,6 +19,8 @@ const chainConfig: Record<string, { start: string; duneChain: string; address: s
   [CHAIN.PLASMA]: { start: "2025-01-01", duneChain: "plasma", address: "0x610776e63C5ca21B92217F4c06398E5437dB6A1E" },
   // Same router as BSC and Base: same factory (0x13b0d85c..) and identical runtime code. Deployed 2026-07-03, first trades 2026-07-11
   [CHAIN.ROBINHOOD]: { start: "2026-07-11", duneChain: "robinhood", address: "0xb300000b72DEAEb607a12d5f54773D1C19c7028d" },
+  // Same proxy runtime as the BSC router (metadata hash aside), FeeCollected to 0xb9b2d319... as on BSC. Created 2026-09-02, first trades 2026-09-04
+  [CHAIN.ARC]: { start: "2026-09-04", duneChain: "arc", address: "0xb322222828d8c3e78ec32093801f0d3523600a65" },
 };
 
 const evmConfig = Object.values(chainConfig).filter((c) => c.duneChain !== "solana");
@@ -85,6 +88,58 @@ const prefetch = async (options: FetchOptions) => {
       WHERE rn = 1
       GROUP BY 1
     ),
+    -- BSC router swaps with no dex.trades row (RFQ makers, Ondo GM mint/redeem, pools with custom swap events).
+    bsc_dex_txs AS (
+      SELECT DISTINCT tx_hash
+      FROM dex.trades
+      WHERE TIME_RANGE
+        AND blockchain = 'bnb'
+        AND tx_to = ${chainConfig[CHAIN.BSC].address}
+    ),
+    bsc_transfers AS (
+      SELECT
+        tx_hash,
+        IF("to" = tx_from, 1, 0) - IF("from" = tx_from, 1, 0) AS direction,
+        CAST(amount_raw AS DOUBLE) AS amount,
+        IF(contract_address = 0x0000000000000000000000000000000000000000, ${ADDRESSES.bsc.WBNB}, contract_address) AS token,
+        amount_usd
+      FROM tokens_bnb.transfers
+      WHERE TIME_RANGE
+        AND tx_to = ${chainConfig[CHAIN.BSC].address}
+        AND tx_hash NOT IN (SELECT tx_hash FROM bsc_dex_txs)
+    ),
+    -- net change per token for the sender, so split fills add up and refunds cancel out
+    bsc_net_tokens AS (
+      SELECT
+        tx_hash,
+        token,
+        SUM(direction * amount) AS net_amount,
+        SUM(direction * amount_usd) AS net_usd
+      FROM bsc_transfers
+      GROUP BY 1, 2
+    ),
+    bsc_router_txs AS (
+      SELECT
+        tx_hash,
+        COUNT_IF(net_amount < 0) AS sent_tokens,
+        COUNT_IF(net_amount > 0) AS received_tokens,
+        -SUM(net_usd) FILTER (WHERE net_amount < 0) AS sent_usd,
+        SUM(net_usd) FILTER (WHERE net_amount > 0) AS received_usd,
+        BOOL_OR(token IN (${blacklisted.toString()})) AS has_blacklisted
+      FROM bsc_net_tokens
+      GROUP BY 1
+    ),
+    bsc_router_swaps AS (
+      SELECT
+        'bnb' AS blockchain,
+        -- the smaller priced side, or the one side that is priced
+        COALESCE(SUM(COALESCE(LEAST(sent_usd, received_usd), sent_usd, received_usd)), 0) AS trading_volume
+      FROM bsc_router_txs
+      WHERE sent_tokens > 0
+        AND received_tokens > 0
+        AND NOT has_blacklisted
+        AND COALESCE(LEAST(sent_usd, received_usd), sent_usd, received_usd) < 10000000
+    ),
     total AS (
       SELECT
         blockchain,
@@ -95,6 +150,11 @@ const prefetch = async (options: FetchOptions) => {
         blockchain,
         trading_volume
       FROM evm
+      UNION ALL
+      SELECT
+        blockchain,
+        trading_volume
+      FROM bsc_router_swaps
     )
     SELECT
       blockchain,

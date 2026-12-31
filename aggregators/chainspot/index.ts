@@ -68,7 +68,14 @@ const chainToId: Record<string, number> = {
     [CHAIN.ZKSYNC]: 324,
 };
 
+// 2026-12-28: API reports $21.08M on BSC, no matching trade found on chain
+const badDays: Record<string, string[]> = {
+    [CHAIN.BSC]: ['2026-12-28'],
+};
+
 const fetch = async (options: FetchOptions) => {
+    if (badDays[options.chain]?.includes(options.dateString)) return { dailyVolume: 0 };
+
     const startOfDay = options.startOfDay
     const url = `https://app.chainspot.io/api/2.0/statistic/daily-volume?chainId=${chainToId[options.chain]}&timestamp=${startOfDay * 1e3}`;
     const volume = (

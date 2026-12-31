@@ -25,19 +25,31 @@ async function fetch(options: FetchOptions): Promise<FetchResult> {
 
   const today = formatDate();
 
+  // The charts skip days without trades (CFD markets are closed on weekends, e.g. 2026-10-10/11). Such a day is a
+  // real zero only when the cumulative line does not move across the gap; anything else is missing data.
+  const dayValue = (rows: any[], name: string): number => {
+    const row = rows.find((data: any) => data.time === today);
+    if (row) return row.value;
+    const sorted = rows.map((data: any) => ({ ...data, ts: Date.parse(data.time) / 1000 })).sort((a, b) => a.ts - b.ts);
+    const before = sorted.filter((data) => data.ts < options.startOfDay).pop();
+    const after = sorted.find((data) => data.ts > options.startOfDay);
+    if (before && after && Math.abs(after.cumulative - after.value - before.cumulative) < 0.01) return 0;
+    const range = sorted.length ? `${new Date(sorted[0].ts * 1000).toISOString().slice(0, 10)}..${new Date(sorted[sorted.length - 1].ts * 1000).toISOString().slice(0, 10)}` : 'nothing';
+    throw new Error(`carbon: ${name} has no data for ${options.dateString} (the page serves ${range})`);
+  };
+
   Object.values(volumeChart).forEach((value: any) => {
-    const todaysVolumeData = value.find((data: any) => data.time === today).value;
-    dailyVolume.addUSDValue(todaysVolumeData);
+    dailyVolume.addUSDValue(dayValue(value, 'volumeChart'));
   });
 
   Object.values(revenueChart).forEach((value: any) => {
-    const todaysRevenueData = value.find((data: any) => data.time === today).value;
-    dailyFees.addUSDValue(todaysRevenueData);
+    dailyFees.addUSDValue(dayValue(value, 'revenueChart'));
   });
 
   Object.values(intentXFEOIAnalytics).forEach((value: any) => {
-    const todaysOIData = +value.find((data: any) => data.date === options.dateString).totalOI;
-    openInterestAtEnd.addUSDValue(todaysOIData);
+    const row = value.find((data: any) => data.date === options.dateString);
+    if (!row) throw new Error(`carbon: no open interest row for ${options.dateString}`);
+    openInterestAtEnd.addUSDValue(+row.totalOI);
   });
 
   return {

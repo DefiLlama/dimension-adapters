@@ -4,13 +4,16 @@ import { METRIC } from "../../helpers/metrics";
 import { addOneToken } from "../../helpers/prices";
 
 // Felynx (https://felynx.xyz), a DEX aggregator on Flare that splits and hops swaps across SparkDEX, Enosys, BlazeSwap
-// and Sceptre. FelynxRouter is ownerless and verified on the Flare explorer; every swap emits Swapped. v2 (28 Sep 2026)
-// is the same verified code as v1 with a higher fee cap; both are read.
+// and Sceptre. The routers are verified on the Flare explorer; every swap emits Swapped. v2 (28 Sep 2026) and the
+// FlareSwapRouter v3/v4 replacement pair (1 Dec 2026) are the newer deployments, and all four are read.
+// V4 is the current router in https://felynx.xyz/swap-config.js.
 // amountIn is the full input and includes the Felynx fee; the fee is taken in the input token and sent to the treasury.
 // A swap paid in native FLR is recorded with tokenIn = WFLR.
 const ROUTERS = [
   "0xF4b35163F9d63800e708e262cE10dF67eFCf3073", // FelynxRouter v1
   "0x06dC3Dc709fB3C593Fd38782237Ed36225d1Df31", // FelynxRouter v2
+  "0x17C1Ce0EEe70b0dc3fc882D023c9BB019973dCCc", // FlareSwapRouterV3 (2026-12-01)
+  "0x3162Db14e10D890A352e6fC755f389d9F1805CD6", // FlareSwapRouterV4 (2026-12-01)
 ];
 
 const swappedEvent =
@@ -33,7 +36,7 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Volume: "Volume is the input amount of every swap, from the Swapped events emitted by the FelynxRouter contracts (v1 and v2). A swap paid in a token without a reliable price is valued by its output when the output is a core asset (WFLR, USDT0, FXRP, sFLR...).",
+  Volume: "Volume is the input amount of every swap, from the Swapped events emitted by the FelynxRouter contracts (v1 through v4). A swap paid in a token without a reliable price is valued by its output when the output is a core asset (WFLR, USDT0, FXRP, sFLR...).",
   Fees: "Fees are tracked from the fee field in Swapped events, denominated in the input token. A swap is free unless its route beats the best single DEX by at least 0.1%, counted after gas; the fee is then at most 0.5% (0.05% between stablecoins; 0.15% on router v1).",
   Revenue: "All swap fees go to the Felynx treasury.",
   ProtocolRevenue: "All swap fees go to the Felynx treasury.",

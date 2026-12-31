@@ -1,9 +1,8 @@
 import * as sdk from "@defillama/sdk";
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
-import { getBlock } from "../helpers/getBlock";
 import { METRIC } from "../helpers/metrics";
-import { getProtocolWindowDeltas } from "../helpers/papertrade";
+import { getPapertradeBlockRange, getProtocolWindowDeltas } from "../helpers/papertrade";
 
 // Papertrade is a house: every position is a bet against the protocol-owned LP. The LP has no depositors and no owner,
 // it only pays winners, so its own gains and losses are not counted. What is counted is what leaves it: the 2% fee on
@@ -17,7 +16,7 @@ const usd = (x: bigint) => Number(x / 10n ** 12n) / 1e6; // fee words are USD wi
 const sumFees = (logs: any[]) => logs.reduce((acc, log) => ({ staker: acc.staker + usd(BigInt(log.stakerFee)), dev: acc.dev + usd(BigInt(log.devFee)) }), { staker: 0, dev: 0 });
 
 const fetch = async (options: FetchOptions) => {
-  const [fromBlock, toBlock] = await Promise.all([getBlock(options.fromTimestamp, CHAIN.HYPERLIQUID), getBlock(options.toTimestamp, CHAIN.HYPERLIQUID)]);
+  const [fromBlock, toBlock] = await getPapertradeBlockRange(options);
   const getLogs = (eventAbi: string) => sdk.getEventLogs({ chain: CHAIN.HYPERLIQUID, target: EXCHANGE, fromBlock, toBlock, eventAbi, onlyArgs: true });
   const closes = sumFees(await getLogs(POSITIONS_CLOSED));
   const liquidations = sumFees(await getLogs(LIQUIDATED));

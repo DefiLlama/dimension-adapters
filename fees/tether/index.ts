@@ -6,6 +6,16 @@ const adapter = buildStablecoinAdapter(CHAIN.OFF_CHAIN, '1', 30 * 3,
   // Based on https://tether.to/en/transparency/?tab=reports
   [
     {
+      time: '2026-09',
+      circulation: 183.5,
+      allocated: 122.8 + 9.5 + 7.2 + 14.2, // Tbill + overnight repo + term repo + secured loans
+    },
+    {
+      time: '2026-06',
+      circulation: 183.6,
+      allocated: 115 + 18.6 + 7 + 13.5,
+    },
+    {
       time: '2026-03',
       circulation: 183.5,
       allocated: 117 + 19.3 + 4.7 + 15.8, // Tbill + overnight repo + term repo + secured loans,

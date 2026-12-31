@@ -3,21 +3,13 @@ import { CHAIN } from "../helpers/chains";
 import ADDRESSES from "../helpers/coreAssets.json";
 import { METRIC } from "../helpers/metrics";
 
-/**
- * OpenTrade - Tokenized Money Market Fund & Bond Vaults
- *
- * Fee Structure (from docs):
- * - Advisor Fee: 0.10% - covers advising OpenTrade SPC on portfolio management
- * - Platform Fee: 0.20% - covers development and maintenance of the platform
- * - Liquidity Fee: 0.20% - covers providing liquidity for immediate interest payments
- * - Total: 0.50% per annum, applied to total collateral value (not just yield)
- *
- * Fees are calculated daily: Collateral Value * (0.50% / 252 trading days)
- * Deducted from exchange rate rather than paid directly by lenders.
- */
-
-const TOTAL_FEE_BPS = 50; // 0.50% = 50 bps
 const BPS_DENOMINATOR = 10000;
+
+// Platform 0.20% + Liquidity 0.20% to OpenTrade, Advisor 0.10% to Five Sigma: https://docs.opentrade.io/stablecoin-yield-vaults/product-overview/interest-rate-and-fees
+const FEE_BPS = { protocol: 40, advisor: 10 };
+// Platform 0.50% to OpenTrade, Advisor 0.60% to AWR Capital: https://docs.opentrade.io/stablecoin-staking-vaults/how-it-works/fees
+const STAKING_FEE_BPS = { protocol: 50, advisor: 60 };
+const STAKING_VAULT_NAME = "Stablecoin Staking Yield Vault";
 
 // Underlying assets per chain
 const USDC: Record<string, string> = {
@@ -130,25 +122,108 @@ const config: Record<string, VaultConfig[]> = {
   ],
 };
 
+// Vault factories, same as projects/opentrade in DefiLlama-Adapters. Every vault they create emits
+// PoolCreated(addr), so new vaults are picked up without editing a list. The static config above
+// stays for vaults that predate the factories (avax XTBT, XEVT and XRV1 are not in the avax
+// factory's logs).
+// At avax block 100456203 the avax factory had created 41 vaults holding 143.77M, of which the static
+// list covered 98k: XDFIS 0x1f04e890 (35.75M), xSLP 0x91f9f243 (34.32M), XDFIS-DeFi-2 0xc0fd0afa
+// (27.58M), xPPV 0xb031add7 (15.75M) and XUPL 0xad4388a3 (10.90M) were all missing.
+// fromBlock is the earliest factory's deploy block on the chain.
+const FACTORIES: Record<string, { fromBlock: number; addresses: string[] }> = {
+  [CHAIN.AVAX]: {
+    fromBlock: 59429843,
+    addresses: ["0x4D3b32Bb456A6E387682F6CD37FacefE9A219d0c"],
+  },
+  [CHAIN.ETHEREUM]: {
+    fromBlock: 18667715,
+    addresses: [
+      "0x0a3b7bb45ac8e267Cc4E4b2CbDB52B967d82dF18", // deployed at block 22125605
+      "0x61424410C0BB1C580ed6363FE9405d9e84FA0578", // deployed at block 19329359
+      "0xc472d3a47719DE5F9d808CA91d7B70BD2138bCAa", // deployed at block 18667715
+    ],
+  },
+  [CHAIN.PLUME]: {
+    fromBlock: 1684555,
+    addresses: ["0xA9cC3Bcf7C22895dA2A7c32a99276D734840D8d3"],
+  },
+};
+
+// Test and empty factory pools that revert on totalAssets(), same list as projects/opentrade
+const BLACKLIST: Record<string, string[]> = {
+  [CHAIN.AVAX]: [
+    "0xf5fd160c5037568d38969c0cf4be05f36a3f7560", // XEURC-LIQ-1
+    "0x9a57a503e8e72ea240b47491598d7d6a27fb4dbc", // XEMMF
+    "0x3c1c7bc69ffcab2cc1ce687764b66ba35d632b7e", // XMMF
+    "0xcc2716d82cb4916417f5e3922573245639088592", // xAPFL
+    "0x5e11edd61e79b1471179ef6f67d9587455377273", // XEPV
+    "0xcdc7859f0486be52af0e9959443e735a578b8131", // xAaveUSDC-ETH
+  ],
+  [CHAIN.PLUME]: [
+    "0x73de0dde768cbb92683c48c670f3a11057e51dac", // TEST-1
+    "0xf1f5b68833abebbfd5a559977b5b91a110286012", // TEST-002
+  ],
+};
+
 const abis = {
   exchangeRate: "uint256:exchangeRate",
   totalSupply: "uint256:totalSupply",
   totalAssets: "uint256:totalAssets",
+  name: "string:name",
+  liquidityAssetAddr: "address:liquidityAssetAddr",
+  poolCreated: "event PoolCreated(address indexed addr)",
 };
+
+async function getVaults(options: FetchOptions): Promise<VaultConfig[]> {
+  const vaults: VaultConfig[] = [...config[options.chain]];
+  const seen = new Set([
+    ...vaults.map((v) => v.address.toLowerCase()),
+    ...(BLACKLIST[options.chain] ?? []),
+  ]);
+
+  const { fromBlock, addresses } = FACTORIES[options.chain];
+  const logs = await options.getLogs({
+    targets: addresses,
+    eventAbi: abis.poolCreated,
+    fromBlock,
+    cacheInCloud: true,
+  });
+  const created: string[] = [];
+  for (const log of logs) {
+    const addr = log.addr?.toLowerCase();
+    if (!addr || seen.has(addr)) continue;
+    seen.add(addr);
+    created.push(log.addr);
+  }
+  if (!created.length) return vaults;
+
+  const assets = await options.api.multiCall({
+    abi: abis.liquidityAssetAddr,
+    calls: created,
+  });
+  created.forEach((address, i) => {
+    vaults.push({ address, asset: assets[i], name: address });
+  });
+  return vaults;
+}
 
 const fetch = async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  const vaults = config[options.chain];
+  const vaults = await getVaults(options);
   const vaultAddresses = vaults.map((v) => v.address);
 
-  // Calculate period as fraction of year (using 252 trading days)
   const periodInYears = (options.toTimestamp - options.fromTimestamp) / (365 * 24 * 60 * 60);
 
-  const [totalAssets, totalSupplies, ratesBefore, ratesAfter] =
+  const [names, totalAssets, totalSupplies, ratesBefore, ratesAfter] =
     await Promise.all([
+      options.api.multiCall({
+        abi: abis.name,
+        calls: vaultAddresses,
+        permitFailure: true,
+      }),
       options.api.multiCall({
         abi: abis.totalAssets,
         calls: vaultAddresses,
@@ -182,21 +257,25 @@ const fetch = async (options: FetchOptions) => {
       continue;
     }
 
-    // Management fee: 0.50% p.a. applied to total collateral value
-    // Daily fee = Total Assets * (0.50% / 365)
-    const managementFee =
-      Number(assets) * (TOTAL_FEE_BPS / BPS_DENOMINATOR) * periodInYears;
+    // Management fees are deducted off-chain through exchangeRate(), so they are computed from the published rates
+    const feeBps = names[i]?.includes(STAKING_VAULT_NAME) ? STAKING_FEE_BPS : FEE_BPS;
+    const protocolFee =
+      Number(assets) * (feeBps.protocol / BPS_DENOMINATOR) * periodInYears;
+    const advisorFee =
+      Number(assets) * (feeBps.advisor / BPS_DENOMINATOR) * periodInYears;
 
-    // Net yield distributed to depositors (after fees already deducted from exchange rate)
+    // Net yield distributed to depositors (after fees already deducted from exchange rate).
+    // Keep negative deltas so an intraday drawdown and later recovery net out across hourly runs.
     const rateDelta = Number(rateAfter) - Number(rateBefore);
-    const netYield = rateDelta > 0 ? (rateDelta * Number(supply)) / 1e18 : 0;
+    const netYield = (rateDelta * Number(supply)) / 1e18;
 
     // Total fees = management fees (applied to total collateral)
-    dailyFees.add(vault.asset, managementFee, METRIC.MANAGEMENT_FEES);
-    dailyRevenue.add(vault.asset, managementFee, METRIC.MANAGEMENT_FEES);
+    dailyFees.add(vault.asset, protocolFee + advisorFee, METRIC.MANAGEMENT_FEES);
+    dailyRevenue.add(vault.asset, protocolFee, METRIC.MANAGEMENT_FEES);
+    dailySupplySideRevenue.add(vault.asset, advisorFee, METRIC.CURATORS_FEES);
 
     // Yields distributed to depositors
-    if (netYield > 0) {
+    if (netYield !== 0) {
       dailyFees.add(vault.asset, netYield, METRIC.ASSETS_YIELDS);
       dailySupplySideRevenue.add(vault.asset, netYield, METRIC.ASSETS_YIELDS);
     }
@@ -211,36 +290,40 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: "Includes yields on all vaults and management fees (0.50% p.a. on total collateral).",
+  Fees: "Yield earned for vault depositors plus management fees on vault assets: 0.50% a year, or 1.10% on Stablecoin Staking Yield Vaults.",
   Revenue:
-    "Management fees (0.50% p.a.): Advisor 0.10% + Platform 0.20% + Liquidity 0.20%, applied to total collateral value.",
+    "Platform and liquidity fees kept by OpenTrade: 0.40% a year of vault assets, or 0.50% on Stablecoin Staking Yield Vaults.",
   ProtocolRevenue:
-    "Same as Revenue - management fees collected by OpenTrade protocol.",
+    "Platform and liquidity fees kept by OpenTrade: 0.40% a year of vault assets, or 0.50% on Stablecoin Staking Yield Vaults.",
   SupplySideRevenue:
-    "Net yield distributed to vault depositors after protocol fees.",
+    "Yield paid to vault depositors plus advisor fees paid to the independent investment advisors: 0.10% a year of vault assets, or 0.60% on Stablecoin Staking Yield Vaults.",
 };
 
 const breakdownMethodology = {
   Fees: {
     [METRIC.ASSETS_YIELDS]: "Yields on vaults distributed to depositors.",
     [METRIC.MANAGEMENT_FEES]:
-      "Management fees (0.50% p.a.) applied to total collateral value.",
+      "Management fees on vault assets: 0.50% a year (advisor 0.10%, platform 0.20%, liquidity 0.20%), or 1.10% on Stablecoin Staking Yield Vaults (advisor 0.60%, platform 0.50%).",
   },
   Revenue: {
     [METRIC.MANAGEMENT_FEES]:
-      "Management fees (0.50% p.a.) applied to total collateral value.",
+      "Platform and liquidity fees kept by OpenTrade: 0.40% a year of vault assets, or 0.50% on Stablecoin Staking Yield Vaults.",
   },
   SupplySideRevenue: {
     [METRIC.ASSETS_YIELDS]: "Yields on vaults distributed to depositors.",
+    [METRIC.CURATORS_FEES]:
+      "Advisor fees paid to the independent investment advisors: 0.10% a year of vault assets, or 0.60% on Stablecoin Staking Yield Vaults.",
   },
   ProtocolRevenue: {
-    [METRIC.MANAGEMENT_FEES]: "Management fees going to protocol treasury.",
+    [METRIC.MANAGEMENT_FEES]:
+      "Platform and liquidity fees kept by OpenTrade: 0.40% a year of vault assets, or 0.50% on Stablecoin Staking Yield Vaults.",
   },
 };
 
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
+  allowNegativeValue: true, // hourly exchange-rate drawdowns reduce depositor yield and must net against later recoveries
   fetch,
   adapter: {
     [CHAIN.AVAX]: {

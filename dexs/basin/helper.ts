@@ -4,6 +4,7 @@ import { addOneToken } from "../../helpers/prices";
 export interface BasinExchangeConfig {
   wells: string[];
   start: string; // YYYY-MM-DD
+  exploitBlocks?: [number, number][];
 }
 
 export interface BasinExchangeExportConfig {
@@ -13,14 +14,17 @@ export interface BasinExchangeExportConfig {
 async function getBasinVolume(options: FetchOptions, configs: BasinExchangeExportConfig) {
   const config = configs[options.chain];
   const dailyVolume = options.createBalances();
+  const isExploit = (block: number) => config.exploitBlocks?.some(([from, to]) => block >= from && block <= to);
 
   const wellsSwapEvents = await options.getLogs({
     eventAbi: 'event Swap(address fromToken, address toToken, uint256 amountIn, uint256 amountOut, address recipient)',
     targets: config.wells,
     flatten: true,
+    onlyArgs: false,
   });
 
-  for (const event of wellsSwapEvents) {
+  for (const { args: event, blockNumber } of wellsSwapEvents) {
+    if (isExploit(Number(blockNumber))) continue;
     addOneToken({
       chain: options.chain,
       balances: dailyVolume,

@@ -1,24 +1,21 @@
-import {
-  Dependencies,
-  FetchOptions,
-  SimpleAdapter,
-} from "../../adapters/types";
+import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
-import { getETHReceived } from "../../helpers/token";
+import { addGasTokensReceived } from "../../helpers/token";
 
+// Both wallets are Safes, which log every ETH transfer they receive
 const MARKETPLACE_FEE_COLLECTOR = "0x4ed28973Bc386655E541864e6964C780b9B92354";
 const GAME_TREASURY = "0xb12e49a4CDB83eac29C759ffC64DF818fBa8e28b";
 
 const fetch = async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
 
-  const marketplaceFees = await getETHReceived({
+  const marketplaceFees = await addGasTokensReceived({
     options,
-    target: MARKETPLACE_FEE_COLLECTOR,
+    multisig: MARKETPLACE_FEE_COLLECTOR,
   });
-  const gameFees = await getETHReceived({
+  const gameFees = await addGasTokensReceived({
     options,
-    target: GAME_TREASURY,
+    multisig: GAME_TREASURY,
   });
 
   dailyFees.add(marketplaceFees, 'Marketplace Trading Fees');
@@ -62,7 +59,6 @@ const adapter: SimpleAdapter = {
   fetch,
   methodology,
   breakdownMethodology,
-  dependencies: [Dependencies.ALLIUM],
 };
 
 export default adapter;

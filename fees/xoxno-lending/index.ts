@@ -1,24 +1,25 @@
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
+import { xoxnoNumber } from "../../helpers/xoxno";
 
 const API_BASE = "https://api.xoxno.com";
 const HEADERS = { "User-Agent": "dune-analytics" };
 const REQUEST_TIMEOUT_MS = 10_000;
+const ONE_DAY = 24 * 60 * 60;
 
 type RevenuePoint = {
+  timestamp: string;
   dailyFeesUsd?: number;
   dailyRevenueUsd?: number;
-  dailyProtocolRevenueUsd?: number;
-  dailySupplySideRevenueUsd?: number;
+  dailySupplySideRevenueUsd?: number; // Stellar
+  supplySideRevenue?: number; // MultiversX
 };
 
 type RevenueExport = { points?: RevenuePoint[] };
 
 type ChainConfig = { revenueExportPath: string; start: string };
 
-// `start` is each chain's first day with data; an earlier date only
-// backfills zeros.
 const CHAIN_CONFIGS: Record<string, ChainConfig> = {
   [CHAIN.STELLAR]: {
     revenueExportPath: "/integrations/lending/stellar/revenue",
@@ -30,23 +31,13 @@ const CHAIN_CONFIGS: Record<string, ChainConfig> = {
   },
 };
 
-function dayRange(timestamp: number) {
-  const day = new Date(timestamp * 1000);
-  day.setUTCHours(0, 0, 0, 0);
-  const next = new Date(day);
-  next.setUTCDate(next.getUTCDate() + 1);
-  return {
-    startTime: day.toISOString().slice(0, 10),
-    endTime: next.toISOString().slice(0, 10),
-  };
-}
-
-function sumField(points: RevenuePoint[], field: keyof RevenuePoint): number {
-  return points.reduce((sum, point) => sum + Number(point[field] ?? 0), 0);
-}
+const toDate = (timestamp: number) =>
+  new Date(timestamp * 1000).toISOString().slice(0, 10);
 
 const fetch_ = async (options: FetchOptions) => {
-  const { startTime, endTime } = dayRange(options.startTimestamp);
+  // The Stellar export puts all-time revenue on the first day of a range, so request one day earlier.
+  const startTime = toDate(options.startOfDay - ONE_DAY);
+  const endTime = toDate(options.startOfDay + ONE_DAY);
   const { revenueExportPath } = CHAIN_CONFIGS[options.chain];
   const url = `${API_BASE}${revenueExportPath}?startTime=${startTime}&endTime=${endTime}`;
 
@@ -60,20 +51,29 @@ const fetch_ = async (options: FetchOptions) => {
     );
   }
 
-  const data = (await response.json()) as RevenueExport;
-  const points = Array.isArray(data.points) ? data.points : [];
-
-  const out: Record<string, ReturnType<typeof options.createBalances>> = {};
-  for (const [key, field] of [
-    ["dailyFees", "dailyFeesUsd"],
-    ["dailyRevenue", "dailyRevenueUsd"],
-    ["dailyProtocolRevenue", "dailyProtocolRevenueUsd"],
-    ["dailySupplySideRevenue", "dailySupplySideRevenueUsd"],
-  ] as const) {
-    out[key] = options.createBalances();
-    out[key].addUSDValue(sumField(points, field), METRIC.BORROW_INTEREST);
+  const { points = [] } = (await response.json()) as RevenueExport;
+  const day = points.find(({ timestamp }) => timestamp.startsWith(options.dateString));
+  if (!day) {
+    throw new Error(`Missing XOXNO lending data for ${options.chain} on ${options.dateString}`);
   }
-  return out;
+
+  const dailyFees = options.createBalances();
+  const dailyRevenue = options.createBalances();
+  const dailySupplySideRevenue = options.createBalances();
+
+  dailyFees.addUSDValue(xoxnoNumber(day.dailyFeesUsd), METRIC.BORROW_INTEREST);
+  dailyRevenue.addUSDValue(xoxnoNumber(day.dailyRevenueUsd), METRIC.BORROW_INTEREST);
+  dailySupplySideRevenue.addUSDValue(
+    xoxnoNumber(day.dailySupplySideRevenueUsd ?? day.supplySideRevenue),
+    METRIC.BORROW_INTEREST,
+  );
+
+  return {
+    dailyFees,
+    dailyRevenue,
+    dailyProtocolRevenue: dailyRevenue,
+    dailySupplySideRevenue,
+  };
 };
 
 const methodology = {

@@ -26,7 +26,10 @@ async function fetch({ chain, createBalances, api, getLogs }: FetchOptions) {
   const dailyRevenue = createBalances()
   const dailyVolume = createBalances()
 
-  const creatorFees = (await api.call({ abi: abi.tokenCreatorFeePercent, target: config[chain] })) / 100
+  // tokenCreatorFeePercent is a whole percent (25 on every chain, read 2026-11-29). If a deployment ever
+  // switches to basis points or a scaled value, fail instead of reporting negative revenue.
+  const creatorFees = Number(await api.call({ abi: abi.tokenCreatorFeePercent, target: config[chain] })) / 100
+  if (!Number.isFinite(creatorFees) || creatorFees < 0 || creatorFees > 1) throw new Error(`copump: unexpected tokenCreatorFeePercent on ${chain}: ${creatorFees * 100}`)
 
   const creationLogs = await getLogs({ target: config[chain], eventAbi: abi.TokenCreated, })
   const purchaseLogs = await getLogs({ target: config[chain], eventAbi: abi.TokenPurchased, })
@@ -39,7 +42,7 @@ async function fetch({ chain, createBalances, api, getLogs }: FetchOptions) {
 
   purchaseLogs.concat(saleLogs).forEach(log => {
     dailyFees.addGasToken(log.fee)
-    dailyRevenue.addGasToken(log.fee * (1 - creatorFees))
+    dailyRevenue.addGasToken(Number(log.fee) * (1 - creatorFees)) // log.fee is a bigint
     dailyVolume.addGasToken(log.totalPrice)
   })
 

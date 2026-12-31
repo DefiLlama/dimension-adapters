@@ -58,6 +58,8 @@ const fetch = async (options: FetchOptions) => {
     return amount;
   };
   const total = value("totalUsd");
+  // the API reports 0 for a day it has not published yet (late after its indexer outages); throw so the hourly cron retries
+  if (total.isZero()) throw new Error(`Loan Meme API: ${options.dateString} not published yet`);
 
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();

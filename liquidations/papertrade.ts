@@ -1,7 +1,7 @@
 import * as sdk from "@defillama/sdk";
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
-import { getBlock } from "../helpers/getBlock";
+import { getPapertradeBlockRange } from "../helpers/papertrade";
 
 // Papertrade liquidations are a hard bust: the full isolated margin is forfeited and margin cannot be added after open
 // (https://docs.papertrade.xyz/#/learn/liquidations). The Liquidated event carries no margin field, but the liquidation
@@ -10,7 +10,7 @@ const EXCHANGE = "0x6cd5661646289fb6e65ea5c032310fded797d0a2"; // HyperEVM
 const LIQUIDATED = "event Liquidated(uint256 indexed positionId, address indexed user, uint64 markPrice, uint64 bustPrice, bool fromQueuedBalance, uint256 stakerFee, uint256 devFee)";
 
 const fetch = async (options: FetchOptions) => {
-  const [fromBlock, toBlock] = await Promise.all([getBlock(options.fromTimestamp, CHAIN.HYPERLIQUID), getBlock(options.toTimestamp, CHAIN.HYPERLIQUID)]);
+  const [fromBlock, toBlock] = await getPapertradeBlockRange(options);
   const logs = await sdk.getEventLogs({ chain: CHAIN.HYPERLIQUID, target: EXCHANGE, fromBlock, toBlock, eventAbi: LIQUIDATED, onlyArgs: true });
 
   let feeWei = 0n;

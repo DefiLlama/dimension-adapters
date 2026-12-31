@@ -47,7 +47,6 @@ Add a new helper when:
 | `chains.ts` | `CHAIN` constants | All supported chain identifiers |
 | `dune.ts` | Dune query helpers | Dune Analytics integration |
 | `allium.ts` | Allium query helpers | Allium DB queries |
-| `indexer.ts` | `queryIndexer` | DefiLlama indexer queries |
 | `getBlock.ts` | Block lookup helpers | Get blocks by timestamp |
 
 ### Metrics & Labels
@@ -115,7 +114,8 @@ METRIC.PROTOCOL_FEES         // 'Protocol Fees'
 |------|-----------|----------|
 | `curators/index.ts` | `getCuratorExport`, `CuratorConfig` | Vault curators (Morpho/Euler owners); configs live in `factory/curators.ts` |
 | `lists.ts` | `getDefaultDexTokensBlacklisted(chain)` | Central spam/fake token blacklist for uni-style DEX adapters |
-| `getChainFees.ts` | `fetchTransactionFees` | Chain gas fees from the Allium query engine |
+| `getChainFees.ts` | `fetchTransactionFees` | Chain gas fees from our own indexer (`INDEXER_CHAINS`) or the Allium query engine |
+| `indexer.ts` | `queryChainTransactions`, `assertIndexed`, `queryClickhouse` | SQL over our own indexer (transactions, logs, blocks of the EVM chains it covers); the first two throw when the window is not fully indexed |
 | `routescanFees.ts` | Routescan chain fees | Paired with `factory/routescan.ts` |
 | `near.ts` | `nearView` | NEAR view calls |
 | `oklink.ts` | OKLink queries | Chains covered by OKLink |
@@ -151,9 +151,6 @@ const dailyFees = await addTokensReceived({
 // Via options object
 const results = await options.queryDuneSql(`SELECT ...`);
 const data = await options.queryAllium(`SELECT ...`);
-
-// Via direct import
-import { queryIndexer } from '../helpers/indexer';
 ```
 
 ### Adding Generic EVM Chain Metrics

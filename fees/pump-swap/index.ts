@@ -1,6 +1,3 @@
-// Changes to this adapter's revenue methodology require further approval before merging:
-// a Trueo market depends on this data.
-
 import { Dependencies, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { queryDuneSql } from "../../helpers/dune";
@@ -74,6 +71,10 @@ const fetch = async (options: FetchOptions) => {
             pumpswap_trades
         GROUP BY
             quoteMint
+        -- most-traded quote mints only: spam pools can add 1M junk quote mints in a day, more than the runner's result size limit allows
+        ORDER BY
+            COUNT(*) DESC
+        LIMIT 10000
     `)
     const dailySupplySideRevenue = options.createBalances()
     const dailyProtocolRevenue = options.createBalances()
@@ -116,6 +117,7 @@ const breakdownMethodology = {
 }
 
 const adapter: SimpleAdapter = {
+    note: "Changes to this adapter's revenue methodology require further approval before merging: a Trueo market depends on this data.",
     version: 1,
     fetch,
     chains: [CHAIN.SOLANA],

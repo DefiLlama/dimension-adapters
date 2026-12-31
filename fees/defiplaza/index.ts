@@ -17,6 +17,8 @@ type RadixPlazaResponse = {
 
 const thegraph_endpoints = sdk.graph.modifyEndpoint('4z9FBF12CrfoQJhAkWicqzY2fKYN9QRmuzSsizVXhjKa');
 const radix_endpoint = "https://radix.defiplaza.net/api/defillama/volume";
+// Days the source published a bad figure; store 0 instead of that day.
+const radixBadDays = ['2026-10-03', '2026-10-17'];
 
 const adapter: SimpleAdapter = {
 	version: 1, // subgraph returns whole days
@@ -73,11 +75,23 @@ const adapter: SimpleAdapter = {
 			start: '2021-10-03'
 		},
 		[CHAIN.RADIXDLT]: {
-			fetch: async ({ endTimestamp, createBalances }: FetchOptions) => {
-				const daily: RadixPlazaResponse = (await fetchURL(radix_endpoint + `?timestamp=${endTimestamp}`));
+			fetch: async ({ startTimestamp, dateString, createBalances }: FetchOptions) => {
+				const daily: RadixPlazaResponse = (await fetchURL(radix_endpoint + `?timestamp=${startTimestamp}`));
 				const dailyFees = createBalances();
 				const dailyRevenue = createBalances();
 				const dailySupplySideRevenue = createBalances();
+
+				// For a day without a record the API returns the latest earlier one.
+				if (daily.date !== startTimestamp || radixBadDays.includes(dateString)) {
+					return {
+						dailyVolume: 0,
+						dailyUserFees: dailyFees,
+						dailyFees,
+						dailyRevenue,
+						dailyProtocolRevenue: dailyRevenue,
+						dailySupplySideRevenue,
+					}
+				}
 
 				dailyFees.addUSDValue(daily.feesUSD + daily.royaltiesUSD, METRIC.SWAP_FEES);
 				dailyRevenue.addUSDValue(daily.royaltiesUSD, METRIC.PROTOCOL_FEES);

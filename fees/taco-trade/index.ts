@@ -11,6 +11,8 @@ const LIGHTER_ACCOUNT_INDEX = 736513;
 // so 2026-08-04 is the last day the Hyperliquid builder code is tracked.
 const HL_END_DATE = "2026-08-04";
 const LIGHTER_START_DATE = "2026-08-05";
+// Taco sunset its legacy Lighter interface on 2026-11-30 when migrating to Taco V3 on BNB Chain (dexs/taco-v3.ts).
+const LIGHTER_END_DATE = "2026-11-30";
 
 const fetchHyperliquid = async (options: FetchOptions) => {
   const { dailyVolume, dailyFees, dailyRevenue, dailyProtocolRevenue } =
@@ -77,6 +79,8 @@ const adapter: SimpleAdapter = {
     [CHAIN.ZK_LIGHTER]: {
       fetch: fetchLighter,
       start: LIGHTER_START_DATE,
+      // Legacy Lighter routing interface retired; replaced by Taco on BNB Chain (dexs/taco-v3.ts).
+      deadFrom: LIGHTER_END_DATE,
     },
   },
   methodology,

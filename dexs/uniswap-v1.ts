@@ -1,8 +1,6 @@
-// Changes to this adapter's revenue methodology require further approval before merging:
-// a Trueo market depends on this data.
-
 import { CHAIN } from '../helpers/chains'
 import { FetchOptions } from '../adapters/types'
+import { METRIC } from '../helpers/metrics'
 
 const abi = {
   "TokenPurchase": "event TokenPurchase(address indexed buyer, uint256 indexed eth_sold, uint256 indexed tokens_bought)",
@@ -14,9 +12,15 @@ const blacklists = [
   '0xa539baaa3aca455c986bb1e25301cef936ce1b65', // bad data on 2020-1014
   '0xd1d038818b0c4d7841e464c806db1fcdb6d6ac5d',
   '0xb86f736a0c50583123c44fc43bf56d9aeee040f8',
+  // near-empty pools inflated by flash-loan round trips
+  '0x87d80dbd37e551f58680b4217b23af6a752da83f', // BNT
+  '0xf7e033ab0f295e1e240f2be18a0650b2d2a1a4c3', // COT
+  '0xd2eaa9434b7789bdad7650a32ed5637566e7e705', // UNI-V1
+  '0x49c4f9bc14884f6210f28342ced592a633801a8b', // KNC
 ]
 
 export default {
+  note: "Changes to this adapter's revenue methodology require further approval before merging: a Trueo market depends on this data.",
   version: 2,
   pullHourly: true,
   adapter: {
@@ -42,9 +46,10 @@ export default {
           dailyVolume.addGasToken(log.parsedLog.args.eth_bought)
         })
 
-        const dailyFees = dailyVolume.clone(0.3 / 100)
+        const dailyFees = dailyVolume.clone(0.3 / 100, METRIC.SWAP_FEES)
+        const dailySupplySideRevenue = dailyFees.clone(1, 'Swap Fees To Liquidity Providers')
 
-        return { dailyVolume, dailyFees, dailyUserFees: dailyFees, dailySupplySideRevenue: dailyFees, dailyRevenue: 0, dailyProtocolRevenue: 0, dailyHoldersRevenue: 0 }
+        return { dailyVolume, dailyFees, dailyUserFees: dailyFees, dailySupplySideRevenue, dailyRevenue: 0, dailyProtocolRevenue: 0, dailyHoldersRevenue: 0 }
       },
     },
   },
@@ -55,5 +60,16 @@ export default {
     ProtocolRevenue: 'Protocol makes no revenue.',
     SupplySideRevenue: 'All fees are distributed to LPs.',
     HoldersRevenue: 'No revenue for UNI holders.',
+  },
+  breakdownMethodology: {
+    Fees: {
+      [METRIC.SWAP_FEES]: 'User pays 0.3% fees on each swap.',
+    },
+    UserFees: {
+      [METRIC.SWAP_FEES]: 'User pays 0.3% fees on each swap.',
+    },
+    SupplySideRevenue: {
+      'Swap Fees To Liquidity Providers': 'All swap fees are distributed to LPs.',
+    },
   },
 }

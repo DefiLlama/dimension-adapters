@@ -10,9 +10,11 @@ import { getSolanaReceived } from "../../helpers/token";
 const FEE_WALLET = "feegKBq3GAfqs9G6muPjdn8xEEZhALLTr2xsigDyxnV";
 
 const fetch = async (options: FetchOptions) => {
+  // skip txs where the fee wallet also sends: its own SOL sales, not fees
   const dailyFees = await getSolanaReceived({
     options,
     target: FEE_WALLET,
+    blacklist_tx_senders: [FEE_WALLET],
   });
 
   return {

@@ -6,10 +6,6 @@ import { PHARAOH_METRIC } from "./pharaoh-v2";
 const PHAR_TOKEN_CONTRACT = "0x13A466998Ce03Db73aBc2d4DF3bBD845Ed1f28E7";
 
 export const subgraphEndpoints: any = {
-  [CHAIN.AVAX]: "https://avalanchev2.kingdomsubgraph.com/subgraphs/name/pharaoh-v3-pruned/",
-};
-
-const rawSubgraphEndpoints: any = {
   [CHAIN.AVAX]: "https://gateway.kingdom.dev/avalanche/subgraph/v1/graphql",
 };
 
@@ -58,9 +54,9 @@ interface IGaugeMetadata {
 }
 
 interface IVoteBribe {
-  token: { id: string };
-  legacyPool?: { id: string };
-  clPool?: { id: string };
+  token: string;
+  legacyPool?: string | null;
+  clPool?: string | null;
   amount: string;
 }
 
@@ -93,21 +89,15 @@ async function paginate<T>(
 
 async function getBribes(options: FetchOptions) {
   const query = gql`
-    query bribes($from: Int!, $to: Int!, $first: Int!, $skip: Int!) {
-      voteBribes(
-        first: $first
-        skip: $skip
-        where: { timestamp_gt: $from, timestamp_lt: $to }
+    query bribes($from: String!, $to: String!, $first: Int!, $skip: Int!) {
+      VoteBribe(
+        limit: $first
+        offset: $skip
+        where: { chainId: { _eq: ${avaxChainId} }, timestamp: { _gt: $from, _lt: $to } }
       ) {
-        token {
-          id
-        }
-        legacyPool {
-          id
-        }
-        clPool {
-          id
-        }
+        token
+        legacyPool
+        clPool
         amount
       }
     }
@@ -115,30 +105,29 @@ async function getBribes(options: FetchOptions) {
 
   const getData = async (first: number, skip: number) =>
     request<any>(subgraphEndpoints[options.chain], query, {
-      from: options.startTimestamp,
-      to: options.endTimestamp,
+      from: String(options.startTimestamp),
+      to: String(options.endTimestamp),
       first,
       skip,
-    }).then((data) => data.voteBribes);
+    }).then((data) => data.VoteBribe ?? []);
 
   return paginate<IVoteBribe>(getData, subgraphQueryLimit);
 }
 
 async function getTokens(options: FetchOptions, tokens: string[]) {
-  const tokenIds = tokens.map((e) => `"${e}"`).join(",");
+  const tokenIds = tokens.map((e) => `${avaxChainId}:${e.toLowerCase()}`);
   const query = gql`
-    query tokenDayDatas($first: Int!, $skip: Int!, $startOfDay: Int!) {
-      tokenDayDatas(
-        first: $first
-        skip: $skip
+    query tokenDayDatas($first: Int!, $skip: Int!, $startOfDay: Int!, $tokenIds: [String!]!) {
+      TokenDayData(
+        limit: $first
+        offset: $skip
         where: {
-          startOfDay: $startOfDay
-          token_in: [${tokenIds}]
+          chainId: { _eq: ${avaxChainId} }
+          startOfDay: { _eq: $startOfDay }
+          token: { _in: $tokenIds }
         }
       ) {
-        token {
-          id
-        }
+        token
         priceUSD
       }
     }
@@ -149,9 +138,10 @@ async function getTokens(options: FetchOptions, tokens: string[]) {
       first,
       skip,
       startOfDay: options.startOfDay,
+      tokenIds,
     }).then((data) =>
-      data.tokenDayDatas.map((td: any) => ({
-        id: td.token.id,
+      (data.TokenDayData ?? []).map((td: any) => ({
+        id: td.token.replace(`${avaxChainId}:`, "").toLowerCase(),
         priceUSD: td.priceUSD,
       }))
     );
@@ -195,7 +185,7 @@ async function fetchPoolHourStats(
       items: ${root}(
         limit: $first
         offset: $skip
-        where: { chainId: { _eq: ${avaxChainId} }, startOfHour: { _gt: $from, _lt: $to } }
+        where: { chainId: { _eq: ${avaxChainId} }, startOfHour: { _gte: $from, _lt: $to } }
       ) {
         pool
         volumeUSD
@@ -211,7 +201,7 @@ async function fetchPoolHourStats(
     feesUSD?: string;
     treasuryFeesUSD?: string;
   }>(
-    (first, skip) => request<any>(rawSubgraphEndpoints[options.chain], query, {
+    (first, skip) => request<any>(subgraphEndpoints[options.chain], query, {
       from: options.startTimestamp,
       to: options.endTimestamp,
       first,
@@ -233,7 +223,7 @@ async function fetchPoolHourStats(
     }
   `;
   const metadata = poolIds.length
-    ? await request<any>(rawSubgraphEndpoints[options.chain], metadataQuery, { poolIds })
+    ? await request<any>(subgraphEndpoints[options.chain], metadataQuery, { poolIds })
     : { pools: [], gauges: [] };
   const poolById = new Map<string, IPoolMetadata>((metadata.pools ?? []).map((pool: IPoolMetadata) => [pool.id, pool]));
   const gaugeIsAliveByPool = new Map<string, boolean>((metadata.gauges ?? []).map((gauge: IGaugeMetadata) => [gauge.pool, gauge.isAlive === true]));
@@ -263,14 +253,14 @@ async function fetchPoolHourStats(
 export async function fetchStats(options: FetchOptions): Promise<IGraphRes> {
   const statsQuery = gql`
     query getProtocolDayData($startOfDays: [Int!]!) {
-      ClProtocolDayData: clProtocolDayDatas(where: { startOfDay_in: $startOfDays }) {
+      ClProtocolDayData(where: { chainId: { _eq: ${avaxChainId} }, startOfDay: { _in: $startOfDays } }) {
         startOfDay
         volumeUsd: volumeUSD
         feesUsd: feesUSD
         voterFeesUsd: voterFeesUSD
         treasuryFeesUsd: treasuryFeesUSD
       }
-      LegacyProtocolDayData: legacyProtocolDayDatas(where: { startOfDay_in: $startOfDays }) {
+      LegacyProtocolDayData(where: { chainId: { _eq: ${avaxChainId} }, startOfDay: { _in: $startOfDays } }) {
         startOfDay
         volumeUsd: volumeUSD
         feesUsd: feesUSD
@@ -289,18 +279,18 @@ export async function fetchStats(options: FetchOptions): Promise<IGraphRes> {
   const clDayData = clProtocolDayData?.find((day: IProtocolDayData) => Number(day.startOfDay) === options.startOfDay);
   const legacyDayData = legacyProtocolDayData?.find((day: IProtocolDayData) => Number(day.startOfDay) === options.startOfDay);
   const voteBribes = await getBribes(options);
-  const tokenIds = new Set(voteBribes.map((e) => e.token.id));
+  const tokenIds = new Set(voteBribes.map((e) => e.token.toLowerCase()));
   tokenIds.add(PHAR_TOKEN_CONTRACT.toLowerCase());
   const tokens = await getTokens(options, Array.from(tokenIds));
   const legacyVoteBribes = voteBribes.filter((e) => e.legacyPool);
   const clVoteBribes = voteBribes.filter((e) => e.clPool);
 
   const legacyUserBribeRevenueUSD = legacyVoteBribes.reduce((acc, bribe) => {
-    const token = tokens.find((t) => t.id === bribe.token.id);
+    const token = tokens.find((t) => t.id === bribe.token.toLowerCase());
     return acc + Number(bribe.amount) * Number(token?.priceUSD ?? 0);
   }, 0);
   const clUserBribeRevenueUSD = clVoteBribes.reduce((acc, bribe) => {
-    const token = tokens.find((t) => t.id === bribe.token.id);
+    const token = tokens.find((t) => t.id === bribe.token.toLowerCase());
     return acc + Number(bribe.amount) * Number(token?.priceUSD ?? 0);
   }, 0);
 

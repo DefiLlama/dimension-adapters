@@ -81,50 +81,48 @@ async function fetchCurve(options: FetchOptions) {
   });
 
   const curveToToken = new Map<string, { token: string; pairToken: string }>();
-  const tokens: string[] = [];
   for (const log of tokenLaunchedLogs) {
     curveToToken.set(log.curve.toLowerCase(), { token: log.token.toLowerCase(), pairToken: log.pairToken });
-    tokens.push(log.token.toLowerCase());
   }
-  const curves = Array.from(curveToToken.keys());
 
-  if (curves.length) {
-    const [buys, sells, policies] = await Promise.all([
-      options.getLogs({ targets: curves, eventAbi: CURVE_BUY_EVENT, flatten: false }),
-      options.getLogs({ targets: curves, eventAbi: CURVE_SELL_EVENT, flatten: false }),
-      options.api.multiCall({ target: CURVE_FACTORY, abi: LAUNCH_FEE_POLICY_FUNCTION, calls: tokens }),
+  if (curveToToken.size) {
+    const [rawBuys, rawSells] = await Promise.all([
+      options.getLogs({ noTarget: true, eventAbi: CURVE_BUY_EVENT, onlyArgs: false }),
+      options.getLogs({ noTarget: true, eventAbi: CURVE_SELL_EVENT, onlyArgs: false }),
     ]);
 
-    const policyByCurve = new Map<string, any>();
-    curves.forEach((curve, i) => {
-      const policy = policies[i];
-      if (policy) policyByCurve.set(curve, policy);
-    });
+    const tradeLogs = [...rawBuys, ...rawSells].filter((log) => curveToToken.has(String(log.address).toLowerCase()));
+    if (tradeLogs.length) {
+      const activeCurves = [...new Set(tradeLogs.map((log) => String(log.address).toLowerCase()))];
+      const policies = await options.api.multiCall({
+        target: CURVE_FACTORY,
+        abi: LAUNCH_FEE_POLICY_FUNCTION,
+        calls: activeCurves.map((curve) => curveToToken.get(curve)!.token),
+      });
+      const policyByCurve = new Map<string, any>();
+      activeCurves.forEach((curve, i) => {
+        if (policies[i]) policyByCurve.set(curve, policies[i]);
+      });
 
-    const addCurveLogs = (perCurveLogs: any[][]) => {
-      perCurveLogs.forEach((logs, i) => {
-        const curve = curves[i];
+      for (const log of tradeLogs) {
+        const curve = String(log.address).toLowerCase();
         const { pairToken } = curveToToken.get(curve)!;
         const policy = policyByCurve.get(curve);
-        if (!policy) return;
+        if (!policy) continue;
         const protocolBps = BigInt(policy.protocolFeeShareBps);
         // Mirrors fees/ponsdotfamily-v2: buyback is a share of what's left after the
         // protocol's cut, not of the total fee.
         const buybackBps = ((BPS - protocolBps) * BigInt(policy.buybackBurnBps)) / BPS;
         const creatorBps = BPS - protocolBps - buybackBps;
-        for (const log of logs) {
-          const fee = BigInt(log.fee);
-          const tax = BigInt(log.tax);
-          dailyFees.add(pairToken, fee + tax, CURVE_SWAP_FEES);
-          dailyRevenue.add(pairToken, (fee * protocolBps) / BPS, CURVE_SWAP_TO_PROTOCOL);
-          dailySupplySideRevenue.add(pairToken, (fee * creatorBps) / BPS, CURVE_SWAP_TO_CREATORS);
-          dailySupplySideRevenue.add(pairToken, (fee * buybackBps) / BPS, CURVE_SWAP_TO_BUYBACK);
-          dailySupplySideRevenue.add(pairToken, tax, METRIC.CREATOR_FEES);
-        }
-      });
-    };
-    addCurveLogs(buys);
-    addCurveLogs(sells);
+        const fee = BigInt(log.args.fee);
+        const tax = BigInt(log.args.tax);
+        dailyFees.add(pairToken, fee + tax, CURVE_SWAP_FEES);
+        dailyRevenue.add(pairToken, (fee * protocolBps) / BPS, CURVE_SWAP_TO_PROTOCOL);
+        dailySupplySideRevenue.add(pairToken, (fee * creatorBps) / BPS, CURVE_SWAP_TO_CREATORS);
+        dailySupplySideRevenue.add(pairToken, (fee * buybackBps) / BPS, CURVE_SWAP_TO_BUYBACK);
+        dailySupplySideRevenue.add(pairToken, tax, METRIC.CREATOR_FEES);
+      }
+    }
   }
 
   // Post-graduation: the curve's pair token position moves to a Uniswap v4 pool under

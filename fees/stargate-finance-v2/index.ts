@@ -134,10 +134,11 @@ async function getPoolFees(
   contracts: string[]
 ): Promise<FetchResultV2> {
   const dailyFees = createBalances();
-  
+  const dailyRevenue = createBalances();
+
   // skip sei on 2026-01-26 because there's a withdrawal and getLogs is disabled for sei
   if (api.chain === CHAIN.SEI && startTimestamp >= 1769299199 && endTimestamp <= 1769385600) {
-    return { dailyFees, dailyRevenue: dailyFees }
+    return { dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue }
   }
 
   const [assets, prevFees, currFees, withdrawals] = await Promise.all([
@@ -159,9 +160,16 @@ async function getPoolFees(
     const withdrawn = (withdrawals[index] || []).reduce((acc: bigint, log: withdrawalLog) => acc + log.amountSD, 0n);
     const amountSD = BigInt(currFee) - BigInt(prevFee) + withdrawn;
     const decimals = asset === ADDRESSES.null ? NATIVE_DECIMALS : decimalsByAsset[asset];
-    dailyFees.add(asset, toLocalDecimals(amountSD, decimals));
+    const amount = toLocalDecimals(amountSD, decimals);
+    dailyFees.add(asset, amount, 'Bridge Fees');
+    dailyRevenue.add(asset, amount, 'Bridge Fees To Protocol');
   });
-  return { dailyFees, dailyRevenue: dailyFees };
+
+  return {
+    dailyFees,
+    dailyRevenue,
+    dailyProtocolRevenue: dailyRevenue,
+  };
 }
 
 function adapterByChain(contracts: string[], timestamp: number) {
@@ -183,9 +191,21 @@ const adapter: Adapter = {
   pullHourly: true,
   allowNegativeValue: true, // due to bridge gas fees
   methodology: {
-    Fees: "All fees paid by users while using Stargate bridge.",
-    Revenue: 'Total bridge fees paid by users',
-  }
+    Fees: "All bridge fees paid by users while using Stargate V2 pools.",
+    Revenue: "Total Stargate V2 bridge fees, owned by LayerZero Foundation since the August 2025 Stargate acquisition.",
+    ProtocolRevenue: "Bridge fees collected by Stargate/LayerZero treasury before monthly ZRO buybacks.",
+  },
+  breakdownMethodology: {
+    Fees: {
+      'Bridge Fees': "Treasury fees collected by Stargate V2 bridge pools across supported chains.",
+    },
+    Revenue: {
+      'Bridge Fees To Protocol': "Bridge fees collected by Stargate V2 pools.",
+    },
+    ProtocolRevenue: {
+      'Bridge Fees To Protocol': "Bridge fees collected by Stargate/LayerZero treasury before monthly ZRO buybacks.",
+    },
+  },
 };
 
 export default adapter;

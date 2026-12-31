@@ -48,10 +48,11 @@ export function getLogsSplitAtCap(options: FetchOptions, cap = 1000): FetchOptio
     return [...await getRangeLogs(params, fromBlock, midBlock), ...await getRangeLogs(params, midBlock + 1, toBlock)];
   };
 
-  return async ({ target, targets, flatten = true, fromBlock, toBlock, ...params }: FetchGetLogsOptions) => {
-    if (!target && !targets) throw new Error("getLogsSplitAtCap: pass target or targets");
+  return async ({ target, targets, noTarget, flatten = true, fromBlock, toBlock, ...params }: FetchGetLogsOptions) => {
+    if (!noTarget && !target && !targets) throw new Error("getLogsSplitAtCap: pass target, targets, or noTarget");
     fromBlock = fromBlock ?? await options.getFromBlock();
     toBlock = toBlock ?? await options.getToBlock();
+    if (noTarget) return getRangeLogs({ ...params, noTarget: true }, fromBlock, toBlock);
     const results = [];
     for (const _target of targets ?? [target]) results.push(await getRangeLogs({ ...params, target: _target }, fromBlock, toBlock));
     if (!targets) return results[0];

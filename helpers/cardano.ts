@@ -8,15 +8,21 @@ const cardano = sdk.chains.cardano
 
 // GET `path` (relative to the api root, query string allowed) from Blockfrost.
 export async function blockfrost(path: string) {
-    return cardano.blockfrost({ path });
+    return cardano.blockfrost({ path, retries: 7 }); // the shared key is often rate limited for longer than the sdk's 3 tries
 }
 
+// Pages newest first and filters on block_time, since block lookups by timestamp cost ~10 requests each.
+// Only old windows look up their end block, to skip the pages after it.
 export async function getAddressTransactionsBetween(address: string, start: number, end: number) {
-    const [fromBlock, toBlock] = await Promise.all([
-        cardano.getBlockAtTimestamp({ timestamp: start }),
-        cardano.getBlockAtTimestamp({ timestamp: end }),
-    ]);
-    const txs = await cardano.getAddressTransactions({ address, from: fromBlock.number, to: toBlock.number });
+    const pageSize = 100;
+    const isOldWindow = end < Date.now() / 1000 - 7 * 24 * 3600;
+    const toBlock = isOldWindow ? `&to=${(await cardano.getBlockAtTimestamp({ timestamp: end })).number}` : "";
+    const txs: { tx_hash: string; block_time: number }[] = [];
+    for (let page = 1; ; page++) {
+        const batch = await blockfrost(`/addresses/${address}/transactions?order=desc&count=${pageSize}&page=${page}${toBlock}`);
+        txs.push(...batch);
+        if (batch.length < pageSize || batch[batch.length - 1].block_time < start) break;
+    }
     return txs.filter(tx => tx.block_time >= start && tx.block_time < end);
 }
 

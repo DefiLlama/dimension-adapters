@@ -2,7 +2,12 @@ import { CHAIN } from "../../helpers/chains";
 
 export const GearboxAbis = {
   PoolRepay: 'event Repay(address indexed creditManager, uint256 borrowedAmount, uint256 profit, uint256 loss)',
+  PoolUncoveredLossV2: 'event UncoveredLoss(address indexed creditManager, uint256 loss)',
+  PoolUncoveredLossV3: 'event IncurUncoveredLoss(address indexed creditManager, uint256 loss)',
   CreditManagerFees: 'function fees() view returns (uint16 feeInterest, uint16 feeLiquidation, uint16 liquidationDiscount, uint16 feeLiquidationExpired, uint16 liquidationDiscountExpired)',
+  ProviderAddress: 'function getAddress(bytes32 key, uint256 version) view returns (address)',
+  PoolSplit: 'function tokenSplits(address token) view returns ((bool initialized, address[] receivers, uint16[] proportions))',
+  DefaultSplit: 'function defaultSplit() view returns ((bool initialized, address[] receivers, uint16[] proportions))',
 }
 
 export interface IGearboxService {
@@ -13,9 +18,11 @@ export interface IGearboxService {
 
 export interface IGearboxChainConfig {
   start: string;
-  services: Array<IGearboxService>
+  services: Array<IGearboxService>;
+  maxBlockRange?: number;
 }
 
+// V3.1 pools are read from the on-chain registry, only V2 and V3.0 pools are listed here
 export const GearboxConfigs: {[key: string]: IGearboxChainConfig} = {
   [CHAIN.ETHEREUM]: {
     start: '2023-12-17',
@@ -57,27 +64,11 @@ export const GearboxConfigs: {[key: string]: IGearboxChainConfig} = {
       },
       {
         version: 3,
-        pool: '0xf00b548f1b69cb5ee559d891e03a196fb5101d4a',
-      },
-      {
-        version: 3,
         pool: '0xff94993fa7ea27efc943645f95adb36c1b81244b',
       },
       {
         version: 3,
-        pool: '0x72ccb97cbdc40f8fb7ffa42ed93ae74923547200',
-      },
-      {
-        version: 3,
         pool: '0xda00000035fef4082f78def6a8903bee419fbf8e',
-      },
-      {
-        version: 3,
-        pool: '0xc155444481854c60e7a29f4150373f479988f32d',
-      },
-      {
-        version: 3,
-        pool: '0xf0795c47fa58d00f5f77f4d5c01f31ee891e21b4',
       },
       {
         version: 3,
@@ -102,10 +93,6 @@ export const GearboxConfigs: {[key: string]: IGearboxChainConfig} = {
       {
         version: 3,
         pool: '0x7354ec6e852108411e681d13e11185c3a2567981',
-      },
-      {
-        version: 3,
-        pool: '0xf791ecc5f2472637eac9dfe3f7894c0b32c32bdf',
       },
       {
         version: 3,
@@ -166,58 +153,31 @@ export const GearboxConfigs: {[key: string]: IGearboxChainConfig} = {
   },
   [CHAIN.BSC]: {
     start: '2025-05-10',
-    services: [
-      {
-        version: 3,
-        pool: '0xe773eb1c9c26e79deb8e20be24629953ce20597d',
-      },
-      {
-        version: 3,
-        pool: '0xef7d781825350d2bacb64ef7be927fd400dcdf4f',
-      },
-      {
-        version: 3,
-        pool: '0x404f813c6cc313ad69832d5a2de83cb3477e655c',
-      },
-    ],
+    services: [],
   },
   [CHAIN.HEMI]: {
     start: '2025-07-20',
-    services: [
-      {
-        version: 3,
-        pool: '0xd172b64aa13d892bb5eb35f3482058eae0bc5b2a',
-      },
-      {
-        version: 3,
-        pool: '0x614eb485de3c6c49701b40806ac1b985ad6f0a2f',
-      },
-    ],
+    services: [],
   },
   [CHAIN.LISK]: {
     start: '2025-07-23',
-    services: [
-      {
-        version: 3,
-        pool: '0xa16952191248e6b4b3a24130dfc47f96ab1956a7',
-      },
-    ],
+    services: [],
   },
   [CHAIN.MONAD]: {
     start: '2025-11-24',
-    services: [
-      {
-        version: 3,
-        pool: '0x6b343f7b797f1488aa48c49d540690f2b2c89751',
-      },
-      {
-        version: 3,
-        pool: '0xc4173359087ce643235420b7bc610d9b0cf2b82d',
-      },
-      {
-        version: 3,
-        pool: '0x09ca6b76276ec0682adb896418b99cb7e44a58a0',
-      },
-    ],
+    services: [],
+  },
+  [CHAIN.PLASMA]: {
+    start: '2025-09-24',
+    services: [],
+  },
+  [CHAIN.ETHERLINK]: {
+    start: '2025-08-06',
+    services: [],
+    maxBlockRange: 480, // public RPC allows 500 blocks per getLogs, the sdk pads each side by 10
+  },
+  [CHAIN.SOMNIA]: {
+    start: '2025-11-29',
+    services: [],
   },
 }

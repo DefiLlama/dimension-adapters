@@ -143,7 +143,7 @@ const buildBscV3DataSql = (chainId: number, factory: string, fromBlock: number, 
       AND short_topic0 = '${V3_SWAP_SHORT_TOPIC0}'
       AND topic0 = '${V3_SWAP_TOPIC0}'
       AND block_number >= ${fromBlock}
-      AND block_number <  ${toBlock}
+      AND block_number <= ${toBlock}
     GROUP BY address
   )
   SELECT
@@ -201,7 +201,7 @@ const fetchBsc = async (options: FetchOptions) => {
     buildBscV3DataSql(
       Number(options.api.chainId),
       factories[options.chain].address.toLowerCase(),
-      Number(options.fromApi.block),
+      Number(await options.getFromBlock()),
       Number(options.toApi.block),
     ),
   );
@@ -269,12 +269,19 @@ const buildEvmFetcher = (factory: string) => async (options: FetchOptions) => {
     swapEvent: poolSwapEvent,
     blacklistTokens: await getDexTokensBlacklisted(options),
     userFeesRatio: 1,
-    getRevenueRatio: ({ poolFeeTier }: UniGetRevenueRatioProps) => {
-      const _protocolRevenueRatio = getProtocolRevenueRatio(poolFeeTier);
-      const _holdersRevenueRatio = getHolderRevenueRatio(poolFeeTier);
+    // the protocol cut is set per pool (32-34% by tier, 12% since The Flip, rolled out from 2026-11-05), so read it from each Swap log
+    protocolFeesInSwapEvent: true,
+    getRevenueRatio: ({ poolFeeTier, protocolFeeRatio }: UniGetRevenueRatioProps) => {
+      if (protocolFeeRatio === undefined) throw new Error('pancakeswap-v3: protocol fee ratio missing');
+      // the CAKE buyback share applies only while a pool runs its default cut; The Flip sends the 12% cut to the treasury
+      // https://forum.pancakeswap.finance/t/proposal-discussion-the-flip-liquidity-should-get-paid-more/1658
+      // the pool floors the protocol fee per swap step, so small swaps measure a few points below their cut; every
+      // non-default cut set on-chain so far (10-20%) sits 12+ points below the 32-34% defaults
+      const isDefaultCut = Math.abs(protocolFeeRatio - (getProtocolRevenueRatio(poolFeeTier) + getHolderRevenueRatio(poolFeeTier))) < 0.05;
+      const _holdersRevenueRatio = isDefaultCut ? getHolderRevenueRatio(poolFeeTier) : 0;
       return {
-        _revenueRatio: _protocolRevenueRatio + _holdersRevenueRatio,
-        _protocolRevenueRatio,
+        _revenueRatio: protocolFeeRatio,
+        _protocolRevenueRatio: protocolFeeRatio - _holdersRevenueRatio,
         _holdersRevenueRatio,
       };
     },
@@ -336,9 +343,12 @@ const fetchSolanaV3 = async (options: FetchOptions) => {
     dailyVolume.addUSDValue(volume);
     dailyFees.addUSDValue(fee);
     
-    const protocolRevenueRatio = getProtocolRevenueRatio(feeRate);
-    const holdersRevenueRatio = getHolderRevenueRatio(feeRate);
-    const revenueRatio = protocolRevenueRatio + holdersRevenueRatio;
+    // Solana CLMM takes one protocol cut per AmmConfig, on every fee tier (160000 / 1e6 = 16% since 2025-06-13):
+    // half to CAKE burn, half to treasury: https://docs.pancake.xyz/earn/pancake-pools ("Trading fees (Solana)")
+    if (pool.config?.protocolFeeRate === undefined || pool.config?.fundFeeRate === undefined) throw new Error(`pancakeswap-v3 solana: no fee config for pool ${pool.id}`);
+    const revenueRatio = (Number(pool.config.protocolFeeRate) + Number(pool.config.fundFeeRate)) / 1e6;
+    const protocolRevenueRatio = revenueRatio / 2;
+    const holdersRevenueRatio = revenueRatio / 2;
     const supplySideRevenueRatio = 1 - revenueRatio;
 
     dailyRevenue.addUSDValue(fee * revenueRatio);
@@ -407,7 +417,7 @@ const methodology = {
   Revenue: "Pancakeswap collects amount of swap fees for Treasury and buy back CAKE.",
   SupplySideRevenue: "Fees distributed to LPs",
   ProtocolRevenue: "Swap fees collected by Pancakeswap - distribute to Treasury",
-  HoldersRevenue: "Swap fees collected to buyback and burn CAKE: 15% fees in 0.01%, 0.05% tier pools, 23% fees in 0.25%, 1% tier pools",
+  HoldersRevenue: "Swap fees collected to buyback and burn CAKE: 15% fees in 0.01%, 0.05% tier pools, 23% fees in 0.25%, 1% tier pools while a pool runs its default protocol fee; pools moved to the 12% protocol fee by The Flip (from November 2026) send it all to Treasury. On Solana every fee tier sends 8% of fees to CAKE burn and 8% to Treasury",
 }
 
 const breakdownMethodology = {
@@ -416,7 +426,7 @@ const breakdownMethodology = {
   },
   Revenue: {
     [METRIC.PROTOCOL_REVENUE]: 'Swap fees collected by Pancakeswap - distribute to Treasury',
-    [METRIC.HOLDERS_REVENUE]: 'Swap fees collected to buyback and burn CAKE: 15% fees in 0.01%, 0.05% tier pools, 23% fees in 0.25%, 1% tier pools',
+    [METRIC.HOLDERS_REVENUE]: 'Swap fees collected to buyback and burn CAKE: 15% fees in 0.01%, 0.05% tier pools, 23% fees in 0.25%, 1% tier pools while a pool runs its default protocol fee; pools moved to the 12% protocol fee by The Flip (from November 2026) send it all to Treasury. On Solana every fee tier sends 8% of fees to CAKE burn',
   },
   ProtocolRevenue: {
     [METRIC.PROTOCOL_REVENUE]: 'Swap fees collected by Pancakeswap - distribute to Treasury',
@@ -425,7 +435,7 @@ const breakdownMethodology = {
     [METRIC.LP_REVENUE]: 'Fees distributed to LPs',
   },
   HoldersRevenue: {
-    [METRIC.BUY_BACK_AND_BURN]: 'Swap fees collected to buyback and burn CAKE: 15% fees in 0.01%, 0.05% tier pools, 23% fees in 0.25%, 1% tier pools',
+    [METRIC.BUY_BACK_AND_BURN]: 'Swap fees collected to buyback and burn CAKE: 15% fees in 0.01%, 0.05% tier pools, 23% fees in 0.25%, 1% tier pools while a pool runs its default protocol fee; pools moved to the 12% protocol fee by The Flip (from November 2026) send it all to Treasury. On Solana every fee tier sends 8% of fees to CAKE burn',
   },
 }
 

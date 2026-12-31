@@ -46,8 +46,13 @@ const PRICE_IMPACT = 'Price Impact'
 const REFERRAL_REBATES = 'Referral Rebates'
 
 // Revenue is the fee receiver's share read from each event (feeReceiverAmount): 37% of fees, with position fees
-// counted after referral rebates. GMX splits it into 10% of fees for the treasury and 27% for GMX stakers:
+// counted after referral rebates. GMX splits it into 10% of fees for the treasury and 27% to buy back GMX:
 // https://docs.gmx.io/docs/tokenomics/gmx-token and https://docs.gmx.io/docs/providing-liquidity (63% LPs / 37% protocol)
+// The split is the same before and after the buyback moved off the FeeHandler. Until 2026-03-11 (Arbitrum) and
+// 2026-03-13 (Avalanche) the FeeHandler took the buyback share in GMX: DataStore buybackGmxFactor(2) was 0.7297 = 27/37.
+// Since then that factor is 0, the whole share is claimed in WETH and the fee keeper 0xfAd03860e7a0c73358cC991Cd093239efEa45c80
+// forwards 27/37 of it to the multisig 0x729D09932cc56934DBE4E3cB2ab8BbF657dE1609 (118.44 of 162.30 WETH over
+// 2026-11-12..2026-12-12), so a zero factor does not mean the buyback share stopped.
 const PROTOCOL_OF_REVENUE = 10 / 37
 const HOLDERS_OF_REVENUE = 27 / 37
 
@@ -155,9 +160,9 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
 const methodology = {
   Fees: "Fees from opening/closing perpetual positions, borrowing fees, swap fees, liquidation fees, and positive price impact distributed from the impact pool, decoded from EventEmitter logs",
   UserFees: "Fees from opening/closing perpetual positions, swap fees, and liquidation fees paid by traders",
-  Revenue: "37% of position fees (after referral rebates) and of borrowing, liquidation and swap fees, split between protocol treasury (10%) and GMX token holders (27%); distributed price impact goes to liquidity providers instead",
+  Revenue: "37% of position fees (after referral rebates) and of borrowing, liquidation and swap fees, split between the protocol treasury (10%) and GMX buybacks (27%); distributed price impact goes to liquidity providers instead",
   ProtocolRevenue: "10% of position fees (after referral rebates) and of borrowing, liquidation and swap fees goes to the protocol treasury",
-  HoldersRevenue: "27% of position fees (after referral rebates) and of borrowing, liquidation and swap fees goes to GMX token stakers",
+  HoldersRevenue: "27% of position fees (after referral rebates) and of borrowing, liquidation and swap fees is used to buy back GMX. The bought-back GMX is held by the GMX treasury while its distribution to stakers is suspended",
   SupplySideRevenue: "63% of position fees (after referral rebates) and of borrowing, liquidation and swap fees, plus all distributed price impact, goes to GM token liquidity providers; referral discounts and affiliate rewards go to traders and affiliates",
 }
 
@@ -179,9 +184,9 @@ const breakdownMethodology = {
     [METRIC.LIQUIDATION_FEES]: "10% of liquidation fees to protocol treasury",
   },
   HoldersRevenue: {
-    [METRIC.MARGIN_FEES]: "27% of margin fees (after referral rebates) and borrowing fees distributed to GMX token stakers",
-    [METRIC.SWAP_FEES]: "27% of swap fees distributed to GMX token stakers",
-    [METRIC.LIQUIDATION_FEES]: "27% of liquidation fees distributed to GMX token stakers",
+    [METRIC.MARGIN_FEES]: "27% of margin fees (after referral rebates) and borrowing fees used to buy back GMX",
+    [METRIC.SWAP_FEES]: "27% of swap fees used to buy back GMX",
+    [METRIC.LIQUIDATION_FEES]: "27% of liquidation fees used to buy back GMX",
   },
   SupplySideRevenue: {
     [METRIC.MARGIN_FEES]: "63% of margin fees (after referral rebates) and borrowing fees distributed to GM token liquidity providers",

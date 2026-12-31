@@ -1,4 +1,5 @@
-import { FetchOptions, SimpleAdapter } from "../../adapters/types";
+import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types";
+import { queryAllium } from "../../helpers/allium";
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
 import ADDRESSES from '../../helpers/coreAssets.json';
@@ -52,6 +53,7 @@ const FEE_COLLECTED_ROUTERS: Record<string, string> = {
   '0xb35e8d1e6b64b070fe443205a6b8ea791c62b902': '2026-03-06', // CroTradeRouter v7, 2026-03-06 to 2026-04-02
   '0x96558e33256ce89396439bb0ab9fb784a6ef3018': '2026-04-02', // CroTradeRouterV9, 2026-04-02 to 2026-09-22
   '0xc3e7e9e4e0923c057f1801a985eeb9b6ccffec60': '2026-09-22', // CroTradeRouterV10, fee receiver = CRONUS_BURNER (immutable)
+  '0x8d0131f98e29b458d5bbe01c24e7b5adfb30f2cb': '2026-12-30', // CroTradeRouterV11, fee receiver = CRONUS_BURNER (immutable)
   '0x2ce77a0148afec3112575f870dbd5592137c946a': '2026-03-07', // CroTradeRouterV2 (fee-on-transfer tokens)
   '0xf684a11e6caaec0fcd95da7f8bfce5401a3ea91c': '2026-03-11', // CroTradeRouterV3 (fee-on-transfer tokens), until 2026-09-22
   '0xf19a90a0e47ded86f9cdc4e8021b54bfabcc62f9': '2026-09-22', // CroTradeFotRouterV4, fee receiver = CRONUS_BURNER
@@ -85,13 +87,15 @@ const RH_ROUTERS = [
   '0x91e2e94bfc604836e208fe8ded09bd863d8a15e4', // CroTradeRouterRH, 2026-11-01
   '0x67703604015fecced592788923877f50e8f675d4', // CroTradeRouterRH2, 2026-11-04
   '0xbc6a1cc638da0273199f5fe5852845364ddb9373', // CroTradeRouterRH3, 2026-11-10 (sales paid out in ETH)
+  '0xc4792c3f2a993886d29b7dc699b70b683121e7de', // CroTradeRouterRH4, 2026-12-30 (unified packed router)
 ]
 const RH_NATIVE = ADDRESSES.null
+// lowercased: the Traded event's token addresses are compared lowercased below
 const RH_BASES = new Set([
   RH_NATIVE,
   ADDRESSES.robinhood.WETH,
   ADDRESSES.robinhood.USDG,
-])
+].map((a) => a.toLowerCase()))
 const RH_TRADED = 'event Traded(address indexed trader, address indexed tokenIn, address indexed tokenOut, uint256 amountIn, uint256 amountOut, uint256 fee)'
 
 const toTs = (date: string) => Math.floor(Date.parse(`${date}T00:00:00Z`) / 1000)
@@ -127,8 +131,57 @@ const fetchRobinhood = async (options: FetchOptions) => {
   }
 }
 
+// Solana (since 2026-11-18): no contract of ours. cro.trade pays the network fee of every app trade from SOL_PAYER (the
+// transaction's fee payer, `signer` in Allium) and the trade sends cro.trade's fee to SOL_FEE_OWNER as its own transfer.
+// The same wallet also receives account-rent charges and send fees, so the transfers into it are not all trading fees:
+// a trade is a dex trade in a transaction we paid for that also pays SOL_FEE_OWNER, counted once (its largest leg), and
+// the fee is the flat rate on that volume.
+const SOL_PAYER = 'BA1h3Vw1jiud1EXGCo3FvEMSRBZhkBKLgBx7BjpZnd8N'
+const SOL_FEE_OWNER = 'C9gaooyoWVFPRqkm5pCkxXdyfLo1znAMvkyZqhvVhL9h'
+
+const fetchSolana = async (options: FetchOptions) => {
+  const timeRange = `block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp}) AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})`
+  const rows = await queryAllium(`
+    WITH fee_txns AS (
+      SELECT DISTINCT txn_id
+      FROM solana.assets.transfers
+      WHERE ${timeRange}
+        AND to_address = '${SOL_FEE_OWNER}'
+        AND signer = '${SOL_PAYER}'
+    ),
+    trades AS (
+      SELECT t.txn_id, t.usd_amount
+      FROM solana.dex.trades t
+      JOIN fee_txns f ON t.txn_id = f.txn_id
+      WHERE ${timeRange}
+        AND t.signer = '${SOL_PAYER}'
+      QUALIFY ROW_NUMBER() OVER (PARTITION BY t.txn_id ORDER BY t.usd_amount DESC) = 1
+    )
+    SELECT COALESCE(SUM(usd_amount), 0) AS volume FROM trades
+  `)
+  const volume = Number(rows[0]?.volume ?? 0)
+  const fee = volume * Number(FEE_NUMERATOR) / Number(FEE_DENOMINATOR)
+  const dailyVolume = options.createBalances()
+  const dailyFees = options.createBalances()
+  const dailyRevenue = options.createBalances()
+  const dailyHoldersRevenue = options.createBalances()
+  dailyVolume.addUSDValue(volume)
+  dailyFees.addUSDValue(fee, LABELS.Fees)
+  dailyRevenue.addUSDValue(fee, LABELS.ToBuyback)
+  dailyHoldersRevenue.addUSDValue(fee, LABELS.Buyback)
+  return {
+    dailyVolume,
+    dailyFees,
+    dailyUserFees: dailyFees.clone(),
+    dailyRevenue,
+    dailyProtocolRevenue: options.createBalances(),
+    dailyHoldersRevenue,
+  }
+}
+
 const fetch = async (options: FetchOptions) => {
   if (options.chain === CHAIN.ROBINHOOD) return fetchRobinhood(options)
+  if (options.chain === CHAIN.SOLANA) return fetchSolana(options)
   const { createBalances, getLogs, endTimestamp } = options
   const dailyVolume = createBalances()
   const dailyFees = createBalances()
@@ -182,18 +235,14 @@ const fetch = async (options: FetchOptions) => {
   }
 
   if (live(TRADING_VAULT.start)) {
-    const [trades, bondingTrades] = await Promise.all([
-      getLogs({ target: TRADING_VAULT.address, eventAbi: ABI.VaultTradeExecuted }),
-      getLogs({ target: TRADING_VAULT.address, eventAbi: ABI.VaultBondingTradeExecuted }),
-    ])
+    const trades = await getLogs({ target: TRADING_VAULT.address, eventAbi: ABI.VaultTradeExecuted })
+    const bondingTrades = await getLogs({ target: TRADING_VAULT.address, eventAbi: ABI.VaultBondingTradeExecuted })
     trades.concat(bondingTrades).forEach((l: any) => addFee(undefined, l.fee, TREASURY))
   }
 
   if (live(UNIVERSAL_DEX_TRADER.start)) {
-    const [buys, sells] = await Promise.all([
-      getLogs({ target: UNIVERSAL_DEX_TRADER.address, eventAbi: ABI.UdtTokensBought }),
-      getLogs({ target: UNIVERSAL_DEX_TRADER.address, eventAbi: ABI.UdtTokensSold }),
-    ])
+    const buys = await getLogs({ target: UNIVERSAL_DEX_TRADER.address, eventAbi: ABI.UdtTokensBought })
+    const sells = await getLogs({ target: UNIVERSAL_DEX_TRADER.address, eventAbi: ABI.UdtTokensSold })
     buys.concat(sells).forEach((l: any) => addFee(undefined, l.fee, TREASURY))
   }
 
@@ -205,13 +254,16 @@ const fetch = async (options: FetchOptions) => {
       fromBlock: Math.min(...factories.map((f) => f.deployBlock)),
       cacheInCloud: true,
     })
-    const accounts = created.map((l: any) => l.account)
-    if (accounts.length) {
-      const [buys, sells] = await Promise.all([
-        getLogs({ targets: accounts, eventAbi: ABI.AccountBought }),
-        getLogs({ targets: accounts, eventAbi: ABI.AccountSold }),
-      ])
-      buys.concat(sells).forEach((l: any) => addFee(undefined, l.fee, CRONUS_BURNER))
+    const accounts = new Set<string>(created.map((l: any) => String(l.account).toLowerCase()))
+    if (accounts.size) {
+      // One query per event for the whole chain, filtered to our accounts here. Passing the accounts as targets sent
+      // one eth_getLogs per account and event (thousands of requests a run, growing with every new account).
+      for (const eventAbi of [ABI.AccountBought, ABI.AccountSold]) {
+        const logs = await getLogs({ eventAbi, noTarget: true, entireLog: true, parseLog: true })
+        for (const l of logs) {
+          if (accounts.has(String(l.address).toLowerCase())) addFee(undefined, l.args.fee, CRONUS_BURNER)
+        }
+      }
     }
   }
 
@@ -226,9 +278,9 @@ const fetch = async (options: FetchOptions) => {
 }
 
 const methodology = {
-  Volume: 'Total USD value of the spot trades people make through cro.trade on Cronos and Robinhood Chain (DEX swaps and launchpad trades), counting each trade once even when it is routed through several pools. A trade counts when it pays a fee to cro.trade.',
-  Fees: "Every trading fee cro.trade users pay on spot trades routed through cro.trade's contracts on Cronos and Robinhood Chain, measured from the fee each trade pays on-chain. Trades whose fee leaves no on-chain event are not included, so the figure is a floor.",
-  UserFees: "Every trading fee cro.trade users pay on spot trades routed through cro.trade's contracts on Cronos and Robinhood Chain.",
+  Volume: 'Total USD value of the spot trades people make through cro.trade on Cronos, Robinhood Chain and Solana (DEX swaps and launchpad trades), counting each trade once even when it is routed through several pools. A trade counts when it pays a fee to cro.trade.',
+  Fees: "Every trading fee cro.trade users pay on spot trades routed through cro.trade on Cronos, Robinhood Chain and Solana, measured from the fee each trade pays on-chain (on Solana, from the volume of the trades that pay it). Trades whose fee leaves no on-chain event are not included, so the figure is a floor.",
+  UserFees: "Every trading fee cro.trade users pay on spot trades routed through cro.trade on Cronos, Robinhood Chain and Solana.",
   Revenue: 'All trading fees; no share goes to liquidity providers.',
   ProtocolRevenue: 'None, all trading fees go to CRONUS holders.',
   HoldersRevenue: 'All trading fees go to CRONUS holders through buybacks: distributed to holders before 2026-09-22, burned since.',
@@ -254,10 +306,12 @@ const breakdownMethodology = {
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
+  dependencies: [Dependencies.ALLIUM],
   fetch,
   adapter: {
     [CHAIN.CRONOS]: { start: '2026-03-04' },
     [CHAIN.ROBINHOOD]: { start: '2026-11-01' },
+    [CHAIN.SOLANA]: { start: '2026-11-18' },
   },
   methodology,
   breakdownMethodology,

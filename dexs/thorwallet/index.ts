@@ -41,7 +41,7 @@ type SwapAction = {
   date: string // nanoseconds
   status: string
   in: { coins: Coin[] }[]
-  metadata: { swap: { inPriceUSD: string; streamingSwapMeta?: { inCoin: Coin } } }
+  metadata: { swap: { inPriceUSD: string; streamingSwapMeta?: { inCoin: Coin; outCoin: Coin } } }
 }
 
 // Midgard pages backwards in time: the first page holds the newest swaps before `timestamp`, and
@@ -78,8 +78,13 @@ const fetch = async (options: FetchOptions) => {
     const { inPriceUSD, streamingSwapMeta } = swap.metadata.swap
     const price = Number(inPriceUSD)
     if (!Number.isFinite(price)) throw new Error(`thorwallet: swap at ${swap.date} on ${options.chain} has no inPriceUSD`)
-    // a finished streaming swap can execute less than the deposit (the rest is refunded), inCoin is what was swapped
-    const coins = swap.status === 'success' && streamingSwapMeta?.inCoin ? [streamingSwapMeta.inCoin] : swap.in.flatMap((i) => i.coins)
+    const depositedCoins = swap.in.flatMap((i) => i.coins)
+    // a finished streaming swap can execute less than the deposit (the rest is refunded), so use its executed amount.
+    // Midgard can record the affiliate fee swap in place of the user's swap, inPriceUSD is then the price of outCoin
+    const executedCoin = swap.status === 'success' && streamingSwapMeta
+      ? [streamingSwapMeta.inCoin, streamingSwapMeta.outCoin].find((coin) => coin.asset === depositedCoins[0].asset)
+      : undefined
+    const coins = executedCoin ? [executedCoin] : depositedCoins
     for (const coin of coins) dailyVolume.addUSDValue(Number(coin.amount) / baseUnits(coin.asset) * price)
   }
 

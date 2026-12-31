@@ -3,6 +3,7 @@
 import { Dependencies, FetchOptions } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { getSqlFromFile, queryDuneSql } from "../../helpers/dune";
+import { assertDuneSolanaIndexed } from "../../helpers/duneSolanaDex";
 import ADDRESSES from "../../helpers/coreAssets.json";
 import { METRIC } from "../../helpers/metrics";
 
@@ -12,6 +13,8 @@ const LST_FEE_TOKEN_ACCOUNT = "feeeFLLsam6xZJFc6UQFrHqkvVt4jfmVvi2BRLkUZ4i";
 const LST_MINT = ADDRESSES.solana.JitoSOL;
 
 const fetch = async (options: FetchOptions) => {
+  assertDuneSolanaIndexed(options);
+
   const query = getSqlFromFile("helpers/queries/sol-lst.sql", {
     start: options.startTimestamp,
     end: options.endTimestamp,
@@ -31,8 +34,10 @@ const fetch = async (options: FetchOptions) => {
   results.forEach((row: any) => {
     // The dailyMevRewards row is left out on purpose: this listing and Jito MEV Tips (fees/jito-mev-tips) share the Jito
     // parent, and that listing already counts the tips, so adding them here would count them twice on the parent.
+    // The pool's 4% epoch fee on these rewards is minted as JitoSOL to the manager fee account and counted in Jito DAO's
+    // Fees (fees/jito, JITOSOL_FEES), so this listing's Fees are the stakers' 96% only, or the parent counts the 4% twice.
     if (row.metric_type === 'dailyFees') {
-      dailyFees.addCGToken("solana", row.amount || 0, METRIC.STAKING_REWARDS);
+      dailyFees.addCGToken("solana", Number(row.amount) * 0.96 || 0, METRIC.STAKING_REWARDS);
       dailySupplySideRevenue.addCGToken("solana", Number(row.amount) * 0.96 || 0, METRIC.STAKING_REWARDS);
     // } else if (row.metric_type === 'dailyRevenue') {
     //   dailyRevenue.addCGToken("jito-staked-sol", row.amount || 0);
@@ -49,7 +54,7 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Fees: 'Staking rewards from staked SOL on jito staked solana. Jito MEV tips claimed by the pool are counted in Jito MEV Tips, under the same parent.',
+  Fees: "The stakers' 96% of the staking rewards from staked SOL on jito staked solana. The pool's 4% fee on them is counted in Jito DAO, and Jito MEV tips claimed by the pool are counted in Jito MEV Tips, both under the same parent.",
   Revenue: 'The protocol takes 4% of the staking rewards as revenue, but we count them in the Jito DAO adapter to avoid double counting on the parent protocol.',
   ProtocolRevenue: 'The protocol takes 4% of the staking rewards as revenue, but we count them in the Jito DAO adapter to avoid double counting on the parent protocol.',
   HoldersRevenue: 'No revenue share to JTO token holders.',
@@ -67,7 +72,7 @@ export default {
   isExpensiveAdapter: true,
   breakdownMethodology: {
     Fees: {
-      [METRIC.STAKING_REWARDS]: 'Staking rewards from staked SOL on Jito',
+      [METRIC.STAKING_REWARDS]: "Staking rewards from staked SOL on Jito, less the pool's 4% fee, which is counted in Jito DAO",
     },
     SupplySideRevenue: {
       [METRIC.STAKING_REWARDS]: '96% of the staking rewards are distributed to jitoSOL'

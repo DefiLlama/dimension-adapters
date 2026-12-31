@@ -1,6 +1,7 @@
 import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { queryDuneSql } from "../../helpers/dune";
+import { assertDuneSolanaIndexed } from "../../helpers/duneSolanaDex";
 import ADDRESSES from "../../helpers/coreAssets.json";
 
 const chainConfig: Record<string, { start: string; reserveAccount: string; feeAccount: string }> = {
@@ -12,6 +13,8 @@ const chainConfig: Record<string, { start: string; reserveAccount: string; feeAc
 }
 
 const fetch = async (options: FetchOptions) => {
+  assertDuneSolanaIndexed(options);
+
   const { reserveAccount, feeAccount } = chainConfig[options.chain];
   const [row] = await queryDuneSql(options, `
     SELECT COALESCE(SUM(-reserve.balance_change), 0) AS sol_dispensed

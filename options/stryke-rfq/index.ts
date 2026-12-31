@@ -14,13 +14,15 @@ export const deployments = [
   { address: '0xa84548bb2e28ae9279574973171b4f9d47b0669b', start: '2026-10-16', version: 2 },
   { address: '0x334d303aa7da47289df4111ffd6cef7512631347', start: '2026-10-24', version: 2 },
   { address: '0x6f1285fd060259e535c8e7526009d5c6ae247024', start: '2026-10-30', version: 3 },
+  // Deployed 2026-12-14 at block 137652367 on Robinhood and 533159937 on Arbitrum, same address on both.
+  { address: '0xe0245376b4e172F65299914Bd004f0B3B0Da2878', start: '2026-12-14', version: 4 },
 ];
 
 // Arbitrum/USDC history begins on October 30, 2026.
 export const chainConfig: Record<string, { start: string; token: string; fromBlock: number; deployments: typeof deployments }> = {
   [CHAIN.ROBINHOOD]: { start: '2026-10-04', token: ADDRESSES.robinhood.USDG, fromBlock: 79843602, deployments },
   [CHAIN.ARBITRUM]: { start: '2026-10-30', token: ADDRESSES.arbitrum.USDC, fromBlock: 519639774,
-    deployments: [{ address: '0x6f1285fd060259e535c8e7526009d5c6ae247024', start: '2026-10-30', version: 3 }] },
+    deployments: deployments.filter(d => d.version >= 3) },
 };
 
 // The tuple is published in the app's structure-BdbkFK2k.js ABI. The historical variants'
@@ -30,6 +32,7 @@ export const fillEvents: Record<number, string> = {
   1: `event FillConfirmed(${fields})`,
   2: `event FillConfirmed(${fields}, bool paymentDeferred)`,
   3: `event FillConfirmed(${fields}, uint64 payBy)`,
+  4: `event FillConfirmed(${fields}, uint64 payBy)`, // Same event as 3; the requests() record differs (see open-interest).
 };
 
 // https://docs.stryke.xyz/tokenomics/protocol-fees: 20% retained, 80% to holders.
@@ -46,7 +49,7 @@ export async function fetchTrading(options: FetchOptions) {
   // Reviewed request logs use USDG on Robinhood and USDC on Arbitrum (both 6 decimals).
   // Let the SDK price the token; do not assume a $1 peg or return raw integers as USD.
   const { token, deployments: chainDeployments } = chainConfig[options.chain];
-  for (const version of [1, 2, 3]) {
+  for (const version of [1, 2, 3, 4]) {
     const targets = chainDeployments
       .filter(d => d.version === version && Date.parse(d.start) / 1000 < options.endTimestamp)
       .map(d => d.address);

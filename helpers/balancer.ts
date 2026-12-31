@@ -14,11 +14,38 @@ const abis = {
   getSwapFeePercentage: "uint256:getSwapFeePercentage"
 }
 
+const EXPLOIT_SWAPS = [
+  { chain: CHAIN.ETHEREUM, poolId: '0x9c6d47ff73e0f5e51be5fd53236e3f595c5793f200020000000000000000042c', fromBlock: 26649887, toBlock: 26649909, reason: '2026-12-17 batchSwap loops by 0x343de4fe reporting more cbETH than its supply, no tokens moved' },
+  { chain: CHAIN.POLYGON, poolId: '0xaf5e0b5425de1f5a630a8cb5aa9d97b8141c908d000200000000000000000366', fromBlock: 99177034, toBlock: 99185920, reason: '2026-12-17 batchSwap loops by 0x343de4fe reporting more WMATIC than its supply, no tokens moved' },
+  { chain: CHAIN.POLYGON, poolId: '0xc17636e36398602dd37bb5d1b3a9008c7629005f0002000000000000000004c4', fromBlock: 99177034, toBlock: 99185920, reason: '2026-12-17 batchSwap loops by 0x343de4fe reporting more WMATIC than its supply, no tokens moved' },
+  { chain: CHAIN.OPTIMISM, poolId: '0x73a7fe27fe9545d53924e529acf11f3073841b9e000000000000000000000133', fromBlock: 161147831, toBlock: 161147831, reason: '2026-12-21 batchSwap loops by 0xa954a54c reporting hundreds of WETH on a dust pool, no net tokens moved' },
+  { chain: CHAIN.OPTIMISM, poolId: '0x5f8893506ddc4c271837187d14a9c87964a074dc000000000000000000000106', fromBlock: 161147899, toBlock: 161147899, reason: '2026-12-21 batchSwap loops by 0xa954a54c reporting hundreds of sfrxETH and rETH on a dust pool, no net tokens moved' },
+  { chain: CHAIN.OPTIMISM, poolId: '0x62cf35db540152e94936de63efc90d880d4e241b0000000000000000000000ef', fromBlock: 161143262, toBlock: 161143262, reason: '2026-12-21 batchSwap loops by 0x44ab518e reporting $12.0k of swaps, only dust moved' },
+  { chain: CHAIN.OPTIMISM, poolId: '0x62cf35db540152e94936de63efc90d880d4e241b0000000000000000000000ef', fromBlock: 161143410, toBlock: 161143410, reason: '2026-12-21 batchSwap loops by 0xa954a54c reporting $12.0k of swaps, only dust moved' },
+  { chain: CHAIN.OPTIMISM, poolId: '0x10d89732c7e3c5b548e766805b40bc0ecdca4499000000000000000000000132', fromBlock: 161147626, toBlock: 161147626, reason: '2026-12-21 batchSwap loops by 0x8378337a reporting $20.8k of swaps, only dust moved' },
+  { chain: CHAIN.OPTIMISM, poolId: '0x5f8893506ddc4c271837187d14a9c87964a074dc000000000000000000000106', fromBlock: 161147701, toBlock: 161147701, reason: '2026-12-21 batchSwap loops by 0x8378337a reporting $3.1k of swaps, only dust moved' },
+  { chain: CHAIN.OPTIMISM, poolId: '0xc4ee406970047a70aed14621d97b3b460a7dea0b00000000000000000000010b', fromBlock: 161147721, toBlock: 161147721, reason: '2026-12-21 batchSwap loops by 0x8378337a reporting $6.7k of swaps, only dust moved' },
+  { chain: CHAIN.OPTIMISM, poolId: '0x250a1381f79593b96b462fb0d575c75795f8033200000000000000000000012f', fromBlock: 161149307, toBlock: 161149307, reason: '2026-12-21 batchSwap loops by 0x8378337a reporting $1.3k of swaps, only dust moved' },
+  { chain: CHAIN.OPTIMISM, poolId: '0x73a7fe27fe9545d53924e529acf11f3073841b9e000000000000000000000133', fromBlock: 161149308, toBlock: 161149308, reason: '2026-12-21 batchSwap loops by 0x8378337a reporting $2.8k of swaps, only dust moved' },
+  { chain: CHAIN.ETHEREUM, poolId: '0x5aee1e99fe86960377de9f88689616916d5dcabe000000000000000000000467', fromBlock: 26681777, toBlock: 26681777, reason: '2026-12-21 batchSwap loops by 0xa954a54c reporting hundreds of sfrxETH and rETH on dust balances, no net tokens moved' },
+  { chain: CHAIN.ARBITRUM, poolId: '0x2d6ced12420a9af5a83765a8c48be2afcd1a8feb000000000000000000000500', fromBlock: 535474972, toBlock: 535474972, reason: '2026-12-21 batchSwap loops by 0xb371659b reporting $128.6k of swaps, only dust moved' },
+  { chain: CHAIN.ARBITRUM, poolId: '0x4a2f6ae7f3e5d715689530873ec35593dc28951b000000000000000000000481', fromBlock: 535479984, toBlock: 535479984, reason: '2026-12-21 batchSwap loops by 0x00000073 reporting $126.6k of swaps, only dust moved' },
+  { chain: CHAIN.ARBITRUM, poolId: '0x0c8972437a38b389ec83d1e666b69b8a4fcf8bfd00000000000000000000049e', fromBlock: 535491709, toBlock: 535491709, reason: '2026-12-21 batchSwap loops by 0x00000073 reporting $574 of swap fees, only dust moved' },
+  { chain: CHAIN.AVAX, poolId: '0x121b0dfc48444c4d10cadded9885d90e7453e878000000000000000000000035', fromBlock: 103741502, toBlock: 103741502, reason: '2026-12-21 batchSwap loops by 0x44ab518e reporting $6.5k of swaps, only dust moved' },
+  { chain: CHAIN.AVAX, poolId: '0x9fa6ab3d78984a69e712730a2227f20bcc8b5ad900000000000000000000001f', fromBlock: 103741583, toBlock: 103741583, reason: '2026-12-21 batchSwap loops by 0xa954a54c reporting $12.0k of swaps, only dust moved' },
+  { chain: CHAIN.AVAX, poolId: '0xc13546b97b9b1b15372368dc06529d7191081f5b00000000000000000000001d', fromBlock: 103750742, toBlock: 103750742, reason: '2026-12-21 batchSwap loops by 0xa954a54c reporting $15.3k of swaps, only dust moved' },
+]
+
+export const isExploitSwap = (chain: string, log: any) => EXPLOIT_SWAPS.some(({ chain: exploitChain, poolId, fromBlock, toBlock }) =>
+  exploitChain === chain && poolId === log.args.poolId.toLowerCase() && log.blockNumber >= fromBlock && log.blockNumber <= toBlock)
+
 export async function getFees(vault: string, { createBalances, api, getLogs, }: FetchOptions) {
   const dailyFees = createBalances()
   const dailyVolume = createBalances()
 
-  const logs_swap = await getLogs({ target: vault, eventAbi: event_swap, })
+  const logs_swap = (await getLogs({ target: vault, eventAbi: event_swap, onlyArgs: false }))
+    .filter((log: any) => !isExploitSwap(api.chain, log))
+    .map((log: any) => log.args)
   const logs_balance = await getLogs({ target: vault, eventAbi: event_pools_balance_change, })
   const logs_flash_bot = await getLogs({ target: vault, eventAbi: event_flash_bot, })
   logs_balance.forEach((log: any) => dailyFees.add(log.tokens, log.protocolFeeAmounts, METRIC.PROTOCOL_FEES))

@@ -6,6 +6,7 @@ import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { queryDuneSql } from "../helpers/dune";
 import { METRIC } from '../helpers/metrics';
+import { SOLANA_FLAT_TRANSFER_LAMPORTS } from '../helpers/solana';
 
 const fetch: any = async (options: FetchOptions) => {
   // Determine which address/trader_id to use based on date 2024-11-16
@@ -30,6 +31,7 @@ const fetch: any = async (options: FetchOptions) => {
         AND address = '${address}'
         AND token_mint_address IS NULL
         AND balance_change > 0
+        AND balance_change NOT IN (${SOLANA_FLAT_TRANSFER_LAMPORTS})
         AND tx_success
     ),
     validated_fee_payments AS (
@@ -65,6 +67,9 @@ const adapter: SimpleAdapter = {
   fetch,
   chains: [CHAIN.SOLANA],
   start: '2024-04-03',
+  // BullX suspended trading in its app from 2026-06-01 (wallet functions only); its fee-sized receipts mostly end by 08:00 UTC that day.
+  // The runner still runs the deadFrom day, so 2026-06-01 is the last day counted.
+  deadFrom: '2026-06-01',
   dependencies: [Dependencies.DUNE],
   isExpensiveAdapter: true,
   methodology: {

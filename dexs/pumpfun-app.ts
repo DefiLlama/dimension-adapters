@@ -1,6 +1,7 @@
 import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { queryDuneSql } from "../helpers/dune";
+import { assertDuneSolanaIndexed } from "../helpers/duneSolanaDex";
 
 // Pump.fun app (interface listing). Trades placed through the official pump.fun
 // mobile app invoke the app program below in the same transaction (the web app builds
@@ -10,6 +11,9 @@ import { queryDuneSql } from "../helpers/dune";
 const APP_PROGRAM = '6Vo3245eszAb5wuqEMw8mGdbfRUdKbHhDHP5LcaGuTAB'
 
 const fetch = async (options: FetchOptions) => {
+  // Dune fills dex_solana.trades some hours behind, and a day that is not filled yet returns a partial sum: the
+  // value stored for 2026-11-05 is $10.94M, and the same query now returns $18.17M.
+  assertDuneSolanaIndexed(options)
   const rows = await queryDuneSql(options, `
     WITH app_tx AS (
         SELECT DISTINCT tx_id

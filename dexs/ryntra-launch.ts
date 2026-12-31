@@ -8,15 +8,16 @@ import { assertDuneSolanaIndexed } from "../helpers/duneSolanaDex";
 // Ryntra's public attribution registry (https://ryntra.io/api/stats/registry, drawn on https://ryntra.io/stats).
 // Meteora already lists the volume, so it is double counted.
 
-// Classic and Protected (created 2026-10-05) and Micro (created 2026-10-10). Ryntra's demo-market config is its own
-// technical validation and is not counted.
-export const LAUNCH_CONFIGS = ["B6gheJ5PL6tpE9V3vQGYA8wLqe3pcFh1fgKf4aPxZh1G", "33KU1WNMVAXLBuGF1EQAHqWFnrsDevofJnw4VAamiK2G", "3xh95YxdDBDiR35mWJo4E3hVoXNDqW4hdXemuWwsBD8w"];
+// Classic and Protected (created 2026-10-05), and two Micro configs, one per launch executor below. Ryntra's demo-market
+// config is its own technical validation and is not counted.
+export const LAUNCH_CONFIGS = ["B6gheJ5PL6tpE9V3vQGYA8wLqe3pcFh1fgKf4aPxZh1G", "33KU1WNMVAXLBuGF1EQAHqWFnrsDevofJnw4VAamiK2G", "3xh95YxdDBDiR35mWJo4E3hVoXNDqW4hdXemuWwsBD8w", "6SwkHZqfYc77gwi6eKTw5atR7cn78deR73xGn88T7614"];
 export const CONFIGS_CREATED = "2026-10-05";
-export const LAUNCH_POOL_PAYER = "H2Bzv5pcrEGug1STGbZhvX98DGb3SCFa4pnAtUwktyyV";
+// Current pool payer and the earlier one (key moved to KMS); pools created by either are Ryntra Launch's.
+export const LAUNCH_POOL_PAYERS = ["7KUPNJRr6hmUDZXCL6AxJiHy4VYEVnEqwNkyJsbhbdKh", "H2Bzv5pcrEGug1STGbZhvX98DGb3SCFa4pnAtUwktyyV"];
 const FEE_CLAIMER = "22BZNVD9FuZPQvGwALBwhopSyxUCTuNNeTW1Lr1KsSvA";
 // On Micro the partner's fees go to Ryntra's launch executor instead of the vault: it owns the DAMM v2 position locked for
-// Ryntra on Micro's graduated pools.
-const LAUNCH_EXECUTOR = "J7zLmXSewhb1kcqwpL4SKpKfivivwn6wmSHwSg6H4JeU";
+// Ryntra on Micro's graduated pools. Current executor and the earlier one (key moved to KMS).
+const LAUNCH_EXECUTORS = ["9o6PpWvnkoxeGHvKddzV6UgfzVxqBPimT9Q619bWYow6", "J7zLmXSewhb1kcqwpL4SKpKfivivwn6wmSHwSg6H4JeU"];
 const REFERRAL_ACCOUNT = "4kVogGhWqheXKjteM2urywUS5L8q7AnSNJCYDna4VrDy";
 const USDC = ADDRESSES.solana.USDC;
 
@@ -29,7 +30,7 @@ const LAUNCHES_CTE = `
       FROM meteora_solana.dynamic_bonding_curve_evt_evtinitializepool p
       JOIN meteora_solana.dynamic_bonding_curve_evt_evtcreateconfigv2 c ON c.config = p.config
       WHERE p.config IN (${quoted(LAUNCH_CONFIGS)})
-        AND p.evt_tx_signer = '${LAUNCH_POOL_PAYER}'
+        AND p.evt_tx_signer IN (${quoted(LAUNCH_POOL_PAYERS)})
         AND p.evt_block_date >= DATE '${CONFIGS_CREATED}' AND p.evt_block_time >= TIMESTAMP '${CONFIGS_CREATED}'
         AND c.evt_block_date >= DATE '${CONFIGS_CREATED}' AND c.evt_block_time >= TIMESTAMP '${CONFIGS_CREATED}'
     )`;
@@ -123,12 +124,12 @@ const query = ({ startTimestamp, endTimestamp }: FetchOptions, graduatedPools: G
       SELECT 'position_fees', g.base_mint, CAST(f.fee_a_claimed AS BIGINT)
       FROM meteora_solana.cp_amm_evt_evtclaimpositionfee f
       JOIN graduated g ON g.pool = f.pool
-      WHERE f.owner IN ('${FEE_CLAIMER}', '${LAUNCH_EXECUTOR}') AND ${window("f.evt_block_time")}
+      WHERE f.owner IN (${quoted([FEE_CLAIMER, ...LAUNCH_EXECUTORS])}) AND ${window("f.evt_block_time")}
       UNION ALL
       SELECT 'position_fees', '${USDC}', CAST(f.fee_b_claimed AS BIGINT)
       FROM meteora_solana.cp_amm_evt_evtclaimpositionfee f
       JOIN graduated g ON g.pool = f.pool
-      WHERE f.owner IN ('${FEE_CLAIMER}', '${LAUNCH_EXECUTOR}') AND ${window("f.evt_block_time")}` : ""}
+      WHERE f.owner IN (${quoted([FEE_CLAIMER, ...LAUNCH_EXECUTORS])}) AND ${window("f.evt_block_time")}` : ""}
     )
     -- Volume is the curve's only: after graduation it is Meteora DAMM v2's, which lists it.
     SELECT 'volume' AS metric, '${USDC}' AS mint, CAST(SUM(quote_volume) AS VARCHAR) AS amount FROM swaps WHERE market = 'curve'
@@ -212,42 +213,42 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Volume: "The USDC side of every swap on the bonding curves of tokens launched with Ryntra Launch (Meteora DBC pools on its configs, created by its pool payer), from the swap events. Trading after a token graduates is Meteora DAMM v2's volume and is not counted. Double counted: Meteora already lists this volume.",
-  Fees: "Everything traders pay on the bonding curves of tokens launched with Ryntra Launch (Meteora DBC pools on its configs, created by its pool payer), including the 20% Meteora keeps; after graduation, the referral fee Meteora pays Ryntra on trades made through Ryntra; and what Ryntra takes as the partner of a graduated curve (its share of the migration fee, and later the fees of the DAMM v2 liquidity locked for it) when its fee claimer withdraws them. The creator's share of the migration fee and the quote above the graduation threshold (not a fee) are not included.",
-  UserFees: "What traders pay: the bonding curve fee, the referral fee Ryntra earns on graduated-pool trades and the graduated pool's fees; not the migration fee, which comes out of the curve's reserve.",
-  Revenue: "Ryntra's 60% of the configs' share of the bonding curve fee, the referral fees Meteora pays it, and its graduation income when withdrawn.",
-  ProtocolRevenue: "Ryntra's 60% of the configs' share of the bonding curve fee, the referral fees Meteora pays it and its graduation income, all of it for the protocol: Ryntra has no token and distributes nothing to holders.",
-  SupplySideRevenue: "The token creator's 40% of the configs' share of the bonding curve fee, Meteora's protocol fee, and the referral fees Meteora pays other apps.",
+  Volume: "The USDC side of every swap on the bonding curves of tokens launched with Ryntra Launch (Meteora DBC). Trading after a token graduates is not counted. Double counted: Meteora already lists this volume.",
+  Fees: "Fees traders pay on the bonding curves of tokens launched with Ryntra Launch (50% on Protected or 20% on Classic and Micro at launch, decaying to 1% within minutes, plus a volatility fee), including Meteora's 20%; Meteora's referral fee to Ryntra on trades made through Ryntra in the graduated pool; and Ryntra's graduation income when claimed (its share of the migration fee, 60% of 2% on Classic and Protected or all of 8% on Micro, and the fees of the liquidity locked for it). Excludes the creator's share of the migration fee and the quote above the graduation threshold.",
+  UserFees: "Fees traders pay: the bonding curve fee, Meteora's referral fee to Ryntra in the graduated pool and the fees of the liquidity locked for Ryntra. Excludes the migration fee, which comes out of the curve's reserve.",
+  Revenue: "Ryntra's 60% of the config's 80% of the bonding curve fee, the referral fees Meteora pays it, and its graduation income (migration fee share and locked-liquidity fees) when claimed.",
+  ProtocolRevenue: "Ryntra's 60% of the config's 80% of the bonding curve fee, the referral fees Meteora pays it, and its graduation income when claimed, all kept by the protocol: Ryntra has no token and distributes nothing to holders.",
+  SupplySideRevenue: "The token creator's 40% of the config's 80% of the bonding curve fee, Meteora's 20% less the referral fees it pays, and the referral fees Meteora pays other apps.",
 };
 
 const breakdownMethodology = {
   Fees: {
-    [LABELS.CURVE_FEES]: "The whole fee traders pay on every swap on the bonding curve of a token launched with Ryntra. It starts at 50% (protected config) or 20% (classic, micro) at launch to deter snipers and decays to 1% within minutes, plus a volatility fee. 80% goes to the configs (40% of it to the creator, 60% to Ryntra) and 20% to Meteora, which pays the referral fee out of its part.",
-    [LABELS.GRADUATED_REFERRAL_FEES]: "The referral fee Meteora pays Ryntra, out of its protocol fee, on trades made through Ryntra in the pool a launch graduated into.",
-    [LABELS.GRADUATION_FEES]: "Ryntra's share of a graduating curve's migration fee — 60% of 2% on Classic and Protected, all of 8% on Micro — when withdrawn by its claimer (the vault, or on Micro Ryntra's launch executor).",
-    [LABELS.POOL_FEES]: "Fees of the DAMM v2 liquidity locked for Ryntra after a launch graduates, when claimed, in USDC and in the launched token.",
+    [LABELS.CURVE_FEES]: "The whole fee traders pay on a launch's bonding curve, 50% (Protected) or 20% (Classic, Micro) at launch decaying to 1% within minutes, plus a volatility fee: 80% to the config (40% of it to the creator, 60% to Ryntra), 20% to Meteora.",
+    [LABELS.GRADUATED_REFERRAL_FEES]: "Meteora's referral fee to Ryntra on trades made through Ryntra in the graduated pool.",
+    [LABELS.GRADUATION_FEES]: "Ryntra's share of a graduating curve's migration fee (60% of 2% on Classic and Protected, all of 8% on Micro), when claimed.",
+    [LABELS.POOL_FEES]: "Fees of the liquidity locked for Ryntra in the graduated pool, when claimed.",
   },
   UserFees: {
     [LABELS.CURVE_FEES]: "The whole fee traders pay on the bonding curve.",
-    [LABELS.GRADUATED_REFERRAL_FEES]: "The referral fee, part of the fee traders pay Meteora in the graduated pool.",
-    [LABELS.POOL_FEES]: "Fees traders pay to the DAMM v2 liquidity locked for Ryntra, when claimed.",
+    [LABELS.GRADUATED_REFERRAL_FEES]: "The referral fee, part of what traders pay Meteora in the graduated pool.",
+    [LABELS.POOL_FEES]: "Fees traders pay to the liquidity locked for Ryntra, when claimed.",
   },
   Revenue: {
-    [LABELS.CURVE_TO_RYNTRA]: "Ryntra's 60% of the configs' 80% of the bonding curve fee.",
-    [LABELS.REFERRAL_TO_RYNTRA]: "The referral fee Meteora pays Ryntra on trades made through it, on the curve and in the graduated pool.",
-    [LABELS.GRADUATION_TO_RYNTRA]: "Ryntra's graduation income, when withdrawn.",
-    [LABELS.POOL_TO_RYNTRA]: "Claimed fees of the liquidity locked for Ryntra after graduation.",
+    [LABELS.CURVE_TO_RYNTRA]: "Ryntra's 60% of the config's share of the bonding curve fee.",
+    [LABELS.REFERRAL_TO_RYNTRA]: "Meteora's referral fee to Ryntra, on the curve and in the graduated pool.",
+    [LABELS.GRADUATION_TO_RYNTRA]: "Ryntra's share of the migration fee (60% of 2% on Classic and Protected, all of 8% on Micro), when claimed.",
+    [LABELS.POOL_TO_RYNTRA]: "Claimed fees of the liquidity locked for Ryntra.",
   },
   ProtocolRevenue: {
-    [LABELS.CURVE_TO_RYNTRA]: "Ryntra's 60% of the configs' 80% of the bonding curve fee.",
-    [LABELS.REFERRAL_TO_RYNTRA]: "The referral fee Meteora pays Ryntra on trades made through it, on the curve and in the graduated pool.",
-    [LABELS.GRADUATION_TO_RYNTRA]: "Ryntra's graduation income, when withdrawn.",
-    [LABELS.POOL_TO_RYNTRA]: "Claimed fees of the liquidity locked for Ryntra after graduation.",
+    [LABELS.CURVE_TO_RYNTRA]: "Ryntra's 60% of the config's share of the bonding curve fee.",
+    [LABELS.REFERRAL_TO_RYNTRA]: "Meteora's referral fee to Ryntra, on the curve and in the graduated pool.",
+    [LABELS.GRADUATION_TO_RYNTRA]: "Ryntra's share of the migration fee (60% of 2% on Classic and Protected, all of 8% on Micro), when claimed.",
+    [LABELS.POOL_TO_RYNTRA]: "Claimed fees of the liquidity locked for Ryntra.",
   },
   SupplySideRevenue: {
-    [LABELS.CURVE_TO_CREATORS]: "The token creator's 40% of the configs' 80% of the bonding curve fee.",
-    [LABELS.CURVE_TO_METEORA]: "Meteora's protocol fee: its 20% of the bonding curve fee, less the referral fee it pays.",
-    [LABELS.REFERRAL_TO_OTHERS]: "The referral fee Meteora pays other apps on curve trades made through them.",
+    [LABELS.CURVE_TO_CREATORS]: "The token creator's 40% of the config's share of the bonding curve fee.",
+    [LABELS.CURVE_TO_METEORA]: "Meteora's 20% of the bonding curve fee, less the referral fees it pays.",
+    [LABELS.REFERRAL_TO_OTHERS]: "Meteora's referral fee to other apps on curve trades made through them.",
   },
 };
 

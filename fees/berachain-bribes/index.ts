@@ -18,291 +18,81 @@
  * Source: https://docs.berachain.com/learn/guides/add-incentives-for-reward-vault
  */
 
-import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types";
+import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
-import { queryDuneSql } from "../../helpers/dune";
+import { getPairLogs } from "../../helpers/uniswap";
+import ADDRESSES from "../../helpers/coreAssets.json";
+import { ethers } from "ethers";
+
+// Contracts: https://docs.berachain.com/build/getting-started/deployed-contracts
+const REWARD_VAULT_FACTORY = "0x94Ad6Ac84f6C6FbA8b8CCbD71d9f4f101def52a8";
+const REWARD_VAULT_FACTORY_FROM_BLOCK = 286945; // first vault
+const INCENTIVES_COLLECTOR = "0x1984baf659607cc5f206c55bb3b00eb3e180190b";
+const SWBERA_VAULT = "0x118d2ceee9785eaf70c15cd74cd84c9f8c3eec9a";
+const WBERA = ADDRESSES.berachain.WBERA;
 
 const fetch: any = async (options: FetchOptions) => {
-  // source: https://dune.com/queries/5041579/8329113
-  const query = `
-    with incentives_token as (
-        select distinct
-            t.token,
-            a.decimals
-        from
-            berachain_berachain.rewardvault_evt_incentiveadded t
-            left join tokens.erc20 a on a.contract_address = t.token
-            and a.blockchain = 'berachain'
-    ),
-    bgt_booster_incentives as (
-        SELECT
-            *
-        FROM
-            TABLE (
-                decode_evm_event (
-                    abi => '{
-                    "anonymous": false,
-                    "inputs": [
-                        {
-                            "indexed": true,
-                            "internalType": "bytes",
-                            "name": "pubkey",
-                            "type": "bytes"
-                        },
-                        {
-                            "indexed": true,
-                            "internalType": "address",
-                            "name": "token",
-                            "type": "address"
-                        },
-                        {
-                            "indexed": false,
-                            "internalType": "uint256",
-                            "name": "bgtEmitted",
-                            "type": "uint256"
-                        },
-                        {
-                            "indexed": false,
-                            "internalType": "uint256",
-                            "name": "amount",
-                            "type": "uint256"
-                        }
-                    ],
-                    "name": "BGTBoosterIncentivesProcessed",
-                    "type": "event"
-                }',
-                input => TABLE (
-                    SELECT
-                        *
-                    FROM
-                        berachain.logs
-                    WHERE
-                        contract_address in (
-                            select vault from berachain_berachain.reward_vault_factory_evt_vaultcreated
-                        )
-                        AND topic0 = 0x447452569a869245fac1955d7c6c762fbd3b4ad4c1695b1b0f1cc5985958a271
-                        AND block_time >= from_unixtime(${options.startTimestamp})
-                        AND block_time < from_unixtime(${options.endTimestamp})
-                    )
-                )
-            )
-    ),
-    distribution as (
-        select
-            t.token,
-            sum(t.amount) as token_amount
-        from
-            bgt_booster_incentives t
-            left join incentives_token a on a.token = t.token
-        where
-            t.block_time >= from_unixtime(${options.startTimestamp})
-            AND t.block_time < from_unixtime(${options.endTimestamp})
-        group by
-            t.token
-    ),
-    distribution_validators as (
-        select
-            t.token,
-            sum(t.amount) as token_amount
-        from
-             berachain_berachain.rewardvault_evt_incentivesprocessed t
-            left join incentives_token a on a.token = t.token
-        where
-            t.evt_block_time >= from_unixtime(${options.startTimestamp})
-            AND t.evt_block_time < from_unixtime(${options.endTimestamp})
-        group by
-            t.token
-    ),
-    -- PoL Next (block 23207664, 2026-07-07): vaults send everything after the validator commission to the IncentivesCollector
-    -- (IncentivesCollected), which auctions it for WBERA paid to sWBERA and LST stakers. https://docs.berachain.com/general/proof-of-liquidity/changelog
-    -- Sample tx 0x37dfa08fe05b427781263460d1060f8d537379a23434429b740f360b95256909
-    incentives_collected as (
-        SELECT
-            *
-        FROM
-            TABLE (
-                decode_evm_event (
-                    abi => '{
-                    "anonymous": false,
-                    "inputs": [
-                        {
-                            "indexed": true,
-                            "internalType": "bytes",
-                            "name": "pubkey",
-                            "type": "bytes"
-                        },
-                        {
-                            "indexed": true,
-                            "internalType": "address",
-                            "name": "token",
-                            "type": "address"
-                        },
-                        {
-                            "indexed": false,
-                            "internalType": "uint256",
-                            "name": "rewardsEmitted",
-                            "type": "uint256"
-                        },
-                        {
-                            "indexed": false,
-                            "internalType": "uint256",
-                            "name": "amount",
-                            "type": "uint256"
-                        }
-                    ],
-                    "name": "IncentivesCollected",
-                    "type": "event"
-                }',
-                input => TABLE (
-                    SELECT
-                        *
-                    FROM
-                        berachain.logs
-                    WHERE
-                        contract_address in (
-                            select vault from berachain_berachain.reward_vault_factory_evt_vaultcreated
-                        )
-                        AND topic0 = 0xc867f28f50cad1991611d2718cce29e0bdf1c21ba8ca950d5705db1afc00302b
-                        AND block_time >= from_unixtime(${options.startTimestamp})
-                        AND block_time < from_unixtime(${options.endTimestamp})
-                    )
-                )
-            )
-    ),
-    distribution_stakers as (
-        select
-            t.token,
-            sum(t.amount) as token_amount
-        from
-            incentives_collected t
-        group by
-            t.token
-    ),
-    -- The collector (BGTIncentiveFeeCollector 0x1984...) splits each WBERA payout between the sWBERA vault (0x118d...) and the
-    -- registered LST staker vaults by stake (_splitAmount); RewardConverted logs each LST vault's WBERA. LST stakers are suppliers.
-    collector_split as (
-        select
-            sum(case when contract_address = 0x6969696969696969696969696969696969696969 then bytearray_to_uint256(data) end) as swbera_wbera,
-            sum(case when contract_address = 0x1984baf659607cc5f206c55bb3b00eb3e180190b then bytearray_to_uint256(bytearray_substring(data, 1, 32)) end) as lst_wbera
-        from
-            berachain.logs
-        where
-            block_time >= from_unixtime(${options.startTimestamp})
-            AND block_time < from_unixtime(${options.endTimestamp})
-            AND (
-                (contract_address = 0x6969696969696969696969696969696969696969 -- WBERA Transfer, collector -> sWBERA vault
-                    AND topic0 = 0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef
-                    AND topic1 = 0x0000000000000000000000001984baf659607cc5f206c55bb3b00eb3e180190b
-                    AND topic2 = 0x000000000000000000000000118d2ceee9785eaf70c15cd74cd84c9f8c3eec9a)
-                OR (contract_address = 0x1984baf659607cc5f206c55bb3b00eb3e180190b -- RewardConverted(vault, wberaAmount, lstAmount)
-                    AND topic0 = 0x110ea658b6c32d24c841364199b6429365b6ac3479bd2d318a173c514f58c53a)
-            )
-    ),
-    incentive_taxes as (
-        SELECT
-            *
-        FROM
-            TABLE (
-                decode_evm_event (
-                    abi => '{
-                    "type": "event",
-                    "name": "IncentiveFeeCollected",
-                    "inputs": [
-                        {
-                            "name": "token",
-                            "type": "address",
-                            "indexed": true,
-                            "internalType": "address"
-                        },
-                        {
-                            "name": "amount",
-                            "type": "uint256",
-                            "indexed": false,
-                            "internalType": "uint256"
-                        }
-                    ],
-                    "anonymous": false
-                }',
-                input => TABLE (
-                    SELECT
-                        *
-                    FROM
-                        berachain.logs
-                    WHERE
-                        contract_address in (
-                            select vault from berachain_berachain.reward_vault_factory_evt_vaultcreated
-                        )
-                        AND topic0 = 0x38cdaea8a7ee499a6e329f9f098f5b7943ea1e992b5fb4ad0a88884db15c3f89
-                        AND block_time >= from_unixtime(${options.startTimestamp})
-                        AND block_time < from_unixtime(${options.endTimestamp})
-                )
-            )
-        )
-    ),
-    taxes as (
-        select
-            it.token,
-            sum(it.amount) as token_amount
-        from
-            incentive_taxes it
-            left join incentives_token a on a.token = it.token
-        where
-            it.block_time >= from_unixtime(${options.startTimestamp})
-            AND it.block_time < from_unixtime(${options.endTimestamp})
-        group by
-            it.token
-    )
-    select
-        token,
-        sum(case when source = 'distribution' then token_amount else 0 end) as bribes_to_holders,
-        sum(case when source = 'validators' then token_amount else 0 end) as bribes_to_validators,
-        sum(case when source = 'taxes' then token_amount else 0 end) as bribes_to_protocol,
-        sum(case when source = 'stakers' then token_amount else 0 end) as bribes_to_stakers,
-        (
-            select cast(coalesce(lst_wbera, 0) as double) / cast(coalesce(lst_wbera, 0) + coalesce(swbera_wbera, 0) as double)
-            from collector_split
-            where coalesce(lst_wbera, 0) + coalesce(swbera_wbera, 0) > 0
-        ) as lst_share
-    from (
-        select token, token_amount, 'distribution' as source from distribution
-        union all
-        select token, token_amount, 'validators' as source from distribution_validators
-        union all
-        select token, token_amount, 'taxes' as source from taxes
-        union all
-        select token, token_amount, 'stakers' as source from distribution_stakers
-    ) a
-    group by token
-    `;
-  const fees = await queryDuneSql(options, query);
-
   const dailyFees = options.createBalances();
   const dailyHoldersRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
   const dailyProtocolRevenue = options.createBalances();
 
-  fees.forEach((row: any) => {
-    if (row.bribes_to_holders > 0) {
-      dailyFees.addToken(row.token, row.bribes_to_holders, "Bribes");
-      dailyHoldersRevenue.addToken(row.token, row.bribes_to_holders, "Bribes to holders");
-    }
-    if (row.bribes_to_validators > 0) {
-      dailyFees.addToken(row.token, row.bribes_to_validators, "Bribes");
-      dailySupplySideRevenue.addToken(row.token, row.bribes_to_validators, "Bribes to validators");
-    }
-    if (row.bribes_to_protocol > 0) {
-      dailyFees.addToken(row.token, row.bribes_to_protocol, "Bribes");
-      dailyProtocolRevenue.addToken(row.token, row.bribes_to_protocol, "Bribes to protocol");
-    }
-    if (row.bribes_to_stakers > 0) {
-      // no collector payout that day means the sWBERA / LST split is unknown
-      if (row.lst_share === null || row.lst_share === undefined) throw new Error("berachain-bribes: no IncentivesCollector payout to split IncentivesCollected");
-      const toLstStakers = row.bribes_to_stakers * row.lst_share;
-      dailyFees.addToken(row.token, row.bribes_to_stakers, "Bribes");
-      dailyHoldersRevenue.addToken(row.token, row.bribes_to_stakers - toLstStakers, "Bribes to sWBERA stakers");
-      dailySupplySideRevenue.addToken(row.token, toLstStakers, "Bribes to LST stakers");
-    }
+  const vaults = await options.getLogs({
+    target: REWARD_VAULT_FACTORY,
+    eventAbi: "event VaultCreated(address indexed stakingToken, address indexed vault)",
+    fromBlock: REWARD_VAULT_FACTORY_FROM_BLOCK,
+    cacheInCloud: true,
   });
+  // one topic scan per event is several times faster than a query over the 900+ vaults
+  const getVaultLogs = async (eventAbi: string) => (await getPairLogs({ getLogs: options.getLogs, pairIds: vaults.map((log) => log.vault), eventAbi, scanLogsByTopic: true })).flat();
+
+  const toHolders = await getVaultLogs("event BGTBoosterIncentivesProcessed(bytes indexed pubkey, address indexed token, uint256 bgtEmitted, uint256 amount)");
+  toHolders.forEach(({ token, amount }) => {
+    dailyFees.add(token, amount, "Bribes");
+    dailyHoldersRevenue.add(token, amount, "Bribes to holders");
+  });
+
+  const toValidators = await getVaultLogs("event IncentivesProcessed(bytes indexed pubkey, address indexed token, uint256 bgtEmitted, uint256 amount)");
+  toValidators.forEach(({ token, amount }) => {
+    dailyFees.add(token, amount, "Bribes");
+    dailySupplySideRevenue.add(token, amount, "Bribes to validators");
+  });
+
+  const toProtocol = await getVaultLogs("event IncentiveFeeCollected(address indexed token, uint256 amount)");
+  toProtocol.forEach(({ token, amount }) => {
+    dailyFees.add(token, amount, "Bribes");
+    dailyProtocolRevenue.add(token, amount, "Bribes to protocol");
+  });
+
+  // PoL Next (block 23207664, 2026-07-07): vaults send everything after the validator commission to the IncentivesCollector
+  // (IncentivesCollected), which auctions it for WBERA paid to sWBERA and LST stakers. https://docs.berachain.com/general/proof-of-liquidity/changelog
+  // Sample tx 0x37dfa08fe05b427781263460d1060f8d537379a23434429b740f360b95256909
+  const toStakers = await getVaultLogs("event IncentivesCollected(bytes indexed pubkey, address indexed token, uint256 rewardsEmitted, uint256 amount)");
+  if (toStakers.length) {
+    // The collector (BGTIncentiveFeeCollector) splits each WBERA payout between the sWBERA vault and the registered LST
+    // staker vaults by stake (_splitAmount); RewardConverted logs each LST vault's WBERA. LST stakers are suppliers.
+    const swberaTransfers = await options.getLogs({
+      target: WBERA,
+      eventAbi: "event Transfer(address indexed from, address indexed to, uint256 value)",
+      topics: [ethers.id("Transfer(address,address,uint256)"), ethers.zeroPadValue(INCENTIVES_COLLECTOR, 32), ethers.zeroPadValue(SWBERA_VAULT, 32)],
+    });
+    const lstPayouts = await options.getLogs({
+      target: INCENTIVES_COLLECTOR,
+      eventAbi: "event RewardConverted(address indexed vault, uint256 wberaAmount, uint256 lstAmount)",
+    });
+    const swberaWbera = swberaTransfers.reduce((sum, log) => sum + Number(log.value), 0);
+    const lstWbera = lstPayouts.reduce((sum, log) => sum + Number(log.wberaAmount), 0);
+    // no collector payout that day means the sWBERA / LST split is unknown
+    if (!(swberaWbera + lstWbera)) throw new Error("berachain-bribes: no IncentivesCollector payout to split IncentivesCollected");
+    const lstShare = lstWbera / (swberaWbera + lstWbera);
+
+    toStakers.forEach(({ token, amount }) => {
+      const toLstStakers = Number(amount) * lstShare;
+      dailyFees.add(token, amount, "Bribes");
+      dailyHoldersRevenue.add(token, Number(amount) - toLstStakers, "Bribes to sWBERA stakers");
+      dailySupplySideRevenue.add(token, toLstStakers, "Bribes to LST stakers");
+    });
+  }
 
   const dailyRevenue = dailyHoldersRevenue.clone();
   dailyRevenue.add(dailyProtocolRevenue);
@@ -347,14 +137,13 @@ const breakdownMethodology = {
 };
 
 const adapter: SimpleAdapter = {
-  version: 1,
-  dependencies: [Dependencies.DUNE],
+  version: 2,
+  pullHourly: false, // the sWBERA and LST split needs a full day of collector payouts
   fetch,
   chains: [CHAIN.BERACHAIN],
   start: "2025-02-05",
   methodology,
   breakdownMethodology,
-  isExpensiveAdapter: true,
 };
 
 export default adapter;

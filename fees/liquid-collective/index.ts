@@ -1,66 +1,43 @@
 // https://docs.liquidcollective.io/v1/faqs#what-is-the-protocol-service-fee
-import * as sdk from "@defillama/sdk";
 import { Adapter, FetchOptions, FetchResultV2 } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
 
 const lsETH = "0x8c1BEd5b9a0928467c9B1341Da1D7BD5e10b6549";
-const MevFeeRecipient = "0x7d16d2c4e96bcfc8f815e15b771ac847ecbdb48b";
-const ProtocolFeeRate = 0.1; // 10%
+
+const eventAbis = {
+  rewardsEarned: 'event RewardsEarned(address indexed collector, uint256 oldTotalUnderlyingBalance, uint256 oldTotalSupply, uint256 newTotalUnderlyingBalance, uint256 newTotalSupply)',
+  pulledELFees: 'event PulledELFees(uint256 amount)',
+};
 
 const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  const totalSupplyBefore = await options.fromApi.call({
-    target: lsETH,
-    abi: 'uint256:totalSupply',
-  })
-  const totalSupplyAfter = await options.toApi.call({
-    target: lsETH,
-    abi: 'uint256:totalSupply',
-  })
+  // lsETH rate growth is not used: it also includes ETH returned from capped redemptions, which is not a new reward.
+  const rewardReports = await options.getLogs({ target: lsETH, eventAbi: eventAbis.rewardsEarned });
+  const executionLayerPulls = await options.getLogs({ target: lsETH, eventAbi: eventAbis.pulledELFees });
 
-  const totalUnderlyingSupplyBefore = await options.fromApi.call({
-    target: lsETH,
-    abi: 'uint256:totalUnderlyingSupply',
-  })
-  const totalUnderlyingSupplyAfter = await options.toApi.call({
-    target: lsETH,
-    abi: 'uint256:totalUnderlyingSupply',
-  })
-
-  // The service fee is charged by minting new lsETH to the collector, not by reducing the
-  // exchange rate, so the rate growth below is already net of it. Gross it back up to get
-  // the total rewards before the fee.
-  const lsEthHoldersYield = (totalUnderlyingSupplyAfter / totalSupplyAfter - totalUnderlyingSupplyBefore / totalSupplyBefore) * (totalSupplyAfter / 1e18) * 1e18;
-  const dailyLsEthHoldersYield = lsEthHoldersYield / (1 - ProtocolFeeRate);
-
-  // MEV and execution rewards
-  let mevRewards = 0
-  const transactions = await sdk.indexer.getTransactions({
-    chain: options.chain,
-    transactionType: 'to',
-    addresses: [MevFeeRecipient],
-    from_block: Number(options.fromApi.block),
-    to_block: Number(options.toApi.block),
-  })
-  if (transactions) {
-    for (const tx of transactions) {
-      mevRewards += Number(tx.value)
-    }
+  let totalRewards = 0;
+  let serviceFee = 0;
+  for (const report of rewardReports) {
+    const feeShares = Number(report.newTotalSupply - report.oldTotalSupply);
+    totalRewards += Number(report.newTotalUnderlyingBalance - report.oldTotalUnderlyingBalance);
+    serviceFee += feeShares * Number(report.newTotalUnderlyingBalance) / Number(report.newTotalSupply);
   }
-  
-  const dfExcludeMev = dailyLsEthHoldersYield - mevRewards;
-  
-  dailyFees.addGasToken(dfExcludeMev, METRIC.STAKING_REWARDS)
-  dailyRevenue.addGasToken(dfExcludeMev * ProtocolFeeRate, METRIC.STAKING_REWARDS)
-  dailySupplySideRevenue.addGasToken(dfExcludeMev * (1 - ProtocolFeeRate), METRIC.STAKING_REWARDS)
-  
-  dailyFees.addGasToken(mevRewards, METRIC.MEV_REWARDS)
-  dailyRevenue.addGasToken(mevRewards * ProtocolFeeRate, METRIC.MEV_REWARDS)
-  dailySupplySideRevenue.addGasToken(mevRewards * (1 - ProtocolFeeRate), METRIC.MEV_REWARDS)
+  const serviceFeeRate = totalRewards > 0 ? serviceFee / totalRewards : 0;
+
+  const executionLayerRewards = executionLayerPulls.reduce((sum, { amount }) => sum + Number(amount), 0);
+
+  const addRewards = (rewards: number, label: string) => {
+    dailyFees.addGasToken(rewards, label);
+    dailyRevenue.addGasToken(rewards * serviceFeeRate, label);
+    dailySupplySideRevenue.addGasToken(rewards * (1 - serviceFeeRate), label);
+  };
+
+  addRewards(totalRewards - executionLayerRewards, METRIC.STAKING_REWARDS);
+  addRewards(executionLayerRewards, METRIC.MEV_REWARDS);
 
   return {
     dailyFees,
@@ -80,27 +57,27 @@ const adapter: Adapter = {
     },
   },
   methodology: {
-    Fees: "Total ETH staking rewards from all validators.",
-    Revenue: "Liquid Collective charges 10% ETH staking rewards.",
-    ProtocolRevenue: "Liquid Collective charges 10% ETH staking rewards.",
-    SupplySideRevenue: '90% staking rewards are distributed to lsETH holders.',
+    Fees: "Total ETH staking rewards from all validators, including priority fees and MEV.",
+    Revenue: "Liquid Collective's service fee on ETH staking rewards (15% through the 2024-03-31 report, 10% after).",
+    ProtocolRevenue: "Liquid Collective's service fee on ETH staking rewards (15% through the 2024-03-31 report, 10% after).",
+    SupplySideRevenue: "Staking rewards left to lsETH holders after the service fee (85% through the 2024-03-31 report, 90% after).",
   },
   breakdownMethodology: {
     Fees: {
       [METRIC.STAKING_REWARDS]: 'ETH rewards from running Beacon chain validators.',
-      [METRIC.MEV_REWARDS]: 'ETH rewards from MEV tips on ETH execution layer paid by block builders.',
+      [METRIC.MEV_REWARDS]: 'Priority fees and MEV earned by the validators on the ETH execution layer.',
     },
     Revenue: {
-      [METRIC.STAKING_REWARDS]: 'Share of ETH rewards from running Beacon chain validators to Mantle.',
-      [METRIC.MEV_REWARDS]: 'Share of ETH rewards from MEV tips on ETH execution layer paid by block builders to Mantle.',
+      [METRIC.STAKING_REWARDS]: 'Share of ETH rewards from running Beacon chain validators to Liquid Collective.',
+      [METRIC.MEV_REWARDS]: 'Share of execution layer priority fees and MEV to Liquid Collective.',
     },
     ProtocolRevenue: {
-      [METRIC.STAKING_REWARDS]: 'Share of ETH rewards from running Beacon chain validators to Mantle.',
-      [METRIC.MEV_REWARDS]: 'Share of ETH rewards from MEV tips on ETH execution layer paid by block builders to Mantle.',
+      [METRIC.STAKING_REWARDS]: 'Share of ETH rewards from running Beacon chain validators to Liquid Collective.',
+      [METRIC.MEV_REWARDS]: 'Share of execution layer priority fees and MEV to Liquid Collective.',
     },
     SupplySideRevenue: {
       [METRIC.STAKING_REWARDS]: 'Share of ETH rewards from running Beacon chain validators to stakers.',
-      [METRIC.MEV_REWARDS]: 'Share of ETH rewards from MEV tips on ETH execution layer paid by block builders to stakers.',
+      [METRIC.MEV_REWARDS]: 'Share of execution layer priority fees and MEV to stakers.',
     },
   }
 };

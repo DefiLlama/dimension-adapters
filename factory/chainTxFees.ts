@@ -6,14 +6,14 @@ import { METRIC } from "../helpers/metrics";
 import { getTimestampAtStartOfDayUTC, getTimestampAtStartOfPreviousDayUTC } from "../utils/date";
 import { createFactoryExports } from "./registry";
 
-// EVM chains read from Allium; all transaction fees count as revenue
-const alliumFeesConfigs: Record<string, { chain: CHAIN; start: string }> = {
+// EVM chains read from our indexer or Allium (see fetchTransactionFees); all transaction fees count as revenue
+const transactionFeesConfigs: Record<string, { chain: CHAIN; start: string }> = {
   "berachain": { chain: CHAIN.BERACHAIN, start: "2025-02-05" },
   "core": { chain: CHAIN.CORE, start: "2023-04-19" },
   "fraxtal": { chain: CHAIN.FRAXTAL, start: "2025-02-05" },
   "linea": { chain: CHAIN.LINEA, start: "2025-02-05" },
-  "ronin": { chain: CHAIN.RONIN, start: "2025-02-05" },
-  "sonic": { chain: CHAIN.SONIC, start: "2025-02-05" },
+  // "ronin": moved to fees/ronin.ts: an OP Stack rollup since 2026-05-12, revenue nets out its Ethereum batch and proposal costs
+  // "sonic": moved to fees/sonic.ts: burns burntFeeShare and half the FeeM residual, the rest goes to FeeM apps and validators
   "xlayer": { chain: CHAIN.XLAYER, start: "2024-03-30" },
 };
 
@@ -118,7 +118,7 @@ function coinMetricsFeesExport({ chain, assetId, cgId, start }: { chain: CHAIN; 
 }
 
 const feesProtocols: Record<string, any> = {};
-for (const [name, config] of Object.entries(alliumFeesConfigs)) {
+for (const [name, config] of Object.entries(transactionFeesConfigs)) {
   feesProtocols[name] = fetchChainTransactionFeesExport(config);
 }
 for (const [name, config] of Object.entries(alliumValidatorFeesConfigs)) {

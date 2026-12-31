@@ -124,16 +124,13 @@ const fetch = async (options: FetchOptions) => {
     folioFeeLogs: logs
   }));
 
-  const priceResult = await Promise.allSettled(indexFoliosList.map(async (folio: any) => fetchURL(`${RESERVE_ENDPOINT}address=${folio}&chainId=${chainId}`)
-  ));
+  const feeFolios = indexFoliosList.filter((_, i) => allProtocolFeeLogs[i].length || allFolioFeeLogs[i].length);
+  const prices = await Promise.all(feeFolios.map((folio) => fetchURL(`${RESERVE_ENDPOINT}address=${folio}&chainId=${chainId}`)));
 
   const folioPriceMap = new Map();
-
-  indexFoliosList.forEach((folio, i) => {
-    let price = 0;
-    if (priceResult[i].status === "fulfilled")
-      price = (priceResult[i]?.value?.price) ?? 0;
-    folioPriceMap.set(folio, price);
+  feeFolios.forEach((folio, i) => {
+    if (!(prices[i]?.price > 0)) throw new Error(`No Reserve price for ${folio} on ${options.chain}`);
+    folioPriceMap.set(folio, prices[i].price);
   });
 
   protocolFeeResults.forEach((result: any) => {
@@ -189,7 +186,16 @@ const fetch = async (options: FetchOptions) => {
     permitFailure: true
   });
 
+  const stRsrSupplyBeforeList = await options.fromApi.multiCall({
+    calls: stRsrList,
+    abi: 'uint256:totalSupply',
+    permitFailure: true
+  });
+
   stRsrList.forEach((_, index: any) => {
+    // Reserve's stRSR resets its exchange rate to 1e18 while totalSupply is zero, so the rate delta
+    // across a window that starts empty is a reset, not a reward or a loss for stakers.
+    if (!Number(stRsrSupplyBeforeList[index])) return;
     const revenue = (stExchangeRateAfter[index] - stRsrExchangeRateBefore[index]) * (stRsrSupplyList[index] / 1e36);
     dailyHoldersRevenue.addCGToken("reserve-rights-token", revenue, METRIC.STAKING_REWARDS);
     dailyFees.addCGToken("reserve-rights-token", revenue, METRIC.STAKING_REWARDS);

@@ -46,6 +46,8 @@ const ADMINS = [
   { wallet: "FWK5K9x7YCDRGj24LdUR3DZBnfFBeT8Tfp9XX6YB3UaL", from: 1787063324 }, // 2026-08-18T14:28:44Z
   // 3PpbxXDQ8GajBz3ka2ASDTLHPTTW7ER3qQAxcGrLMgodBJZxErcVgoHRhfmApZjC5651XG4QJFZWYA1MqD54sNjD
   { wallet: "CVXeywor3pvqLq6vRwcWNdCmejouSHnXjCp1Tpn3WMzM", from: 1789653686 }, // 2026-09-17T14:01:26Z
+  // 2Kwk6q7mWDmfHgA9PwqhE8XagXtL4naFx2yAxtAGbogNFifX6T5eiQoAptK9YetgtZiaTSzFtBccrQFfFQCE1MbJ
+  { wallet: "FWtHKsmRuFPgEwhfkweT9PywAXm7mGujZCXquRXGM2LV", from: 1797621687 }, // 2026-12-18T19:21:27Z
 ];
 
 // the admins in office at some point of [start, end)

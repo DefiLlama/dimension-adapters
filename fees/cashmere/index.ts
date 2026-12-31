@@ -3,13 +3,17 @@ import { FetchOptions, FetchResult, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 
 const CASHMERE_API_URL = "https://kapi.cashmere.exchange/defillama/fees";
+const ONE_HOUR_IN_SECONDS = 60 * 60;
 
 const getUrl = (startTime: number, endTime: number): string => {
   return `${CASHMERE_API_URL}?from_timestamp=${startTime}&to_timestamp=${endTime}`;
 };
 
 const fetch = async (options: FetchOptions): Promise<FetchResult> => {
-  const url = getUrl(options.startTimestamp, options.endTimestamp);
+  // The API buckets fees by whole UTC hours and includes the hour containing `from_timestamp`.
+  // Hourly production windows can start one second before the hour, so align the start to it.
+  const startTimestamp = Math.ceil(options.startTimestamp / ONE_HOUR_IN_SECONDS) * ONE_HOUR_IN_SECONDS;
+  const url = getUrl(startTimestamp, options.endTimestamp);
   const response = await fetchURL(url);
 
   return {

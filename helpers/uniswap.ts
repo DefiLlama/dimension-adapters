@@ -3,12 +3,16 @@
 
 import ADDRESSES from './coreAssets.json'
 
-import { Balances, ChainApi, cache, coins } from "@defillama/sdk";
+import { api2, Balances, ChainApi, cache, coins, getProvider, util } from "@defillama/sdk";
 import { BaseAdapter, FetchOptions, FetchV2, IJSON, SimpleAdapter } from "../adapters/types";
 import { addOneToken, isCoreAsset } from "./prices";
 import { queryDune } from "./dune";
+import { CHAIN } from "./chains";
+import { getTxReceiptsWithRetry } from "./getTxReceipts";
+import { getBlock } from "./getBlock";
 import { ethers } from "ethers";
 import { toPositionedLogArgs } from "./logs";
+import fetchURL from "../utils/fetchURL";
 
 const ZERO_ADDRESS = ADDRESSES.null;
 
@@ -29,7 +33,14 @@ export const WASH_MIN_USD = 1_000_000;
 export const WASH_USD_PER_EOA = 500_000;
 export const WASH_USD_MIN_TRADES_PER_EOA = 30;
 
-// Priced-but-dust pools are never flagged: bot churn on Zora creator coins and
+// Test C (ORed with A and B, uniswap-v4 only): in a pool with A's trades floor, one
+// EOA makes this share of both tokens' raw amounts. Catches a wash wallet that adds
+// ~200 wallets swapping a few cents each to dilute the per-EOA ratios of A and B.
+// The trades floor on that EOA alone spares a pool where a few large swaps dominate.
+export const WASH_TOP_EOA_SHARE = 0.9;
+export const WASH_TOP_EOA_MIN_TRADES = 30;
+
+// Tests A and B never flag priced-but-dust pools: bot churn on Zora creator coins and
 // the like trips test A while moving negligible USD, so dropping them buys no
 // accuracy and mislabels legit long-tail activity. Pools dex.trades cannot
 // price at all (SUM(amount_usd) IS NULL) stay flagged - catching those is what
@@ -90,11 +101,241 @@ export async function getEstablishedTokens(chain: string, tokens: string[]): Pro
     if (token === ZERO_ADDRESS || isCoreAsset(chain, token)) established.add(token);
     else unknown.add(token);
   }
-  const priceData = await coins.getPrices([...unknown].map(t => `${chain}:${t}`), 'now');
-  for (const [key, info] of Object.entries(priceData) as [string, any][]) {
-    if ((info?.confidence ?? 0) >= 0.9) established.add(key.split(':')[1].toLowerCase());
+  // coins.getPrices returns no confidence, this endpoint does
+  for (const tokenChunk of util.sliceIntoChunks([...unknown], 50)) {
+    const { coins: prices } = await fetchURL(`https://coins.llama.fi/prices/current/${tokenChunk.map(t => `${chain}:${t}`).join(',')}`);
+    for (const [key, info] of Object.entries(prices) as [string, any][]) {
+      if ((info.confidence ?? 0) >= 0.9) established.add(key.split(':')[1].toLowerCase());
+    }
   }
   return established;
+}
+
+// UNI burn (fee switch), split across v2 / v3 / v4.
+//
+// How swap fees end up as burned UNI (contracts: github.com/Uniswap/protocol-fees):
+//  1. Fees accrue where they are earned. v2: 1/6 of the 0.3% fee, minted to the
+//     chain's TokenJar as LP tokens when liquidity is next added or removed.
+//     v3: a fraction of the swap fee per fee tier, held in each pool. v4: a
+//     per-pool rate, held in the PoolManager.
+//  2. Anyone can pay `threshold` UNI to the chain's Firepit and take up to 20
+//     assets, the full balance of each, out of the TokenJar. Burners do it all in
+//     one tx: collect v3 and v4 fees into the jar, take the assets, and redeem
+//     any v2 LP they took.
+//  3. The UNI goes to the burn address, through the bridge on L2s.
+//
+// The burn carries no version, so each burn is split by what the burner took from
+// each version, read from the burn tx's own logs plus earlier v4 fee collections still
+// in the jar (see splitBurnTx, getV4Collections). Past logs never change, so the
+// three adapters always compute the same split and add up to the burn.
+// tokenJar is firepit.TOKEN_JAR(), poolManager is the chain's v4 PoolManager (dexs/uniswap-v4.ts).
+// noV2Listing: uniswap-v2 does not report the chain, so its share stays on v3.
+const UNI_BURN_CONFIG: Record<string, { feeSwitchDate: string; firepit: string; tokenJar: string; poolManager: string; noV2Listing?: boolean }> = {
+  [CHAIN.ETHEREUM]: { feeSwitchDate: "2025-12-29", firepit: '0x0D5Cd355e2aBEB8fb1552F56c965B867346d6721', tokenJar: '0xf38521f130fcCF29dB1961597bc5d2B60F995f85', poolManager: '0x000000000004444c5dc75cB358380D2e3dE08A90' },
+  [CHAIN.OPTIMISM]: { feeSwitchDate: "2026-03-08", firepit: '0x94460443Ca27FFC1baeCa61165fde18346C91AbD', tokenJar: '0xb13285DF724ea75f3f1E9912010B7e491dCd5EE3', poolManager: '0x9a13f98cb987694c9f086b1f5eb990eea8264ec3' },
+  [CHAIN.ARBITRUM]: { feeSwitchDate: "2026-03-06", firepit: '0xB8018422bcE25D82E70cB98FdA96a4f502D89427', tokenJar: '0x95E337C5B155385945D407f5396387D0c2a3A263', poolManager: '0x360e68faccca8ca495c1b759fd9eee466db9fb32' },
+  [CHAIN.BASE]: { feeSwitchDate: "2026-03-06", firepit: '0xFf77c0ED0B6b13A20446969107E5867abc46f53a', tokenJar: '0x9bD25e67bF390437C8fAF480AC735a27BcF6168c', poolManager: '0x498581ff718922c3f8e6a244956af099b2652b2b' },
+  [CHAIN.CELO]: { feeSwitchDate: "2026-06-02", firepit: '0x2758FbaA228D7d3c41dD139F47dab1a27bF9bc25', tokenJar: '0x190c22c5085640D1cB60CeC88a4F736Acb59bb6B', poolManager: '0x288dc841a52fca2707c6947b3a777c5e56cd87bc', noV2Listing: true },
+  [CHAIN.WC]: { feeSwitchDate: "2026-03-08", firepit: '0x455e844D286631566cF98D6cb2996149734618C6', tokenJar: '0xbDb82c2dE7D8748A3e499e771604ef8ef8544918', poolManager: '0xb1860d529182ac3bc1f51fa2abd56662b7d13f33', noV2Listing: true },
+  [CHAIN.ZORA]: { feeSwitchDate: "2026-03-08", firepit: '0x2f98eD4D04e633169FbC941BFCc54E785853b143', tokenJar: '0x4753C137002D802f45302b118E265c41140e73C2', poolManager: '0x0575338e4c17006ae181b47900a84404247ca30f' },
+  // Releaser since 2026-12-17: Proposal 103, relayed in tx 0x4abe8b422be22dfdb94492bff23694852660e57a79ffd6a394d3f0bab4b986c8. The one it replaced, 0xe122E231...468f, never released.
+  // The v2/v3 fee switch was on from 2026-03-07, but nothing was released and v4 had no fee controller before 2026-12-17, so the lookback starts there
+  [CHAIN.XLAYER]: { feeSwitchDate: "2026-12-17", firepit: '0x6d01c9682925CfffC483872F27135Bfcec839f68', tokenJar: '0x8Dd8B6D56e4a4A158EDbBfE7f2f703B8FFC1a754', poolManager: '0x360E68faCcca8cA495c1B759Fd9EEe466db9FB32' },
+  [CHAIN.BSC]: { feeSwitchDate: "2026-06-02", firepit: '0xa59FfbB55D91Fc32b44A06F0b9cc6036a4afbcE2', tokenJar: '0xc6Ae6373CEcc9e595A6C8b9fe581925a8c84f70A', poolManager: '0x28e2ea090877bf75740558f6bfb36a5ffee9e9df' },
+  [CHAIN.POLYGON]: { feeSwitchDate: "2026-06-02", firepit: '0xa59FfbB55D91Fc32b44A06F0b9cc6036a4afbcE2', tokenJar: '0xc6Ae6373CEcc9e595A6C8b9fe581925a8c84f70A', poolManager: '0x67366782805870060151383f4bbff9dab53e5cd6' },
+  [CHAIN.ROBINHOOD]: { feeSwitchDate: "2026-07-27", firepit: '0x7A8F74C2585F84C781F951B7F2FF21337D5B630B', tokenJar: '0x2aC03e14Cfe755426DaAEe0a4994184Ce81482F8', poolManager: '0x8366a39cc670b4001a1121b8f6a443a643e40951' },
+  // No Unichain entry: its jar (0xD576BDF6...40b5) is fed by sequencer fees (NetFeeSplitter 0x4300c0d3...0004), not pool protocol fees, and fees/unichain.ts books them
+  // Releaser from github.com/Uniswap/protocol-fees .records/Arc.json; fee switch relayed 2026-10-05 (tx 0x2d42e5e9...5c49), first Released 2026-10-18
+  [CHAIN.ARC]: { feeSwitchDate: "2026-10-05", firepit: '0xe1Adf3f130Abf616a7aB04AEeBf8D0470F6B6a16', tokenJar: '0xfd39ac616e630e9db03EFB2c9a4Fe63eDB949233', poolManager: '0x8366a39cc670b4001a1121b8f6a443a643e40951' },
+}
+
+export type UniVersion = 'v2' | 'v3' | 'v4';
+const UNI_BURN_LABEL = 'Fees Used To Burn UNI';
+const UNI_LP_LABEL = 'Swap Fees To Liquidity Providers';
+const RELEASED_EVENT = 'event Released(uint256 indexed nonce, address indexed recipient, address[] assets)';
+const RELEASED_INTERFACE = new ethers.Interface([RELEASED_EVENT]);
+const RELEASED_TOPIC = ethers.id('Released(uint256,address,address[])');
+const TRANSFER_TOPIC = ethers.id('Transfer(address,address,uint256)');
+// V4FeeAdapter: FeesCollected(Currency indexed currency, uint256 amount)
+const FEES_COLLECTED_EVENT = 'event FeesCollected(address indexed currency, uint256 amount)';
+const FEES_COLLECTED_TOPIC = ethers.id('FeesCollected(address,uint256)');
+// v4 PoolManager (IProtocolFees): emitted when governance sets the protocol fee controller
+const CONTROLLER_UPDATED_EVENT = 'event ProtocolFeeControllerUpdated(address indexed protocolFeeController)';
+const topicAddress = (topic: string) => '0x' + topic.slice(26).toLowerCase();
+const logAmount = (data: string) => BigInt(data === '0x' ? 0 : data);
+const addAmount = (map: Record<string, bigint>, key: string, amount: bigint) => { map[key] = (map[key] ?? 0n) + amount; };
+const minAmount = (a: bigint, b: bigint) => (a < b ? a : b);
+const lower = (value: any) => String(value).toLowerCase();
+
+// Splits the UNI burned in one tx across versions by the USD the burner took from
+// each in that tx. Every input is fixed once the tx is mined, so any run, adapter or
+// window grouping gets the same split.
+//  UNI burned: the Firepit's UNI token sent to its RESOURCE_RECIPIENT in the tx (the
+//    threshold can decay between blocks, so it is not read from state).
+//  v4: fees the v4 fee controller collected into the jar, in an earlier tx since the asset's
+//      previous release (getV4Collections) or earlier in this tx, that the burner then
+//      took out. Fees collected after the withdrawal don't count.
+//  v2: a token that left the jar, was burned in the tx and whose own contract paid
+//      out exactly two other tokens is a redeemed pair, worth twice its core-asset side.
+//  v3: the rest of what left the jar, including v3 fees collected in an earlier tx.
+// Priced with the price API at the start of the burn's hour: the SDK's Balances would
+// use spot prices for a burn under an hour old.
+async function splitBurnTx(options: FetchOptions, config: typeof UNI_BURN_CONFIG[string], resource: { token: string; recipient: string }, receipt: any, v4Adapters: Set<string>, collectedEarlier: Record<string, bigint>): Promise<Record<UniVersion, number>> {
+  const { chain } = options, firepit = config.firepit.toLowerCase(), jar = config.tokenJar.toLowerCase();
+  const logs: any[] = receipt.logs; // in execution order
+
+  let uniBurned = 0n;
+  const pendingV4: Record<string, bigint> = { ...collectedEarlier }, v4: Record<string, bigint> = {}, leftJar: Record<string, bigint> = {};
+  const transfers: { token: string; from: string; to: string; amount: bigint }[] = [];
+  for (const log of logs) {
+    const emitter = lower(log.address);
+    if (log.topics[0] === FEES_COLLECTED_TOPIC && v4Adapters.has(emitter)) {
+      addAmount(pendingV4, topicAddress(log.topics[1]), logAmount(log.data));
+    } else if (log.topics[0] === RELEASED_TOPIC && emitter === firepit) {
+      // native leaves the jar inside release() without a Transfer log
+      const assets = RELEASED_INTERFACE.parseLog(log)!.args.assets.map(lower);
+      if (assets.includes(ZERO_ADDRESS) && pendingV4[ZERO_ADDRESS]) {
+        addAmount(v4, ZERO_ADDRESS, pendingV4[ZERO_ADDRESS]);
+        pendingV4[ZERO_ADDRESS] = 0n;
+      }
+    } else if (log.topics[0] === TRANSFER_TOPIC && log.topics.length === 3) {
+      const t = { token: emitter, from: topicAddress(log.topics[1]), to: topicAddress(log.topics[2]), amount: logAmount(log.data) };
+      transfers.push(t);
+      if (t.token === resource.token && t.to === resource.recipient) uniBurned += t.amount;
+      if (t.from !== jar) continue;
+      const v4Part = minAmount(pendingV4[t.token] ?? 0n, t.amount);
+      if (v4Part) { addAmount(v4, t.token, v4Part); pendingV4[t.token] -= v4Part; }
+      addAmount(leftJar, t.token, t.amount - v4Part);
+    }
+  }
+  if (!uniBurned) throw new Error(`uniswap: no UNI sent to the Firepit's recipient in burn tx ${receipt.hash ?? ''} on ${chain}`);
+
+  const v2: Record<string, bigint> = {}, v3: Record<string, bigint> = {};
+  for (const [token, amount] of Object.entries(leftJar)) {
+    if (!amount) continue;
+    const paidOut: Record<string, bigint> = {};
+    for (const t of transfers) if (t.from === token && t.token !== token) addAmount(paidOut, t.token, t.amount);
+    const [side0, side1, ...more] = Object.keys(paidOut);
+    if (side1 && !more.length && transfers.some((t) => t.token === token && t.to === ZERO_ADDRESS)) {
+      const side = isCoreAsset(chain, side0) ? side0 : side1;
+      addAmount(v2, side, paidOut[side] * 2n);
+    } else {
+      addAmount(v3, token, amount);
+    }
+  }
+
+  const { timestamp } = (await getProvider(chain).getBlock(receipt.blockNumber))!;
+  const keys = [...new Set([v2, v3, v4].flatMap((m) => Object.keys(m)))].map((token) => `${chain}:${token}`);
+  const prices = await coins.getPrices(keys, Math.floor(timestamp / 3600) * 3600);
+  const usd = (amounts: Record<string, bigint>) => Object.entries(amounts).reduce((sum, [token, amount]) => {
+    const price = prices[`${chain}:${token}`];
+    return price ? sum + Number(amount) / 10 ** price.decimals * price.price : sum;
+  }, 0);
+
+  const uni = Number(uniBurned) / 1e18;
+  const value: Record<UniVersion, number> = config.noV2Listing ? { v2: 0, v3: usd(v3) + usd(v2), v4: usd(v4) } : { v2: usd(v2), v3: usd(v3), v4: usd(v4) };
+  const total = value.v2 + value.v3 + value.v4;
+  // nothing priced was taken: the whole burn stays on v3, as before the split
+  if (!total) return { v2: 0, v3: uni, v4: 0 };
+  return { v2: uni * value.v2 / total, v3: uni * value.v3 / total, v4: uni * value.v4 / total };
+}
+
+// v4 fees collected into the jar in a separate tx before the burn (`collect` is
+// permissionless). The jar pays out only through releases, each taking an asset's full
+// balance, so those fees go to the next release of that asset: per burn tx, every
+// FeesCollected of an asset it takes since that asset's previous release.
+// Example: Ethereum 0x9cde57c74e8e7b5fc772de932c9ee6ba7b17d8a1c7d02e34c62676b98aa8f689
+// collects v4 WETH/USDT, burn 0xa8e01f768f9147f71b73bed8f9c4163f64525f31831df41a15528e8e39ecc6e3 takes them.
+// v4 fee controllers: the PoolManager's current one plus every one it set since the fee
+// switch, so a replaced controller still counts.
+async function getV4Collections(options: FetchOptions, config: typeof UNI_BURN_CONFIG[string], burns: any[]): Promise<{ adapters: Set<string>; earlier: Record<string, Record<string, bigint>> }> {
+  const position = (log: any) => Number(log.blockNumber) * 1e6 + Number(log.logIndex);
+  const fromBlock = await getBlock(Math.floor(Date.parse(config.feeSwitchDate) / 1000), options.chain);
+  const toBlock = Math.max(...burns.map((log) => Number(log.blockNumber)));
+  const [releases, controllerUpdates, controller] = await Promise.all([
+    options.getLogs({ target: config.firepit, eventAbi: RELEASED_EVENT, fromBlock, toBlock, onlyArgs: false }),
+    options.getLogs({ target: config.poolManager, eventAbi: CONTROLLER_UPDATED_EVENT, fromBlock, toBlock }),
+    api2.abi.call({ chain: options.chain, target: config.poolManager, abi: 'address:protocolFeeController' }),
+  ]);
+  const adapters = new Set<string>([controller, ...controllerUpdates.map((log: any) => log.protocolFeeController)].map(lower));
+  adapters.delete(ZERO_ADDRESS);
+  if (!adapters.size) return { adapters, earlier: {} };
+
+  // per burn tx: its first release and, per asset it takes, that asset's previous release
+  const txs: Record<string, { start: number; previous: Record<string, number> }> = {};
+  for (const burn of burns) {
+    const tx = txs[lower(burn.transactionHash)] ??= { start: position(burn), previous: {} };
+    tx.start = Math.min(tx.start, position(burn));
+    for (const asset of burn.args.assets) tx.previous[lower(asset)] = 0;
+  }
+  for (const release of releases) for (const tx of Object.values(txs)) {
+    if (position(release) >= tx.start) continue;
+    for (const asset of release.args.assets) if (lower(asset) in tx.previous) tx.previous[lower(asset)] = position(release);
+  }
+  const lookFrom = Math.min(...Object.values(txs).flatMap((tx) => Object.values(tx.previous)).map((p) => p ? Math.floor(p / 1e6) : fromBlock));
+  const collections = await options.getLogs({ targets: [...adapters], eventAbi: FEES_COLLECTED_EVENT, fromBlock: lookFrom, toBlock, onlyArgs: false });
+
+  const earlier: Record<string, Record<string, bigint>> = {};
+  for (const [hash, tx] of Object.entries(txs)) for (const log of collections) {
+    const currency = lower(log.args.currency), previous = tx.previous[currency];
+    if (previous === undefined || lower(log.transactionHash) === hash) continue; // not taken, or collected in the burn tx itself
+    if (position(log) > previous && position(log) < tx.start) addAmount(earlier[hash] ??= {}, currency, BigInt(log.args.amount));
+  }
+  return { adapters, earlier };
+}
+
+// This version's share of the UNI burned in the window, summed burn tx by burn tx.
+async function getUniBurn(options: FetchOptions, version: UniVersion): Promise<Balances> {
+  const dailyHoldersRevenue = options.createBalances();
+  const config = UNI_BURN_CONFIG[options.chain];
+  if (!config || options.dateString < config.feeSwitchDate) return dailyHoldersRevenue;
+
+  const burns = await options.getLogs({ target: config.firepit, eventAbi: RELEASED_EVENT, onlyArgs: false });
+  if (!burns.length) return dailyHoldersRevenue;
+
+  const txHashes = [...new Set<string>(burns.map((log: any) => log.transactionHash.toLowerCase()))];
+  // RESOURCE and RESOURCE_RECIPIENT are immutable, so latest state is enough
+  const [token, recipient, receipts, v4] = await Promise.all([
+    api2.abi.call({ chain: options.chain, target: config.firepit, abi: 'address:RESOURCE' }),
+    api2.abi.call({ chain: options.chain, target: config.firepit, abi: 'address:RESOURCE_RECIPIENT' }),
+    getTxReceiptsWithRetry(options.chain, txHashes),
+    getV4Collections(options, config, burns),
+  ]);
+  const resource = { token: lower(token), recipient: lower(recipient) };
+  const splits = await Promise.all(receipts.map((receipt, i) => {
+    if (!receipt) throw new Error(`uniswap: missing receipt for a UNI burn tx on ${options.chain}`);
+    return splitBurnTx(options, config, resource, receipt, v4.adapters, v4.earlier[txHashes[i]] ?? {});
+  }));
+  dailyHoldersRevenue.addCGToken("uniswap", splits.reduce((sum, split) => sum + split[version], 0), UNI_BURN_LABEL);
+  return dailyHoldersRevenue;
+}
+
+// Revenue fields shared by the three adapters: the version's burn share is holders
+// revenue and the rest of its swap fees stays with LPs.
+export async function getUniBurnRevenue(options: FetchOptions, version: UniVersion, dailyFees: Balances) {
+  const dailyHoldersRevenue = await getUniBurn(options, version);
+  const dailySupplySideRevenue = options.createBalances();
+  dailySupplySideRevenue.addUSDValue((await dailyFees.getUSDValue()) - (await dailyHoldersRevenue.getUSDValue()), UNI_LP_LABEL);
+  return { dailyRevenue: dailyHoldersRevenue, dailyProtocolRevenue: 0, dailyHoldersRevenue, dailySupplySideRevenue };
+}
+
+// Methodology text for those fields, shared by the three adapters.
+export function uniBurnMethodology(version: UniVersion) {
+  const burn = `Uniswap ${version}'s share of the UNI burned with protocol fees, on chains where the fee switch is on. Unichain's burns are paid for with its sequencer fees, which are counted under Unichain.`;
+  return {
+    Revenue: burn,
+    HoldersRevenue: burn,
+    SupplySideRevenue: `Uniswap ${version} swap fees kept by liquidity providers: the fees minus the ${version} share of the UNI burn.`,
+  };
+}
+
+export function uniBurnBreakdownMethodology(version: UniVersion) {
+  const burn = { [UNI_BURN_LABEL]: `Protocol fees are released to whoever burns UNI for them. Valued as the UNI burned, split across v2, v3 and v4 by what the burner took from each. This is the ${version} share.` };
+  return {
+    Revenue: burn,
+    HoldersRevenue: burn,
+    SupplySideRevenue: { [UNI_LP_LABEL]: `Uniswap ${version} swap fees minus its share of the UNI burn, negative in a window where a burn exceeds the fees.` },
+  };
 }
 
 // Uniswap v4 flash accounting lets one transaction add liquidity, swap through it
@@ -227,11 +468,80 @@ export async function filterPools({ api, pairs, createBalances, maxPairSize = 42
 
 const v2SyncEvent = 'event Sync(uint112 reserve0, uint112 reserve1)'
 
+// Top 10 EVM chains by DEX volume (plus MegaETH, whose sub-second mini-blocks hit the indexer's 500k-block
+// noTarget cap on daily backfills): keep per-pool targets. All other chains default to scanLogsByTopic: true.
+const TOP_DEX_VOLUME_CHAINS = new Set<string>([
+  CHAIN.ETHEREUM, CHAIN.BASE, CHAIN.BSC, CHAIN.ROBINHOOD, CHAIN.HYPERLIQUID,
+  CHAIN.ARBITRUM, CHAIN.POLYGON, CHAIN.OPTIMISM, CHAIN.AVAX, CHAIN.MONAD,
+  CHAIN.MEGAETH,
+])
+
+const shouldDefaultScanByTopic = (chain: string) => !TOP_DEX_VOLUME_CHAINS.has(chain)
+
+const NON_CORE_POOL_VOLUME_MAX_USD = 1_000_000
+
+// Guard for topic-scan runs that skip filterPools: throws if any non-core pool (neither token in
+// coreAssets.json and not in whitelistPools) exceeds $1M volume in the window, catching fake/memecoin
+// pricing spikes without making any balanceOf RPC calls.
+async function assertSafeNonCoreVolume({ chain, factory, nonCoreTotal, nonCorePoolVolumes, pairObject }: {
+  chain: string,
+  factory?: string,
+  nonCoreTotal: Balances,
+  nonCorePoolVolumes: IJSON<Balances>,
+  pairObject: IJSON<string[]>,
+}) {
+  if (!Object.keys(nonCorePoolVolumes).length) return
+  if (await nonCoreTotal.getUSDValue() <= NON_CORE_POOL_VOLUME_MAX_USD) return
+  for (const [pool, bal] of Object.entries(nonCorePoolVolumes)) {
+    const usd = await bal.getUSDValue()
+    if (usd > NON_CORE_POOL_VOLUME_MAX_USD) {
+      throw new Error(
+        `uniswap: non-core pool ${pool} (${pairObject[pool].join('/')}) on ${chain}${factory ? ` (factory ${factory})` : ''} had $${Math.round(usd).toLocaleString()} volume without filterPools; add to blacklistPools, whitelistPools, or coreAssets.json`
+      )
+    }
+  }
+}
+
+// Scan Swap logs once across the chain, keeping only logs emitted by `pairs`.
+// Returns the subset of `pairs` that had >= 1 swap in the window and their raw logs.
+async function scanActivePairSwaps({ getLogs, pairs, eventAbi }: { getLogs: FetchOptions['getLogs'], pairs: IJSON<string[]>, eventAbi: string }): Promise<{ activePairs: IJSON<string[]>, logsByPair: IJSON<any[]> }> {
+  const pairLookup: IJSON<string> = {}
+  for (const pair of Object.keys(pairs)) pairLookup[pair.toLowerCase()] = pair
+  const logs = await getLogs({ noTarget: true, eventAbi, onlyArgs: false })
+  const logsByPair: IJSON<any[]> = {}
+  const activePairs: IJSON<string[]> = {}
+  for (const log of logs) {
+    const pair = pairLookup[String(log.address).toLowerCase()]
+    if (!pair) continue
+    if (!logsByPair[pair]) {
+      logsByPair[pair] = []
+      activePairs[pair] = pairs[pair]
+    }
+    logsByPair[pair].push(log)
+  }
+  return { activePairs, logsByPair }
+}
+
+// Per-pair logs in pairIds order. scanLogsByTopic replaces the getLogs per pair with one scan of the
+// event topic over the window, kept to these pairs (logs from other contracts are dropped).
+export async function getPairLogs({ getLogs, pairIds, eventAbi, onlyArgs = true, scanLogsByTopic = false }: { getLogs: FetchOptions['getLogs'], pairIds: string[], eventAbi: string, onlyArgs?: boolean, scanLogsByTopic?: boolean }): Promise<any[][]> {
+  if (!scanLogsByTopic || pairIds.length <= 1) return getLogs({ targets: pairIds, eventAbi, flatten: false, onlyArgs })
+  const pairIndex: IJSON<number> = {}
+  pairIds.forEach((pair, i) => { pairIndex[pair.toLowerCase()] = i })
+  const pairLogs: any[][] = pairIds.map(() => [])
+  const logs = await getLogs({ noTarget: true, eventAbi, onlyArgs: false })
+  for (const log of logs) {
+    const i = pairIndex[String(log.address).toLowerCase()]
+    if (i !== undefined) pairLogs[i].push(onlyArgs ? log.args : log)
+  }
+  return pairLogs
+}
+
 // filterPools for chains whose public RPCs serve logs but have pruned past state, so the
 // balanceOf calls at the window's block fail. A pair's reserves after its last Sync in the
 // window are its balances at the window end, the same point-in-time value filterPools reads.
 // Every UniV2 swap emits Sync, so a pair with no Sync in the window had no swap to count.
-async function filterPoolsBySyncReserves({ fetchOptions, pairs, maxPairSize = 42, minUSDValue = 200 }: { fetchOptions: FetchOptions, pairs: IJSON<string[]>, maxPairSize?: number, minUSDValue?: number }): Promise<IJSON<number>> {
+async function filterPoolsBySyncReserves({ fetchOptions, pairs, maxPairSize = 42, minUSDValue = 200, scanLogsByTopic }: { fetchOptions: FetchOptions, pairs: IJSON<string[]>, maxPairSize?: number, minUSDValue?: number, scanLogsByTopic?: boolean }): Promise<IJSON<number>> {
   const { chain, createBalances, getLogs } = fetchOptions
   const pairIds = Object.keys(pairs)
   if (!pairIds.length) return {}
@@ -240,7 +550,7 @@ async function filterPoolsBySyncReserves({ fetchOptions, pairs, maxPairSize = 42
   Object.values(pairs).forEach(tokens => tokens.forEach(t => { if (isCoreAsset(chain, t)) coreTokens.add(t.toLowerCase()) }))
   const pricedCoreTokens = await getPricedCoreTokens(chain, [...coreTokens])
 
-  const syncLogs = await getLogs({ targets: pairIds, eventAbi: v2SyncEvent, flatten: false, onlyArgs: false })
+  const syncLogs = await getPairLogs({ getLogs, pairIds, eventAbi: v2SyncEvent, onlyArgs: false, scanLogsByTopic })
   const balances: Balances = createBalances()
   const pairBalances: IJSON<Balances> = {}
   const pairHasPricedCore: IJSON<boolean> = {}
@@ -301,7 +611,7 @@ const defaultV2SwapEvent = 'event Swap(address indexed sender, uint amount0In, u
 const notifyRewardEvent = 'event NotifyReward(address indexed from,address indexed reward,uint256 indexed epoch,uint256 amount)';
 
 export const getUniV2LogAdapter: any = (v2Config: UniV2Config): FetchV2 => {
-  let { factory, fees = 0.003, swapEvent = defaultV2SwapEvent, stableFees = 1 / 10000, voter, maxPairSize, customLogic, blacklistedAddresses, userFeesRatio, revenueRatio, protocolRevenueRatio, holdersRevenueRatio, blacklistPools, blacklistTokens, allowReadPairs, enforceBalanceFailureRatio, useSyncReserves } = v2Config
+  let { factory, fees = 0.003, swapEvent = defaultV2SwapEvent, stableFees = 1 / 10000, voter, maxPairSize, minUSDValue, customLogic, blacklistedAddresses, userFeesRatio, revenueRatio, protocolRevenueRatio, holdersRevenueRatio, blacklistPools, whitelistPools, blacklistTokens, allowReadPairs, enforceBalanceFailureRatio, useSyncReserves, scanLogsByTopic, noStablePairs, pairFee } = v2Config
   const fetch: FetchV2 = async (fetchOptions) => {
     const { createBalances, getLogs, chain, api } = fetchOptions
     let blacklistedAddressesSet: any
@@ -321,6 +631,10 @@ export const getUniV2LogAdapter: any = (v2Config: UniV2Config): FetchV2 => {
         throw new Error('No pairs found, is there TVL adapter for this already?')
       } else {
         const pairLength = await fetchOptions.api.call({ target: factory, abi: 'uint256:allPairsLength' })
+        // a factory that has not created a pair yet reports zero volume and fees
+        pairs = []
+        token0s = []
+        token1s = []
         if (pairLength && Number(pairLength) > 0) {
           const calls = []
           for (let i = 0; i < Number(pairLength); i++) {
@@ -340,13 +654,23 @@ export const getUniV2LogAdapter: any = (v2Config: UniV2Config): FetchV2 => {
     const dailyVolume = createBalances()
     const swapFees = createBalances()
     const blacklistPoolsSet = blacklistPools ? new Set(blacklistPools.map(i => i.toLowerCase())) : null
+    const whitelistPoolsSet = whitelistPools ? new Set(whitelistPools.map(i => i.toLowerCase())) : null
     const pairsToFilter = filterBlacklistedPools(filterBlacklistedTokens(pairObject, blacklistTokens), blacklistPools)
-    const filteredPairs = useSyncReserves
-      ? await filterPoolsBySyncReserves({ fetchOptions, pairs: pairsToFilter, maxPairSize })
-      : await filterPools({ api, pairs: pairsToFilter, createBalances, maxPairSize, enforceBalanceFailureRatio })
+    const useTopicScan = scanLogsByTopic ?? shouldDefaultScanByTopic(chain)
+    const skipPoolFilter = useTopicScan && !voter && !customLogic && Object.keys(pairsToFilter).length > 1
+    let preScannedSwapLogs: IJSON<any[]> | undefined
+    let filteredPairs: IJSON<number>
+    if (skipPoolFilter) {
+      const { activePairs, logsByPair } = await scanActivePairSwaps({ getLogs, pairs: pairsToFilter, eventAbi: swapEvent })
+      preScannedSwapLogs = logsByPair
+      filteredPairs = Object.fromEntries(Object.keys(activePairs).map(pair => [pair, 0]))
+    } else {
+      filteredPairs = useSyncReserves
+        ? await filterPoolsBySyncReserves({ fetchOptions, pairs: pairsToFilter, maxPairSize, minUSDValue, scanLogsByTopic: useTopicScan })
+        : await filterPools({ api, pairs: pairsToFilter, createBalances, maxPairSize, minUSDValue, enforceBalanceFailureRatio })
+    }
     const pairIds = Object.keys(filteredPairs)
     api.log(`uniV2RunLog: Filtered to ${pairIds.length}/${pairs.length} pairs Factory: ${factory} Chain: ${chain}`)
-    const isStablePair = await api.multiCall({ abi: 'bool:stable', calls: pairIds, permitFailure: true })
 
     if (!pairIds.length) return {
       dailyVolume,
@@ -358,13 +682,24 @@ export const getUniV2LogAdapter: any = (v2Config: UniV2Config): FetchV2 => {
       dailyHoldersRevenue: holdersRevenueRatio !== undefined ? 0 : undefined,
     }
 
-    const allLogs = await getLogs({ targets: pairIds, eventAbi: swapEvent, flatten: false })
+    // useSyncReserves marks a chain whose RPCs cannot serve state at the window's block, and an RPC failure fails
+    // the multiCall even with permitFailure. A pair's stable flag never changes, so read it at the head there.
+    const stableApi = useSyncReserves ? new ChainApi({ chain }) : api
+    const isStablePair = noStablePairs ? [] : await stableApi.multiCall({ abi: 'bool:stable', calls: pairIds, permitFailure: true })
+    const pairFeeRates: number[] | undefined = pairFee && (await api.multiCall({ abi: pairFee.abi, calls: pairIds })).map((fee: string) => Number(fee) / pairFee.denominator)
+
+    const allLogs = preScannedSwapLogs
+      ? pairIds.map(pair => preScannedSwapLogs![pair].map((log: any) => log.args))
+      : await getPairLogs({ getLogs, pairIds, eventAbi: swapEvent, scanLogsByTopic: useTopicScan })
+    const nonCoreTotal = createBalances()
+    const nonCorePoolVolumes: IJSON<Balances> = {}
     allLogs.map((logs: any, index) => {
       if (!logs.length) return;
       const pair = pairIds[index]
       if (blacklistPoolsSet && blacklistPoolsSet.has(pair.toLowerCase())) return;
-      let _fees = isStablePair[index] ? stableFees : fees
+      let _fees = pairFeeRates ? pairFeeRates[index] : isStablePair[index] ? stableFees : fees
       const [token0, token1] = pairObject[pair]
+      const trackNonCore = skipPoolFilter && !isCoreAsset(chain, token0) && !isCoreAsset(chain, token1) && !whitelistPoolsSet?.has(pair.toLowerCase())
       logs.forEach((log: any) => {
         if (blacklistedAddressesSet) {
           if (
@@ -372,12 +707,20 @@ export const getUniV2LogAdapter: any = (v2Config: UniV2Config): FetchV2 => {
             blacklistedAddressesSet.has(log.to.toLowerCase()))
             return;
         }
-        addOneToken({ chain, balances: dailyVolume, token0, token1, amount0: log.amount0In, amount1: log.amount1In })
-        addOneToken({ chain, balances: dailyVolume, token0, token1, amount0: log.amount0Out, amount1: log.amount1Out })
+        const legIn = addOneToken({ chain, balances: dailyVolume, token0, token1, amount0: log.amount0In, amount1: log.amount1In })
+        const legOut = addOneToken({ chain, balances: dailyVolume, token0, token1, amount0: log.amount0Out, amount1: log.amount1Out })
+        if (trackNonCore) {
+          const poolBal = (nonCorePoolVolumes[pair] ??= createBalances())
+          poolBal.add(legIn.token, legIn.amount)
+          poolBal.add(legOut.token, legOut.amount)
+          nonCoreTotal.add(legIn.token, legIn.amount)
+          nonCoreTotal.add(legOut.token, legOut.amount)
+        }
         addOneToken({ chain, balances: swapFees, token0, token1, amount0: Number(log.amount0In) * _fees, amount1: Number(log.amount1In) * _fees })
         addOneToken({ chain, balances: swapFees, token0, token1, amount0: Number(log.amount0Out) * _fees, amount1: Number(log.amount1Out) * _fees })
       })
     })
+    if (skipPoolFilter) await assertSafeNonCoreVolume({ chain, factory, nonCoreTotal, nonCorePoolVolumes, pairObject })
 
     if (customLogic)
       return customLogic({ pairObject, dailyVolume, dailyFees: swapFees, filteredPairs, fetchOptions })
@@ -385,7 +728,7 @@ export const getUniV2LogAdapter: any = (v2Config: UniV2Config): FetchV2 => {
     const dailyFees = swapFees.clone(1, 'Token Swap Fees');
 
     if (voter) {
-      const dailyBribesRevenue = createBalances()
+      const forwardedSwapFees = createBalances()
       const bribeContracts: string[] = await api.multiCall({ abi: 'function gauges(address) view returns (address)', calls: pairIds, target: voter })
       let feesVotingReward: string[] = await api.multiCall({ abi: 'address:feesVotingReward', calls: bribeContracts, permitFailure: true })
       if (feesVotingReward.filter((e: any) => e).length === 0) {
@@ -397,12 +740,10 @@ export const getUniV2LogAdapter: any = (v2Config: UniV2Config): FetchV2 => {
       const logs = await getLogs({ targets: feesVotingReward.filter(i => i !== ZERO_ADDRESS), eventAbi: notifyRewardEvent, })
 
       logs.map((e: any) => {
-        dailyBribesRevenue.add(e.reward, e.amount)
+        forwardedSwapFees.add(e.reward, e.amount, 'Token Swap Fees')
       })
 
-      dailyFees.add(dailyBribesRevenue, 'Bribes Rewards')
-
-      return { dailyVolume, dailyFees, dailyRevenue: dailyFees, dailyHoldersRevenue: dailyFees }
+      return { dailyVolume, dailyFees, dailyRevenue: forwardedSwapFees, dailyHoldersRevenue: forwardedSwapFees }
     }
 
     const response: any = { dailyVolume, dailyFees }
@@ -420,14 +761,29 @@ export const getUniV2LogAdapter: any = (v2Config: UniV2Config): FetchV2 => {
   return fetch
 }
 
-const defaultV3SwapEvent = 'event Swap(address indexed sender, address indexed recipient, int256 amount0, int256 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick)'
+export const defaultV3SwapEvent = 'event Swap(address indexed sender, address indexed recipient, int256 amount0, int256 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick)'
 const defaultPoolCreatedEvent = 'event PoolCreated(address indexed token0, address indexed token1, uint24 indexed fee, int24 tickSpacing, address pool)'
 const defaultAlgebraV3PoolCreatedEvent = 'event Pool (address indexed token0, address indexed token1, address pool)'
 const defaultFeeChangeEvent = 'event SetFee(uint24 feeOld, uint24 feeNew)'
 // Algebra Constants.COMMUNITY_FEE_DENOMINATOR, same on V1.9 and Integral
 const COMMUNITY_FEE_DENOMINATOR = 1e3
 
-export const getUniV3LogAdapter: any = ({ factory, poolCreatedEvent, swapEvent = defaultV3SwapEvent, customLogic, isAlgebraV3 = false, isAlgebraV2 = false, feeFromSlot0 = false, feeChangeEvent = defaultFeeChangeEvent, userFeesRatio, revenueRatio, protocolRevenueRatio, holdersRevenueRatio, blacklistPools, blacklistTokens, pools, getRevenueRatio, dynamicProtocolFees = false, algebraCommunityFee = false, noStateReads = false }: UniV3Config): FetchV2 => {
+// Pools of a V3 factory that swapped in the window: the Swap emitters that factory.getPool confirms
+export async function getPoolsFromSwapLogs(options: FetchOptions, factory: string, swapEvent = defaultV3SwapEvent): Promise<string[]> {
+  const swapLogs = await options.getLogs({ noTarget: true, eventAbi: swapEvent, onlyArgs: false })
+  const emitters = [...new Set<string>(swapLogs.map((log: any) => log.address.toLowerCase()))]
+  const [token0s, token1s, fees] = await Promise.all(
+    ['address:token0', 'address:token1', 'function fee() view returns (uint24)'].map(abi => options.api.multiCall({ abi, calls: emitters, permitFailure: true }))
+  )
+  const candidates = emitters
+    .map((pool, i) => ({ pool, params: [token0s[i], token1s[i], fees[i]] }))
+    .filter(({ params }) => params.every(param => param != null))
+  const registered = await options.api.multiCall({ target: factory, abi: 'function getPool(address,address,uint24) view returns (address)', calls: candidates.map(({ params }) => ({ params })) })
+  return candidates.filter(({ pool }, i) => registered[i]?.toLowerCase() === pool).map(({ pool }) => pool)
+}
+
+export const getUniV3LogAdapter: any = ({ factory, extraKey, poolCreatedEvent, swapEvent = defaultV3SwapEvent, customLogic, isAlgebraV3 = false, isAlgebraV2 = false, feeFromSlot0 = false, feeChangeEvent = defaultFeeChangeEvent, userFeesRatio, revenueRatio, protocolRevenueRatio, holdersRevenueRatio, blacklistPools, whitelistPools, blacklistTokens, blacklistedAddresses, pools, getRevenueRatio, dynamicProtocolFees = false, algebraCommunityFee = false, noStateReads = false, protocolFeesInSwapEvent = false, scanLogsByTopic }: UniV3Config): FetchV2 => {
+  const blacklistedAddressesSet = blacklistedAddresses ? new Set(blacklistedAddresses.map(i => i.toLowerCase())) : null
   if (noStateReads && (!factory || isAlgebraV3 || isAlgebraV2 || algebraCommunityFee || dynamicProtocolFees || feeFromSlot0))
     throw new Error('noStateReads needs factory pools whose fee tier is in the PoolCreated log, every other option reads pool state')
   const fetch: FetchV2 = async (fetchOptions) => {
@@ -447,7 +803,7 @@ export const getUniV3LogAdapter: any = ({ factory, poolCreatedEvent, swapEvent =
       const eventToUse = poolCreatedEvent ?? (isAlgebraV3 ? defaultAlgebraV3PoolCreatedEvent : defaultPoolCreatedEvent)
 
       factory = factory.toLowerCase()
-      const cacheKey = `tvl-adapter-cache/cache/logs/${chain}/${factory}.json`
+      const cacheKey = `tvl-adapter-cache/cache/logs/${chain}/${factory}${extraKey ? '-' + extraKey : ''}.json`
       const iface = new ethers.Interface([eventToUse])
       let { logs } = await cache.readCache(cacheKey, { readFromR2Cache: true })
       if (!logs?.length) throw new Error('No pairs found, is there TVL adapter for this already?')
@@ -499,9 +855,13 @@ export const getUniV3LogAdapter: any = ({ factory, poolCreatedEvent, swapEvent =
     }
 
     const blacklistPoolsSet = blacklistPools ? new Set(blacklistPools.map(i => i.toLowerCase())) : null
+    const whitelistPoolsSet = whitelistPools ? new Set(whitelistPools.map(i => i.toLowerCase())) : null
     const pairsToFilter = filterBlacklistedPools(filterBlacklistedTokens(pairObject, blacklistTokens), blacklistPools)
+    const useTopicScan = scanLogsByTopic ?? shouldDefaultScanByTopic(chain)
+    const skipPoolFilter = !noStateReads && useTopicScan && !customLogic && Object.keys(pairsToFilter).length > 1
     let filteredPairs: IJSON<number>
     let poolSwapLogs: IJSON<any[]> | undefined
+    let poolSwapLogsAreRaw = false
     if (noStateReads) {
       // No balanceOf filter: scan the window's swaps by topic and keep the factory's own pools (PoolCreated cache) that
       // hold a core asset. addOneToken then prices only that core leg, so no long-tail token is ever priced.
@@ -515,6 +875,11 @@ export const getUniV3LogAdapter: any = ({ factory, poolCreatedEvent, swapEvent =
         if (pool) (poolSwapLogs[pool] ??= []).push(log.args)
       }
       filteredPairs = Object.fromEntries(Object.keys(poolSwapLogs).map(pool => [pool, 0]))
+    } else if (skipPoolFilter) {
+      const { activePairs, logsByPair } = await scanActivePairSwaps({ getLogs, pairs: pairsToFilter, eventAbi: swapEvent })
+      poolSwapLogs = logsByPair
+      poolSwapLogsAreRaw = true
+      filteredPairs = Object.fromEntries(Object.keys(activePairs).map(pool => [pool, 0]))
     } else {
       filteredPairs = await filterPools({ api, pairs: pairsToFilter, createBalances })
     }
@@ -580,7 +945,7 @@ export const getUniV3LogAdapter: any = ({ factory, poolCreatedEvent, swapEvent =
       _slots.forEach((slot: any, i: number) => { fees[pairs[i]] = Number(slot.fee) / 1e6 })
 
       const openingSlots = await readSlots(new ChainApi({ chain, block: (await fetchOptions.getFromBlock()) - 1 }))
-      const changeLogs = await getLogs({ targets: pairs, eventAbi: feeChangeEvent, flatten: false, onlyArgs: false })
+      const changeLogs = await getPairLogs({ getLogs, pairIds: pairs, eventAbi: feeChangeEvent, onlyArgs: false, scanLogsByTopic: useTopicScan })
       changeLogs.forEach((logs: any[], i: number) => {
         const pair = pairs[i]
         const openingFee = openingSlots[i] == null ? undefined : Number(openingSlots[i].fee) / 1e6
@@ -618,14 +983,19 @@ export const getUniV3LogAdapter: any = ({ factory, poolCreatedEvent, swapEvent =
       return fee
     }
 
-    const allLogs = poolSwapLogs ? pairs.map(pair => poolSwapLogs![pair]) : await getLogs({ targets: pairs, eventAbi: swapEvent, flatten: false, ...(hasFeeTimelines ? { onlyArgs: false } : {}) })
+    const allLogs = poolSwapLogs
+      ? pairs.map(pair => poolSwapLogsAreRaw && !hasFeeTimelines ? poolSwapLogs![pair].map((log: any) => log.args) : poolSwapLogs![pair])
+      : await getPairLogs({ getLogs, pairIds: pairs, eventAbi: swapEvent, onlyArgs: !hasFeeTimelines, scanLogsByTopic: useTopicScan })
 
+    const nonCoreTotal = createBalances()
+    const nonCorePoolVolumes: IJSON<Balances> = {}
     allLogs.map((rawLogs: any, index) => {
       if (!rawLogs.length) return;
       const pair = pairs[index]
       if (blacklistPoolsSet && blacklistPoolsSet.has(pair.toLowerCase())) return;
       const logs = hasFeeTimelines ? rawLogs.map(toPositionedLogArgs) : rawLogs
       const [token0, token1] = pairObject[pair]
+      const trackNonCore = skipPoolFilter && !isCoreAsset(chain, token0) && !isCoreAsset(chain, token1) && !whitelistPoolsSet?.has(pair.toLowerCase())
       const feeTier = fees[pair]
       const feeTimeline = feeTimelines[pair]
 
@@ -634,7 +1004,7 @@ export const getUniV3LogAdapter: any = ({ factory, poolCreatedEvent, swapEvent =
       let pairHoldersRevenueRatio = holdersRevenueRatio;
 
       // only use custom revenue ratio when revenueRatio is not set
-      if (revenueRatio === undefined && getRevenueRatio) {
+      if (revenueRatio === undefined && getRevenueRatio && !protocolFeesInSwapEvent) {
         const { _revenueRatio, _protocolRevenueRatio, _holdersRevenueRatio } = getRevenueRatio({
           options: fetchOptions,
           poolFeeTier: feeTier,
@@ -649,8 +1019,28 @@ export const getUniV3LogAdapter: any = ({ factory, poolCreatedEvent, swapEvent =
       }
 
       logs.forEach((log: any) => {
+        if (blacklistedAddressesSet) {
+          if (log.sender === undefined || log.recipient === undefined) throw new Error('blacklistedAddresses needs a swap event with sender and recipient fields')
+          if (blacklistedAddressesSet.has(log.sender.toLowerCase()) || blacklistedAddressesSet.has(log.recipient.toLowerCase())) return
+        }
         const swapFeeTier = feeTimeline ? feeAt(feeTimeline, log.blockNumber, log.logIndex) : feeTier
-        addOneToken({ chain, balances: dailyVolume, token0, token1, amount0: log.amount0, amount1: log.amount1 })
+        if (protocolFeesInSwapEvent && revenueRatio === undefined && getRevenueRatio) {
+          // the Swap log carries the protocol fee taken from the input token, so the cut in force at this swap is read from it
+          const isInput0 = BigInt(log.amount0) > 0n
+          const protocolFee = isInput0 ? log.protocolFeesToken0 : log.protocolFeesToken1
+          if (protocolFee === undefined) throw new Error('protocolFeesInSwapEvent needs a swap event with protocolFeesToken0/1 fields')
+          const inputFee = Number(isInput0 ? log.amount0 : log.amount1) * swapFeeTier
+          const ratios = getRevenueRatio({ options: fetchOptions, poolFeeTier: swapFeeTier, protocolFeeRatio: inputFee > 0 ? Number(protocolFee) / inputFee : 0 })
+          pairRevenueRatio = ratios._revenueRatio
+          pairProtocolRevenueRatio = ratios._protocolRevenueRatio
+          pairHoldersRevenueRatio = ratios._holdersRevenueRatio
+        }
+        const volLeg = addOneToken({ chain, balances: dailyVolume, token0, token1, amount0: log.amount0, amount1: log.amount1 })
+        if (trackNonCore) {
+          const poolBal = (nonCorePoolVolumes[pair] ??= createBalances())
+          poolBal.add(volLeg.token, volLeg.amount)
+          nonCoreTotal.add(volLeg.token, volLeg.amount)
+        }
         const { token: _token, amount: _feeAmount } = addOneToken({ chain, balances: swapFees, token0, token1, amount0: log.amount0.toString() * swapFeeTier, amount1: log.amount1.toString() * swapFeeTier })
 
         if (pairRevenueRatio || pairRevenueRatio === 0) {
@@ -668,6 +1058,7 @@ export const getUniV3LogAdapter: any = ({ factory, poolCreatedEvent, swapEvent =
         }
       })
     })
+    if (skipPoolFilter) await assertSafeNonCoreVolume({ chain, factory, nonCoreTotal, nonCorePoolVolumes, pairObject })
 
     if (customLogic) {
       return customLogic({ pairObject, dailyVolume, dailyFees: swapFees, filteredPairs, fetchOptions })
@@ -698,6 +1089,8 @@ type UniV2Config = {
   stableFees?: number,
   voter?: string,
   maxPairSize?: number,
+  // pairs pooling less than this USD value are skipped (default 200)
+  minUSDValue?: number,
   customLogic?: any,
   start?: string,
   blacklistedAddresses?: string[],
@@ -706,16 +1099,26 @@ type UniV2Config = {
   protocolRevenueRatio?: number,
   holdersRevenueRatio?: number,
   blacklistPools?: Array<string>,
+  whitelistPools?: Array<string>, // non-core pools allowed to exceed the $1M volume guard when filterPools is skipped
   blacklistTokens?: Array<string>, // pairs holding any of these tokens are skipped
   allowReadPairs?: boolean;
   enforceBalanceFailureRatio?: boolean;
   // value pairs from their Sync reserves instead of balanceOf at the window's block, for chains whose RPCs have no archive state
   useSyncReserves?: boolean;
+  // fetch Sync/Swap logs with one topic scan per window kept to the factory's pairs, not one getLogs per pair:
+  // for quiet chains off the logs indexer whose public RPCs reject a burst of per-pair requests
+  scanLogsByTopic?: boolean;
+  // plain UniV2 fork: skip the stable() probe, for chains whose RPC reports its reverts in a form the sdk treats as an RPC failure
+  noStablePairs?: boolean;
+  // read each pair's own fee at the window end, for forks whose pairs can override the factory's stable/volatile fee
+  pairFee?: { abi: string, denominator: number };
 }
 
 export interface UniGetRevenueRatioProps {
   options: FetchOptions;
   poolFeeTier: number;
+  // protocolFeesInSwapEvent: share of this swap's fee the protocol took, read from the Swap log
+  protocolFeeRatio?: number;
   protocolFeeRatioToken0?: number;
   protocolFeeRatioToken1?: number;
   // Algebra community fee, as a share of the pool's swap fees
@@ -724,6 +1127,7 @@ export interface UniGetRevenueRatioProps {
 
 type UniV3Config = {
   factory: string,
+  extraKey?: string,
   poolCreatedEvent?: string,
   swapEvent?: string,
   customLogic?: any,
@@ -738,7 +1142,9 @@ type UniV3Config = {
   start?: string,
   deadFrom?: string,
   blacklistPools?: Array<string>,
+  whitelistPools?: Array<string>, // non-core pools allowed to exceed the $1M volume guard when filterPools is skipped
   blacklistTokens?: Array<string>, // pools holding any of these tokens are skipped
+  blacklistedAddresses?: string[], // swaps whose sender or recipient is listed are skipped (volume and fees)
   pools?: string[], // alternative to providing factory
   dynamicProtocolFees?: boolean,
   // read each Algebra pool's community fee and pass it to getRevenueRatio
@@ -746,6 +1152,10 @@ type UniV3Config = {
   // for chains whose public RPCs keep no historical state, so no eth_call at the window block works: skips the pooled-balance
   // filter and counts the core-asset leg of swaps in every factory pool holding a core asset (pool list + swap logs only)
   noStateReads?: boolean,
+  // PancakeV3: the Swap event logs the protocol fee taken per swap; getRevenueRatio is called per swap with protocolFeeRatio
+  protocolFeesInSwapEvent?: boolean,
+  // fetch Swap logs with one topic scan per window kept to the factory's pairs, not one getLogs per pool (defaults to true on small off-indexer chains)
+  scanLogsByTopic?: boolean,
 
   // support to get custom revenue ratio from given pool fee tier
   getRevenueRatio?: (props: UniGetRevenueRatioProps) => { _revenueRatio: number, _protocolRevenueRatio?: number, _holdersRevenueRatio?: number };

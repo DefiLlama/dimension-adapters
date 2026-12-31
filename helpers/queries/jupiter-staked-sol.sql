@@ -33,10 +33,12 @@ WITH
             AND c.call_block_date >= DATE '2024-06-09'
         GROUP BY 1
     ),
+    -- the validator's priority fee payers, the same list as JUPSOL_PRIORITY_FEE_PAYERS in the adapter
     priority AS (
         SELECT CAST(call_block_time AS DATE) AS day, SUM(lamports) / 1e9 AS priority_sol
         FROM system_program_solana.system_program_call_transfer
-        WHERE account_from IN ('JUPiTERrZqgf1jUyR7dSkhMx4Kn2qJyekWsg3LT1h4b', 'JUPiTERkf97eKN222JwY7bkpWuJnwqKtT44fsbJfhkr')
+        WHERE account_from IN ('JupRhwjrF5fAcs6dFhLH59r3TJFvbcyLP2NRM8UGH9H', 'JupmVLmA8RoyTUbTMMuTtoPWHEiNQobxgTeGTrPNkzT',
+                'JUPiTERrZqgf1jUyR7dSkhMx4Kn2qJyekWsg3LT1h4b', 'JUPiTERkf97eKN222JwY7bkpWuJnwqKtT44fsbJfhkr', 'EnGeFpoNL9m5rwE9MYTJimwanoouvwggcVfr6Ewdx8K')
             AND account_to = 'FMAWbzuxsgbgndArunedwxXPA6sweaVUGGgadCpSxau2'
             AND call_block_date >= DATE '2024-06-09'
         GROUP BY 1

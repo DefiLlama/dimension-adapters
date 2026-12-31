@@ -1,6 +1,3 @@
-// Changes to this adapter's revenue methodology require further approval before merging:
-// a Trueo market depends on this data.
-
 import ADDRESSES from '../../helpers/coreAssets.json'
 import { cache } from "@defillama/sdk"
 import { CHAIN } from "../../helpers/chains"
@@ -189,6 +186,7 @@ const fetch = async (options: FetchOptions) => {
 }
 
 const adapter: SimpleAdapter = {
+  note: "Changes to this adapter's revenue methodology require further approval before merging: a Trueo market depends on this data.",
   version: 2,
   pullHourly: true,
   fetch,

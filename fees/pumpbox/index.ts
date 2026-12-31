@@ -1,13 +1,12 @@
 import type { Adapter, FetchOptions } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import ADDRESSES from '../../helpers/coreAssets.json';
-import { addTokensReceived } from "../../helpers/token";
 import { PHYSICAL_CARD_COSTS } from "../../helpers/physicalCards";
+import { SCRIPTED_WALLETS } from "./scriptedWallets";
 
 type PumpBoxChainConfig = {
   checkout: string;
   paymentToken: string;
-  subscriptionReceiver: string;
   start: string;
 };
 
@@ -17,9 +16,6 @@ const CONFIG: Record<string, PumpBoxChainConfig> = {
     // https://basescan.org/address/0x64FEeB41A17Dd29b9BAF6d45Ca2d359aE55d8C68
     checkout: "0x64FEeB41A17Dd29b9BAF6d45Ca2d359aE55d8C68",
     paymentToken: ADDRESSES.base.USDC,
-    // PumpBox treasury / PumpDaily subscription receiver on Base:
-    // https://basescan.org/address/0x646308ef20fb48101662dda0fb2dc7c677bc1b59
-    subscriptionReceiver: "0x646308ef20fb48101662dda0fb2dc7c677bc1b59",
     start: "2026-06-01",
   },
   [CHAIN.ROBINHOOD]: {
@@ -27,9 +23,6 @@ const CONFIG: Record<string, PumpBoxChainConfig> = {
     // https://robinhoodchain.blockscout.com/address/0x641c14BB5DeBE0a5e22546f48292c388e42459db
     checkout: "0x641c14BB5DeBE0a5e22546f48292c388e42459db",
     paymentToken: ADDRESSES.robinhood.USDG,
-    // PumpBox treasury / PumpDaily subscription receiver on Robinhood Chain:
-    // https://robinhoodchain.blockscout.com/address/0x646308ef20fb48101662dda0fb2dc7c677bc1b59
-    subscriptionReceiver: "0x646308ef20fb48101662dda0fb2dc7c677bc1b59",
     start: "2026-08-13",
   },
 };
@@ -39,8 +32,7 @@ const OPEN_BOX_REQUESTED =
 
 const BUYBACK_EXECUTED = "event BuybackExecuted(address indexed seller, uint256 indexed tokenId, uint256 buybackPrice)";
 
-const isSubscriptionFee = (checkout: string) => (log: any) =>
-  (log.from_address ?? log.from ?? "").toLowerCase() !== checkout.toLowerCase();
+const isRealUser = (wallet: string) => !SCRIPTED_WALLETS.has(wallet.toLowerCase());
 
 const fetch = async (options: FetchOptions) => {
   const { getLogs, createBalances } = options;
@@ -61,26 +53,16 @@ const fetch = async (options: FetchOptions) => {
     eventAbi: BUYBACK_EXECUTED,
   });
 
-  const subscriptionFees = await addTokensReceived({
-    options,
-    tokens: [config.paymentToken],
-    target: config.subscriptionReceiver,
-    logFilter: isSubscriptionFee(config.checkout),
-  });
-
-  for (const log of boxOpenedLogs) {
+  for (const log of boxOpenedLogs.filter((log) => isRealUser(log.user))) {
     dailyVolume.add(config.paymentToken, log.paidAmount);
     dailyFees.add(config.paymentToken, log.paidAmount, "Box Opening Fees");
     dailyRevenue.add(config.paymentToken, log.paidAmount, "Box Opening Fees");
   }
 
-  for (const log of buybackLogs) {
+  for (const log of buybackLogs.filter((log) => isRealUser(log.seller))) {
     dailyFees.add(config.paymentToken, -1 * Number(log.buybackPrice), "Buyback Spends");
     dailyRevenue.add(config.paymentToken, -1 * Number(log.buybackPrice), "Buyback Spends");
   }
-
-  dailyFees.addBalances(subscriptionFees, "Subscription Fees");
-  dailyRevenue.addBalances(subscriptionFees, "Subscription Fees");
 
   return {
     dailyVolume,
@@ -91,27 +73,24 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Volume: "All USDC payments made by users when opening blind boxes. Each box has a fixed USDC price; users pay price × quantity.",
-  Fees: "USDC paid by users to request blind box openings plus PumpDaily subscriptions, net of buyback spends.",
-  Revenue: "USDC paid by users to request blind box openings plus PumpDaily subscriptions, net of buyback spends.",
-  ProtocolRevenue: "USDC paid by users to request blind box openings plus PumpDaily subscriptions, net of buyback spends.",
+  Volume: "What users pay to open mystery boxes. Excludes boxes opened by automated wallets, most of them funded from PumpBox's own treasury.",
+  Fees: "What users pay to open mystery boxes, minus what PumpBox pays to buy prizes back. Excludes automated wallets, most of them funded from PumpBox's own treasury, and PumpDaily subscriptions, which were almost entirely paid by those wallets.",
+  Revenue: "What users pay to open mystery boxes, minus what PumpBox pays to buy prizes back, all kept by PumpBox. Excludes automated wallets, most of them funded from PumpBox's own treasury, and PumpDaily subscriptions, which were almost entirely paid by those wallets.",
+  ProtocolRevenue: "What users pay to open mystery boxes, minus what PumpBox pays to buy prizes back, all sent to PumpBox's treasury. Excludes automated wallets, most of them funded from PumpBox's own treasury, and PumpDaily subscriptions, which were almost entirely paid by those wallets.",
 };
 
 const breakdownMethodology = {
   Fees: {
-    "Box Opening Fees": "USDC paid by users to request blind box openings. The checkout contract escrows USDC and transfers it to the payment receiver upon fulfillment.",
-    "Subscription Fees": "USDC paid by users for PumpDaily subscriptions via direct transfers to the protocol treasury.",
-    "Buyback Spends": "USDC spent by the protocol on box buybacks.",
+    "Box Opening Fees": "What users pay to open mystery boxes, excluding automated wallets.",
+    "Buyback Spends": "What PumpBox pays users to buy prizes back, excluding automated wallets.",
   },
   Revenue: {
-    "Box Opening Fees": "USDC paid by users to request blind box openings.",
-    "Subscription Fees": "USDC paid by users for PumpDaily subscriptions.",
-    "Buyback Spends": "USDC spent by the protocol on box buybacks.",
+    "Box Opening Fees": "What users pay to open mystery boxes, excluding automated wallets.",
+    "Buyback Spends": "What PumpBox pays users to buy prizes back, excluding automated wallets.",
   },
   ProtocolRevenue: {
-    "Box Opening Fees": "USDC paid by users to request blind box openings.",
-    "Subscription Fees": "USDC paid by users for PumpDaily subscriptions.",
-    "Buyback Spends": "USDC spent by the protocol on box buybacks.",
+    "Box Opening Fees": "What users pay to open mystery boxes, excluding automated wallets.",
+    "Buyback Spends": "What PumpBox pays users to buy prizes back, excluding automated wallets.",
   },
 };
 

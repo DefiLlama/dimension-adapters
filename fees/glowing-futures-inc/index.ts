@@ -1,0 +1,127 @@
+import ADDRESSES from "../../helpers/coreAssets.json";
+import { FetchOptions, SimpleAdapter } from "../../adapters/types";
+import { CHAIN } from "../../helpers/chains";
+
+const USDG = ADDRESSES.robinhood.USDG;
+const WETH = ADDRESSES.robinhood.WETH;
+const CAPS = "0xA8614a2307c7Abb82Db0AB5193391deD5Beb6eF9";
+const MINE = "0x01AFa96Afccde2039073039B00A9631b74aE7465";
+const FEE_SPLITTER = "0xF0B86628962695C6cb2d8c4f01e711E3fef3A264";
+const POOL_MANAGER = "0x8366a39CC670B4001A1121B8F6A443A643e40951";
+const POOL_ID = "0x6cd3a046a0c44dfd348c3874f4b4aac9f5eecb5f9034a3ac71f84dbdc4d6b560";
+const SWAP_TOPIC = "0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f";
+const swapEvent = "event Swap(bytes32 indexed id, address indexed sender, int128 amount0, int128 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick, uint24 fee)";
+const GLAZECORP_SWAP_SHARE_BPS = 3000n;
+const wethIsCurrency0 = WETH.toLowerCase() < CAPS.toLowerCase();
+
+const fetch = async (options: FetchOptions) => {
+  const dailyFees = options.createBalances();
+  const dailyRevenue = options.createBalances();
+  const dailyProtocolRevenue = options.createBalances();
+  const dailyHoldersRevenue = options.createBalances();
+  const dailySupplySideRevenue = options.createBalances();
+
+  const [protocolLogs, creatorLogs, fundLogs, swapLogs] = await Promise.all([
+    options.getLogs({ target: MINE, eventAbi: "event ProtocolFeeAccrued(address indexed beneficiary, uint256 indexed epochId, uint256 amount)" }),
+    options.getLogs({ target: MINE, eventAbi: "event CreatorFeeAccrued(address indexed beneficiary, uint256 indexed epochId, uint256 amount)" }),
+    options.getLogs({ target: MINE, eventAbi: "event RevenueDeposited(uint256 indexed epochId, address indexed revenueRouter, uint256 amount)" }),
+    options.getLogs({ target: POOL_MANAGER, eventAbi: swapEvent, topics: [SWAP_TOPIC, POOL_ID] as any }),
+  ]);
+
+  fundLogs.forEach((log: any) => {
+    dailyFees.add(USDG, log.amount, "Mining Fees To The Fund");
+    dailyRevenue.add(USDG, log.amount, "Mining Fees To The Fund For CAPS Holders");
+    dailyHoldersRevenue.add(USDG, log.amount, "Mining Fees To The Fund For CAPS Holders");
+  });
+
+  protocolLogs.forEach((log: any) => {
+    dailyFees.add(USDG, log.amount, "Mining Fees To GlazeCorp");
+    dailySupplySideRevenue.add(USDG, log.amount, "Mining Fees To GlazeCorp");
+  });
+
+  let creatorFeesToSplitter = 0n;
+  creatorLogs.forEach((log: any) => {
+    dailyFees.add(USDG, log.amount, "Mining Creator Fees");
+    if (log.beneficiary.toLowerCase() === FEE_SPLITTER.toLowerCase()) {
+      creatorFeesToSplitter += BigInt(log.amount);
+    } else {
+      dailyRevenue.add(USDG, log.amount, "Mining Creator Fees To The Team");
+      dailyProtocolRevenue.add(USDG, log.amount, "Mining Creator Fees To The Team");
+    }
+  });
+
+  if (creatorFeesToSplitter > 0n) {
+    const jackpotShareBps = BigInt(await options.api.call({ target: FEE_SPLITTER, abi: "uint256:jackpotShareBps" }));
+    const toJackpot = creatorFeesToSplitter * jackpotShareBps / 10_000n;
+    dailySupplySideRevenue.add(USDG, toJackpot, "Mining Creator Fees To The Shift Jackpot");
+    dailyRevenue.add(USDG, creatorFeesToSplitter - toJackpot, "Mining Creator Fees To CAPS Stakers");
+    dailyHoldersRevenue.add(USDG, creatorFeesToSplitter - toJackpot, "Mining Creator Fees To CAPS Stakers");
+  }
+
+  swapLogs.forEach((log: any) => {
+    const wethAmount = BigInt(wethIsCurrency0 ? log.amount0 : log.amount1);
+    const fee = (wethAmount < 0n ? -wethAmount : wethAmount) * BigInt(log.fee) / 1_000_000n;
+    const toGlazeCorp = fee * GLAZECORP_SWAP_SHARE_BPS / 10_000n;
+    dailyFees.add(WETH, fee, "CAPS Swap Fees");
+    dailySupplySideRevenue.add(WETH, toGlazeCorp, "CAPS Swap Fees To GlazeCorp");
+    dailyRevenue.add(WETH, fee - toGlazeCorp, "CAPS Swap Fees To The Team");
+    dailyProtocolRevenue.add(WETH, fee - toGlazeCorp, "CAPS Swap Fees To The Team");
+  });
+
+  return { dailyFees, dailyUserFees: dailyFees, dailyRevenue, dailyProtocolRevenue, dailyHoldersRevenue, dailySupplySideRevenue };
+};
+
+const methodology = {
+  Fees: "Mining payments other than the 80% passed to the outgoing miner (the fund's 17.5%, the 2% creator fee and the 0.5% GlazeCorp fee), plus the 1% swap fee on the CAPS/WETH pool.",
+  UserFees: "Mining payments and swap fees paid by users, excluding the 80% of each mining payment that goes to the outgoing miner.",
+  Revenue: "The fund's share of each mining payment, the part of the creator fee kept by the team or paid to CAPS stakers, and 70% of swap fees.",
+  ProtocolRevenue: "The creator fee while it went to the team wallet (until 29 Nov 2026) and 70% of swap fees on the CAPS/WETH pool.",
+  HoldersRevenue: "The fund's 17.5% of each mining payment, used to buy assets that CAPS holders can redeem pro rata, and the creator fee streamed in USDG to CAPS stakers in the Employee Pension.",
+  SupplySideRevenue: "The 0.5% GlazeCorp fee on mining payments, 30% of swap fees paid to GlazeCorp, and the share of the creator fee paid out by the Shift Jackpot to miners.",
+};
+
+const breakdownMethodology = {
+  Fees: {
+    "Mining Fees To The Fund": "17.5% of each mining payment, in USDG, sent to the fund (all of the payment above the fees when there is no outgoing miner).",
+    "Mining Creator Fees": "The 2% creator fee on each mining payment, in USDG.",
+    "Mining Fees To GlazeCorp": "The 0.5% GlazeCorp protocol fee on each mining payment.",
+    "CAPS Swap Fees": "The 1% swap fee on the CAPS/WETH Uniswap v4 pool, counted when each swap happens, valued on the WETH side.",
+  },
+  UserFees: {
+    "Mining Fees To The Fund": "Paid by miners and sent to the fund.",
+    "Mining Creator Fees": "Paid by miners as the creator fee.",
+    "Mining Fees To GlazeCorp": "Paid by miners as the GlazeCorp protocol fee.",
+    "CAPS Swap Fees": "Paid by traders on the CAPS/WETH pool.",
+  },
+  Revenue: {
+    "Mining Fees To The Fund For CAPS Holders": "17.5% of each mining payment, sent to the fund, which buys tokenized stocks, CAPS buybacks and CAPS/WETH liquidity held for CAPS holders.",
+    "Mining Creator Fees To CAPS Stakers": "The pension's share of the creator fee (currently half), streamed in USDG to CAPS stakers.",
+    "Mining Creator Fees To The Team": "The creator fee while it was paid to the team wallet (until 29 Nov 2026).",
+    "CAPS Swap Fees To The Team": "70% of swap fees on the CAPS/WETH pool, paid to the team wallet.",
+  },
+  ProtocolRevenue: {
+    "Mining Creator Fees To The Team": "The creator fee while it was paid to the team wallet (until 29 Nov 2026).",
+    "CAPS Swap Fees To The Team": "70% of swap fees on the CAPS/WETH pool, paid to the team wallet.",
+  },
+  HoldersRevenue: {
+    "Mining Fees To The Fund For CAPS Holders": "17.5% of each mining payment, sent to the fund, which buys assets CAPS holders can redeem pro rata.",
+    "Mining Creator Fees To CAPS Stakers": "The pension's share of the creator fee (currently half), streamed in USDG to CAPS stakers.",
+  },
+  SupplySideRevenue: {
+    "Mining Fees To GlazeCorp": "The 0.5% GlazeCorp protocol fee on each mining payment.",
+    "Mining Creator Fees To The Shift Jackpot": "The jackpot's share of the creator fee (currently half), paid to a randomly drawn miner.",
+    "CAPS Swap Fees To GlazeCorp": "30% of swap fees on the CAPS/WETH pool, paid to GlazeCorp.",
+  },
+};
+
+const adapter: SimpleAdapter = {
+  version: 2,
+  pullHourly: true,
+  fetch,
+  chains: [CHAIN.ROBINHOOD],
+  start: "2026-11-18",
+  methodology,
+  breakdownMethodology,
+};
+
+export default adapter;

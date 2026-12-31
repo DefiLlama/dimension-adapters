@@ -1,6 +1,8 @@
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
+import ADDRESSES from "../../helpers/coreAssets.json";
 import { getDefaultDexTokensBlacklisted } from "../../helpers/lists";
+import { isCoreAsset } from "../../helpers/prices";
 import { formatAddress } from "../../utils/utils";
 
 // https://api.dodoex.io/dodo-contract/list
@@ -36,6 +38,9 @@ const config: any = {
       "0xA103206E7f19d1C1c0e31eFC4DFc7b299630F100",
       "0x46AFE01D758a46d64c7d8E0791314D5db3E2e683",
       "0x3a64Ec3606FF7310E8fAd6FcC008e39705fB496d",
+    ],
+    blacklistTokens: [
+      "0xb4e876f6c9d5ba104112d222083527b1dad17103", // VOLLAR - collapsed on chain 2026-11-22, the price service kept its pre-crash quote until 2026-11-23 04:08 UTC
     ],
   },
   [CHAIN.BOBA]: {
@@ -125,18 +130,23 @@ const abis = {
     "event OrderHistory (address fromToken, address toToken, address sender, uint256 fromAmount, uint256 returnAmount)",
 };
 
+const isNativeOrCore = (chain: string, asset: string) =>
+  asset === ADDRESSES.null || asset.toLowerCase() === ADDRESSES.GAS_TOKEN_2 || isCoreAsset(chain, asset);
+
 const fetch = async (
   { createBalances, getLogs, chain }: FetchOptions
 ) => {
   const dailyVolume = createBalances();
-  const blacklistTokens = getDefaultDexTokensBlacklisted(chain)
+  const blacklistTokens = getDefaultDexTokensBlacklisted(chain).concat((config[chain].blacklistTokens ?? []).map(formatAddress))
   const logs = (await getLogs({
     targets: config[chain].DODOFeeRouteProxys,
     eventAbi: abis.OrderHistory,
   }))
     .filter(log => !blacklistTokens.includes(formatAddress(log.fromToken)) && !blacklistTokens.includes(formatAddress(log.toToken)))
   logs.forEach((log: any) => {
-    dailyVolume.add(log.fromToken, log.fromAmount);
+    // book the native/core side, so a mispriced thin token can't inflate the day
+    if (isNativeOrCore(chain, log.fromToken)) dailyVolume.add(log.fromToken, log.fromAmount);
+    else if (isNativeOrCore(chain, log.toToken)) dailyVolume.add(log.toToken, log.returnAmount);
   });
   return { dailyVolume };
 };
@@ -149,10 +159,15 @@ Object.keys(config).forEach(
   (chain) => ((adapter_agg.adapter as any)[chain] = { fetch, start: "2024-08-01", deadFrom: config[chain].deadFrom })
 );
 
+const methodology = {
+  Volume: "Volume is counted from OrderHistory events of DODO's fee route proxies, on the native or core-asset side of each swap. Swaps where neither side is native or a core asset are not counted.",
+};
+
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
   adapter: adapter_agg.adapter,
+  methodology,
 };
 
 export default adapter;
