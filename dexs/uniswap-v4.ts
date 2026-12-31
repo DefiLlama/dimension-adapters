@@ -73,7 +73,8 @@ interface IUniswapConfig {
   source: 'LOGS';
   start: string;
   blacklistPoolIds?: Array<string>;
-  blacklistSenders?: Array<string>;
+  blacklistSenderDeployers?: Array<string>;
+  blacklistPoolDeployers?: Array<string>;
   blacklistTxTo?: Array<string>;
 }
 
@@ -101,6 +102,7 @@ const Configs: Record<string, IUniswapConfig> = {
       '0xab3c835c894b0fabcf7d2f44a6322217deceb6b6e5f7b0a7706a9d085935539f', //TARA/USDC
       '0x3A1687AF1B8C0ABAA67BE1F17DF378CA69BDA27C2EEA008BCD7BF30A3D293EA0', //DOT/USDC
     ],
+    blacklistTxTo: ['0xcc856ec1175464e6ddb101a9d34099f596c16c73'], // the Base operator below, since 2026-12-27
   },
   [CHAIN.UNICHAIN]: {
     poolManager: '0x1f98400000000000000000000000000000000004',
@@ -127,6 +129,10 @@ const Configs: Record<string, IUniswapConfig> = {
       '0xb4a1490b82a6102f093a655d121717bb42f7da39',
       '0xae3cb1bd566a87b8d663e2e567594dd6e5303597',
       '0xadbd859297f45fc90f5e27fe910a5a6d9ded2e59',
+      // Other operators, same setup
+      '0xe264430807f0b62688420ac17faad06b3ed40873', // its deployer's 0xf4ff6e74.. funded 194 of the liquidity wallets
+      '0x0c1c68713d64e28aa2ed1a6ecef05c551d66eabb', // one sender funded 960 of its 965 trading wallets
+      '0x987c68e7e84ffef3f9a8980aa6bb470b72ed9eb3', // same deployer as 0x0c1c6871..
     ],
   },
   [CHAIN.ARBITRUM]: {
@@ -164,6 +170,14 @@ const Configs: Record<string, IUniswapConfig> = {
     source: 'LOGS',
     positionManager: '0x1b35d13a2e2528f192637f14b05f0dc0e7deb566',
     start: '2025-01-29',
+    // One deployer; its 0xf07b210c.. funded 7,487 of the 9,354 wallets trading through these two
+    blacklistTxTo: [
+      '0xd451ca013592ea1b90a1666f05864f6a28440f1c',
+      '0xc841fb97a61111589ff7ced0451a8c9f752b692f',
+    ],
+    // Deploys the launchers and hooks of ~3,700 pools since 2026-12-25 and replaces them every few days. 99.9% of the volume is
+    // the pool creators and ~120 wallets that each trade 100+ of the pools and end flat. Same operator as on X Layer below.
+    blacklistPoolDeployers: ['0x2b8ba315062f35b3c34c3a651cc2dc4bd9ffdae7'],
   },
   [CHAIN.SONEIUM]: {
     poolManager: '0x360e68faccca8ca495c1b759fd9eee466db9fb32',
@@ -182,26 +196,13 @@ const Configs: Record<string, IUniswapConfig> = {
     source: 'LOGS',
     positionManager: '0x7a4a5c919ae2541aed11041a1aeee68f1287f95b',
     start: '2025-01-24',
-    // Router contracts that only carry paired-EOA round trips through the BSC USDT/USDC pools
-    // 0x628e…/0xf8c7…/0x8321…: $192.1M of the $212.7M 2026-12-20 volume and $48.6M-$108.2M/day
-    // on 2026-12-13..2026-12-19. Other users of those pools are organic, so skip these callers only.
-    blacklistSenders: [
-      '0x80a4db534975a6e9c1f03541ded2d04341dbb818',
-      '0x87cfd82fe78b79d2294f6af6f11d9f5484fde6c5',
-      '0x3a026235ed092619f22aba8d22b4a28cee0aa024',
-      // Contracts that replaced them for the same round trips in the same pools, first swaps
-      // 2026-12-22..2026-12-28: about $490M of BSC volume in that week.
-      '0xbab4e36ae8af0b4336b528c38f1eedcaca9ce507',
-      '0xe8db90bfb0282fafd8f71aea26db0322ff6a1686',
-      '0x452b3495b3cd43316208dba39b432a40046e425f',
-      '0x780720f46b3931c51fb08740f1cc6e2806e4d561',
-      '0x812311b39bd0c657a5dba7d697549a50936fd944',
-      '0x9931dcfcd7e7c5f4a58dcdd72c80c8e37ad58887',
-      '0x7b08ac79285777140513a7f3f231711c6c925d67',
-      '0x57665b8c0a20bb7f1f36e3f44d643e8b21657cbb',
-      '0x2271e1e75035b920c61649dfa97993666edc5bb4',
-      '0x5cf7b61dff91cfb707e5691507fda3ec41c2507f',
-      '0xd9cce148053c04ea216960c66c57b94a49bb2802',
+    // Wallets that deploy a new router contract every few days for the same same-block round trips through the
+    // USDT/USDC pools: $2.1B of volume since 2026-12-13. Other users of those pools are organic, so only swaps
+    // sent by these wallets' contracts are skipped.
+    blacklistSenderDeployers: [
+      '0x5801e808c1a6febd2b697e7217c011e26703c332',
+      '0x5a8b4ce875d389430d88e718b5107b311bf3aec9',
+      '0xfa9d84063cf66cb4c22ccbfeb46bc501aba93347',
     ],
   },
   [CHAIN.MONAD]: {
@@ -214,7 +215,8 @@ const Configs: Record<string, IUniswapConfig> = {
     poolManager: '0x360E68faCcca8cA495c1B759Fd9EEe466db9FB32',
     source: 'LOGS',
     positionManager: '0xcf1eafc6928dc385a342e7c6491d371d2871458b',
-    start: '2026-01-07'
+    start: '2026-01-07',
+    blacklistPoolDeployers: ['0x2d83eb8ec3fb55f8236888ed90b58a20e74a62cb'], // see Ink, since 2026-12-28
   },
   [CHAIN.CELO]: {
     poolManager: '0x288dc841a52fca2707c6947b3a777c5e56cd87bc',
@@ -247,12 +249,25 @@ const Configs: Record<string, IUniswapConfig> = {
       '0x4a11435798bc4dcba6308f8c8f3bed41c9cef8f05037abc0187b1023569b98cc', // HPHONE/ETH, 0.0001% fee
       '0x8468662bb6410e5e12c49459b563a8ac56be1295f2bb964f200c3852da49f1a2', // HINE/ETH, 0.0001% fee
     ],
+    // Contracts whose operator funds the trading wallets, and for most of them the pools' liquidity wallets too
+    blacklistTxTo: [
+      '0xcc856ec1175464e6ddb101a9d34099f596c16c73', // the Base operator above, since 2026-12-28
+      '0xd6d35b56237a05afd4cd7e441226fefc3f78c4e6', // 0xf341c935.. (same deployer) funded all 2,550 trading and 153 liquidity wallets
+      '0x41a0efd33ecd5cd5855164d192b467834c40185a', // one sender funded 1,878 of 1,908 trading wallets within 10 minutes
+      '0x1cbaf24d53fe930fce8eff149fa797d2611da149', // funded 839 liquidity wallets itself
+      '0x64b0c90355123c5f518e8154b1f71add2ff3b18b', // 3,361 of 3,381 trading wallets funded within 8 minutes
+      '0x80e49ed118b932d9538ec817ef8b29fbac31e080', // its deployer funded 1,447 trading wallets
+      '0x7feb3ecbacbd0cc23ec46659d541636d58749a97', // same deployer as 0x80e49ed1..
+      '0x85ce78329f7449fde7c46658bf646b1cedb59858', // same deployer as 0x80e49ed1..
+      '0x75379d5d2ea4c98aeaa57f32e233707550ab03f0', // its deployer funded liquidity wallets
+    ],
   },
   [CHAIN.ARC]: {
     poolManager: '0x8366a39cc670b4001a1121b8f6a443a643e40951',
     positionManager: '0x6049c9a0e26405c0985f9e3685c87d0ae917f82b',
     source: 'LOGS',
     start: '2026-05-28',
+    blacklistTxTo: ['0x934412cf3a409f009e8c4cc546a4bc03c300e51f'], // funded all 100 trading and 413 liquidity wallets it used on 2026-12-23 to 2026-12-25
   },
   [CHAIN.ELYSIUM]: {
     poolManager: '0xE2e105d3F7209A9DA11f83cCf3E7398a753823F1',
@@ -382,6 +397,9 @@ const UNREGISTERED_POOL_MIN_WALLETS = 20;
 // Until 2026-12-27 the operator on Base sold through the public router, so its contracts carry only about half of a pool's volume.
 const BLACKLIST_TX_TO_SHARE = 0.25;
 
+// First contract of the blacklistPoolDeployers. Bounds the Dune scans, move it back when adding an older deployer.
+const POOL_DEPLOYERS_SINCE = '2026-12-25';
+
 // uniswap_v4_multichain's own chain slugs. Chains absent from Dune (zora,
 // blast, soneium, megaeth) simply get no filter.
 const DUNE_CHAIN: Record<string, string> = {
@@ -412,8 +430,19 @@ const prefetch: any = async (options: FetchOptions) => {
   const chains = Object.values(DUNE_CHAIN).map(c => `'${c}'`).join(',');
   const isBlacklistedTxTo = Object.entries(Configs).filter(([, config]) => config.blacklistTxTo)
     .map(([chain, config]) => `(chain = '${DUNE_CHAIN[chain]}' AND evt_tx_to IN (${config.blacklistTxTo!.join(',')}))`).join(' OR ') || 'false';
+  const poolDeployerContracts = Object.entries(Configs).filter(([, config]) => config.blacklistPoolDeployers)
+    .map(([chain, config]) => `SELECT '${DUNE_CHAIN[chain]}' AS chain, t.address
+      FROM ${DUNE_CHAIN[chain]}.transactions x JOIN ${DUNE_CHAIN[chain]}.creation_traces t ON t.tx_hash = x.hash
+      WHERE x."from" IN (${config.blacklistPoolDeployers!.join(',')})
+        AND x.block_time >= TIMESTAMP '${POOL_DEPLOYERS_SINCE}' AND t.block_time >= TIMESTAMP '${POOL_DEPLOYERS_SINCE}'`).join(' UNION ALL ');
   const fullQuery = `
-    WITH eoa_ev AS (
+    WITH operator_pools AS (
+      SELECT DISTINCT i.chain, i.id
+      FROM uniswap_v4_multichain.poolmanager_evt_initialize i
+      JOIN (${poolDeployerContracts}) c ON c.chain = i.chain AND c.address IN (i.hooks, i.evt_tx_to)
+      WHERE i.evt_block_time >= TIMESTAMP '${POOL_DEPLOYERS_SINCE}'
+    ),
+    eoa_ev AS (
       SELECT chain, id, evt_tx_from, COUNT(*) AS trades,
         SUM(CAST(ABS(amount0) AS DOUBLE)) AS amount0, SUM(CAST(ABS(amount1) AS DOUBLE)) AS amount1,
         SUM(IF(${isBlacklistedTxTo}, CAST(ABS(amount0) AS DOUBLE), 0)) AS blacklisted_amount0
@@ -441,7 +470,7 @@ const prefetch: any = async (options: FetchOptions) => {
         AND block_time < from_unixtime(${dayStart + 86400})
       GROUP BY blockchain, maker
     )
-    SELECT ev.chain, CAST(ev.id AS VARCHAR) AS id, ev.eoas, ev.is_blacklisted OR (((
+    SELECT ev.chain, CAST(ev.id AS VARCHAR) AS id, ev.eoas, ev.is_blacklisted OR op.id IS NOT NULL OR (((
       ev.trades >= ${WASH_MIN_TRADES}
       AND ev.trades / CAST(ev.eoas AS DOUBLE) >= ${WASH_TRADES_PER_EOA}
     ) OR (
@@ -458,9 +487,20 @@ const prefetch: any = async (options: FetchOptions) => {
     ) AS is_wash
     FROM ev
     LEFT JOIN usd u ON u.blockchain = ev.chain AND u.maker = ev.id
-    WHERE ev.eoas >= ${UNREGISTERED_POOL_MIN_WALLETS} OR ev.trades >= ${WASH_USD_MIN_TRADES_PER_EOA} OR ev.is_blacklisted`;
+    LEFT JOIN operator_pools op ON op.chain = ev.chain AND op.id = ev.id
+    WHERE ev.eoas >= ${UNREGISTERED_POOL_MIN_WALLETS} OR ev.trades >= ${WASH_USD_MIN_TRADES_PER_EOA} OR ev.is_blacklisted OR op.id IS NOT NULL`;
 
-  const rows: any[] = await queryDune('3996608', { fullQuery }, options);
+  const deployers = Object.entries(Configs).filter(([, config]) => config.blacklistSenderDeployers);
+  const deployersQuery = deployers.map(([chain, config]) => `SELECT '${chain}' AS chain, CAST(address AS VARCHAR) AS address
+    FROM ${DUNE_CHAIN[chain]}.creation_traces WHERE "from" IN (${config.blacklistSenderDeployers!.join(',')})`).join(' UNION ALL ');
+  // extraUIDKey keeps DUNE_BULK_MODE from UNION ALLing the two different-shaped queries
+  const [rows, senders]: any[][] = await Promise.all([
+    queryDune('3996608', { fullQuery }, options),
+    queryDune('3996608', { fullQuery: deployersQuery }, options, { extraUIDKey: 'senders' }),
+  ]);
+  const skipSenders: Record<string, Set<string>> = {};
+  for (const { chain, address } of senders) (skipSenders[chain] ??= new Set()).add(String(address).toLowerCase());
+  for (const [chain] of deployers) if (!skipSenders[chain]) throw new Error(`Uniswap v4: no contracts found for the blacklisted deployers on ${chain}`);
   const washPools: Record<string, Set<string>> = {};
   const broadPools: Record<string, Set<string>> = {};
   for (const row of rows) {
@@ -469,7 +509,7 @@ const prefetch: any = async (options: FetchOptions) => {
     if (row.is_wash) (washPools[row.chain] ??= new Set()).add(id);
     if (Number(row.eoas) >= UNREGISTERED_POOL_MIN_WALLETS) (broadPools[row.chain] ??= new Set()).add(id);
   }
-  return { washPools, broadPools };
+  return { washPools, broadPools, skipSenders };
 }
 
 async function fetch(options: FetchOptions) {
@@ -494,10 +534,10 @@ async function fetch(options: FetchOptions) {
     const liquidityLogs = await sdk.getEventLogs({ ...logParams, eventAbi: ModifyLiquidityEvent });
     // swaps the singleton settled with no tokens changing hands - see getPhantomSwapKeys
     const phantom = getPhantomSwapKeys(swapLogs, liquidityLogs);
-    const skipSenders = new Set((config.blacklistSenders ?? []).map(i => i.toLowerCase()));
+    const skipSenders: Set<string> | undefined = options.preFetchedResults?.skipSenders?.[options.chain];
     const events = swapLogs
       .filter(log => !phantom.has(phantomSwapKey(log)))
-      .filter(log => !skipSenders.has(String(log.args.sender).toLowerCase()))
+      .filter(log => !skipSenders?.has(String(log.args.sender).toLowerCase()))
       .map(log => log.args);
 
     if (events.length > 0) {
