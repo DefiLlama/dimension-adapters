@@ -1,16 +1,14 @@
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { fetchBuilderCodeDataV2 } from "../helpers/hyperliquid-v2";
-import { fetchLighterPartnerStats } from "../helpers/lighter";
+import { fetchLighterPartnerStats, LighterAccountConfig } from "../helpers/lighter";
 import { httpGet } from "../utils/fetchURL";
 
 // ATOMA (https://atoma.fi, https://x.com/atoma_fi): delta-neutral vaults and Quant Accounts, the trading bots a user
 // runs on their own exchange accounts. Every trade counted here is an order placed by ATOMA's bots, for a vault or for
 // a user account.
 //
-// Lighter and Lighter on Robinhood Chain: the orders carry ATOMA's integrator account (383032 on zkLighter, 1226 on
-// Robinhood Chain), so the volume is read from Lighter's partnerStats, from the first day it attributes volume to the
-// account.
+// Lighter partnerStats of ATOMA's integrator: 383032 (zkLighter), 1226 (Robinhood) until 2026-12-22, then 771954, 56357.
 //
 // Hyperliquid (trade[XYZ] and Entropy): the orders carry ATOMA's builder code since 2026-11-24 21:54 UTC, so the volume
 // is read from the builder data from 2026-11-25, the first full day.
@@ -31,14 +29,14 @@ interface AtomaVolumeOfDay {
 interface ChainConfig {
   start: string;
   venue: string; // the venue key of ATOMA's API
-  lighter?: { accountIndex: string; partnerStatsFrom: string };
+  lighter?: { accounts: LighterAccountConfig[]; partnerStatsFrom: string };
   hyperliquidBuilderFrom?: string;
   deadFrom?: string;
 }
 
 const chainConfig: Record<string, ChainConfig> = {
-  [CHAIN.ZK_LIGHTER]: { start: "2026-07-07", venue: "lighter", lighter: { accountIndex: "383032", partnerStatsFrom: "2026-08-01" } },
-  [CHAIN.ROBINHOOD]: { start: "2026-08-12", venue: "lighter_rh", lighter: { accountIndex: "1226", partnerStatsFrom: "2026-08-12" } },
+  [CHAIN.ZK_LIGHTER]: { start: "2026-07-07", venue: "lighter", lighter: { accounts: [{ index: "383032", end: "2026-12-22" }, { index: "771954", start: "2026-12-22" }], partnerStatsFrom: "2026-08-01" } },
+  [CHAIN.ROBINHOOD]: { start: "2026-08-12", venue: "lighter_rh", lighter: { accounts: [{ index: "1226", end: "2026-12-22" }, { index: "56357", start: "2026-12-22" }], partnerStatsFrom: "2026-08-12" } },
   // trade[XYZ] and Entropy, HIP-3 dexes of Hyperliquid
   [CHAIN.HYPERLIQUID]: { start: "2026-07-11", venue: "xyz", hyperliquidBuilderFrom: "2026-11-25" },
   // Extended moved from Starknet to Arc on 2026-10-22, as in dexs/extended
@@ -65,7 +63,7 @@ const fetch = async (options: FetchOptions) => {
   const { venue, lighter, hyperliquidBuilderFrom } = chainConfig[options.chain];
 
   if (lighter && options.dateString >= lighter.partnerStatsFrom) {
-    const { dailyVolume } = await fetchLighterPartnerStats(options, lighter.accountIndex);
+    const { dailyVolume } = await fetchLighterPartnerStats(options, lighter.accounts);
     return { dailyVolume };
   }
   if (hyperliquidBuilderFrom && options.dateString >= hyperliquidBuilderFrom) {
