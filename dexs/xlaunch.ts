@@ -105,7 +105,7 @@ const fetch = async (options: FetchOptions) => {
         // The lockers hold the whole launch liquidity. The creator's part of a fee paid in the launched token is burned
         const creatorPart = ((fee - toUniswap) * creatorShare) / BPS;
 
-        dailyVolume.add(pairToken, volume);
+        // Fees only: the volume of these pools belongs to Uniswap V3
         dailyFees.add(pairToken, fee, LABELS.SWAP_FEES);
         dailyRevenue.add(pairToken, fee - toUniswap - creatorPart, LABELS.SWAP_FEES_TO_PROTOCOL);
         dailySupplySideRevenue.add(pairToken, creatorPart, isBuy ? LABELS.SWAP_FEES_TO_CREATORS : LABELS.SWAP_FEES_BURNED);
@@ -162,7 +162,7 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Volume: "Trades of launched tokens in the Uniswap V3 pools XLaunch opens for them, and trades on the bonding curves of dividend tokens. Trades of dividend tokens on Uniswap V2 after graduation are not included.",
+  Volume: "Trades on the bonding curves of dividend tokens, before graduation. Trades on Uniswap are not included, neither in the V3 pools XLaunch opens for instant launches nor on V2 after graduation.",
   Fees: "The 1% fee on every trade in a launch pool, the 1.5% fee on every bonding curve trade, and the buy and sell taxes of dividend tokens. The part of a tax that is burned in the token itself is not included.",
   UserFees: "All trading fees and token taxes, paid by the people who trade launched tokens.",
   Revenue: "XLaunch's part of the launch pool fees (30%, or 40% for tokens launched before 27 December 2026, after Uniswap's cut), all bonding curve fees, and 20% of the dividend token taxes (plus the holders' part while a token has no holder who can earn dividends).",
@@ -202,7 +202,7 @@ const adapter: SimpleAdapter = {
   fetch,
   chains: [CHAIN.XLAYER],
   start: "2026-08-08",
-  doublecounted: true, // the launch pools are Uniswap V3 pools
+  doublecounted: true, // the launch pools are Uniswap V3 pools, so Uniswap reports their fees too
   methodology,
   breakdownMethodology,
 };
