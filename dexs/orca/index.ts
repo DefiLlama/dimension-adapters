@@ -143,7 +143,8 @@ async function fetch(options: FetchOptions) {
 
     do {
         page++;
-        const currentUrl = nextCursor ? `${url}?after=${nextCursor}` : url;
+        // 1000 is the API maximum, the default is 50
+        const currentUrl = nextCursor ? `${url}?limit=1000&after=${nextCursor}` : `${url}?limit=1000`;
         const response: StatsApiResponse = await asyncRetry(
             async () => {
                 return await httpGet(currentUrl);
