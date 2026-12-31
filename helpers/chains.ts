@@ -47,6 +47,7 @@ export enum CHAIN {
   AURORA = "aurora",
   MOONRIVER = "moonriver",
   TRAVIX = "travix",
+  PARCL = "parcl",
   TRON = "tron",
   KLAYTN = "klaytn",
   JUNO = "juno",
