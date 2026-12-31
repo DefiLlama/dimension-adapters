@@ -74,6 +74,7 @@ interface IUniswapConfig {
   start: string;
   blacklistPoolIds?: Array<string>;
   blacklistSenderDeployers?: Array<string>;
+  blacklistPoolDeployers?: Array<string>;
   blacklistTxTo?: Array<string>;
 }
 
@@ -174,6 +175,9 @@ const Configs: Record<string, IUniswapConfig> = {
       '0xd451ca013592ea1b90a1666f05864f6a28440f1c',
       '0xc841fb97a61111589ff7ced0451a8c9f752b692f',
     ],
+    // Deploys the launchers and hooks of ~3,700 pools since 2026-12-25 and replaces them every few days. 99.9% of the volume is
+    // the pool creators and ~120 wallets that each trade 100+ of the pools and end flat. Same operator as on X Layer below.
+    blacklistPoolDeployers: ['0x2b8ba315062f35b3c34c3a651cc2dc4bd9ffdae7'],
   },
   [CHAIN.SONEIUM]: {
     poolManager: '0x360e68faccca8ca495c1b759fd9eee466db9fb32',
@@ -211,7 +215,8 @@ const Configs: Record<string, IUniswapConfig> = {
     poolManager: '0x360E68faCcca8cA495c1B759Fd9EEe466db9FB32',
     source: 'LOGS',
     positionManager: '0xcf1eafc6928dc385a342e7c6491d371d2871458b',
-    start: '2026-01-07'
+    start: '2026-01-07',
+    blacklistPoolDeployers: ['0x2d83eb8ec3fb55f8236888ed90b58a20e74a62cb'], // see Ink, since 2026-12-28
   },
   [CHAIN.CELO]: {
     poolManager: '0x288dc841a52fca2707c6947b3a777c5e56cd87bc',
@@ -392,6 +397,9 @@ const UNREGISTERED_POOL_MIN_WALLETS = 20;
 // Until 2026-12-27 the operator on Base sold through the public router, so its contracts carry only about half of a pool's volume.
 const BLACKLIST_TX_TO_SHARE = 0.25;
 
+// First contract of the blacklistPoolDeployers. Bounds the Dune scans, move it back when adding an older deployer.
+const POOL_DEPLOYERS_SINCE = '2026-12-25';
+
 // uniswap_v4_multichain's own chain slugs. Chains absent from Dune (zora,
 // blast, soneium, megaeth) simply get no filter.
 const DUNE_CHAIN: Record<string, string> = {
@@ -422,8 +430,19 @@ const prefetch: any = async (options: FetchOptions) => {
   const chains = Object.values(DUNE_CHAIN).map(c => `'${c}'`).join(',');
   const isBlacklistedTxTo = Object.entries(Configs).filter(([, config]) => config.blacklistTxTo)
     .map(([chain, config]) => `(chain = '${DUNE_CHAIN[chain]}' AND evt_tx_to IN (${config.blacklistTxTo!.join(',')}))`).join(' OR ') || 'false';
+  const poolDeployerContracts = Object.entries(Configs).filter(([, config]) => config.blacklistPoolDeployers)
+    .map(([chain, config]) => `SELECT '${DUNE_CHAIN[chain]}' AS chain, t.address
+      FROM ${DUNE_CHAIN[chain]}.transactions x JOIN ${DUNE_CHAIN[chain]}.creation_traces t ON t.tx_hash = x.hash
+      WHERE x."from" IN (${config.blacklistPoolDeployers!.join(',')})
+        AND x.block_time >= TIMESTAMP '${POOL_DEPLOYERS_SINCE}' AND t.block_time >= TIMESTAMP '${POOL_DEPLOYERS_SINCE}'`).join(' UNION ALL ');
   const fullQuery = `
-    WITH eoa_ev AS (
+    WITH operator_pools AS (
+      SELECT DISTINCT i.chain, i.id
+      FROM uniswap_v4_multichain.poolmanager_evt_initialize i
+      JOIN (${poolDeployerContracts}) c ON c.chain = i.chain AND c.address IN (i.hooks, i.evt_tx_to)
+      WHERE i.evt_block_time >= TIMESTAMP '${POOL_DEPLOYERS_SINCE}'
+    ),
+    eoa_ev AS (
       SELECT chain, id, evt_tx_from, COUNT(*) AS trades,
         SUM(CAST(ABS(amount0) AS DOUBLE)) AS amount0, SUM(CAST(ABS(amount1) AS DOUBLE)) AS amount1,
         SUM(IF(${isBlacklistedTxTo}, CAST(ABS(amount0) AS DOUBLE), 0)) AS blacklisted_amount0
@@ -451,7 +470,7 @@ const prefetch: any = async (options: FetchOptions) => {
         AND block_time < from_unixtime(${dayStart + 86400})
       GROUP BY blockchain, maker
     )
-    SELECT ev.chain, CAST(ev.id AS VARCHAR) AS id, ev.eoas, ev.is_blacklisted OR (((
+    SELECT ev.chain, CAST(ev.id AS VARCHAR) AS id, ev.eoas, ev.is_blacklisted OR op.id IS NOT NULL OR (((
       ev.trades >= ${WASH_MIN_TRADES}
       AND ev.trades / CAST(ev.eoas AS DOUBLE) >= ${WASH_TRADES_PER_EOA}
     ) OR (
@@ -468,7 +487,8 @@ const prefetch: any = async (options: FetchOptions) => {
     ) AS is_wash
     FROM ev
     LEFT JOIN usd u ON u.blockchain = ev.chain AND u.maker = ev.id
-    WHERE ev.eoas >= ${UNREGISTERED_POOL_MIN_WALLETS} OR ev.trades >= ${WASH_USD_MIN_TRADES_PER_EOA} OR ev.is_blacklisted`;
+    LEFT JOIN operator_pools op ON op.chain = ev.chain AND op.id = ev.id
+    WHERE ev.eoas >= ${UNREGISTERED_POOL_MIN_WALLETS} OR ev.trades >= ${WASH_USD_MIN_TRADES_PER_EOA} OR ev.is_blacklisted OR op.id IS NOT NULL`;
 
   const deployers = Object.entries(Configs).filter(([, config]) => config.blacklistSenderDeployers);
   const deployersQuery = deployers.map(([chain, config]) => `SELECT '${chain}' AS chain, CAST(address AS VARCHAR) AS address
