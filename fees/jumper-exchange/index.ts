@@ -1,11 +1,11 @@
 import { Balances } from "@defillama/sdk";
 import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types";
 import ADDRESSES from "../../helpers/coreAssets.json";
-import { getJumperSweepTxs, getJumperWalletFees, JUMPER_FEE_WALLETS, JUMPER_TREASURY } from "../../helpers/aggregators/jumper";
+import { getJumperSweepTxs, getJumperWalletFees, JUMPER_FEE_WALLETS } from "../../helpers/aggregators/jumper";
 import { fetchTransfersFromLIFIAPI, LifiDiamonds, LifiFeeCollectors, LifiTransfer } from "../../helpers/aggregators/lifi";
 import { CHAIN } from "../../helpers/chains";
 import { DefaultDexTokensBlacklisted } from "../../helpers/lists";
-import { addTokensReceived, getETHReceived, nullAddress } from "../../helpers/token";
+import { getETHReceived, nullAddress } from "../../helpers/token";
 import { JumperFeeStart, JumperIntegrators } from "../lifi/feeSources";
 
 const SwapFee = 'Swap Fees';
@@ -15,10 +15,6 @@ const DirectFee = 'Direct Integration Fees';
 // LI.FI API 'LIFI Fixed Fee' leg, equal to FeesForwarded per tx on EVM. Fee wallets: solana 34FKjAdVcTax2DHqV2XnbXa9J3zmyKcFuFKWbcmgxjgm,
 // bitcoin bc1qn2cstnjlvhxf60j3ujeyq0h0rqc7kklap8j94g, sui 0x90efcc7705e4b7753d79ae6c7430b9cb91c40ff281bc259c82f537f60be268a6
 const ApiFeeName = 'LIFI Fixed Fee';
-
-// refunded bridges report the source chain as receiving chain
-const getCategory = (transfer: LifiTransfer) =>
-  transfer.receiving.chainId === transfer.sending.chainId && transfer.substatus !== 'REFUNDED' ? 'swap' : 'bridge';
 
 const getDeadFrom = (chain: string) => LifiFeeCollectors[chain]?.deadFrom ?? LifiDiamonds[chain].deadFrom;
 // chains that stopped before Jumper's first fee are left out
@@ -40,29 +36,6 @@ const getJumperTransfers = (start: number, end: number): Promise<LifiTransfer[]>
     }));
   }
   return jumperTransfers.get(key)!;
-};
-
-// Since this day, LI.FI fees on EVM chains are what the LI.FI fee wallet pays to Jumper's treasury: USDC on Arbitrum, where
-// the fees of every EVM chain are swept to. Fees on other chains go to other wallets and still come from the LI.FI API.
-const PayoutStart = '2026-12-01';
-const NonEvmChains: string[] = [CHAIN.BITCOIN, CHAIN.SOLANA, CHAIN.SUI, CHAIN.TRON];
-
-// A payout mixes swap and bridge fees: it is split like the EVM fees charged in the 24 hours before the window's end
-const getPayoutShare = async (end: number, category: 'swap' | 'bridge') => {
-  const nonEvmIds = NonEvmChains.map((chain) => Number(LifiDiamonds[chain].chainId ?? LifiDiamonds[chain].id));
-  const usd = { swap: 0, bridge: 0 };
-  for (const transfer of await getJumperTransfers(end - 24 * 3600, end)) {
-    if (nonEvmIds.includes(transfer.sending.chainId)) continue;
-    for (const fee of transfer.feeCosts ?? []) if (fee.name === ApiFeeName) usd[getCategory(transfer)] += Number(fee.amountUSD) || 0;
-  }
-  if (!(usd.swap + usd.bridge > 0)) throw new Error('Jumper: no LI.FI fees to split the treasury payout by');
-  return usd[category] / (usd.swap + usd.bridge);
-};
-
-const addPayouts = async (options: FetchOptions, category: 'swap' | 'bridge', dailyFees: Balances) => {
-  const payouts = await addTokensReceived({ options, target: JUMPER_TREASURY, fromAddressFilter: JUMPER_FEE_WALLETS.lifi, token: ADDRESSES.arbitrum.USDC_CIRCLE });
-  if (!Object.keys(payouts.getBalances()).length) return;
-  dailyFees.add(payouts.clone(await getPayoutShare(options.endTimestamp, category)), category === 'bridge' ? BridgeFee : SwapFee);
 };
 
 // Providers Jumper integrates directly (not through LI.FI) pay its fee to the direct fee wallet, so these fees are not in
@@ -100,12 +73,11 @@ const fetch = (category: 'swap' | 'bridge') => async (options: FetchOptions) => 
   const label = category === 'bridge' ? BridgeFee : SwapFee;
   const chainId = Number(LifiDiamonds[options.chain].chainId ?? LifiDiamonds[options.chain].id);
 
-  const isPayout = options.dateString >= PayoutStart && !NonEvmChains.includes(options.chain);
-  if (isPayout && options.chain === CHAIN.ARBITRUM) await addPayouts(options, category, dailyFees);
-
-  for (const transfer of isPayout ? [] : await getJumperTransfers(options.startTimestamp, options.endTimestamp)) {
+  for (const transfer of await getJumperTransfers(options.startTimestamp, options.endTimestamp)) {
     if (transfer.sending.chainId !== chainId) continue;
-    if (getCategory(transfer) !== category) continue;
+    // refunded bridges report the source chain as receiving chain
+    const kind = transfer.receiving.chainId === chainId && transfer.substatus !== 'REFUNDED' ? 'swap' : 'bridge';
+    if (kind !== category) continue;
     for (const fee of transfer.feeCosts ?? []) {
       let token = fee.token.address;
       if (fee.name !== ApiFeeName || blacklist.has(token.toLowerCase())) continue;
@@ -139,7 +111,7 @@ export const createJumperFeeAdapter = (category: 'swap' | 'bridge'): SimpleAdapt
     return [chain, { start: chainStart && chainStart > JumperFeeStart ? chainStart : JumperFeeStart, deadFrom: getDeadFrom(chain) }];
   })),
   methodology: {
-    Fees: `Jumper platform fees (0-5 bps depending on the assets) paid by users on ${product}, and the fees providers integrated directly by Jumper pay to its fee wallet. Since 2026-12-01 platform fees on EVM chains are counted when Jumper's LI.FI fee wallet pays them to its treasury on Arbitrum, split between swaps and bridges like the fees charged in the previous 24 hours.`,
+    Fees: `Jumper platform fees (0-5 bps depending on the assets) paid by users on ${product}, and the fees providers integrated directly by Jumper pay to its fee wallet.`,
     Revenue: 'All fees are kept by Jumper.',
     ProtocolRevenue: 'All fees are kept by Jumper.',
   },

@@ -4,13 +4,10 @@ import { fetchTransfersFromLIFIAPI, LifiDiamonds } from "./lifi";
 
 // Wallets supplied by the Jumper team. Each one only collects Jumper's fees.
 export const JUMPER_FEE_WALLETS = {
-  lifi: '0x26ab8f21e4c179627d96a34f799002177224f4d1', // fees charged through LI.FI on EVM chains
+  lifi: '0x26ab8f21e4c179627d96a34f799002177224f4d1', // fees charged through LI.FI, read from the LI.FI API instead
   direct: '0xfeb7cda5629ad2ef4e55725e18385e625879fd74', // fees paid by providers Jumper integrates directly
   perps: '0x767c98a730e584bcaa9e2f1bd6d125880cd1b8f4', // perps fees, withdrawn from the venues
 };
-
-// Receives the fees collected by the LI.FI fee wallet
-export const JUMPER_TREASURY = '0x69a3136b94daa2dd4a76c5c1560e0d95dc9022ba';
 
 // Jumper swaps and bridges the collected fees back to the same wallet through LI.FI: these are the transactions of those
 // transfers, on both ends. A bridge can land in a later window than it was sent in, hence the one-day lookback.
