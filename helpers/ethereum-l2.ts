@@ -2,8 +2,7 @@ import * as sdk from "@defillama/sdk";
 import ADDRESSES from './coreAssets.json'
 import { Adapter, Dependencies, FetchOptions, ProtocolType } from "../adapters/types";
 import { queryDuneSql } from "../helpers/dune";
-import { queryClickhouse } from "../helpers/indexer";
-import { queryAllium } from "../helpers/allium";
+import { queryChainTransactions, queryClickhouse, TX_FEE_WEI } from "../helpers/indexer";
 import { CHAIN } from './chains';
 import { METRIC } from './metrics';
 import { Row } from "./indexer";
@@ -38,11 +37,8 @@ export async function getFees(options: FetchOptions, { feeVaults, gasToken, with
   return balances
 }
 
-// Same total as getFees without Withdrawal logs, for chains whose RPC rejects useful getLogs ranges:
-// every OP-stack FeeVault keeps totalProcessed(), the running sum of its withdrawals, so the fees the
-// vaults accrued are the change in balance + totalProcessed. Needs archive state only. The opening
-// state is read at the block before getFromBlock() (the previous window's last block) so hourly
-// windows tile without gaps. `CGToken` prices the gas token when the sdk has no mapping for the chain.
+// Use archive vault state when the RPC cannot serve Withdrawal logs reliably.
+// CGToken supplies a price for gas tokens without an SDK mapping.
 export async function getFeesFromVaultCounters(options: FetchOptions, { feeVaults, CGToken }: { feeVaults: string[], CGToken?: string }) {
   const accrued = await getVaultCountersAccruedWei(options, feeVaults)
   const balances = options.createBalances()
@@ -51,15 +47,27 @@ export async function getFeesFromVaultCounters(options: FetchOptions, { feeVault
   return balances
 }
 
-async function getVaultCountersAccruedWei(options: FetchOptions, feeVaults: string[]): Promise<bigint> {
+/** Return the change in (vault balance + cumulative withdrawals), in wei. */
+export async function getVaultCountersAccruedWei(options: FetchOptions, feeVaults: string[]): Promise<bigint> {
   const { chain } = options
+  const firstBlock = await options.getFromBlock()
+  const toBlock = await options.getToBlock()
+  // A missing block can make the SDK read the latest state for a historical window.
+  if (!Number.isSafeInteger(firstBlock) || firstBlock < 1 || !Number.isSafeInteger(toBlock) || toBlock < firstBlock - 1)
+    throw new Error(`${chain}: invalid fee vault block range (first block ${firstBlock}, last block ${toBlock})`)
+
+  // Start at the previous window's last block to include the first block's fees.
+  const fromBlock = firstBlock - 1
+  if (toBlock === fromBlock) return 0n
+
   const accruedAt = async (block: number) => {
     const { output: vaultBalances } = await sdk.api2.eth.getBalances({ targets: feeVaults, chain, block })
     const processed = await sdk.api2.abi.multiCall({ abi: 'uint256:totalProcessed', calls: feeVaults, chain, block })
-    return [...vaultBalances.map((b: any) => b.balance), ...processed].reduce((sum: bigint, value: any) => sum + BigInt(value), 0n)
+    let total = 0n
+    for (const { balance } of vaultBalances) total += BigInt(balance)
+    for (const value of processed) total += BigInt(value)
+    return total
   }
-  const fromBlock = (await options.getFromBlock()) - 1
-  const toBlock = await options.getToBlock()
   const accrued = (await accruedAt(toBlock)) - (await accruedAt(fromBlock))
   // balance + totalProcessed never decreases, a negative delta means a bad block lookup
   if (accrued < 0n) throw new Error(`${chain}: fee vault counters went down between blocks ${fromBlock} and ${toBlock}`)
@@ -80,25 +88,17 @@ export function L2FeesFetcher({
 		// batcher/proposer EOAs (matched as from_address), depending on the
 		// chain config — match both sides so either style works.
 		const sequencerWallets = ethereumWallets.map(w => `'${w.toLowerCase()}'`).join(', ');
-		const sequencerGas = queryAllium(`
-				SELECT
-					SUM(receipt_gas_used * receipt_effective_gas_price) AS sequencer_gas
-				FROM ethereum.raw.transactions
-				WHERE (from_address IN (${sequencerWallets}) OR to_address IN (${sequencerWallets}))
-					AND block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp})
-					AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
-			`);
-		const [dailyFees, totalSpentBySequencer] = await Promise.all([getFees(options, { feeVaults, gasToken }), sequencerGas]);
-
-		// SUM() over no matching rows is NULL — treat no matches as zero L1 cost
-		// (revenue = fees)
-		const spentBySequencer = (totalSpentBySequencer as any)?.[0]?.sequencer_gas ?? 0
+		const sequencerGas = queryChainTransactions(options, `toString(sum(${TX_FEE_WEI})) AS sequencer_gas`, {
+			chainId: 1,
+			where: `from_address IN (${sequencerWallets}) OR to_address IN (${sequencerWallets})`,
+		});
+		const [dailyFees, { sequencer_gas }] = await Promise.all([getFees(options, { feeVaults, gasToken }), sequencerGas]);
 
 		const dailyRevenue = dailyFees.clone()
 		if (gasToken)
-		dailyRevenue.addTokenVannila(gasToken, spentBySequencer * -1)
+		dailyRevenue.addTokenVannila(gasToken, `-${sequencer_gas}`)
 		else
-		dailyRevenue.addGasToken(spentBySequencer * -1)
+		dailyRevenue.addGasToken(`-${sequencer_gas}`)
 		return { dailyFees, dailyRevenue, }
   }
 }
@@ -399,7 +399,7 @@ const l2FeesDuneProtocols: Record<string, Adapter> = {
 };
 
 // OP-stack chains read from their fee vaults on the L2, with the sequencer's L1 spend (batch inbox
-// or batcher/proposer wallets on Ethereum, via Allium) subtracted from revenue. See L2FeesFetcher.
+// or batcher/proposer wallets on Ethereum, via our indexer) subtracted from revenue. See L2FeesFetcher.
 type L2FeeVaultConfig = {
 	chain: string;
 	start: string;
@@ -442,12 +442,23 @@ const l2FeeVaultConfigs: Record<string, L2FeeVaultConfig> = {
 			Revenue: 'Total revenue on Soneium, calculated by subtracting the L1 Batch Costs from the total gas fees',
 		},
 	},
+	'zircuit': {
+		// rollup config genesis is the 2026-08-04 13:12 UTC migration (L2 block 32956468), no RPC serves earlier state
+		chain: CHAIN.ZIRCUIT, start: '2026-08-05',
+		// batch inbox from optimism_rollupConfig (batch_inbox_address)
+		ethereumWallets: ['0xff00000000000000000000000000000000048900'],
+		methodology: {
+			Fees: 'Transaction fees paid by users',
+			Revenue: 'Total revenue on Zircuit, calculated by subtracting the L1 Batch Costs from the total gas fees',
+		},
+	},
 };
 
 const l2FeeVaultProtocols: Record<string, Adapter> = {};
 for (const [name, { chain, start, ethereumWallets, feeVaults, gasToken, methodology, allowNegativeValue }] of Object.entries(l2FeeVaultConfigs)) {
 	l2FeeVaultProtocols[name] = {
 		version: 2,
+		pullHourly: true,
 		adapter: { [chain]: { fetch: L2FeesFetcher({ ethereumWallets, feeVaults, gasToken }), start } },
 		protocolType: ProtocolType.CHAIN,
 		...(methodology ? { methodology } : {}),

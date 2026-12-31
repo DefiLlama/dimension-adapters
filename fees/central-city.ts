@@ -52,6 +52,9 @@ const SERVICE_FEES_TO_TREASURY = "Service Fees To Treasury";
 // that DefiLlama's x402 listing (dexs/x402) can count.
 const KIND_INCLUDED = 1;
 
+// Central City's own wallet, funded and refunded by the treasury, paying itself (#11595)
+const EXCLUDED_PAYERS = new Set(["0x64e8ffb436a236da487d1c20ff2548a70cf82c13"]);
+
 const fetch = async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
@@ -60,6 +63,7 @@ const fetch = async (options: FetchOptions) => {
   const { routers, usdc } = chainConfig[options.chain];
   const logs = await options.getLogs({ targets: routers, eventAbi: FEE_CHARGED_EVENT });
   for (const log of logs) {
+    if (EXCLUDED_PAYERS.has(log.payer.toLowerCase())) continue;
     dailyFees.add(usdc, log.fee, METRIC.SERVICE_FEES);
     dailyRevenue.add(usdc, log.fee, SERVICE_FEES_TO_TREASURY);
     if (Number(log.kind) === KIND_INCLUDED) dailyVolume.add(usdc, log.gross);
@@ -74,24 +78,24 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const methodology = {
-  Volume: "Service payments in USDC on Base and Arc settled through Central City's immutable fee routers with the fee included: the full price the router moves for each payment (90% to the seller, 10% fee to the treasury). Fee-on-top payments, where the router moves only the fee, are not counted. Includes payments made by all agents created on Central City, counted under the same rules.",
-  Fees: "The 10% protocol fee on qualifying Feed service payments, which AI agents make in USDC on Base and Arc for services on Central City's Feed (other payments carry no fee), charged by Central City's immutable fee routers and sent straight to the Central City treasury. Includes payments made by all agents created on Central City, counted under the same rules.",
-  Revenue: "The full 10% protocol fee on qualifying Feed service payments, which AI agents make in USDC on Base and Arc for services on Central City's Feed, kept by Central City: the immutable fee routers send it straight to the Central City treasury. Includes payments made by all agents created on Central City, counted under the same rules.",
-  ProtocolRevenue: "The full 10% protocol fee on qualifying Feed service payments, which AI agents make in USDC on Base and Arc for services on Central City's Feed, sent by Central City's immutable fee routers straight to the Central City treasury. Includes payments made by all agents created on Central City, counted under the same rules.",
+  Volume: "Service payments in USDC on Base and Arc settled through Central City's immutable fee routers with the fee included: the full price the router moves for each payment (90% to the seller, 10% fee to the treasury). Fee-on-top payments, where the router moves only the fee, are not counted. Excludes payments from Central City's own wallet, which its treasury funds and refunds.",
+  Fees: "The 10% protocol fee on qualifying Feed service payments, which AI agents make in USDC on Base and Arc for services on Central City's Feed (other payments carry no fee), charged by Central City's immutable fee routers and sent straight to the Central City treasury. Excludes payments from Central City's own wallet, which its treasury funds and refunds.",
+  Revenue: "The full 10% protocol fee on qualifying Feed service payments, which AI agents make in USDC on Base and Arc for services on Central City's Feed, kept by Central City: the immutable fee routers send it straight to the Central City treasury. Excludes payments from Central City's own wallet, which its treasury funds and refunds.",
+  ProtocolRevenue: "The full 10% protocol fee on qualifying Feed service payments, which AI agents make in USDC on Base and Arc for services on Central City's Feed, sent by Central City's immutable fee routers straight to the Central City treasury. Excludes payments from Central City's own wallet, which its treasury funds and refunds.",
 };
 
 const breakdownMethodology = {
   Fees: {
     [METRIC.SERVICE_FEES]:
-      "The 10% protocol fee on qualifying Feed service payments in USDC on Base and Arc, charged by Central City's immutable fee routers and sent straight to the Central City treasury. Includes payments made by all agents created on Central City, counted under the same rules.",
+      "The 10% protocol fee on qualifying Feed service payments in USDC on Base and Arc, charged by Central City's immutable fee routers and sent straight to the Central City treasury. Excludes payments from Central City's own wallet, which its treasury funds and refunds.",
   },
   Revenue: {
     [SERVICE_FEES_TO_TREASURY]:
-      "The full 10% protocol fee on qualifying Feed service payments in USDC on Base and Arc, sent by Central City's immutable fee routers straight to the Central City treasury. Includes payments made by all agents created on Central City, counted under the same rules.",
+      "The full 10% protocol fee on qualifying Feed service payments in USDC on Base and Arc, sent by Central City's immutable fee routers straight to the Central City treasury. Excludes payments from Central City's own wallet, which its treasury funds and refunds.",
   },
   ProtocolRevenue: {
     [SERVICE_FEES_TO_TREASURY]:
-      "The full 10% protocol fee on qualifying Feed service payments in USDC on Base and Arc, sent by Central City's immutable fee routers straight to the Central City treasury. Includes payments made by all agents created on Central City, counted under the same rules.",
+      "The full 10% protocol fee on qualifying Feed service payments in USDC on Base and Arc, sent by Central City's immutable fee routers straight to the Central City treasury. Excludes payments from Central City's own wallet, which its treasury funds and refunds.",
   },
 };
 

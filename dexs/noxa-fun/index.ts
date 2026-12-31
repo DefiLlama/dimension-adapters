@@ -1,6 +1,5 @@
-import { Dependencies, FetchOptions, IJSON, SimpleAdapter } from "../../adapters/types";
+import { FetchOptions, IJSON, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
-import { queryDune } from "../../helpers/dune";
 import { filterPools } from "../../helpers/uniswap";
 import { addOneToken } from "../../helpers/prices";
 
@@ -47,22 +46,6 @@ const UNI_V3_SWAP_EVENT = 'event Swap(address indexed sender, address indexed re
 const BPS = 10000;
 const MIN_TVL = 1000;
 
-function buildDuneQuery(blockchain: string, options: FetchOptions): string {
-  return `
-    SELECT project_contract_address AS pool, t.token, CAST(SUM(t.amount) AS VARCHAR) AS amount
-    FROM dex.trades
-    CROSS JOIN UNNEST(
-      ARRAY[token_bought_address, token_sold_address],
-      ARRAY[token_bought_amount_raw, token_sold_amount_raw]
-    ) AS t (token, amount)
-    WHERE blockchain = '${blockchain}'
-      AND project = 'uniswap'
-      AND version = '3'
-      AND block_time >= from_unixtime(${options.startTimestamp})
-      AND block_time < from_unixtime(${options.endTimestamp})
-    GROUP BY project_contract_address, t.token`;
-}
-
 async function loadFilteredLaunches(options: FetchOptions) {
   const { factory, fromBlock } = chainConfig[options.chain]
   const tokenLaunchedLogs = await options.getLogs({
@@ -98,68 +81,7 @@ async function loadFilteredLaunches(options: FetchOptions) {
   return filteredPoolToLaunch
 }
 
-function addCreatorFeesFromAmounts(
-  options: FetchOptions,
-  creatorFees: ReturnType<FetchOptions['createBalances']>,
-  feeBps: number,
-  tradeTokens: string[],
-  amounts: string[],
-) {
-  const token0 = tradeTokens[0]
-  const token1 = tradeTokens[1] ?? tradeTokens[0]
-  const amount0 = amounts[0]
-  const amount1 = amounts[1] ?? '0'
-  const feesInPercentage = feeBps / BPS
-  addOneToken({
-    balances: creatorFees,
-    chain: options.chain,
-    token0,
-    token1,
-    amount0: Number(amount0) * feesInPercentage / 100,
-    amount1: Number(amount1) * feesInPercentage / 100,
-  })
-}
-
-async function fetchFromDune(options: FetchOptions) {
-  const creatorFees = options.createBalances()
-  const poolToLaunch = await loadFilteredLaunches(options)
-
-  const rows: any[] = await queryDune('3996608', { fullQuery: buildDuneQuery('robinhood', options) }, options)
-
-  const byPool: Record<string, { tokens: string[]; amounts: string[] }> = {}
-  for (const row of rows) {
-    if (!row.pool || !row.token || !row.amount) continue
-    const pool = row.pool.toLowerCase()
-    if (!poolToLaunch.has(pool)) continue
-    const entry = (byPool[pool] ??= { tokens: [], amounts: [] })
-    entry.tokens.push(row.token)
-    entry.amounts.push(row.amount)
-  }
-
-  const pools = Object.keys(byPool)
-  if (pools.length) {
-    const poolFees = await options.api.multiCall({
-      calls: pools.map((pool) => poolToLaunch.get(pool)!.token),
-      abi: POOL_FEE_FUNCTION,
-      permitFailure: true,
-    })
-
-    pools.forEach((pool, i) => {
-      if (!poolFees[i]) return
-      addCreatorFeesFromAmounts(
-        options,
-        creatorFees,
-        Number(poolFees[i]),
-        byPool[pool].tokens,
-        byPool[pool].amounts,
-      )
-    })
-  }
-
-  return buildResult(creatorFees)
-}
-
-async function fetchFromLogs(options: FetchOptions) {
+async function fetch(options: FetchOptions) {
   const creatorFees = options.createBalances()
   const poolToLaunch = await loadFilteredLaunches(options)
   const liquidityPools = [...poolToLaunch.keys()]
@@ -207,11 +129,6 @@ function buildResult(creatorFees: ReturnType<FetchOptions['createBalances']>) {
   }
 }
 
-async function fetch(options: FetchOptions) {
-  if (options.chain === CHAIN.ROBINHOOD) return fetchFromDune(options)
-  return fetchFromLogs(options)
-}
-
 const methodology = {
   Fees: "Includes uniswap swap fees for tokens graduated from noxa fun (filtered by pools with >$1000 TVL)",
   Revenue: "Revenue is disabled for now",
@@ -227,7 +144,6 @@ const adapter: SimpleAdapter = {
   version: 1,
   fetch,
   adapter: chainConfig,
-  dependencies: [Dependencies.DUNE],
   doublecounted: true, //uniswap
   methodology,
   breakdownMethodology,

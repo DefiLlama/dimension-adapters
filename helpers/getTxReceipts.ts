@@ -1,6 +1,7 @@
-import { getProvider, log } from "@defillama/sdk";
+import { getProvider, log, indexer } from "@defillama/sdk";
 import { TransactionReceipt, Transaction } from "ethers";
 import { PromisePool } from '@supercharge/promise-pool'
+import { FetchOptions } from "../adapters/types";
 
 export async function getTxReceipts(chain: string, txHashes: string[]): Promise<(TransactionReceipt | null)[]> {
   txHashes = txHashes.map((tx) => tx.toLowerCase())
@@ -86,4 +87,25 @@ export function getTxReceiptsWithRetry(chain: string, txHashes: string[]) {
 
 export function getTransactionsWithRetry(chain: string, txHashes: string[]) {
   return retryByHash(txHashes.map((hash) => hash.toLowerCase()), (batch) => getTransactions(chain, batch));
+}
+
+// tx hashes per indexer request, a longer list overflows the request URL (414)
+const INDEXER_HASH_BATCH = 50;
+
+// Transactions inside the fetch window: indexer first, RPC per hash when the chain isn't indexed or the indexer trails the window
+export async function getWindowTransactions(options: FetchOptions, txHashes: string[]): Promise<any[]> {
+  if (indexer.isIndexerEnabled(options.chain)) {
+    try {
+      const from_block = await options.getFromBlock();
+      const to_block = await options.getToBlock();
+      const txs: any[] = [];
+      for (let i = 0; i < txHashes.length; i += INDEXER_HASH_BATCH)
+        txs.push(...(await indexer.getTransactions({ chain: options.chain, transaction_hashes: txHashes.slice(i, i + INDEXER_HASH_BATCH), from_block, to_block }) ?? []));
+      if (txs.length === txHashes.length) return txs;
+      console.error(`indexer returned ${txs.length} of ${txHashes.length} ${options.chain} txs, falling back to RPC`);
+    } catch (e) {
+      console.error(`indexer failed on ${options.chain}, falling back to RPC`, (e as any)?.message);
+    }
+  }
+  return getTransactionsWithRetry(options.chain, txHashes);
 }

@@ -25,6 +25,8 @@ export type BridgeEvent = {
   amountArg: string;
   /** Arg name, or a dotted path into a tuple arg. */
   tokenArg?: string;
+  /** Reads the token from the decoded args when it sits inside a packed bytes arg. */
+  getToken?: (args: any) => string;
   /** Token to price when the event carries none, e.g. the zero address for native deposits. */
   fixedToken?: string;
   /** Remap token addresses before pricing, lowercase keys. */
@@ -51,6 +53,8 @@ export type BridgeChainConfig = {
   deadFrom?: string;
   events?: BridgeEvent[];
   transfers?: BridgeTransfers;
+  /** Read events directly from RPC instead of the DefiLlama indexer when its logs for this chain are incomplete. */
+  skipIndexer?: boolean;
 };
 
 const methodology = {
@@ -84,14 +88,14 @@ export function bridgeExport(
   } as SimpleAdapter;
 }
 
-async function fetchBridgeChain(options: FetchOptions, { events = [], transfers }: BridgeChainConfig) {
+async function fetchBridgeChain(options: FetchOptions, { events = [], transfers, skipIndexer }: BridgeChainConfig) {
   const dailyOutgoingVolume = options.createBalances();
   const dailyIncomingVolume = options.createBalances();
   let dailyOutgoingTxCount = 0;
   let dailyIncomingTxCount = 0;
 
   for (const event of events) {
-    const logs = await options.getLogs({ eventAbi: event.eventAbi, targets: event.targets });
+    const logs = await options.getLogs({ eventAbi: event.eventAbi, targets: event.targets, skipIndexer });
     const balances = event.direction === "outgoing" ? dailyOutgoingVolume : dailyIncomingVolume;
     let count = 0;
 
@@ -101,7 +105,7 @@ async function fetchBridgeChain(options: FetchOptions, { events = [], transfers 
       if (amount === undefined) throw new Error(`bridge helper: arg ${event.amountArg} missing on ${event.eventAbi}`);
       if (BigInt(amount) === 0n) continue;
 
-      let token: string = event.tokenArg ? getArg(args, event.tokenArg) : event.fixedToken;
+      let token: string = event.getToken?.(args) ?? (event.tokenArg ? getArg(args, event.tokenArg) : event.fixedToken);
       if (!token) throw new Error(`bridge helper: token missing on ${event.eventAbi}`);
       // String(): numeric ids (e.g. a pool id remapped through mapTokens) decode as bigint
       token = String(token).toLowerCase();

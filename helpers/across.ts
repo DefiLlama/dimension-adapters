@@ -2,7 +2,7 @@ import PromisePool from "@supercharge/promise-pool";
 import { FetchOptions } from "../adapters/types";
 import { CHAIN } from "./chains";
 import { getBlock } from "./getBlock";
-import { solanaRpc } from "./solana";
+import { getSlotAtTimestamp } from "./solana";
 import { httpGet } from "../utils/fetchURL";
 
 // Shared Across deposit scan, used by bridges/across.ts and fees/across.ts.
@@ -58,14 +58,27 @@ export type AcrossDeposit = {
   id: number;
   originChainId: number;
   destinationChainId: number | null;
+  recipient: string;
   inputToken: string;
   inputAmount: string;
   outputToken: string;
   outputAmount: string;
   status: string;
   bridgeFeeUsd?: string | number | null;
+  depositBlockNumber: number;
   depositBlockTimestamp?: string;
 };
+
+// Deposits the Across indexer accepted although no tokens moved on the origin chain, one entry per exploit.
+const forgedDeposits = [
+  // events emitted by lookalike program 4ACJMgcm2s1q7GCGefKXatniBRtWqosMZDX7QV2c3Cut
+  { chain: CHAIN.SOLANA, fromBlock: 433417811, toBlock: 433427471, recipient: "0xa6fb971f3b7a9b9f76eda76bc89268fe26560189" },
+];
+
+const isForgedDeposit = (chain: string, deposit: AcrossDeposit) => forgedDeposits.some((forged) =>
+  forged.chain === chain && deposit.depositBlockNumber >= forged.fromBlock && deposit.depositBlockNumber <= forged.toBlock &&
+  deposit.recipient.toLowerCase() === forged.recipient
+);
 
 const toUnix = (iso?: string) => (iso ? Math.floor(new Date(iso).getTime() / 1000) : NaN);
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -96,35 +109,8 @@ async function fetchBlockRange(chain: string, fromBlock: number, toBlock: number
   return [...left, ...right];
 }
 
-// getBlock does not cover Solana, where the API's startBlock/endBlock are slots. Secant search from the
-// latest finalized slot, measuring the slot rate between the last two points (it drifts from the nominal
-// 400ms), until the slot's block time is within SLOT_TOLERANCE of the target.
-const SLOT_TOLERANCE = 30;
+// getBlock does not cover Solana, where the API's startBlock/endBlock are slots.
 const SLOT_MARGIN = 300; // 1-2 minutes of slots on each side, the result is trimmed by deposit time anyway
-
-async function getSlotTime(slot: number): Promise<number> {
-  for (let s = slot; s < slot + 50; s++) {
-    const time = await solanaRpc("getBlockTime", [s]);
-    if (time != null) return time; // skipped slots have no block time, use the next produced one
-  }
-  throw new Error(`across: no Solana block time around slot ${slot}`);
-}
-
-async function getSolanaSlot(timestamp: number): Promise<number> {
-  const latest: number = await solanaRpc("getSlot", [{ commitment: "finalized" }]);
-  let prev = { slot: latest - 100_000, time: await getSlotTime(latest - 100_000) };
-  let curr = { slot: latest, time: await getSlotTime(latest) };
-  if (timestamp >= curr.time) return latest;
-  for (let i = 0; i < 10; i++) {
-    const diff = timestamp - curr.time;
-    if (Math.abs(diff) <= SLOT_TOLERANCE) return curr.slot;
-    const secondsPerSlot = (curr.time - prev.time) / (curr.slot - prev.slot) || 0.4;
-    const slot = Math.min(latest, curr.slot + Math.round(diff / secondsPerSlot));
-    prev = curr;
-    curr = { slot, time: await getSlotTime(slot) };
-  }
-  throw new Error(`across: could not resolve a Solana slot for ${timestamp}`);
-}
 
 // Redstone's public RPC is gone. It is an OP Stack chain with exact 2s blocks, so block = (time - genesis) / 2;
 // every Across deposit from Redstone checked (2024-10 to 2025-12) satisfies this with genesis 1712185091.
@@ -134,8 +120,8 @@ async function getBlockRange(chain: string, options: FetchOptions): Promise<[num
   if (chain === CHAIN.REDSTONE)
     return [Math.floor((options.fromTimestamp - REDSTONE_GENESIS) / 2), Math.ceil((options.toTimestamp - REDSTONE_GENESIS) / 2)];
   if (chain === CHAIN.SOLANA) {
-    const fromSlot = await getSolanaSlot(options.fromTimestamp);
-    const toSlot = await getSolanaSlot(options.toTimestamp);
+    const fromSlot = await getSlotAtTimestamp(options.fromTimestamp);
+    const toSlot = await getSlotAtTimestamp(options.toTimestamp);
     return [fromSlot - SLOT_MARGIN, toSlot + SLOT_MARGIN];
   }
   return [await getBlock(options.fromTimestamp, chain as any), await getBlock(options.toTimestamp, chain as any)];
@@ -150,7 +136,7 @@ async function fetchOriginDeposits(chain: string, options: FetchOptions): Promis
   // the block range is inclusive and block timestamps are coarser than the window, so trim to the half-open window
   return deposits.filter((d) => {
     const ts = toUnix(d.depositBlockTimestamp);
-    return ts >= options.startTimestamp && ts < options.endTimestamp;
+    return ts >= options.startTimestamp && ts < options.endTimestamp && !isForgedDeposit(chain, d);
   });
 }
 

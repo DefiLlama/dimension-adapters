@@ -34,22 +34,15 @@ const chainConfig: Record<Chain, { chainId: number, start: string }> = {
   [CHAIN.INJECTIVE]: { chainId: 100000029, start: '2025-11-11' },
   [CHAIN.MONAD]: { chainId: 100000030, start: '2025-11-24' },
   [CHAIN.CRONOS]: { chainId: 100000019, start: '2025-12-17' },
-  [CHAIN.ROBINHOOD]: { chainId: 4663, start: '2026-07-13' }
-}
-
-function pad(s: number) {
-  return s < 10 ? "0" + s : s;
-}
-
-function formatTimestampAsDate(timestamp: number) {
-  const date = new Date(timestamp * 1000);
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(
-    date.getDate()
-  )}`;
+  [CHAIN.ROBINHOOD]: { chainId: 4663, start: '2026-07-13' },
+  // DLN chain ids from https://dln.debridge.finance/v1.0/supported-chains-info
+  [CHAIN.MEGAETH]: { chainId: 100000031, start: '2026-02-09' },
+  [CHAIN.ARC]: { chainId: 5042, start: '2026-09-16' },
+  [CHAIN.TEMPO]: { chainId: 4217, start: '2026-11-25' },
 }
 
 const prefetch = async (options: FetchOptions) => {
-  const dateFrom = formatTimestampAsDate(options.startOfDay);
+  const dateFrom = options.dateString;
   const data = await fetchURL(`https://stats-api.dln.trade/api/Satistics/getDaily?dateFrom=${dateFrom}&dateTo=${dateFrom}`);
   return data.dailyData;
 }
@@ -58,7 +51,7 @@ const fetchHoldersRevenue = async (options: FetchOptions) => {
   if (options.chain !== CHAIN.SOLANA) {
     return '0'
   }
-  const dateFrom = formatTimestampAsDate(options.startOfDay);
+  const dateFrom = options.dateString;
   const url = `https://treasury-api.debridge.foundation/reserves/accumulation?aggregationType=incremental&startDate=2024-01-01&endDate=${dateFrom}`;
   const data = await fetchURL(url);
   const holderRevenue = data.reduce((acc: number, item: any) => {

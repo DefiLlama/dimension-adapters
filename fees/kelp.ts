@@ -52,6 +52,11 @@ const rsETHWindowCache = new Map<string, Promise<{
   protocolFeeRate: number;
 }>>();
 
+// LayerZero OFT adapter (lockbox) for rsETH, peers(30110) = Arbitrum rsETH
+const rsETHOFTAdapter = "0x85d456B2DfF1fd8245387C0BfB64Dfb700e98Ef3";
+// before this the lockbox also backed rsETH on OFT chains not listed below (Mode, Manta, X Layer, ...)
+const OFT_LOCK_BOOKED_ONLY_FROM = 1790380800; // 2026-09-26
+
 const rsETHMaps: any = {
   [CHAIN.ETHEREUM]: "0xA1290d69c65A6Fe4DF752f95823fae25cB99e5A7",
   [CHAIN.ARBITRUM]: ADDRESSES.berachain.rsETH,
@@ -151,10 +156,19 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
     protocolFeeRate,
   } = await getRsETHWindow(options.fromTimestamp, options.toTimestamp);
 
-  const totalSupply = await options.api.call({
+  let totalSupply = BigInt(await options.api.call({
     target: rsETHMaps[options.chain],
     abi: Abis.totalSupply,
-  });
+  }));
+  // rsETH locked in the OFT adapter backs the Arbitrum supply booked below
+  if (options.chain === CHAIN.ETHEREUM && options.fromTimestamp >= OFT_LOCK_BOOKED_ONLY_FROM) {
+    const oftLocked = await options.api.call({
+      target: rsETHMaps[CHAIN.ETHEREUM],
+      abi: 'erc20:balanceOf',
+      params: [rsETHOFTAdapter],
+    });
+    totalSupply -= BigInt(oftLocked);
+  }
 
   const priceGrowth = rsETHPriceAfter - rsETHPriceBefore;
   const totalFees =

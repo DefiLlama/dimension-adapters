@@ -45,6 +45,9 @@ const chainConfig: Record<string, config> = {
   },
 }
 
+// every day is valued in BTC, because bfBTC has no price before 2026-10-21; ratio is bfBTC per BTC, scaled by 1e8 like bfBTC amounts
+const toBtc = (bfBtcAmount: bigint, ratio: bigint) => Number(bfBtcAmount) / Number(ratio)
+
 async function fetch(options: FetchOptions): Promise<FetchResultV2> {
   const dailyFees = options.createBalances()
   const dailyUserFees = options.createBalances()
@@ -63,11 +66,14 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
     }),
   ])
 
-  for (const log of feeCollectedLogs) {
-    const totalFee = log.percentageFee + log.fixedFee
-    dailyFees.add(token, totalFee, METRIC.DEPOSIT_WITHDRAW_FEES)
-    dailyUserFees.add(token, totalFee, METRIC.DEPOSIT_WITHDRAW_FEES)
-    dailyRevenue.add(token, totalFee, METRIC.DEPOSIT_WITHDRAW_FEES)
+  if (feeCollectedLogs.length) {
+    const currentRatio = BigInt(await options.toApi.call({ target: token, abi: 'uint256:currentRatio' }))
+    for (const log of feeCollectedLogs) {
+      const totalFee = toBtc(BigInt(log.percentageFee) + BigInt(log.fixedFee), currentRatio)
+      dailyFees.addCGToken('bitcoin', totalFee, METRIC.DEPOSIT_WITHDRAW_FEES)
+      dailyUserFees.addCGToken('bitcoin', totalFee, METRIC.DEPOSIT_WITHDRAW_FEES)
+      dailyRevenue.addCGToken('bitcoin', totalFee, METRIC.DEPOSIT_WITHDRAW_FEES)
+    }
   }
 
   const yieldLogs = epochUpdatedLogs.filter((log: any) => Number(log.epochNumber) > 0)
@@ -84,9 +90,9 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
     yieldLogs.forEach((log: any, index: number) => {
       const previousRatio = BigInt(previousRatios[index])
       if (previousRatio === 0n) return
-      const strategyYield = (BigInt(totalSupply) * (previousRatio - BigInt(log.newRatio))) / previousRatio
-      dailyFees.add(token, strategyYield, METRIC.ASSETS_YIELDS)
-      dailySupplySideRevenue.add(token, strategyYield, METRIC.ASSETS_YIELDS)
+      const strategyYield = toBtc(BigInt(totalSupply), BigInt(log.newRatio)) - toBtc(BigInt(totalSupply), previousRatio)
+      dailyFees.addCGToken('bitcoin', strategyYield, METRIC.ASSETS_YIELDS)
+      dailySupplySideRevenue.addCGToken('bitcoin', strategyYield, METRIC.ASSETS_YIELDS)
     })
   }
 
@@ -102,7 +108,7 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
 const adapter: Adapter = {
   version: 2,
   pullHourly: true,
-  allowNegativeValue: true,
+  allowNegativeValue: true, // the bfBTC/BTC exchange rate can also go down
   fetch,
   adapter: chainConfig,
   methodology: {

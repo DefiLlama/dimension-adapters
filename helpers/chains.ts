@@ -46,6 +46,8 @@ export enum CHAIN {
   XDAI = "xdai",
   AURORA = "aurora",
   MOONRIVER = "moonriver",
+  TRAVIX = "travix",
+  PARCL = "parcl",
   TRON = "tron",
   KLAYTN = "klaytn",
   JUNO = "juno",
@@ -66,6 +68,7 @@ export enum CHAIN {
   SOLANA = "solana",
   IOTEX = "iotex",
   KARDIA = "kardia",
+  KADENA = "kadena",
   TOMBCHAIN = "tombchain",
   CONFLUX = "conflux",
   TERRA = "terra", // terra classic
@@ -174,6 +177,7 @@ export enum CHAIN {
   METAL = "metall2",
   PERSISTENCE = "persistence",
   POLKADEX = "polkadex",
+  JASPERVAULT = "jaspervault",
   JBC = "jbc",
   ZKFAIR = "zkfair",
   ZETA = "zeta",
@@ -449,6 +453,9 @@ export enum CHAIN {
   FETCHHUB = "fetchhub",
   ANUBI = "anubi",
   DUSK = "dusk",
+  XP = "xp",
   ETHPOW = "ethpow",
   NEWTON = "new",
+  GNOLAND = "gnoland",
+  LAYERZERO_ZERO = "zero", // LayerZero's Zero chain (ATLAS and EVM zones), not ZERO ("zero_network")
 }

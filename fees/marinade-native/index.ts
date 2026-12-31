@@ -2,6 +2,7 @@ import ADDRESSES from '../../helpers/coreAssets.json'
 import fetchURL from "../../utils/fetchURL"
 import { FetchOptions, FetchResult, SimpleAdapter } from "../../adapters/types"
 import { CHAIN } from "../../helpers/chains"
+import { SAM_HOLDERS_REVENUE_METHODOLOGY, SAM_MNDE_BUYBACK_SHARE } from "../../helpers/marinade"
 
 interface MarinadeAmounts {
   dailyFees: string;
@@ -10,37 +11,28 @@ interface MarinadeAmounts {
   dailyProtocolRevenue: string;
   dailySupplySideRevenue: string;
 }
-const buybacksStart = 1757030400; // 2025-09-05
 
-const fetch = async ({ createBalances, fromTimestamp }: FetchOptions) => {
+const fetch = async ({ createBalances }: FetchOptions) => {
   // Amounts in SOL lamports
   const amounts: MarinadeAmounts = (await fetchURL('https://stats-api.marinade.finance/v1/integrations/defillama/fees')).native
   const coin = ADDRESSES.solana.SOL
   const dailyFees = createBalances();
   const dailyUserFees = createBalances();
   const dailyRevenue = createBalances();
-  const dailyProtocolRevenue = createBalances();
   const dailySupplySideRevenue = createBalances();
-  const dailyHoldersRevenue = createBalances();
 
   dailyFees.add(coin, amounts.dailyFees);
   dailyUserFees.add(coin, amounts.dailyUserFees);
   dailyRevenue.add(coin, amounts.dailyRevenue);
   dailySupplySideRevenue.add(coin, amounts.dailySupplySideRevenue);
-  if (fromTimestamp >= buybacksStart) {
-    dailyProtocolRevenue.add(coin, Number(amounts.dailyRevenue) * 0.5);
-    dailyHoldersRevenue.add(coin, Number(amounts.dailyRevenue) * 0.5);
-  } else {
-    dailyProtocolRevenue.add(coin, amounts.dailyProtocolRevenue);
-  }
 
   return {
     dailyFees,
     dailyUserFees,
     dailyRevenue,
-    dailyProtocolRevenue,
+    dailyProtocolRevenue: dailyRevenue.clone(1 - SAM_MNDE_BUYBACK_SHARE),
     dailySupplySideRevenue,
-    dailyHoldersRevenue,
+    dailyHoldersRevenue: dailyRevenue.clone(SAM_MNDE_BUYBACK_SHARE),
   }
 }
 
@@ -51,12 +43,12 @@ const adapter: SimpleAdapter = {
   start: '2023-07-12', // 2023-07-12T00:00:00Z,
   methodology: {
     // https://docs.llama.fi/list-your-project/other-dashboards/dimensions
-    UserFees: 'No Marinade fees in native staking',
+    UserFees: 'Validator auction fees paid by validators bidding for native stake.',
     Fees: 'Staking rewards',
-    Revenue: ' = ProtocolRevenue',
-    ProtocolRevenue: ' = UserFees',
-    SupplySideRevenue: 'Stakers revenue = Fees',
-    HoldersRevenue: '50% of the revenue is used on MNDE Buybacks since 2025-09-05.',
+    Revenue: 'Validator auction fees Marinade collects on native stake.',
+    ProtocolRevenue: 'Validator auction fees retained by the DAO after MNDE buybacks.',
+    SupplySideRevenue: 'Staking rewards kept by native stakers after validator auction fees (Fees minus Revenue).',
+    HoldersRevenue: SAM_HOLDERS_REVENUE_METHODOLOGY,
   },
   runAtCurrTime: true,
 }

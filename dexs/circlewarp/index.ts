@@ -51,14 +51,16 @@ async function fetchCurve(options: FetchOptions) {
     fromBlock: LAUNCH_FACTORY_DEPLOY_BLOCK,
     cacheInCloud: true,
   });
-  const curves = launches.map((log: any) => log.curve);
-  if (!curves.length) return { dailyVolume };
+  const curves = new Set<string>(launches.map((log: any) => String(log.curve).toLowerCase()));
+  if (!curves.size) return { dailyVolume };
 
-  const trades = await options.getLogs({ targets: curves, eventAbi: TRADE_EVENT });
+  // Arc is not on our indexer, so `targets` would cost one eth_getLogs per curve
+  const trades = await options.getLogs({ noTarget: true, eventAbi: TRADE_EVENT, onlyArgs: false, allowParseFailure: true });
   for (const log of trades) {
+    if (!curves.has(String(log.address).toLowerCase())) continue;
     // usdcGross is the gross value on both sides (verified: matches the pre-fee amount,
     // not net of the 1% curve fee), so no add-back is needed for sells.
-    dailyVolume.addGasToken(BigInt(log.usdcGross));
+    dailyVolume.addGasToken(BigInt(log.args.usdcGross));
   }
 
   return { dailyVolume };
@@ -125,7 +127,8 @@ async function fetchGraduatedPools(options: FetchOptions) {
 
   // Logs are matched back to their pool by the emitting address, so the pair order above and
   // each pool's token0/token1 orientation never have to line up with the query result.
-  const swapLogs = await options.getLogs({ targets: pairs, eventAbi: SWAP_EVENT, onlyArgs: false });
+  // Swaps of other Uniswap V2 forks share the topic and are skipped by the usdcSideOfPair lookup.
+  const swapLogs = await options.getLogs({ noTarget: true, eventAbi: SWAP_EVENT, onlyArgs: false, allowParseFailure: true });
   for (const log of swapLogs) {
     const side = usdcSideOfPair.get(String(log.address).toLowerCase());
     if (side === null || side === undefined) continue;

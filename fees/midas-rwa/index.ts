@@ -1,3 +1,4 @@
+import { Balances } from "@defillama/sdk";
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
@@ -25,6 +26,15 @@ const ABI = {
 const denominationCGId: Record<string, string> = {
 	BTC: "bitcoin",
 	ETH: "ethereum",
+	SOL: "solana",
+	XRP: "ripple",
+	EUR: "euro-coin", // EURC as the EUR price
+};
+
+// Midas oracles quote an mToken in its denomination (USD when none is set), so a value priced by one is in that unit
+const addInDenomination = (balances: Balances, denomination: string | undefined, amount: number, metric: string) => {
+	if (denomination) balances.addCGToken(denominationCGId[denomination], amount, metric);
+	else balances.addUSDValue(amount, metric);
 };
 
 interface TokenConfig {
@@ -32,6 +42,7 @@ interface TokenConfig {
 	oracle: string;
 	denomination?: string;
 	vaults?: string[];
+	navFrom?: number; // unix time of the feed's first real NAV; windows starting at or before it skip NAV yield (initial placeholder prices)
 }
 
 const config: Record<string, Record<string, TokenConfig>> = {
@@ -57,6 +68,7 @@ const config: Record<string, Record<string, TokenConfig>> = {
 		mBTC: {
 			address: "0x007115416AB6c266329a03B09a8aa39aC2eF7d9d",
 			oracle: "0xA537EF0343e83761ED42B8E017a1e495c9a189Ee",
+			denomination: "BTC",
 			vaults: [
 				"0x10cC8dbcA90Db7606013d8CD2E77eb024dF693bD",
 				"0x30d9D1e76869516AEa980390494AaEd45C3EfC1a",
@@ -113,6 +125,7 @@ const config: Record<string, Record<string, TokenConfig>> = {
 		mRe7BTC: {
 			address: "0x9FB442d6B612a6dcD2acC67bb53771eF1D9F661A",
 			oracle: "0x9de073685AEb382B7c6Dd0FB93fa0AEF80eB8967",
+			denomination: "BTC",
 			vaults: [
 				"0x5E154946561AEA4E750AAc6DeaD23D37e00E47f6",
 				"0x4Fd4DD7171D14e5bD93025ec35374d2b9b4321b0",
@@ -171,6 +184,7 @@ const config: Record<string, Record<string, TokenConfig>> = {
 		mevBTC: {
 			address: "0xb64C014307622eB15046C66fF71D04258F5963DC",
 			oracle: "0xffd462e0602Dd9FF3F038fd4e77a533f8c474b65",
+			denomination: "BTC",
 			vaults: [
 				"0xA6d60A71844bc134f4303F5E40169D817b491E37",
 				"0x2d7d5b1706653796602617350571B3F8999B950c",
@@ -199,6 +213,70 @@ const config: Record<string, Record<string, TokenConfig>> = {
 				"0xCe29c36c6D4556f2d01d79414C1354B968dDDEf1",
 				"0x1e0fd66753198c7b8bA64edEe8d41D8628Bf20D7",
 				"0xA0Fc8BDFb1E6a705C1375810989B1d70a982b01B",
+			],
+		},
+		mGLO: {
+			address: "0x1DD91a111606382B77A917633ED90feAf25E0F76",
+			oracle: "0x59313b6ae481e39B8E7710C8C26dC0ada3C532Ca",
+			vaults: [
+				"0xe6522C0B034Eb725BB03D5cf957abEC1D2566E91",
+				"0x55f3Ab43E49FFb6b1FFf5E2B310C21278bDAf0f5",
+				"0x027838c5f105490cadc36340Ff2Fe6c697690Adb",
+			],
+		},
+		mWIN: {
+			address: "0x4E72025984424E52838cf8953E2863eFf036B67A",
+			oracle: "0x1725A66D810C0775f6B3B0FD85646D371dA19517",
+			navFrom: 1785310595, // round 11 (2026-07-29), placeholder 1.0 -> 130,000 NAV basis
+			vaults: [
+				"0xF7F1b944FCDe7805F6Ef3088817145d2eB667db4",
+				"0x605704d7b36d1677a8d242ded68eD505523c7924",
+				"0x14fECa41FB9541Fd8f61a6bA6304c5b706709fca",
+				"0x078b0858F609Beb26098379fB504763766b6f128",
+			],
+		},
+		mGLOeuro: {
+			address: "0x2F8bae126b8d416C009b82Ccd60e4f9cAbbd7702",
+			oracle: "0x8B7B1689396ef4468df1c0faB181D29B47089609",
+			denomination: "EUR",
+			navFrom: 1793042783, // round 3 (2026-10-26), placeholder 100,000 -> 1.0 NAV basis
+			vaults: [
+				"0xE0Dcf20b0460e1f9222528F3997F9D71Ad6375C5",
+				"0x1E9f04408FF38d1FB70CE939fC87D26D61F6F758",
+			],
+		},
+		mArb: {
+			address: "0xee53eE4c6532cF81B63EA49bE4bbDB0c2aB398be",
+			oracle: "0xDf5B71c27A3639455B160e0D78D6D3248EA5a718",
+			vaults: [
+				"0xf61D9C28F01396C11159e0DAE2aA046d74BB0AC0",
+				"0xEB3Ca1951a1F261e270b8A954EC57B5DF9Fe7725",
+			],
+		},
+		mArbETH: {
+			address: "0x6D8a6E97446D858a1D1564BBDB4638429015DBe8",
+			oracle: "0x3445F16666D3f81F6bEf93b14830E32C999D72DF",
+			denomination: "ETH",
+			vaults: [
+				"0x5AaD78C4cAfBC3Cd09fD541abC9c64a0Ba443C5F",
+				"0x1279aa6e131D420b829a68bb639247E04e210056",
+			],
+		},
+		mArbBTC: {
+			address: "0xF44bCadd42f1Dace4e2E52Fe3bdA082148bcBFD3",
+			oracle: "0x4c7e246F09c4D3FA8d20691dd532C599cBF2d5FD",
+			denomination: "BTC",
+			vaults: [
+				"0x5F19515a285A661C2ca31D868241424Ed9c930F5",
+				"0x87E88E291CC59591e0bBbAe5f6c37D4E3d75aE2a",
+			],
+		},
+		mSL: {
+			address: "0x76CC16608aA7Cd32631bb151801bb095313F7bbd",
+			oracle: "0x12570b84b633629b1DB532fD3420F34a30ACfc68",
+			vaults: [
+				"0xD0Bbc3a811E3a3502A07B130346DCc4cc9355c95",
+				"0x8Bee3870Ad8293dcE79E6f4cb049F7531Bd57c22",
 			],
 		},
 	},
@@ -234,7 +312,15 @@ const config: Record<string, Record<string, TokenConfig>> = {
 				"0x2B7e9c9a72a31e4299F735D6e13445B320701Df1",
 				"0xA80F9BfFff91CBC13314fEfD05560032aF018F18",
 			],
-		}
+		},
+		mSL: {
+			address: "0x34BDdA6beb128130158811E5b881Da67902325B2",
+			oracle: "0xc4Fb2B5Ddd40764914B1A3C38a01079259Ab31C5",
+			vaults: [
+				"0xFecc6FDFF76fB2A2De42B787dC3D02B634a8b6D9",
+				"0x5CB155D19696ED296dc4942BEDB6EEc69367c332",
+			],
+		},
 	},
 	[CHAIN.OPTIMISM]: {
 		mRe7ETH: {
@@ -327,6 +413,7 @@ const config: Record<string, Record<string, TokenConfig>> = {
 		mBTC: {
 			address: "0xEF85254Aa4a8490bcC9C02Ae38513Cae8303FB53",
 			oracle: "0xa167BFbeEB48815EfB3E3393d91EC586c2421821",
+			denomination: "BTC",
 			vaults: [
 				"0x79A15707E2766d486681569Bd1041821f5e32998",
 				"0xe7a1A676D0CCA2e20A69adD500985C7271a40205",
@@ -380,6 +467,31 @@ const config: Record<string, Record<string, TokenConfig>> = {
 			oracle: "0x165d2E3C0A368988F497F649B6fe2134bE20FD8c",
 			denomination: "BTC",
 		},
+		mROX: {
+			address: "0x6CF55183eA297ba200Cf88419Bba156EBA2Ed206",
+			oracle: "0x47b301D6Fe113F97376B82D41E5CD1Ea79a8F6C4",
+			vaults: [
+				"0xDcd123ba4E0833380ce66A5BaD3a11de4CeD452B",
+				"0x3359F3ADB4a8844DfB4416f56A454b144332Dacb",
+			],
+		},
+		mArb: {
+			address: "0x19d1B398C195C429DB145B7aD75bE29F9913B5c9",
+			oracle: "0xb24A6A9727d3367B9E9f6B5EdCBB5b442dE7693c",
+			vaults: [
+				"0x7AFfB550f095630dAC6Db7eB7d15765c7F4E4c53",
+				"0x68B65f5F720F2dC46ceE69AC56E1F339074a2E5E",
+			],
+		},
+		mArbBTC: {
+			address: "0xF0303A66b7E6BdACAa973887f32e34EF8683a6FD",
+			oracle: "0x81e7a2DF3528C8403F6C9877FaB056b2a655DCF7",
+			denomination: "BTC",
+			vaults: [
+				"0xC6Bc5cC99CC3F16422922B90D922b5C04E81e910",
+				"0x8Cb24639755315573943500a726d1391cd77CEF9",
+			],
+		},
 	},
 	[CHAIN.PLASMA]: {
 		mHYPER: {
@@ -395,6 +507,7 @@ const config: Record<string, Record<string, TokenConfig>> = {
 		mRe7SOL: {
 			address: "0xC6135d59F8D10c9C035963ce9037B3635170D716",
 			oracle: "0x3E4b4b3Aed4c51a6652cdB96732AC98c37b9837B",
+			denomination: "SOL",
 			vaults: [
 				"0x175A9b122bf22ac2b193a0A775D7370D5A75268E",
 				"0xE93E6Cf151588d63bB669138277D20f28C2E7cdA",
@@ -419,6 +532,7 @@ const config: Record<string, Record<string, TokenConfig>> = {
 		mXRP: {
 			address: "0x06e0B0F1A644Bb9881f675Ef266CeC15a63a3d47",
 			oracle: "0xFF64785Ee22D764F8E79812102d3Fa7f2d3437Af",
+			denomination: "XRP",
 			vaults: [
 				"0x30FBc82A72CA674AA250cd6c27BCca1Fe602f1Bb",
 				"0xDaC1b058cE42b67Ba33DbfDBA972d76C83C085D6",
@@ -429,6 +543,7 @@ const config: Record<string, Record<string, TokenConfig>> = {
 		mXRP: {
 			address: "0xc8739fbBd54C587a2ad43b50CbcC30ae34FE9e34",
 			oracle: "0x3BdE0b7B59769Ec00c44C77090D88feB4516E731",
+			denomination: "XRP",
 			vaults: [
 				"0x30B59844eC16ABA3ec4ca0BD97557CcB670D924E",
 				"0x73685BD72dF34B92Bc81D43ef35CFf4300DE8625",
@@ -445,10 +560,20 @@ const config: Record<string, Record<string, TokenConfig>> = {
 			],
 		},
 	},
+	[CHAIN.XLAYER]: {
+		mGLO: {
+			address: "0x45EC1A004142e1874Ceb8f022ee4Bb14eDF37b4A",
+			oracle: "0x09E9558636874200574C0933E74b448c0362267a",
+			vaults: [
+				"0x22dAa3A757CcFAD937c0eA0190Bc72B9F12E9430",
+				"0x2fB165667377869bC28c44aa1FC6335c11b09F8f",
+			],
+		},
+	},
 };
 
 const fetch = async (options: FetchOptions) => {
-	const { chain, createBalances, fromApi, toApi, api, getLogs } = options;
+	const { chain, createBalances, fromApi, toApi, api, getLogs, startTimestamp } = options;
 	const dailyFees = createBalances();
 	const dailyRevenue = createBalances();
 	const dailySupplySideRevenue = createBalances();
@@ -475,17 +600,13 @@ const fetch = async (options: FetchOptions) => {
 		const tDecimals = tokenDecimals[i];
 		const oDecimals = oracleDecimals[i];
 		if (!supply || !priceBefore || !priceAfter || tDecimals == null || oDecimals == null) return;
+		if (token.navFrom && startTimestamp <= token.navFrom) return;
 
 		const priceChange = Number(priceAfter) - Number(priceBefore);
 
 		const dailyYield = (Number(supply) / 10 ** tDecimals) * (priceChange / 10 ** oDecimals);
-		if (token.denomination) {
-			dailyFees.addCGToken(denominationCGId[token.denomination], dailyYield, METRIC.ASSETS_YIELDS);
-			dailySupplySideRevenue.addCGToken(denominationCGId[token.denomination], dailyYield, METRIC.ASSETS_YIELDS);
-		} else {
-			dailyFees.addUSDValue(dailyYield, METRIC.ASSETS_YIELDS);
-			dailySupplySideRevenue.addUSDValue(dailyYield, METRIC.ASSETS_YIELDS);
-		}
+		addInDenomination(dailyFees, token.denomination, dailyYield, METRIC.ASSETS_YIELDS);
+		addInDenomination(dailySupplySideRevenue, token.denomination, dailyYield, METRIC.ASSETS_YIELDS);
 	});
 
 	// Instant & request-based redemption/deposit fees (protocol revenue)
@@ -539,9 +660,9 @@ const fetch = async (options: FetchOptions) => {
 			const dec = mTokenDecMap[info.address];
 			if (!price || dec == null) continue;
 
-			const feeUsd = (feeAmount / 10 ** dec) * price;
-			dailyFees.addUSDValue(feeUsd, METRIC.MINT_REDEEM_FEES);
-			dailyRevenue.addUSDValue(feeUsd, METRIC.MINT_REDEEM_FEES);
+			const fee = (feeAmount / 10 ** dec) * price;
+			addInDenomination(dailyFees, info.denomination, fee, METRIC.MINT_REDEEM_FEES);
+			addInDenomination(dailyRevenue, info.denomination, fee, METRIC.MINT_REDEEM_FEES);
 		}
 
 		const combinedDepositLogs = [...depositLogs, ...depositCustomLogs, ...depositRequestLogs, ...depositRequestCustomLogs];
@@ -596,8 +717,9 @@ const adapter: SimpleAdapter = {
 		// [CHAIN.ROOTSTOCK]: { fetch, start: "2025-03-01" },
 		// [CHAIN.OG]: { fetch, start: "2025-09-16" },
 		[CHAIN.ROBINHOOD]: { fetch, start: "2026-06-30" },
+		[CHAIN.XLAYER]: { fetch, start: "2026-11-13" },
 	},
-	allowNegativeValue: true,
+	allowNegativeValue: true, // NAV can fall on a day the oracle marks a loss
 	methodology: {
 		Fees: "Net yield accrued to mToken holders (NAV appreciation) plus redemption and deposit fees (instant + request-based) charged by the protocol.",
 		Revenue: "Redemption and deposit fees collected by Midas from both instant and request-based operations. Management and performance fees are deducted before NAV publication.",

@@ -28,40 +28,30 @@ const fetch: any = async (options: FetchOptions) => {
   const fees = await queryDuneSql(
     options,
     `
-        WITH router_and_reserve_transactions AS (
+        WITH unstake_txs AS (
+                SELECT call_tx_id FROM sanctum_unstake_solana.unstake_call_unstake
+                WHERE
+                    call_block_time >= from_unixtime(${options.startTimestamp})
+                    AND call_block_time < from_unixtime(${options.endTimestamp})
+                UNION
+                SELECT call_tx_id FROM sanctum_unstake_solana.unstake_call_unstakewsol
+                WHERE
+                    call_block_time >= from_unixtime(${options.startTimestamp})
+                    AND call_block_time < from_unixtime(${options.endTimestamp})
+            ),
+            router_and_reserve_transactions AS (
                 SELECT
                     aa.balance_change / 1e9 AS daily_fees
                 FROM
                     solana.account_activity aa
-                    INNER JOIN sanctum_unstake_solana.unstake_call_unstake u ON aa.tx_id = u.call_tx_id
                 WHERE
                     aa.address = 'EeQmNqm1RcQnee8LTyx6ccVG9FnR8TezQuw2JXq2LC1T'
                     AND aa.balance_change > 0
                     AND aa.tx_success = true
                     AND aa.block_time >= from_unixtime(${options.startTimestamp})
                     AND aa.block_time < from_unixtime(${options.endTimestamp})
+                    AND aa.tx_id IN (SELECT call_tx_id FROM unstake_txs)
                 UNION ALL
-                SELECT
-                    aa.balance_change / 1e9 AS daily_fees
-                FROM
-                    solana.account_activity aa
-                    INNER JOIN sanctum_unstake_solana.unstake_call_unstakewsol u ON aa.tx_id = u.call_tx_id
-                WHERE
-                    aa.address = 'EeQmNqm1RcQnee8LTyx6ccVG9FnR8TezQuw2JXq2LC1T'
-                    AND aa.balance_change > 0
-                    AND aa.tx_success = true
-                    AND aa.block_time >= from_unixtime(${options.startTimestamp})
-                    AND aa.block_time < from_unixtime(${options.endTimestamp})
-                    AND u.call_tx_id not in (
-                        select
-                            call_tx_id
-                        from
-                            sanctum_unstake_solana.unstake_call_unstake
-                        where
-                            call_block_time >= from_unixtime(${options.startTimestamp})
-                            AND call_block_time < from_unixtime(${options.endTimestamp})
-                    )
-                UNION ALL 
                 SELECT
                     COALESCE(token_balance_change, balance_change / 1e9) AS daily_fees -- handle case where it can be SOL
                 FROM

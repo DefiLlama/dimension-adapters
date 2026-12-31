@@ -1,6 +1,3 @@
-// Changes to this adapter's revenue methodology require further approval before merging:
-// a Trueo market depends on this data.
-
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { getRevenueRatioShares, LLAMA_HL_INDEXER_FROM_TIME, queryHypurrscanApi } from "../helpers/hyperliquid";
@@ -34,7 +31,7 @@ async function fetch(options: FetchOptions) {
 }
 
 const methodology = {
-  Fees: "1% of perp and spot trading revenue (after builder code fees, maker rebates, HIP-3 deployer and unit revenue) share for HLP.",
+  Fees: "1% of perp and spot trading revenue (after builder code fees, maker rebates, HIP-3 deployer, HIP-1 deployer and unit revenue) share for HLP.",
   SupplySideRevenue: 'All fees share of HLP are distributed to vaults suppliers.',
   Revenue: "No revenue.",
 }

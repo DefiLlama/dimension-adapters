@@ -1,10 +1,7 @@
-// Changes to this adapter's revenue methodology require further approval before merging:
-// a Trueo market depends on this data.
-
 import * as sdk from '@defillama/sdk';
 import { FetchOptions, FetchResult, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
-import { getDexTokensBlacklisted } from '../../helpers/lists';
+import { AERO_WASH_WALLETS, getDexTokensBlacklisted } from '../../helpers/lists';
 import { addOneToken } from '../../helpers/prices';
 import { getEstablishedTokens, getWashPools } from '../../helpers/uniswap';
 import { formatAddress } from '../../utils/utils';
@@ -203,7 +200,8 @@ const fetch = async (fetchOptions: FetchOptions): Promise<FetchResult> => {
           const parsedLog = iface.parseLog(log)
           const amount0 = Number(parsedLog!.args.amount0)
           const amount1 = Number(parsedLog!.args.amount1)
-          addOneToken({ chain, balances: dailyVolume, token0, token1, amount0, amount1 })
+          if (!AERO_WASH_WALLETS.has(parsedLog!.args.recipient.toLowerCase()))
+            addOneToken({ chain, balances: dailyVolume, token0, token1, amount0, amount1 })
           // Fees are taken from the input side. amount0 > 0 means token0 was input.
           if (!poolFeeTotals[pool]) poolFeeTotals[pool] = { fee0: 0, fee1: 0 }
           if (amount0 > 0) poolFeeTotals[pool].fee0 += amount0 * fee

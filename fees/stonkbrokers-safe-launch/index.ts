@@ -51,6 +51,12 @@ const QUOTE = {
   AAPL: ADDRESSES.robinhood.AAPL,
   SPCX: ADDRESSES.robinhood.SPCX,
   USO: ADDRESSES.robinhood.USO,
+  GLD: "0xC9a981FEE1F9DEc688bb123ccDeCc63D0deBFC4e",
+  PENG: "0x9b23573b156B52565012F5cE02CDF60AFBaa70Be",
+  RCAT: "0xFDE6b5d9BB419B10C23268c74e369AbFF39C0460",
+  BULL: "0xceF9027c7d6985b85f0BA431125073529A947A68",
+  MSTR: ADDRESSES.robinhood.MSTR,
+  YBTC: "0x9715e0a0a5f60dCa2A3F69d81Fb7f975De5870Ed",
 } as const;
 
 type SafePad = { addr: string; quote: string | null; gen: "v1-eth" | "v1-quoted" | "v2" | "r2" | "v3" };
@@ -85,6 +91,13 @@ const SAFE_LAUNCH_PADS: SafePad[] = [
   { addr: "0xc522DfaE0D1a140257702392B665183a6De7657f", quote: QUOTE.AAPL, gen: "r2" },
   { addr: "0xd82da1D8ef59959b170b59147283Ab1F2F1Ca86A", quote: QUOTE.SPCX, gen: "r2" },
   { addr: "0x644b19512052A1b6d38d7B16C6c3Fb1d3F7270D2", quote: QUOTE.USO, gen: "r2" },
+  // Later quoted lanes: same owner(), treasury() and protocolFeeBps() 1650 as the r2 pads
+  { addr: "0x38293BbBC11765f14BF943317D28Dfd67d429D67", quote: QUOTE.GLD, gen: "r2" },
+  { addr: "0x67a9eD10bA5eEEea3DDA5631DdeEdd14d6190a88", quote: QUOTE.PENG, gen: "r2" },
+  { addr: "0xeF922F9432FA5C0BA7E4C9eAc2DA3F7E3AEA6C15", quote: QUOTE.RCAT, gen: "r2" },
+  { addr: "0xdd5F46640e0bAe48c86101395A4f38dc19533333", quote: QUOTE.BULL, gen: "r2" },
+  { addr: "0xA0B32253C7B5820F1129004257Aaa8c8f32418bA", quote: QUOTE.MSTR, gen: "r2" },
+  { addr: "0x472a1AB6aEB77E3479193FBe83b718f9Bf5F8604", quote: QUOTE.YBTC, gen: "r2" },
 ];
 
 // Arbitrum One Stonklauncher V3 pads (quoted pads, Uniswap v3 bond venue,

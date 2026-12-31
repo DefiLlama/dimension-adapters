@@ -10,7 +10,11 @@ WITH
         FROM
             tokens_solana.transfers
         WHERE
-            (outer_executing_account = 'SPoo1Ku8WFXoNDMHPsrGSTSG1Y47rzgn41SLUNakuHy' OR outer_executing_account = 'SMPLecH534NA9acpos4G6x7uf3LWbCAwZQE9e8ZekMu')
+            -- any program can trigger the epoch fee mint; Tip Router (counted below) and Boost mints are not that fee
+            (
+                outer_executing_account IN ('SPoo1Ku8WFXoNDMHPsrGSTSG1Y47rzgn41SLUNakuHy', 'SMPLecH534NA9acpos4G6x7uf3LWbCAwZQE9e8ZekMu')
+                OR (action = 'mint' AND outer_executing_account NOT IN ('RouterBmuRBkPUbgEDMtdvTZ75GBdSREZR5uGUxxxpb', 'BoostxbPp2ENYHGcTLYt1obpcY13HE4NojdqNWdzqSSb'))
+            )
             AND (to_token_account = 'feeeFLLsam6xZJFc6UQFrHqkvVt4jfmVvi2BRLkUZ4i' OR to_token_account = '8yoigZfzZ1nNaadumY9uPVD118225UYHTDpmjpr2nrSa' OR to_token_account = '6wY8tM91fQqX6aFgH3W9haPpuXqzHDVhV7HDS31xGwEt')
             -- exclude balance migrations between fee accounts (e.g. 5941.9 jitoSOL moved
             -- 6wY8t -> feeeFLL on 2023-12-07 when the manager fee account changed)

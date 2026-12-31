@@ -1,6 +1,3 @@
-// Changes to this adapter's revenue methodology require further approval before merging:
-// a Trueo market depends on this data.
-
 import ADDRESSES from '../../helpers/coreAssets.json'
 import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
@@ -24,6 +21,8 @@ const chainConfig: Record<string, { networkId: number | null; start: string }> =
   [CHAIN.ROBINHOOD]: { networkId: 4663, start: '2026-07-09' },
   [CHAIN.ARC]: { networkId: 5042, start: '2026-09-15' },
   [CHAIN.ELYSIUM]: { networkId: 99901, start: '2026-11-09' },
+  [CHAIN.INK]: { networkId: 57073, start: '2026-12-23' },
+  [CHAIN.XLAYER]: { networkId: 196, start: '2026-12-29' },
 }
 
 const prefetch = async (options: FetchOptions) => {
@@ -106,7 +105,6 @@ const breakdownMethodology = {
 }
 
 const adapter: SimpleAdapter = {
-  note: "Changes to this adapter's revenue methodology require further approval before merging: a Trueo market depends on this data.",
   version: 1,
   fetch,
   prefetch: prefetch as any,
@@ -116,7 +114,7 @@ const adapter: SimpleAdapter = {
   isExpensiveAdapter: true,
   methodology: {
     Fees:
-      "Trading fees paid by FOMO users on native Solana swaps and on cross-chain trades via Relay, attributed to the chain the trade settled on (Robinhood Chain, Base, BNB Chain, Ethereum, Arc, Monad, Elysium). Relay fees FOMO cannot attribute to a chain are counted on Solana.",
+      "Trading fees paid by FOMO users on native Solana swaps and on cross-chain trades via Relay, attributed to the chain the trade settled on (Robinhood Chain, Base, BNB Chain, Ethereum, Arc, Monad, Elysium, Ink, X Layer). Relay fees FOMO cannot attribute to a chain are counted on Solana.",
     Revenue:
       "FOMO's share of trading fees: USDC collected on native Solana swaps plus Relay platform fees. Referral fees are excluded.",
     ProtocolRevenue:

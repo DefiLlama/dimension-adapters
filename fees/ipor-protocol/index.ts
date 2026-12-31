@@ -45,6 +45,17 @@ const methodology = {
     SupplySideRevenue: 'Net yield earned by PlasmaVault depositors after fees (from the change in share price; negative when a vault marks its positions down), plus the vault curators\' share of performance and management fees and the deposit fees kept by the vault.',
 };
 
+// Share-price steps from vault accounting changes, not yield: the vault's net yield is skipped for the window containing them
+const ACCOUNTING_PRICE_STEPS: Record<string, { vault: string, timestamp: number }[]> = {
+    [CHAIN.BASE]: [
+        { vault: '0xD46a3C2D958d0a2cB098d48C48dC19FE3A710F37', timestamp: 1796574582 }, // tx 0x9e71fe75: rebalance after cbLTC/cbDOGE Morpho markets were de-granted with $206k still supplied
+        { vault: '0xD46a3C2D958d0a2cB098d48C48dC19FE3A710F37', timestamp: 1796759223 }, // tx 0xf3292a3b: market balance refresh restores the previously omitted assets
+    ],
+}
+
+const isAccountingPriceStep = (options: FetchOptions, vault: string) => (ACCOUNTING_PRICE_STEPS[options.chain] ?? [])
+    .some(step => step.vault.toLowerCase() === vault.toLowerCase() && step.timestamp >= options.startTimestamp && step.timestamp < options.endTimestamp)
+
 const ratio = (part: any, total: any) => {
     const t = Number(total)
     return part && t > 0 ? Math.min(Number(part) / t, 1) : 0
@@ -149,7 +160,7 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
 
         // Net yield to depositors: share-price change x shares. The share price is already net of all fees.
         // Fusion vaults mark positions to market, so this is negative when a vault's positions lose value.
-        const netYield = Number((BigInt(after) - BigInt(before)) * supply / oneShare)
+        const netYield = isAccountingPriceStep(options, vaults[i]) ? 0 : Number((BigInt(after) - BigInt(before)) * supply / oneShare)
 
         const performanceFee = toAssets(performanceShares[i] > 0n ? performanceShares[i] : 0n)
         const managementFee = toAssets(managementShares[i])

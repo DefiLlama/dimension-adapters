@@ -1,177 +1,98 @@
-import ADDRESSES from '../helpers/coreAssets.json'
-import { Adapter, ChainBlocks, Dependencies, FetchOptions, FetchResultFees } from "../adapters/types";
+import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
-import { queryDuneSql } from "../helpers/dune";
-import { METRIC } from '../helpers/metrics';
+import { METRIC } from "../helpers/metrics";
 
-interface IStats {
-  unix_ts: number;
-  day: string;
-  blockchain: string;
-  daily_volume: number;
-
-  // Fees
-  project_fund: number;
-  dev_fund: number; // deprecated; only used for older entries
-  referral: number;
-  nft_bots: number;
-  all_fees: number;
-  borrowing_fee: number;
-  rollover_fee: number;
-  cumul_fees: number; // all time chain fees
-
-  // gTokens
-  dai_stakers: number;
-  usdc_stakers: number;
-  weth_stakers: number;
-  usdm_stakers: number;
-  btcusd_stakers: number;
-  ggns_stakers: number;
-
-  // GNS staking
-  gns_stakers: number;
-}
-
-// Prefetch function that will run once before any fetch calls
-const prefetch = async (options: FetchOptions) => {
-  return queryDuneSql(options, `select
-      *
-    from
-      dune.gains.result_g_trade_stats_defi_llama
-    where
-      day >= from_unixtime(${options.startTimestamp})
-      AND day < from_unixtime(${options.endTimestamp})`);
+// GNSMultiCollatDiamond per chain (Gains docs, same addresses as open-interest/gains-network.ts)
+const chainConfig: Record<string, { diamond: string; start: string; deadFrom?: string }> = {
+  [CHAIN.ARBITRUM]: { diamond: "0xFF162c694eAA571f685030649814282eA457f169", start: "2022-12-30" },
+  [CHAIN.POLYGON]: { diamond: "0x209A9A01980377916851af2cA075C2b170452018", start: "2022-06-03" },
+  [CHAIN.BASE]: { diamond: "0x6cD5aC19a07518A8092eEFfDA4f1174C72704eeb", start: "2024-09-26" },
+  // gTrade dropped ApeChain from its trading-history API, the diamond holds dust and the RPC fails on past blocks since 2026-12-02
+  [CHAIN.APECHAIN]: { diamond: "0x2BE5D7058AdBa14Bc38E4A83E94A81f7491b0163", start: "2024-11-19", deadFrom: "2026-12-02" },
+  [CHAIN.MEGAETH]: { diamond: "0x2D5B1ba6E2093a5b927Fe5bF8C049B107de31eaF", start: "2026-02-09" },
 };
 
-const fetch = async (options: FetchOptions): Promise<FetchResultFees> => {
-  const stats: IStats[] = options.preFetchedResults || [];
-  if (!stats.some((stat) => stat.unix_ts === options.startOfDay)) throw new Error(`gains-network: the dune stats table has no rows for ${options.dateString} yet`);
-  const chainStat = stats.find((stat) => stat.unix_ts === options.startOfDay && stat.blockchain === options.chain);
-  // const [dailyFees, dailyRevenue, dailyHoldersRevenue, dailySupplySideRevenue] = chainStat
-  //   ? [chainStat.all_fees, chainStat.dev_fund + chainStat.project_fund + chainStat.gns_stakers, chainStat.gns_stakers, chainStat.dai_stakers + chainStat.usdc_stakers + chainStat.weth_stakers]
-  //   : [0, 0, 0, 0];
+const charged = (name: string) => `event ${name}(address indexed trader, uint8 indexed collateralIndex, uint256 amountCollateral)`;
 
+// Fee events of the diamond (@gainsnetwork/sdk GNSMultiCollatDiamond ABI, v8 to v10).
+// GnsStakingFeeCharged (v8/v9) was renamed GnsOtcFeeCharged; BorrowingFeeCharged (v8/v9) became
+// part of HoldingFeesChargedOnTrade in v10.
+const FEE_EVENTS: [string, string][] = [
+  [charged("GovFeeCharged"), METRIC.PROTOCOL_FEES],
+  [charged("GnsStakingFeeCharged"), METRIC.STAKING_REWARDS],
+  [charged("GnsOtcFeeCharged"), METRIC.STAKING_REWARDS],
+  [charged("GTokenFeeCharged"), METRIC.LP_FEES],
+  // booked to GNS stakers as in gTrade's own Dune stats table (dune.gains.result_g_trade_stats_defi_llama, gns_stakers column)
+  [charged("GTokenOcFeeCharged"), METRIC.STAKING_REWARDS],
+  [charged("ReferralFeeCharged"), "Referral Fees"],
+  [charged("TriggerFeeCharged"), METRIC.OPERATORS_FEES],
+  [charged("BorrowingFeeCharged"), "Borrowing Fees"],
+];
+const HOLDING_FEES_CHARGED = "event HoldingFeesChargedOnTrade(uint8 indexed collateralIndex, address indexed trader, uint32 indexed index, uint64 currentPairPrice, (int256 fundingFeeCollateral, uint256 borrowingFeeCollateral, uint256 borrowingFeeCollateral_old, int256 totalFeeCollateral) tradeHoldingFees, uint256 availableCollateralInDiamond, uint256 amountSentToVaultCollateral, uint256 newRealizedTradingFeesCollateral, int256 newRealizedPnlCollateral)";
+const HOLDING_FEES_REALIZED = "event HoldingFeesRealizedOnTrade(uint8 indexed collateralIndex, address indexed trader, uint32 indexed index, uint64 currentPairPrice, (int256 fundingFeeCollateral, uint256 borrowingFeeCollateral, uint256 borrowingFeeCollateral_old, int256 totalFeeCollateral) tradeHoldingFees, int256 newRealizedPnlCollateral)";
+
+const REVENUE: string[] = [METRIC.PROTOCOL_FEES, METRIC.STAKING_REWARDS];
+
+const fetch = async (options: FetchOptions) => {
+  const target = chainConfig[options.chain].diamond;
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
   const dailyHoldersRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  if (chainStat) {
-    dailyRevenue.addUSDValue(chainStat.dev_fund + chainStat.project_fund, METRIC.PROTOCOL_FEES);
-    dailyRevenue.addUSDValue(chainStat.gns_stakers, METRIC.STAKING_REWARDS);
-    dailyHoldersRevenue.addUSDValue(chainStat.gns_stakers, METRIC.STAKING_REWARDS);
-    dailySupplySideRevenue.addUSDValue(
-      chainStat.dai_stakers + chainStat.usdc_stakers + chainStat.weth_stakers + chainStat.usdm_stakers + chainStat.btcusd_stakers + chainStat.ggns_stakers,
-      METRIC.LP_FEES
-    );
-    dailySupplySideRevenue.addUSDValue(chainStat.referral, 'Referral Fees');
-    dailySupplySideRevenue.addUSDValue(chainStat.nft_bots, METRIC.OPERATORS_FEES);
-    dailySupplySideRevenue.addUSDValue(chainStat.borrowing_fee, 'Borrowing Fees');
-  }
-  dailyFees.addBalances(dailyRevenue);
-  dailyFees.addBalances(dailySupplySideRevenue);
+  // Valued with the diamond's own collateral USD price (1e8) at the end of the window; collateralIndex is 1-based
+  const collaterals = await options.api.call({ target, abi: "function getCollaterals() view returns ((address collateral, bool isActive, uint88 __placeholder, uint128 precision, uint128 precisionDelta)[])" });
+  const prices = await options.api.multiCall({ target, abi: "function getCollateralPriceUsd(uint8) view returns (uint256)", calls: collaterals.map((_: any, i: number) => i + 1) });
+  const [chargedLogs, realizedLogs, ...feeLogs] = await Promise.all([HOLDING_FEES_CHARGED, HOLDING_FEES_REALIZED, ...FEE_EVENTS.map(([eventAbi]) => eventAbi)].map((eventAbi) => options.getLogs({ target, eventAbi })));
 
-  return {
-    dailyFees,
-    dailyRevenue,
-    dailyHoldersRevenue,
-    dailySupplySideRevenue,
+  const add = (collateralIndex: any, amount: any, label: string) => {
+    const i = Number(collateralIndex) - 1;
+    const usd = Number(BigInt(amount) * BigInt(prices[i]) / BigInt(collaterals[i].precision)) / 1e8;
+    dailyFees.addUSDValue(usd, label);
+    if (!REVENUE.includes(label)) return dailySupplySideRevenue.addUSDValue(usd, label);
+    dailyRevenue.addUSDValue(usd, label);
+    if (label === METRIC.STAKING_REWARDS) dailyHoldersRevenue.addUSDValue(usd, label);
   };
-};
 
-const fetchApechain = async ({ createBalances, getLogs }: FetchOptions): Promise<FetchResultFees> => {
-  // Dune does not currently support Apechain. Using events until support is added.
-  const dailyFees = createBalances();
-  const dailyRevenue = createBalances();
-  const dailyHoldersRevenue = createBalances();
-  const dailySupplySideRevenue = createBalances();
-  const DIAMOND = "0x2BE5D7058AdBa14Bc38E4A83E94A81f7491b0163";
-  const APE = ADDRESSES.apechain.WAPE; // wAPE
-
-  const [govFee, referralFee, triggerFee, stakingFee, gTokenFee, borrowingFee]: any = await Promise.all(
-    [
-      "event GovFeeCharged(address indexed trader, uint8 indexed collateralIndex, uint256 amountCollateral)",
-      "event ReferralFeeCharged(address indexed trader, uint8 indexed collateralIndex, uint256 amountCollateral)",
-      "event TriggerFeeCharged(address indexed trader, uint8 indexed collateralIndex, uint256 amountCollateral)",
-      "event GnsOtcFeeCharged(address indexed trader, uint8 indexed collateralIndex, uint256 amountCollateral)",
-      "event GTokenFeeCharged(address indexed trader, uint8 indexed collateralIndex, uint256 amountCollateral)",
-      "event BorrowingFeeCharged(address indexed trader, uint32 indexed index, uint8 indexed collateralIndex, uint256 amountCollateral)",
-    ].map((eventAbi) => getLogs({ target: DIAMOND, eventAbi }))
-  );
-
-  govFee.forEach((i: any) => dailyFees.add(APE, i.amountCollateral, METRIC.PROTOCOL_FEES));
-  referralFee.forEach((i: any) => dailyFees.add(APE, i.amountCollateral, 'Referral Fees'));
-  triggerFee.forEach((i: any) => dailyFees.add(APE, i.amountCollateral, METRIC.OPERATORS_FEES));
-  stakingFee.forEach((i: any) => dailyFees.add(APE, i.amountCollateral, METRIC.STAKING_REWARDS));
-  gTokenFee.forEach((i: any) => dailyFees.add(APE, i.amountCollateral, METRIC.LP_FEES));
-  borrowingFee.forEach((i: any) => dailyFees.add(APE, i.amountCollateral, 'Borrowing Fees'));
-
-  govFee.forEach((i: any) => dailyRevenue.add(APE, i.amountCollateral, METRIC.PROTOCOL_FEES));
-  stakingFee.forEach((i: any) => dailyRevenue.add(APE, i.amountCollateral, METRIC.STAKING_REWARDS));
-
-  stakingFee.forEach((i: any) => dailyHoldersRevenue.add(APE, i.amountCollateral, METRIC.STAKING_REWARDS));
-
-  gTokenFee.forEach((i: any) => dailySupplySideRevenue.add(APE, i.amountCollateral, METRIC.LP_FEES));
-  referralFee.forEach((i: any) => dailySupplySideRevenue.add(APE, i.amountCollateral, 'Referral Fees'));
-  triggerFee.forEach((i: any) => dailySupplySideRevenue.add(APE, i.amountCollateral, METRIC.OPERATORS_FEES));
-  borrowingFee.forEach((i: any) => dailySupplySideRevenue.add(APE, i.amountCollateral, 'Borrowing Fees'));
+  feeLogs.forEach((logs, i) => logs.forEach((e: any) => add(e.collateralIndex, e.amountCollateral, FEE_EVENTS[i][1])));
+  // v10 borrowing fees go to the gToken vault, whether charged on close or realized on an open trade; funding fees are paid between longs and shorts and are not counted
+  chargedLogs.concat(realizedLogs).forEach((e: any) => add(e.collateralIndex, BigInt(e.tradeHoldingFees.borrowingFeeCollateral) + BigInt(e.tradeHoldingFees.borrowingFeeCollateral_old), "Borrowing Fees"));
 
   return { dailyFees, dailyRevenue, dailyHoldersRevenue, dailySupplySideRevenue };
 };
 
-const adapter: Adapter = {
-  adapter: {
-    [CHAIN.POLYGON]: {
-      fetch,
-      start: "2022-06-03",
-    },
-    [CHAIN.ARBITRUM]: {
-      fetch,
-      start: "2022-12-30",
-    },
-    [CHAIN.BASE]: {
-      fetch,
-      start: "2024-09-26",
-    },
-    [CHAIN.APECHAIN]: {
-      fetch: fetchApechain,
-      start: "2024-11-19",
-    },
-    [CHAIN.MEGAETH]: {
-      fetch,
-      start: "2026-02-09",
-    },
-  },
-  prefetch: prefetch,
-  dependencies: [Dependencies.DUNE],
-  isExpensiveAdapter: true,
+const adapter: SimpleAdapter = {
+  version: 2,
+  pullHourly: true,
+  fetch,
+  adapter: chainConfig,
   methodology: {
-    Fees: 'Trading fees paid by users.',
-    Revenue: 'Share of trading fees to protocol and token holders.',
-    SupplySideRevenue: 'Share of trading fees to LPs.',
-    HoldersRevenue: 'Share of revenue to buy back and burn GNS tokens.',
+    Fees: "Opening, closing and trigger fees plus borrowing fees paid by gTrade traders, read from the fee events of the gTrade diamond on each chain. Funding fees paid between longs and shorts are excluded.",
+    Revenue: "Share of trading fees kept by the protocol: the governance fee and the GNS staking/OTC fee.",
+    SupplySideRevenue: "Share of trading fees and all borrowing fees paid to gToken vault depositors, referrers and trigger bots.",
+    HoldersRevenue: "Share of trading fees sent to GNS stakers and the GNS OTC buyback.",
   },
   breakdownMethodology: {
     Fees: {
-      [METRIC.PROTOCOL_FEES]: "Fees charged for protocol governance and development fund",
-      [METRIC.OPERATORS_FEES]: "Fees paid to bots that execute limit orders and liquidations",
-      [METRIC.STAKING_REWARDS]: "Portion of trading fees distributed to GNS token stakers",
-      'Referral Fees': "Trading fees distributed to referrers who onboard new traders",
-      [METRIC.LP_FEES]: "Fees earned by gToken vault depositors who provide trading liquidity",
-      'Borrowing Fees': "Fees charged to traders for maintaining open leveraged positions",
+      [METRIC.PROTOCOL_FEES]: "Governance fee charged on trades, sent to the protocol",
+      [METRIC.STAKING_REWARDS]: "Share of trading fees sent to GNS stakers and the GNS OTC buyback",
+      [METRIC.LP_FEES]: "Share of trading fees sent to gToken vault depositors",
+      "Referral Fees": "Share of trading fees paid to referrers",
+      [METRIC.OPERATORS_FEES]: "Fees paid to bots that trigger limit orders and liquidations",
+      "Borrowing Fees": "Borrowing fees charged to traders on open positions",
     },
     Revenue: {
-      [METRIC.PROTOCOL_FEES]: "Share of fees going to protocol treasury and development fund",
-      [METRIC.STAKING_REWARDS]: "Share of fees distributed to GNS token stakers",
+      [METRIC.PROTOCOL_FEES]: "Governance fee kept by the protocol",
+      [METRIC.STAKING_REWARDS]: "Share of trading fees sent to GNS stakers and the GNS OTC buyback",
     },
     HoldersRevenue: {
-      [METRIC.STAKING_REWARDS]: "Fees distributed to GNS token stakers",
+      [METRIC.STAKING_REWARDS]: "Share of trading fees sent to GNS stakers and the GNS OTC buyback",
     },
     SupplySideRevenue: {
-      [METRIC.LP_FEES]: "Fees distributed to gToken vault depositors",
-      'Referral Fees': "Fees distributed to referrers",
-      [METRIC.OPERATORS_FEES]: "Fees distributed to trigger bots",
-      'Borrowing Fees': "Borrowing fees distributed to liquidity providers",
+      [METRIC.LP_FEES]: "Share of trading fees sent to gToken vault depositors",
+      "Referral Fees": "Share of trading fees paid to referrers",
+      [METRIC.OPERATORS_FEES]: "Fees paid to trigger bots",
+      "Borrowing Fees": "Borrowing fees paid to gToken vault depositors",
     },
   },
 };

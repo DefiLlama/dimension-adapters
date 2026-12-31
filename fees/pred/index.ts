@@ -2,7 +2,11 @@ import BigNumber from "bignumber.js";
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 
-// Same current and historical deployments tracked by dexs/pred/index.ts.
+// Listed as the exchange of every live market on https://pred.app. Charges all fees in USDC.
+const CTF_EXCHANGE_V2 = "0x14C384ffC84871464917BF51f2deDb7DfEaAcba3";
+const FEE_CHARGED_ABI = 'event FeeCharged(address indexed receiver, uint256 amount)';
+
+// Deployments before CTF_EXCHANGE_V2, which charge buy fees in outcome shares.
 // Both exchanges and cross-matching adapters emit OrderFilled for fills they execute.
 const EXCHANGES = [
   "0x03C6c6fbdc0c719Dc878fCe24deBaBC31B2B4a27", // CTF exchange
@@ -50,6 +54,12 @@ const fetch = async (options: FetchOptions) => {
     if (!feeUsd.isFinite() || feeUsd.isNegative()) throw new Error('Pred: invalid fee value');
     dailyFees.addUSDValue(feeUsd.toNumber(), 'Trading Fees');
   }
+
+  const v2Fees = await options.getLogs({
+    target: CTF_EXCHANGE_V2,
+    eventAbi: FEE_CHARGED_ABI,
+  });
+  for (const { amount } of v2Fees) dailyFees.addUSDValue(Number(amount) / 1e6, 'Trading Fees');
 
   return {
     dailyFees,

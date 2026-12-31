@@ -5,6 +5,36 @@ import { buildStablecoinAdapter } from "../helpers/attestations-stablecoins";
 const adapter = buildStablecoinAdapter(CHAIN.OFF_CHAIN, '2', 30,
   // Based on https://www.circle.com/en/transparency
   [{
+    time: '2026-10',
+    circulation: 70.5,
+    allocated: 27.3 + 32.4,
+  },
+  {
+    time: '2026-09',
+    circulation: 73.9,
+    allocated: 27.1 + 36.7,
+  },
+  {
+    time: '2026-08',
+    circulation: 73.3,
+    allocated: 13.2 + 49.6,
+  },
+  {
+    time: '2026-07',
+    circulation: 71.8,
+    allocated: 7.7 + 52.7,
+  },
+  {
+    time: '2026-06',
+    circulation: 73.3,
+    allocated: 8.5 + 52.5,
+  },
+  {
+    time: '2026-05',
+    circulation: 75.9,
+    allocated: 22.1 + 45.2,
+  },
+  {
     time: '2026-04', // time of report
     circulation: 77, // billions of USDC in circulation
     allocated: 25.6 + 40.6, // billions in tbills + repos + money market funds

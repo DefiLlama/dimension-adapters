@@ -40,6 +40,7 @@ const adapter: SimpleAdapter = {
   chains: [CHAIN.MONAD],
   fetch,
   start: "2026-02-12",
+  deadFrom: "2026-12-18", // shut down, last trades 2026-12-17
 };
 
 export default adapter;

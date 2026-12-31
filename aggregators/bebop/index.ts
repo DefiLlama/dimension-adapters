@@ -265,6 +265,7 @@ async function fetchDune(options: FetchOptions) {
 
 const adapter: Adapter = {
   version: 1,
+  doublecounted: true, // most bebop.trades fills are settled in CoW batches or routed by other aggregators (1inch, OKX, ...) that count them too
   isExpensiveAdapter: true,
   dependencies: [Dependencies.DUNE],
   adapter: {

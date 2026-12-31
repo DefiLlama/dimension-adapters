@@ -2,6 +2,7 @@ import ADDRESSES from "../../helpers/coreAssets.json";
 import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { queryDuneSql } from "../../helpers/dune";
+import { assertDuneSolanaIndexed } from "../../helpers/duneSolanaDex";
 
 // send.fun launchpad (bonding-curve) trading volume. Pairs with the fee adapter
 // (fees/send-fun) under the same "send-fun" slug, mirroring pump.fun
@@ -21,6 +22,8 @@ function normalizeQuoteMint(mint: string | null | undefined): string {
 }
 
 const fetch = async (options: FetchOptions) => {
+  assertDuneSolanaIndexed(options);
+
   // Dune decodes each event under several IDL versions, one row each, so keep one row per event.
   const sql = `
     WITH trade_events AS (

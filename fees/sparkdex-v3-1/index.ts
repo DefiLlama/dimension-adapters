@@ -1,3 +1,4 @@
+import { formatUnits } from "ethers";
 import { gql, request } from "graphql-request";
 import { Adapter, FetchOptions } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
@@ -42,7 +43,7 @@ const fetch = async (options: FetchOptions) => {
     dailyFeeUSD += BigInt(fee.feeUsd);
   });
 
-  const feesUsd = Number(dailyFeeUSD / 10n ** 18n);
+  const feesUsd = Number(formatUnits(dailyFeeUSD, 18));
   const dailyFees = options.createBalances();
   dailyFees.addUSDValue(feesUsd, METRIC.SWAP_FEES);
 

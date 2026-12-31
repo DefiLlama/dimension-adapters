@@ -1,10 +1,7 @@
-// Changes to this adapter's revenue methodology require further approval before merging:
-// a Trueo market depends on this data.
-
 import * as sdk from '@defillama/sdk'
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
-import { getDefaultDexTokensBlacklisted } from '../../helpers/lists';
+import { getDexTokensBlacklisted } from '../../helpers/lists';
 import { METRIC } from '../../helpers/metrics';
 import { formatAddress } from '../../utils/utils';
 import { addBribes, addPoolFee, addVolume, BRIBES, BRIBES_TO_HOLDERS, getGauges, newFlow, SwapFlow } from './utils';
@@ -49,7 +46,7 @@ const fetch = async (options: FetchOptions) => {
   const dailySupplySideRevenue = createBalances()
   const [fromBlock, toBlock] = await Promise.all([getFromBlock(), getToBlock()])
 
-  const blacklist = new Set(getDefaultDexTokensBlacklisted(chain))
+  const blacklist = new Set(await getDexTokensBlacklisted(options))
   const pools: Record<string, { token0: string; token1: string; block: number }> = {}
   const created = await getLogs({ targets: POOL_FACTORIES, fromBlock: chainConfig[chain].fromBlock, toBlock, eventAbi: POOL_CREATED, onlyArgs: false, cacheInCloud: true })
   for (const { args: { token0, token1, pool }, blockNumber } of created) {

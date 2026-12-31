@@ -29,6 +29,7 @@ import {
 } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { queryDuneSql, queryDuneResult } from "../../helpers/dune";
+import { assertDuneSolanaIndexed } from "../../helpers/duneSolanaDex";
 import { SanctumMetric } from "../sanctum";
 
 // Per-day history of the v2 query below (one row per calendar day since 2026-03-17, 0 on days without a withdrawal),
@@ -41,6 +42,8 @@ const HISTORY_CUTOFF = 1793836800; // 2026-11-05, last full day in the cached re
 const INF_MINT = "5oVNBeEEQvYi1cX3ir8Dx5n1P7pdxydbGF2X4TxVusJm";
 
 const fetch: any = async (options: FetchOptions) => {
+  assertDuneSolanaIndexed(options);
+
   // Stored data before 2026-03-28 is the v1 fee-account leg, whose source view
   // dune.sanctumso.result_infinity_fee_accounts is now empty (0 rows), so those days would come back as $0.
   // Throw instead of overwriting real history with zeros; refill from 2026-03-28 only.

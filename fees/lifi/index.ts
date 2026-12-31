@@ -1,8 +1,9 @@
 import ADDRESSES from '../../helpers/coreAssets.json'
-import { FetchOptions, SimpleAdapter } from "../../adapters/types";
-import { LifiFeeCollectors } from "../../helpers/aggregators/lifi";
+import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types";
+import { LifiDiamonds, LifiFeeCollectors } from "../../helpers/aggregators/lifi";
+import { CHAIN } from "../../helpers/chains";
 import { getDefaultDexTokensBlacklisted } from "../../helpers/lists"
-import { FeeCollectedEvent, FeesForwardedEvent, getFeeForwarders, getFeeTransactions, isJumperTransaction, JumperFeeStart, LifiRecipient } from './feeSources'
+import { FeeCollectedEvent, FeesForwardedEvent, getFeeForwarders, getFeeTransactions, getSolanaBridgeFees, isJumperTransaction, JumperFeeStart, JumperIntegrators, LifiRecipient } from './feeSources'
 
 const IntegratorFee = 'Integration & Partnership Fees'
 const LifiProtocolFee = 'LiFi Fees'
@@ -24,6 +25,16 @@ const fetch = (category: 'swap' | 'bridge') => async (options: FetchOptions) => 
 		dailyFees.add(token, amount, source);
 		(isLifi ? dailyRevenue : dailySupplySideRevenue).add(token, amount, label);
 	};
+
+	const separateJumper = options.startTimestamp >= Date.parse(JumperFeeStart) / 1000;
+
+	if (options.chain === CHAIN.SOLANA) {
+		for (const fee of await getSolanaBridgeFees(options)) {
+			addFee(fee.token, fee.integratorFee, false, BridgeFee);
+			addFee(fee.token, fee.lifiFee, !(separateJumper && JumperIntegrators.has(fee.integrator)), BridgeFee);
+		}
+		return { dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue, dailySupplySideRevenue };
+	}
 
 	const legacy: any[] = await options.getLogs({
 		target: LifiFeeCollectors[options.chain].id,
@@ -49,7 +60,6 @@ const fetch = (category: 'swap' | 'bridge') => async (options: FetchOptions) => 
 		addFee(log.args._token, log.args._lifiFee, true, source);
 	});
 
-	const separateJumper = options.startTimestamp >= Date.parse(JumperFeeStart) / 1000;
 	forwarded.forEach((log: any) => {
 		const hash = String(log.transactionHash);
 		// Jumper is a separate integrator whose fee is paid into LI.FI's wallet as a single leg (2/5 bps,
@@ -71,12 +81,17 @@ const fetch = (category: 'swap' | 'bridge') => async (options: FetchOptions) => 
 };
 
 export const createLifiFeeAdapter = (category: 'swap' | 'bridge'): SimpleAdapter => ({
-	version: 2,
-	pullHourly: false, // each run scans the LI.FI diamond for every swap/bridge event on 40+ chains; hourly pulls would 24x that load
+	// v1: Solana reads Allium transfers (10-40 min behind), so hourly slices fetched minutes after the hour closes would throw
+	version: 1,
 	fetch: fetch(category),
+	...(category === 'bridge' && { dependencies: [Dependencies.ALLIUM] }),
 	// copy per adapter: the runner writes fetch onto each chain entry, so a shared object makes
 	// lifi-dex-aggregator run the bridge fetch (or vice versa)
-	adapter: Object.fromEntries(Object.entries(LifiFeeCollectors).map(([chain, config]) => [chain, { ...config }])),
+	adapter: Object.fromEntries([
+		...Object.entries(LifiFeeCollectors).map(([chain, config]) => [chain, { ...config, deadFrom: config.deadFrom ?? LifiDiamonds[chain]?.deadFrom }]),
+		// first Solana bridge fee of the LI.FI API over a dollar
+		...(category === 'bridge' ? [[CHAIN.SOLANA, { start: '2024-09-03' }]] : []),
+	]),
 	methodology: {
 		Fees: `All fees paid by users on LI.FI ${category === 'bridge' ? 'bridges' : 'swaps'}, including integrator fees.`,
 		Revenue: 'Share of fees kept by LI.FI.',

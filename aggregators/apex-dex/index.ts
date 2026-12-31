@@ -1,51 +1,28 @@
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
-import { fetchVolumeFromLIFIAPI, LifiDiamonds } from "../../helpers/aggregators/lifi";
+import { fetchTransfersFromLIFIAPI } from "../../helpers/aggregators/lifi";
 import { CHAIN } from "../../helpers/chains";
-import { getDefaultDexTokensBlacklisted } from "../../helpers/lists";
-import { nullAddress } from "../../helpers/token";
-import { formatAddress } from "../../utils/utils";
 
 // APEX DEX routes same-chain swaps through LI.FI with this integrator string.
 const INTEGRATORS = ["apex-swap"];
 
-const LifiSwapEvent = "event LiFiGenericSwapCompleted(bytes32 indexed transactionId, string integrator, string referrer, address receiver, address fromAssetId, address toAssetId, uint256 fromAmount, uint256 toAmount)";
-
-const chainConfig: Record<string, { useApi?: boolean; start: string }> = {
-  // first completed apex-swap transfer on Cronos: 2026-11-06
-  [CHAIN.CRONOS]: { useApi: true, start: "2026-11-06" },
-  [CHAIN.BASE]: { start: "2026-11-10" },
-  [CHAIN.BSC]: { start: "2026-11-12" },
-  [CHAIN.ROBINHOOD]: { start: "2026-11-12" },
-  [CHAIN.ARBITRUM]: { start: "2026-11-13" },
+const chainConfig: Record<string, { chainId: number; start: string }> = {
+  [CHAIN.CRONOS]: { chainId: 25, start: "2026-11-06" },
+  [CHAIN.BASE]: { chainId: 8453, start: "2026-11-10" },
+  [CHAIN.BSC]: { chainId: 56, start: "2026-11-12" },
+  [CHAIN.ROBINHOOD]: { chainId: 4663, start: "2026-11-12" },
+  [CHAIN.ARBITRUM]: { chainId: 42161, start: "2026-11-13" },
+  // no same-chain apex-swap transfer yet
+  // [CHAIN.ETHEREUM]: { chainId: 1, start: "2026-11-26" },
+  // [CHAIN.AVAX]: { chainId: 43114, start: "2026-11-26" },
+  // [CHAIN.POLYGON]: { chainId: 137, start: "2026-11-26" },
 };
 
 const fetch = async (options: FetchOptions) => {
-  if (chainConfig[options.chain].useApi) {
-    const dailyVolume = await fetchVolumeFromLIFIAPI(
-      options.chain,
-      options.startTimestamp,
-      options.endTimestamp,
-      INTEGRATORS,
-      [],
-      "same-chain",
-    );
-    return { dailyVolume };
-  }
-
-  const dailyVolume = options.createBalances();
-  const logs: any[] = await options.getLogs({
-    target: LifiDiamonds[options.chain].id,
-    eventAbi: LifiSwapEvent,
-  });
-
-  const blacklistedTokens = getDefaultDexTokensBlacklisted(options.chain);
-  logs.forEach((log: any) => {
-    if (!INTEGRATORS.includes(log.integrator)) return;
-    if (blacklistedTokens.includes(formatAddress(log.fromAssetId)) || blacklistedTokens.includes(formatAddress(log.toAssetId))) return;
-    if (formatAddress(log.fromAssetId) === nullAddress) dailyVolume.add(log.toAssetId, log.toAmount);
-    else dailyVolume.add(log.fromAssetId, log.fromAmount);
-  });
-
+  const { chainId } = chainConfig[options.chain];
+  const transfers = await fetchTransfersFromLIFIAPI(options.startTimestamp, options.endTimestamp, INTEGRATORS);
+  const dailyVolume = transfers
+    .filter((tx) => tx.sending.chainId === chainId && tx.receiving.chainId === chainId)
+    .reduce((sum, tx) => sum + (Number(tx.sending.amountUSD) || 0), 0);
   return { dailyVolume };
 };
 
@@ -56,8 +33,7 @@ const adapter: SimpleAdapter = {
   adapter: chainConfig,
   doublecounted: true, // lifi
   methodology: {
-    Volume:
-      "USD value of completed same-chain swaps routed through LI.FI with integrator apex-swap. Cronos: taken from the LI.FI analytics API (sending.amountUSD). Base, BSC, Robinhood and Arbitrum: every LiFiGenericSwapCompleted log on the LI.FI diamond carrying that integrator, counted at the input amount, or at the output amount when the input is the native coin.",
+    Volume: "USD value of completed same-chain swaps routed through LI.FI with integrator apex-swap, from the LI.FI analytics API (sending.amountUSD).",
   },
 };
 

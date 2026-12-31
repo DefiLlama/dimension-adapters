@@ -2,7 +2,7 @@ import { CHAIN } from "../../helpers/chains"
 import { httpGet } from "../../utils/fetchURL"
 
 async function fetch() {
-  const endpoint = `https://api.1dex.com/24h-trade-info`
+  const endpoint = `https://1dex.com/backend/24h-trade-info`
   const { data: { volume_usdt: dailyVolume } } = await httpGet(endpoint)
   return { dailyVolume, }
 }

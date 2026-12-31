@@ -18,7 +18,12 @@ const SEARCH_FROM_BLOCK = 10002910;
 // storage keys: twox128(pallet) ++ twox128(item) ++ twox64(currencyId) ++ currencyId
 const TIMESTAMP_NOW_KEY = "0xf0c365c3cf59d671eb72da0e7a4113c49f1f0515f462cdcf84e0f1d6045dfcbb"; // Timestamp.Now
 const TOKEN_POOL = "0xe3796c00fc79220626ff282d21ad57673bc8ac1b518467837ce0324d4288854e"; // VtokenMinting.TokenPool
-const TOTAL_ISSUANCE = "0x99971b5749ac43e0235e41b0d378691857c875e4cff74148e4628f264b974c80"; // Tokens.TotalIssuance
+// VtokenMinting.VtokenIssuance is the vToken supply Bifrost itself uses for the exchange rate: "the actual vtoken issuance
+// that should be used for rate calculation to avoid issues when vtokens are burned on Bifrost chain". Local
+// Tokens.TotalIssuance drops when vTokens are teleported out via XCM (e.g. to Asset Hub) and rises when they come back,
+// while TokenPool and VtokenIssuance do not move, so dividing by Tokens.TotalIssuance turns a teleport into a reward and
+// its return into a negative reward (2026-12-19/20 vDOT: 405 vDOT teleported out, 789.7 teleported back the next day).
+const VT_ISSUANCE = "0xe3796c00fc79220626ff282d21ad5767235a96ac53fb23be382b8ed877e6f08d"; // VtokenMinting.VtokenIssuance
 // Tokens.Accounts(SystemStaking pallet account, vDOT): twox128 ++ twox128 ++ blake2_128(account) ++ account ++ twox64(vDOT)
 // ++ vDOT, account = b"modl" ++ b"bf/sysst" padded to 32 bytes. It holds protocol-owned vDOT, its rewards go to Bifrost.
 const SYSTEM_STAKING_VDOT = "0x99971b5749ac43e0235e41b0d37869188ee7418a6531173d60d1f6a82d8f4d51e1c15d78876f57f08bfb0d1ef96459246d6f646c62662f73797373740000000000000000000000000000000000000000d7711bfe851930780900";
@@ -81,9 +86,9 @@ async function lastBlockBefore(ts: number, lo: BlockTime, hi: BlockTime): Promis
   return lo;
 }
 
-// pool and vToken supply of every vToken at the end of the day before and at the end of this day
+// pool and vToken issuance of every vToken at the end of the day before and at the end of this day
 async function vTokenStates(options: FetchOptions) {
-  const keys = [...VTOKENS.flatMap((t) => [TOKEN_POOL + t.id, TOTAL_ISSUANCE + t.id]), SYSTEM_STAKING_VDOT];
+  const keys = [...VTOKENS.flatMap((t) => [TOKEN_POOL + t.id, VT_ISSUANCE + t.id]), SYSTEM_STAKING_VDOT];
   const head = parseInt((await rpc("chain_getHeader", [await rpc("chain_getFinalizedHead", [])])).number, 16);
   const hi = { block: head, time: await blockTime(head) };
   // sequential on purpose, the public node answers bursts of parallel requests with 503s
@@ -91,7 +96,7 @@ async function vTokenStates(options: FetchOptions) {
   const endBlock = await lastBlockBefore(options.startOfDay + DAY, startBlock, hi);
   const start = await storageAt(keys, await rpc("chain_getBlockHash", [startBlock.block]));
   const end = await storageAt(keys, await rpc("chain_getBlockHash", [endBlock.block]));
-  const tokens = VTOKENS.map((t, i) => ({ ...t, pool0: start[2 * i], supply0: start[2 * i + 1], pool1: end[2 * i], supply1: end[2 * i + 1] }));
+  const tokens = VTOKENS.map((t, i) => ({ ...t, pool0: start[2 * i], issuance0: start[2 * i + 1], pool1: end[2 * i], issuance1: end[2 * i + 1] }));
   return { tokens, systemStakingVdot: end[keys.length - 1] ?? 0n };
 }
 
@@ -116,21 +121,22 @@ const fetch = async (options: FetchOptions) => {
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  // staking rewards accrued to vToken holders: exchange rate (pool / vToken supply) growth over the day times the
-  // vTokens outstanding at the end of it, i.e. the pool growth that mints and redeems at the opening rate don't explain.
-  // Read on chain at the day boundaries so each daily reward lands on its own day (the overview snapshots are taken at a
+  // staking rewards accrued to vToken holders: exchange rate (pool / VtokenMinting.VtokenIssuance) growth over the day
+  // times the vTokens outstanding at the end of it, i.e. the pool growth that mints and redeems at the opening rate don't
+  // explain. Read on chain at the day boundaries so each daily reward lands on its own day (the overview snapshots are
+  // taken at a different time each day).
   const { tokens, systemStakingVdot } = await vTokenStates(options);
   for (const t of tokens) {
-    if (t.pool0 === null || t.supply0 === null || t.pool1 === null || t.supply1 === null)
-      throw new Error(`Missing Bifrost v${t.symbol} pool or supply for ${options.dateString}`);
-    if (!t.supply0) continue; // no vTokens outstanding at the start of the day
-    const rewards = Number(t.pool1 - t.pool0 * t.supply1 / t.supply0) / 10 ** t.decimals;
+    if (t.pool0 === null || t.issuance0 === null || t.pool1 === null || t.issuance1 === null)
+      throw new Error(`Missing Bifrost v${t.symbol} pool or issuance for ${options.dateString}`);
+    if (!t.issuance0) continue; // no vTokens outstanding at the start of the day
+    const rewards = Number(t.pool1 - t.pool0 * t.issuance1 / t.issuance0) / 10 ** t.decimals;
     if (!rewards) continue;
     dailyFees.addCGToken(t.cgId, rewards, METRIC.STAKING_REWARDS);
     dailySupplySideRevenue.addCGToken(t.cgId, rewards, STAKING_REWARDS_TO_HOLDERS);
-    if (t.symbol !== "DOT" || !t.supply1) continue;
+    if (t.symbol !== "DOT" || !t.issuance1) continue;
     // the SystemStaking pallet's share of the vDOT rewards goes to Bifrost, not to users
-    const system = rewards * Number(systemStakingVdot) / Number(t.supply1);
+    const system = rewards * Number(systemStakingVdot) / Number(t.issuance1);
     dailyFees.addCGToken(t.cgId, -system, METRIC.STAKING_REWARDS);
     dailyFees.addCGToken(t.cgId, system, 'System Staking Rewards');
     dailySupplySideRevenue.addCGToken(t.cgId, -system, STAKING_REWARDS_TO_HOLDERS);

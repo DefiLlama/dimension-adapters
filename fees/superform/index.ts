@@ -1,15 +1,13 @@
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
+import { getSuperVaultSkims, getSuperVaultYieldUpdates, GET_VAULT_INFO_ABI } from "../../helpers/superform";
 
 const SUPERVAULT_AGGREGATOR = "0x10AC0b33e1C4501CF3ec1cB1AE51ebfdbd2d4698";
 const SUPERBANK = "0x6fCc6a6A825FC14e6e56Fd14978FC6B97ACB5d15";
 
 const GET_SUPERVAULT_STRATEGIES_ABI = "function getAllSuperVaultStrategies() view returns (address[])";
-const GET_VAULT_INFO_ABI = "function getVaultInfo() view returns (address vault, address asset, uint8 vaultDecimals)";
 
-const PERFORMANCE_FEE_EVENT = "event PerformanceFeeSkimmed(uint256 totalFee, uint256 superformFee)";
-const HWMPPS_UPDATE_EVENT = "event HWMPPSUpdated(uint256 newHwmPps, uint256 previousPps, uint256 profit, uint256 feeCollected)";
 const MANAGEMENT_FEE_EVENT = "event ManagementFeePaid(address indexed controller, address indexed recipient, uint256 feeAssets, uint256 feeBps)";
 const REVENUE_DISTRIBUTED_EVENT = "event RevenueDistributed(address indexed upToken, address indexed supStrategyVault, address indexed treasury, uint256 supAmount, uint256 treasuryAmount)";
 
@@ -27,60 +25,32 @@ const fetch = async (options: FetchOptions) => {
         target: SUPERVAULT_AGGREGATOR,
     });
 
-    const vaultInfo = await api.multiCall({
-      abi: GET_VAULT_INFO_ABI,
-      calls: strategies.map(strat => ({ target: strat }))
-    });
-
-    const strategyMap = Object.fromEntries(
-        strategies.map((s, i) => [s.toLowerCase(), vaultInfo[i].asset.toLowerCase()])
-    );
-    
-    const performanceFeeLogs = await getLogs({
-        targets: Object.keys(strategyMap),
-        eventAbi: PERFORMANCE_FEE_EVENT,
-        onlyArgs: false,
-    });
-
-    const updateLogs = await getLogs({
-        targets: Object.keys(strategyMap),
-        eventAbi: HWMPPS_UPDATE_EVENT,
-        onlyArgs: false,
-    });
-
-    const combinedLogs: { 
-        strategy: string, 
-        totalFee: bigint, 
-        superformFee: bigint, 
-        profit: bigint 
-    }[] = [];
-
-    for (const perfLog of performanceFeeLogs) {
-        const updateLog = updateLogs.find((log) => log.transactionHash.toLowerCase() === perfLog.transactionHash.toLowerCase());
-        if (!updateLog) continue;
-        combinedLogs.push({
-            strategy: updateLog.address,
-            totalFee: perfLog.args.totalFee,
-            superformFee: perfLog.args.superformFee,
-            profit: updateLog.args.profit
-        });
-    };
-
-    for (const log of combinedLogs) {
-        const underlying = strategyMap[log.strategy.toLowerCase()];
-        if (!underlying) continue;
-        dailyFees.add(underlying, log.profit, METRIC.ASSETS_YIELDS);
-        dailyUserFees.add(underlying, log.totalFee, METRIC.PERFORMANCE_FEES);
-        dailySupplySideRevenue.add(underlying, log.profit - log.totalFee, METRIC.ASSETS_YIELDS);
-        dailySupplySideRevenue.add(underlying, log.totalFee - log.superformFee, METRIC.CURATORS_FEES);
-        dailyRevenue.add(underlying, log.superformFee, METRIC.PERFORMANCE_FEES);
-    };
-
-    const managementFeeLogs = await getLogs({
-        targets: Object.keys(strategyMap),
+    const skims = await getSuperVaultSkims(options, strategies);
+    const skimmedStrategies = [...new Set(skims.map(skim => skim.strategy))];
+    const managementFeeLogs = strategies.length ? await getLogs({
+        targets: strategies,
         eventAbi: MANAGEMENT_FEE_EVENT,
         onlyArgs: false,
-    });
+    }) : [];
+
+    const activeStrategies = [...new Set([...skimmedStrategies, ...managementFeeLogs.map(log => log.address.toLowerCase() as string)])];
+    const [vaultInfo, updates] = await Promise.all([
+        activeStrategies.length ? api.multiCall({ abi: GET_VAULT_INFO_ABI, calls: activeStrategies }) : [],
+        getSuperVaultYieldUpdates(options, skimmedStrategies),
+    ]);
+    const strategyMap = Object.fromEntries(activeStrategies.map((strategy, i) => [strategy, vaultInfo[i].asset.toLowerCase()]));
+
+    for (const update of updates) {
+        const asset = strategyMap[update.strategy];
+        dailyFees.add(asset, update.profit, METRIC.ASSETS_YIELDS);
+        dailySupplySideRevenue.add(asset, update.depositorYield, METRIC.ASSETS_YIELDS);
+    }
+    for (const skim of skims) {
+        const asset = strategyMap[skim.strategy];
+        dailyUserFees.add(asset, skim.totalFee, METRIC.PERFORMANCE_FEES);
+        dailySupplySideRevenue.add(asset, skim.curatorFee, METRIC.CURATORS_FEES);
+        dailyRevenue.add(asset, skim.superformFee, METRIC.PERFORMANCE_FEES);
+    }
 
     for (const manageLogs of managementFeeLogs) {
         const underlying = strategyMap[manageLogs.address.toLowerCase()];

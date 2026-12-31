@@ -15,9 +15,12 @@ Here are the different materialized query you can find in the query below:
 import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { queryDuneSql } from "../../helpers/dune";
+import { assertDuneSolanaIndexed } from "../../helpers/duneSolanaDex";
 import { SanctumMetric } from "../sanctum";
 
 const fetch: any = async (options: FetchOptions) => {
+  assertDuneSolanaIndexed(options);
+
   const fees = await queryDuneSql(
     options,
     `

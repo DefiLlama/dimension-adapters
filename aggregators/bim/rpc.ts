@@ -1,8 +1,7 @@
 import ADDRESSES from '../../helpers/coreAssets.json'
-import * as sdk from "@defillama/sdk";
 import { ethers } from "ethers";
 import { FetchOptions } from "../../adapters/types";
-import { getTransactionsWithRetry, getTxReceiptsWithRetry } from "../../helpers/getTxReceipts";
+import { getTxReceiptsWithRetry, getWindowTransactions } from "../../helpers/getTxReceipts";
 import {
   ALLOWANCE_HOLDER,
   BIM_FEE_WALLET,
@@ -19,9 +18,6 @@ import {
 // into actionInfo, not a padded word, so the bimTxsCte word search misses them).
 // Volume is the input token and amount of each tx, which for a swap is the input leg
 // rather than Dune's dex.trades amount_usd - there is no RPC equivalent of that table.
-
-// tx hashes per indexer request, a longer list overflows the request URL (414)
-const INDEXER_HASH_BATCH = 50;
 
 const openRouter = new ethers.Interface([
   'function swap(bytes32 quoteId, uint256 flags, (address user, address inputToken, uint256 inputAmount) input, (address receiver, uint256 amount) fee, (address target, address approvalSpender, address outputToken, uint256 value, uint256 minOutput, uint256 returnDataWordOffset) swapData, bytes swapCallData, address receiver)',
@@ -101,25 +97,6 @@ const parseBimTx = (tx: any): BimTx | undefined => {
   }
 }
 
-// The tx behind each hash: one indexer request per 50 hashes on indexed chains,
-// otherwise one RPC call per hash (retried, as a lagging node answers null).
-const getTransactions = async (options: FetchOptions, hashes: Array<string>): Promise<Array<any>> => {
-  if (sdk.indexer.isIndexerEnabled(options.chain)) {
-    try {
-      const [from_block, to_block] = await Promise.all([options.getFromBlock(), options.getToBlock()])
-      const txs: Array<any> = []
-      for (let i = 0; i < hashes.length; i += INDEXER_HASH_BATCH)
-        txs.push(...(await sdk.indexer.getTransactions({ chain: options.chain, transaction_hashes: hashes.slice(i, i + INDEXER_HASH_BATCH), from_block, to_block }) ?? []))
-      if (txs.length === hashes.length) return txs
-      console.error(`bim: indexer returned ${txs.length} of ${hashes.length} ${options.chain} txs, falling back to RPC`)
-    } catch (e) {
-      // the indexer trails the chain head, so the latest window can be out of its range
-      console.error(`bim: indexer failed on ${options.chain}, falling back to RPC`, (e as any)?.message)
-    }
-  }
-  return getTransactionsWithRetry(options.chain, hashes)
-}
-
 // Every bim tx on the new API emits RequestExecuted from OpenRouter, enters either
 // directly or through AllowanceHolder.exec, and pays bim's fee wallet.
 export const getBimTxs = async (options: FetchOptions): Promise<Array<BimTx>> => {
@@ -134,7 +111,7 @@ export const getBimTxs = async (options: FetchOptions): Promise<Array<BimTx>> =>
   const hashes = [...new Set(logs.map((log: any) => String(log.transactionHash).toLowerCase()))]
   if (!hashes.length) return []
 
-  const txs = await getTransactions(options, hashes)
+  const txs = await getWindowTransactions(options, hashes)
   if (txs.some((tx) => !tx)) throw new Error(`bim: no transaction found for a ${options.chain} RequestExecuted log`)
   return txs.map(parseBimTx).filter((tx): tx is BimTx => !!tx)
 }

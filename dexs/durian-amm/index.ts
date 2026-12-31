@@ -177,15 +177,17 @@ const fetch = async (options: FetchOptions) => {
   const marketsV467 = toMarkets(logsV467);
 
   // 2) Pull Graduated logs from those markets to discover AMM pools.
-  //    Many markets never graduate — that's fine, they emit nothing.
-  const noLogs: any[] = [];
+  //    One scan by topic: a request per market trips the Bitkub RPC rate limit.
+  const getGraduations = async (marketList: string[], eventAbi: string, fromBlock: number) => {
+    const ownMarkets = new Set(marketList.map((market) => market.toLowerCase()));
+    const logs = await getLogs({ noTarget: true, eventAbi, fromBlock, cacheInCloud: true, onlyArgs: false });
+    return logs
+      .filter((log: any) => ownMarkets.has(log.address.toLowerCase()))
+      .map((log: any) => log.args);
+  };
   const [gradLogs, gradLogsV467] = await Promise.all([
-    markets.length
-      ? getLogs({ targets: markets, eventAbi: GRADUATED_ABI, fromBlock: 30_999_992, cacheInCloud: true })
-      : noLogs,
-    marketsV467.length
-      ? getLogs({ targets: marketsV467, eventAbi: GRADUATED_ABI_V467, fromBlock: 32_196_516, cacheInCloud: true })
-      : noLogs,
+    getGraduations(markets, GRADUATED_ABI, 30_999_992),
+    getGraduations(marketsV467, GRADUATED_ABI_V467, 32_196_516),
   ]);
   // V4.6.7 emits `Graduated` for BOTH of its targets, and for a KUBLERX
   // graduation the `ammPool` param is an external KUBLERX V3 pool — that
@@ -217,6 +219,7 @@ const fetch = async (options: FetchOptions) => {
   }
 
   // 4) Sum swap events from every discovered pool in the daily window.
+  const noLogs: any[] = [];
   const [swaps, v3LogsByPool] = await Promise.all([
     pools.length ? getLogs({ targets: pools, eventAbi: SWAPPED_ABI }) : noLogs,
     v3Pools.length

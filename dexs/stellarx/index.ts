@@ -26,6 +26,7 @@ const adapter: SimpleAdapter = {
   fetch,
   chains: [CHAIN.STELLAR],
   start: '2024-03-11',
+  doublecounted: true, // StellarX AMM trades through Stellar's built-in liquidity pools, counted in stellar-amm
 };
 
 export default adapter;

@@ -2,6 +2,7 @@ import { FetchOptions, FetchResultV2, SimpleAdapter } from "../../adapters/types
 import { CHAIN } from "../../helpers/chains";
 import { Balances } from "@defillama/sdk";
 import { getConfig } from "../../helpers/cache";
+import ADDRESSES from "../../helpers/coreAssets.json";
 
 type MarketData = {
   address: string;
@@ -23,6 +24,26 @@ const abi: { [event: string]: string } = {
 };
 
 const LIMIT_ROUTER = "0x000000000000c9b3e2c3ec88b1b4c0cd853f4321";
+
+const SY_NGI_PLUS = "0xcad69479358c1ef3560f29f278966df772abf42f"; // SY-NGI+ (Ethereum)
+const SY_PGNGI_PLUS = "0x8efc2a51f38ac22f52891189be18116f969ea172"; // SY-PGNGI+ (Ethereum)
+const SY_SNET = "0x5d446a2be952f4f9ba241b382a73ad3b1819aaf5"; // SY-sNET (Robinhood)
+const NET_ROBINHOOD = "0xca9c78dd337a67f6e0077f65f5e9218719d30edf"; // NetNet (NET)
+
+// These SY tokens are priced incorrectly, so we use their on-chain exchange rates to convert volume into tokens we can price.
+const SY_DENOMINATIONS: { [chain: string]: { [sy: string]: { token: string; decimals: number }}} = {
+  [CHAIN.ETHEREUM]: {
+    [SY_NGI_PLUS]: { token: ADDRESSES.ethereum.USDC, decimals: 6 },
+    [SY_PGNGI_PLUS]: { token: ADDRESSES.ethereum.USDC, decimals: 6 },
+  },
+  [CHAIN.ROBINHOOD]: {
+    [SY_SNET]: { token: NET_ROBINHOOD, decimals: 9 },
+  },
+};
+function syDenominations(markets: MarketData[], chain: string): string[] {
+  const addresses = new Set(markets.map(({ sy }) => sy.address.toLowerCase()));
+  return Object.keys(SY_DENOMINATIONS[chain] ?? {}).filter((sy) => addresses.has(sy.toLowerCase()));
+}
 
 const chains: { [chain: string]: { id: number; start: string } } = {
   [CHAIN.ETHEREUM]: { id: 1, start: '2023-06-09' },
@@ -57,10 +78,32 @@ async function getAllMarkets(chainId: number): Promise<MarketData[]> {
   }
 }
 
+type ExchangeRates = Map<string, bigint>;
+async function getExchangeRates(sys: string[], options: FetchOptions): Promise<ExchangeRates> {
+  const exchangeRates: ExchangeRates = new Map();
+  if (!sys.length) return exchangeRates;
+  const rates = await options.toApi.multiCall({ abi: "uint256:exchangeRate", calls: sys, permitFailure: true });
+  sys.forEach((sy, i) => {
+    if (rates[i] !== null) exchangeRates.set(sy.toLowerCase(), BigInt(rates[i]));
+  });
+  return exchangeRates;
+}
+
+const WAD = 10n ** 18n;
+function addInDenomination(balances: Balances, chain: string, sy: string, amount: bigint, rates: ExchangeRates) {
+  const denomination = Object.entries(SY_DENOMINATIONS[chain] ?? {}).find(([denominatedSy]) => denominatedSy.toLowerCase() === sy.toLowerCase())?.[1];
+  if (!denomination) return balances.add(sy, amount);
+  const rate = rates.get(sy.toLowerCase());
+  if (rate === undefined) throw new Error(`Missing expected exchange rate for ${sy} on ${chain}, can't denominate its volume`);
+  const assetAmount = (amount * rate) / WAD;
+  balances.add(denomination.token, assetAmount / 10n ** BigInt(18 - denomination.decimals));
+}
+
 async function amm(
   markets: MarketData[],
   options: FetchOptions,
   balances: Balances,
+  rates: ExchangeRates,
 ): Promise<void> {
   const logs = await options.getLogs({
     targets: markets.map((market) => market.address),
@@ -70,7 +113,9 @@ async function amm(
 
   markets.forEach((market, i) => {
     logs[i].forEach((swap: any) => {
-      balances.add(market.sy.address, Math.abs(Number(swap.netSyOut)));
+      const netSyOut = BigInt(swap.netSyOut);
+      const netSyOutAbs = netSyOut < 0n ? -netSyOut : netSyOut
+      addInDenomination(balances, options.chain, market.sy.address, netSyOutAbs, rates);
     });
   });
 }
@@ -79,6 +124,7 @@ async function limitOrder(
   markets: MarketData[],
   options: FetchOptions,
   balances: Balances,
+  rates: ExchangeRates,
 ): Promise<void> {
   const fills = await options.getLogs({
     target: LIMIT_ROUTER,
@@ -92,7 +138,8 @@ async function limitOrder(
 
   fills.forEach((fill: any) => {
     const sy = ytToSy[fill.YT.toLowerCase()];
-    if (sy) balances.add(sy, fill.notionalVolume);
+    const notionalVolume = BigInt(fill.notionalVolume)
+    if (sy) addInDenomination(balances, options.chain, sy, notionalVolume, rates);
   });
 }
 
@@ -107,9 +154,10 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   );
   if (!markets.length) return { dailyVolume };
 
+  const rates = await getExchangeRates(syDenominations(markets, options.chain), options);
   await Promise.all([
-    amm(markets, options, dailyVolume),
-    limitOrder(markets, options, dailyVolume),
+    amm(markets, options, dailyVolume, rates),
+    limitOrder(markets, options, dailyVolume, rates),
   ]);
 
   return {

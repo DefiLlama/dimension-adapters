@@ -4,7 +4,9 @@ import ADDRESSES from '../../helpers/coreAssets.json'
 import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { queryDuneResult, queryDuneSql } from "../../helpers/dune";
+import { assertDuneSolanaIndexed } from "../../helpers/duneSolanaDex";
 import { METRIC } from "../../helpers/metrics";
+import { SOLANA_FLAT_TRANSFER_LAMPORTS } from "../../helpers/solana";
 
 const FEE_WALLETS = [
   'F34kcgMgCF7mYWkwLN3WN7KrFprr2NbwxuLvXx4fbztj',
@@ -45,6 +47,7 @@ const fetch: any = async (options: FetchOptions) => {
         AND tx_success
         AND address IN (${feeWallets})
         AND balance_change > 0 
+        AND balance_change NOT IN (${SOLANA_FLAT_TRANSFER_LAMPORTS})
     ),
     botTrades AS (
       SELECT
@@ -90,6 +93,7 @@ const fetch: any = async (options: FetchOptions) => {
     totalFees = Number(matched.fees_sol ?? 0) * 1e9;
     rewards = Number(matched.rewards_lamports ?? 0);
   } else {
+    assertDuneSolanaIndexed(options);
     const [row] = await queryDuneSql(options, query);
     totalFees = Number(row?.fees) * 1e9;
     // rewards come from tokens_solana.sol_transfers.amount, which is already in raw lamports - no scaling.

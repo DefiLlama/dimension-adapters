@@ -65,15 +65,17 @@ const fetch = async (options: FetchOptions) => {
   const shortOpenInterestSum = shortOis.reduce((sum: bigint, oi: bigint) => sum + BigInt(oi), 0n);
 
   return {
-    // pool venue with no single-sided field: average the two sides instead of summing them
-    openInterestAtEnd: formatOI((longOpenInterestSum + shortOpenInterestSum) / 2n),
-    longOpenInterestAtEnd: formatOI(longOpenInterestSum / 2n),
-    shortOpenInterestAtEnd: formatOI(shortOpenInterestSum / 2n),
+    // Pool venue: every position is its own contract against the pool (longs and shorts are not
+    // matched against each other), so long + short counts each open position exactly once.
+    openInterestAtEnd: formatOI(longOpenInterestSum + shortOpenInterestSum),
+    longOpenInterestAtEnd: formatOI(longOpenInterestSum),
+    shortOpenInterestAtEnd: formatOI(shortOpenInterestSum),
   };
 };
 
 const adapter: SimpleAdapter = {
   version: 2,
+  pullHourly: false, // OI is a snapshot; hourly records would be summed into the daily value
   fetch,
   adapter: chainConfig,
 };

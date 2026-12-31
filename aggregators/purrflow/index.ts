@@ -56,7 +56,7 @@ const methodology = {
   Volume: "Sum of swap volume routed through the PurrFlow Aggregator Router on Bitkub Chain.",
   Fees: "Router-skim fee deducted from every Swapped event (currently 0.60%), hard-capped at 1.00% per route.",
   Revenue: "All the router-skim fees deducted from each swap accrue to the protocol treasury.",
-  "Protocol Revenue": "All the router-skim fees deducted from each swap accrue to the protocol treasury.",
+  ProtocolRevenue: "All the router-skim fees deducted from each swap accrue to the protocol treasury.",
 };
 
 const breakdownMethodology = {

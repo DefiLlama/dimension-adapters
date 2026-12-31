@@ -22,10 +22,10 @@ const blockscoutStatsChains: Record<string, ChainConfig> = {
   bsquared: { chain: CHAIN.BSQUARED, baseUrl: "https://explorer.bsquared.network", statsUrl: "https://stats-blockscout.bsquared.network", version: 1, start: "2024-04-15" },
   celo: { chain: CHAIN.CELO, baseUrl: "https://celo.blockscout.com", version: 2 },
   corn: { chain: CHAIN.CORN, baseUrl: "https://explorer-corn-maizenet.t.conduit.xyz", version: 1 },
-  coti: { chain: CHAIN.COTI, baseUrl: "https://mainnet.cotiscan.io", version: 2 },
+  // coti: { chain: CHAIN.COTI, baseUrl: "https://mainnet.cotiscan.io", version: 2 }, // explorer api 503 since Dec 2026; moved to RPC metrics in helpers/evmChainFees.ts
   cross: { chain: CHAIN.CROSS, baseUrl: "https://www.crossscan.io", version: 2 },
   doma: { chain: CHAIN.DOMA, baseUrl: "https://explorer.doma.xyz", version: 2 },
-  earnm: { chain: CHAIN.EARNM, baseUrl: "https://earnm-mainnet.explorer.alchemy.com", version: 2 },
+  earnm: { chain: CHAIN.EARNM, baseUrl: "https://earnm-mainnet.explorer.alchemy.com", version: 2, deadFrom: "2026-12-04" }, // L3 shut down: last batch to its Arbitrum SequencerInbox 0x38d41Ac2fbc3f13FcA7838F6638D8FbDb189e807 on 2026-12-02, no active accounts after 2026-12-03, RPC and explorer offline
   endurance: { chain: CHAIN.ACE, baseUrl: "https://explorer-endurance.fusionist.io", version: 2 },
   energyweb: { chain: CHAIN.ENERGYWEB, baseUrl: "https://explorer.energyweb.org", version: 2 },
   eni: { chain: CHAIN.ENI, baseUrl: "https://scan.eniac.network", version: 1 },
@@ -39,7 +39,7 @@ const blockscoutStatsChains: Record<string, ChainConfig> = {
   flow: { chain: CHAIN.FLOW, baseUrl: "https://evm.flow.com", version: 2, start: "2024-09-04" },
   fuse: { chain: CHAIN.FUSE, baseUrl: "https://explorer.fuse.io", version: 2 },
   harmony: { chain: CHAIN.HARMONY, baseUrl: "https://explorer.harmony.one", statsUrl: "https://stats.explorer.harmony.one", version: 1 },
-  hemi: { chain: CHAIN.HEMI, baseUrl: "https://explorer.hemi.xyz", version: 1 },
+  // hemi: { chain: CHAIN.HEMI, baseUrl: "https://explorer.hemi.xyz", version: 1 }, // stats service stopped updating on 2026-12-17; moved to RPC metrics in helpers/evmChainFees.ts
   "hashkey": { chain: CHAIN.HASHKEY, baseUrl: "https://hashkey.blockscout.com", version: 2 },
   hpp: { chain: CHAIN.HPP, baseUrl: "https://explorer.hpp.io", version: 2 },
   igra: { chain: CHAIN.IGRA, baseUrl: "https://explorer.igralabs.com", statsUrl: "https://stats.explorer.igralabs.com", version: 1 },
@@ -49,9 +49,9 @@ const blockscoutStatsChains: Record<string, ChainConfig> = {
   kub: { chain: CHAIN.BITKUB, baseUrl: "https://www.kubscan.com", version: 1 },
   lightlink: { chain: CHAIN.LIGHTLINK_PHOENIX, baseUrl: "https://phoenix.lightlink.io", version: 2 },
   lisk: { chain: CHAIN.LISK, baseUrl: "https://blockscout.lisk.com", version: 2 },
-  lumia: { chain: CHAIN.LUMIA, baseUrl: "https://explorer.lumia.org", version: 2 },
+  lumia: { chain: CHAIN.LUMIA, baseUrl: "https://explorer.lumia.org", version: 1 },
   // matchain: { chain: CHAIN.MATCHAIN, baseUrl: "https://matchscan.io", version: 2 }, // explorer no longer runs blockscout (lite mode, stats api 503 since Oct 2026); moved to RPC metrics in feeHistoryUsers.ts
-  mode: { chain: CHAIN.MODE, baseUrl: "https://explorer.mode.network", version: 2 },
+  // mode: { chain: CHAIN.MODE, baseUrl: "https://explorer.mode.network", version: 2 }, // explorer no longer runs blockscout (every /api path 404 since 2026-11-29); no replacement: 15,818 of 43,200 blocks a day hold user txs, so the feeHistoryUsers route is ~1,300 receipt batches a day and did not finish in 15 minutes on the public RPCs
   neon: { chain: CHAIN.NEON, baseUrl: "https://neon.blockscout.com", version: 2 },
   "orderly-network": { chain: CHAIN.ORDERLY, baseUrl: "https://explorer.orderly.network", version: 2, start: "2023-10-06" },
   perennial: { chain: CHAIN.PERENNIAL, baseUrl: "https://explorer.perennial.foundation", version: 1 },
@@ -65,19 +65,19 @@ const blockscoutStatsChains: Record<string, ChainConfig> = {
   shimmerevm: { chain: CHAIN.SHIMMER_EVM, baseUrl: "https://explorer.evm.shimmer.network", version: 2, deadFrom: "2026-09-30" },
   songbird: { chain: CHAIN.SONGBIRD, baseUrl: "https://songbird-explorer.flare.network", version: 1 },
   soneium: { chain: CHAIN.SONEIUM, baseUrl: "https://soneium.blockscout.com", version: 2 },
-  somnia: { chain: CHAIN.SOMNIA, baseUrl: "https://explorer.somnia.network", statsUrl: "https://stats.mainnet.somnia.w3us.site", version: 1, start: "2025-07-01" },
+  // somnia: { chain: CHAIN.SOMNIA, baseUrl: "https://explorer.somnia.network", statsUrl: "https://stats.mainnet.somnia.w3us.site", version: 1, start: "2025-07-01" }, // stats host offline; moved to explorer charts page in somniaStats.ts
   superposition: { chain: CHAIN.SUPERPOSITION, baseUrl: "https://explorer-superposition-1v9rjalnat.t.conduit.xyz", version: 1 },
   // superseed: { chain: CHAIN.SSEED, baseUrl: "https://explorer.superseed.xyz", version: 1 }, // explorer no longer runs blockscout, no stats api
   story: { chain: CHAIN.STORY, baseUrl: "https://www.datanetscan.io", version: 2 },
   swellchain: { chain: CHAIN.SWELLCHAIN, baseUrl: "https://explorer.swellnetwork.io", version: 1 },
   syndicate: { chain: CHAIN.SYNDICATE, baseUrl: "https://explorer.syndicate.io", version: 2, deadFrom:  "2026-05-21" },
   syscoin: { chain: CHAIN.SYSCOIN, baseUrl: "https://explorer.syscoin.org", version: 1 },
-  tac: { chain: CHAIN.TAC, baseUrl: "https://explorer.tac.build", version: 2 },
+  tac: { chain: CHAIN.TAC, baseUrl: "https://explorer.tac.build", version: 2, deadFrom: "2026-12-22" }, // chain halted at block 30689463 (2026-12-21 11:21 UTC), all RPCs down
   unichain: { chain: CHAIN.UNICHAIN, baseUrl: "https://unichain.blockscout.com", version: 2 },
   worldchain: { chain: CHAIN.WC, baseUrl: "https://worldchain-mainnet.explorer.alchemy.com", version: 2 },
   gnosis: { chain: CHAIN.XDAI, baseUrl: "https://blockscout.com/xdai/mainnet", version: 2 },
   zetachain: { chain: CHAIN.ZETA, baseUrl: "https://zetachain.blockscout.com", version: 2 },
-  zilliqa: { chain: CHAIN.ZILLIQA, baseUrl: "https://zilliqa.blockscout.com", version: 2 },
+  zilliqa: { chain: CHAIN.ZILLIQA, baseUrl: "https://zilliqa.blockscout.com", version: 2, deadFrom: "2026-12-19" }, // chain shut down by its team, ZIL moved to Ethereum: last transaction 2026-12-18 18:55 UTC (block 42938443)
   "zksync-era": { chain: CHAIN.ZKSYNC, baseUrl: "https://zksync.blockscout.com", version: 2 },
   fluent: { chain: CHAIN.FLUENT, baseUrl: "https://fluentscan.xyz", statsUrl: "https://fluentscan.xyz/node-api/proxy", version: 1 },
   citrea: { chain: CHAIN.CITREA, baseUrl: "https://explorer.mainnet.citrea.xyz", statsUrl: "https://explorer-stats.mainnet.citrea.xyz", version: 1, start: "2025-11-25" },

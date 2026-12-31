@@ -1,3 +1,4 @@
+import ADDRESSES from "../helpers/coreAssets.json";
 import { Dependencies, FetchOptions } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { getSqlFromFile, queryDuneSql } from "../helpers/dune";
@@ -49,8 +50,9 @@ const fetch = async (options: FetchOptions) => {
     const exchangeRateBefore = await options.fromApi.call({ target: token, abi: "uint256:exchangeRate" });
     const exchangeRateAfter = await options.toApi.call({ target: token, abi: "uint256:exchangeRate" });
     const df = (totalSupply * (exchangeRateAfter - exchangeRateBefore)) / 1e18 // 15% is the commission for staked ETH
-    dailyFees.add(token, Number(df), METRIC.STAKING_REWARDS)
-    dailyRevenue.add(token, Number(df) * 0.15)
+    // exchangeRate is ETH per CDCETH, so the rewards are ETH amounts
+    dailyFees.addTokenVannila(`${CHAIN.ETHEREUM}:${ADDRESSES.null}`, Number(df), METRIC.STAKING_REWARDS)
+    dailyRevenue.addTokenVannila(`${CHAIN.ETHEREUM}:${ADDRESSES.null}`, Number(df) * 0.15)
   } else {
     throw new Error(`Chain ${options.chain} not supported`);
   }

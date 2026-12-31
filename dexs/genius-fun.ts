@@ -6,8 +6,11 @@ const fetch = async (options: FetchOptions) => {
   const dailyVolume = options.createBalances();
   const { byCurve, buys, sells } = await getCurveTrades(options);
   for (const log of buys) {
+    const launch = byCurve.get(lower(log.address))!;
+    // 5.2 processor conversions call buyInternal() and emit CurveBuy with the processor as buyer.
+    if (launch.configurable && lower(log.args.buyer) === lower(launch.args.modules.processor)) continue;
     // quoteIn is the accepted gross input, excluding any refunded final fill.
-    dailyVolume.add(byCurve.get(lower(log.address))!.args.pairToken, log.args.quoteIn);
+    dailyVolume.add(launch.args.pairToken, log.args.quoteIn);
   }
   for (const log of sells) {
     // quoteOut is net of the fee and creator tax; restore the gross quote leg.

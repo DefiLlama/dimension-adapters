@@ -1,8 +1,11 @@
 import { CHAIN } from "../helpers/chains";
-import { getUniV3LogAdapter, UniGetRevenueRatioProps, uniV3Exports } from "../helpers/uniswap";
+import { getPoolsFromSwapLogs, getUniV3LogAdapter, UniGetRevenueRatioProps, uniV3Exports } from "../helpers/uniswap";
 import { createFactoryExports } from "./registry";
 import { FetchOptions } from "../adapters/types";
 import { getLogsSplitAtCap } from "../helpers/logs";
+import { ChainApi } from "@defillama/sdk";
+import { ethers } from "ethers";
+import { IJSON } from "../adapters/types";
 
 const algebraV3SwapEvent = 'event Swap(address indexed sender, address indexed recipient, int256 amount0, int256 amount1, uint160 price, uint128 liquidity, int24 tick, uint24 overrideFee, uint24 pluginFee)'
 const algebraV3PoolCreatedEvent = 'event Pool (address indexed token0, address indexed token1, address pool)'
@@ -123,7 +126,82 @@ const kellerClCustomLogic = async ({ pairObject, dailyFees, fetchOptions, filter
   return { dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue }
 }
 
+// Theorem (Algebra Integral 1.2.0): the pool plugin overrides the swap fee on every swap and the Swap log does not carry it,
+// so neither fee() nor globalState().fee is what traders paid (measured 0% to 0.25% per pool against a stored 0.05%).
+// Fees are measured instead from the community fee the pool sets aside on each swap (globalState().communityFee / 1000 of
+// the swap fee): what accrued in the window = change in getCommunityFeePending() + transfers from the pool to its community vault.
+// The vault's algebraFee (1000 = 100% on 2026-11-25) is the part of the community fee paid to Algebra, the rest is Theorem's.
+const theoremCustomLogic = async ({ pairObject, dailyVolume, filteredPairs, fetchOptions }: any) => {
+  const { createBalances, getLogs, chain, toApi, getFromBlock } = fetchOptions
+  const pendingAbi = 'function getCommunityFeePending() view returns (uint128 pending0, uint128 pending1)'
+  const stateAbi = 'function globalState() view returns (uint160 price, int24 tick, uint16 fee, uint8 pluginConfig, uint16 communityFee, bool unlocked)'
+  const transferEvent = 'event Transfer(address indexed from, address indexed to, uint256 value)'
+  const transferTopic = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
+
+  const dailyFees = createBalances()
+  const dailyRevenue = createBalances()
+  const dailySupplySideRevenue = createBalances()
+
+  const pools = Object.keys(filteredPairs)
+  if (!pools.length) return { dailyVolume, dailyFees, dailyUserFees: dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue, dailySupplySideRevenue }
+
+  const startApi = new ChainApi({ chain, block: (await getFromBlock()) - 1 })
+  const pendingStart = await startApi.multiCall({ abi: pendingAbi, calls: pools, permitFailure: true })
+  const pendingEnd = await toApi.multiCall({ abi: pendingAbi, calls: pools, permitFailure: true })
+  const states = await toApi.multiCall({ abi: stateAbi, calls: pools, permitFailure: true })
+  const vaults = await toApi.multiCall({ abi: 'address:communityVault', calls: pools, permitFailure: true })
+  const uniqueVaults = [...new Set(vaults.filter((v: any) => !!v).map((v: string) => v.toLowerCase()))] as string[]
+  const algebraFees = await toApi.multiCall({ abi: 'uint16:algebraFee', calls: uniqueVaults, permitFailure: true })
+  const algebraShare: IJSON<number> = {}
+  uniqueVaults.forEach((vault, i) => { if (algebraFees[i] != null) algebraShare[vault] = Number(algebraFees[i]) / 1e3 })
+
+  // community fee paid out during the window: token transfers from a pool to its community vault
+  const paidOut: IJSON<bigint> = {}
+  const tokens = [...new Set(pools.flatMap((pool) => pairObject[pool].map((t: string) => t.toLowerCase())))] as string[]
+  for (const vault of uniqueVaults) {
+    const vaultTopic = ethers.zeroPadValue(vault, 32)
+    for (const token of tokens) {
+      const logs = await getLogs({ target: token, eventAbi: transferEvent, topics: [transferTopic, null as any, vaultTopic] })
+      logs.forEach((log: any) => {
+        const key = `${String(log.from).toLowerCase()}-${token}-${vault}`
+        paidOut[key] = (paidOut[key] ?? 0n) + BigInt(log.value)
+      })
+    }
+  }
+
+  pools.forEach((pool, i) => {
+    // a pool that cannot be read at either end of the window is skipped (this includes a pool created inside the window)
+    if (pendingStart[i] == null || pendingEnd[i] == null || states[i] == null || !vaults[i]) return
+    const vault = vaults[i].toLowerCase()
+    if (algebraShare[vault] === undefined) return
+    const communityFeeRatio = Number(states[i].communityFee) / 1e3
+    if (!communityFeeRatio) throw new Error(`theorem: community fee is 0 on ${pool}, swap fees cannot be measured from it`)
+    pairObject[pool].forEach((token: string, side: number) => {
+      const paid = paidOut[`${pool.toLowerCase()}-${token.toLowerCase()}-${vault}`] ?? 0n
+      const accrued = BigInt(pendingEnd[i][side]) - BigInt(pendingStart[i][side]) + paid
+      if (accrued < 0n) throw new Error(`theorem: negative community fee accrual on ${pool}`)
+      const community = Number(accrued)
+      const fee = community / communityFeeRatio
+      const algebra = community * algebraShare[vault]
+      dailyFees.add(token, fee, 'Token Swap Fees')
+      dailyRevenue.add(token, community - algebra, 'Protocol fees')
+      dailySupplySideRevenue.add(token, fee - community, 'LP fees')
+      dailySupplySideRevenue.add(token, algebra, 'Algebra fees')
+    })
+  })
+
+  return { dailyVolume, dailyFees, dailyUserFees: dailyFees.clone(1, 'Trading fees'), dailyRevenue, dailyProtocolRevenue: dailyRevenue, dailySupplySideRevenue }
+}
+
 const configs: Record<string, Record<string, any>> = {
+  "blotswap-v3": {
+    // Factory: https://blot.wtf/docs/contracts
+    [CHAIN.INK]: { factory: '0x8FAacd578f247650dB8e8d6dEa8D4Cf0EEee5277', start: '2026-03-27', userFeesRatio: 1, protocolRevenueRatio: 0, dynamicProtocolFees: true, getRevenueRatio: slot0AverageRevenueRatio },
+  },
+  "theorem": {
+    // https://app.theorem.markets/markets, Algebra Integral fork (factory Pool event, 7-field Swap event). Factory deployed at block 24924425.
+    [CHAIN.ETHEREUM]: { factory: '0xd265f57c36AC60d3F7931eC5c7396966F0C246A7', start: '2026-04-20', isAlgebraV3: true, poolCreatedEvent: algebraV3PoolCreatedEvent, swapEvent: algebraV2SwapEvent, customLogic: theoremCustomLogic },
+  },
   "pepu-v3": {
     // Verified Uniswap V3 factory and pool source: https://pepuscan.com/api/v2/smart-contracts/0x5984B8BF2d4dB9C0aCB1d7924762e4474D80C807
     // Deployed 2025-06-05: https://pepuscan.com/tx/0xf703800d13f6989b1abd1dbcd6dab89e4e5d4e573d9093ef6e6cb169f1bfd6a6
@@ -175,8 +253,12 @@ const configs: Record<string, Record<string, any>> = {
   },
   "bdex-v3": {
     // stock uniV3 fork on BOT Chain. Factory: https://dev-docs.botchain.ai/docs/DEX/contract-addresses/
-    // fee tiers 500/3000/10000; slot0().feeProtocol = 0 on every pool (https://scan.botchain.ai/address/0x1C51c173323ec11BB4e3C4fD2314c225Dc4b5419, checked 2026-09-22) => 100% of swap fees to LPs
-    [CHAIN.BOT_CHAIN]: { factory: '0x1C51c173323ec11BB4e3C4fD2314c225Dc4b5419', start: '2026-02-26', userFeesRatio: 1, revenueRatio: 0, protocolRevenueRatio: 0 },
+    // fee tiers 500/2500/3000/10000; slot0().feeProtocol = 0 on every pool (https://scan.botchain.ai/address/0x1C51c173323ec11BB4e3C4fD2314c225Dc4b5419, checked 2026-09-22) => 100% of swap fees to LPs
+    // blacklisted 78%/79% USDT/WBOT pools are traded only by bots funded from the pools' own LP wallet 0xf28c35BB0695138F426eeb47E151A7Fe84E74A46
+    [CHAIN.BOT_CHAIN]: {
+      factory: '0x1C51c173323ec11BB4e3C4fD2314c225Dc4b5419', start: '2026-02-26', userFeesRatio: 1, revenueRatio: 0, protocolRevenueRatio: 0,
+      blacklistPools: ['0xA7F845e602A87b400aDB3E9e332aE255ED690B94', '0x26266D805b5C995b5be16A1472aA5e5ba681d87D'],
+    },
   },
   "vectaswap": {
     // stock uniV3 fork (byte-identical pools, standard PoolCreated and Swap events)
@@ -303,9 +385,6 @@ const configs: Record<string, Record<string, any>> = {
   },
   "warpgate": {
     [CHAIN.IMX]: { factory: '0x464Ea59a3AA5Ea35e961Ff8aA4CCC7183eAA197e' },
-  },
-  "alienbase-v3": {
-    [CHAIN.BASE]: { factory: '0x0Fd83557b2be93617c9C1C1B6fd549401C74558C' },
   },
   "apertureSwap": {
     [CHAIN.MANTA]: { factory: '0x5bd1F6735B80e58aAC88B8A94836854d3068a13a' },
@@ -494,6 +573,11 @@ const configs: Record<string, Record<string, any>> = {
     [CHAIN.AVAX]: { factory: '0xa03242Dd1e91f54A2104fC6F7D6e6745A9553503', start: '2026-11-18', userFeesRatio: 1, dynamicProtocolFees: true, getRevenueRatio: slot0AverageRevenueRatio },
     [CHAIN.ROBINHOOD]: { factory: '0x67CCfaCA25248cd5cC9efe4c40cDc4AB8a6a49CD', start: '2026-11-18', userFeesRatio: 1, dynamicProtocolFees: true, getRevenueRatio: slot0AverageRevenueRatio },
   },
+  // SoneVibe V3: unmodified Uniswap V3 factories, https://github.com/SoneVibe/Lending/tree/main/docs/deployments
+  "sonevibe-v3": {
+    [CHAIN.BSC]: { factory: '0xE8F28c9702526A309EF7B74c3B9d7579861b5fe0', start: '2026-12-03', userFeesRatio: 1, protocolRevenueRatio: 0, dynamicProtocolFees: true, getRevenueRatio: slot0AverageRevenueRatio },
+    [CHAIN.BASE]: { factory: '0xCe4a761e8673928E40F9C573777590b7d7e2212D', start: '2026-12-09', userFeesRatio: 1, protocolRevenueRatio: 0, dynamicProtocolFees: true, getRevenueRatio: slot0AverageRevenueRatio },
+  },
   "superswap-v3": {
     [CHAIN.OPTIMISM]: { factory: '0xe52a36Bb76e8f40e1117db5Ff14Bd1f7b058B720', userFeesRatio: 1, revenueRatio: 0.8, protocolRevenueRatio: 0.8 },
   },
@@ -578,6 +662,10 @@ const configs: Record<string, Record<string, any>> = {
     // protocolFees() accrues, so the protocol share is read per pool
     [CHAIN.DOMA]: { factory: '0x2e50b586d5bcD04cb6125E028A6a669f7f3cF1C2', start: '2025-10-19', userFeesRatio: 1, dynamicProtocolFees: true, getRevenueRatio: slot0AverageRevenueRatio },
   },
+  'etcswap-v3': {
+    // ETCswapV3Pool.initialize hardcodes feeProtocol 68 (1/4 of each token's fee); no pool has emitted SetFeeProtocol since
+    [CHAIN.ETHEREUM_CLASSIC]: { factory: '0x2624E907BcC04f93C8f29d7C7149a8700Ceb8cDC', start: '2024-06-04', noStateReads: true, userFeesRatio: 1, revenueRatio: 0.25, protocolRevenueRatio: 0.25 },
+  },
   "virtus-protocol-cl": {
     [CHAIN.BASE]: {
       factory: '0x0e5Ab24beBdA7e5Bb3961f7E9b3532a83aE86B48',
@@ -587,10 +675,10 @@ const configs: Record<string, Record<string, any>> = {
     },
   },
   "sailfish": {
-    [CHAIN.EDU_CHAIN]: {factory: '0x963A7f4eB46967A9fd3dFbabD354fC294FA2BF5C', userFeesRatio: 1, revenueRatio: 0.5, protocolRevenueRatio: 0.5}
+    [CHAIN.EDU_CHAIN]: {factory: '0x963A7f4eB46967A9fd3dFbabD354fC294FA2BF5C', userFeesRatio: 1, revenueRatio: 0.5, protocolRevenueRatio: 0.5, deadFrom: '2026-12-23'}, // EDU Chain sunset, RPC disabled
   },
   "stableswap-xyz-v3": {
-    [CHAIN.STABLE]: { factory: "0x88F0a512eF09175D456bc9547f914f48C013E4aA", revenueRatio: 0, }
+    [CHAIN.STABLE]: { factory: "0x88F0a512eF09175D456bc9547f914f48C013E4aA", extraKey: "v3", revenueRatio: 0, }
   },
   "ubeswap-v3": {
     [CHAIN.CELO]: { factory: '0x67FEa58D5a5a4162cED847E13c2c81c73bf8aeC4', start: '2024-05-20', userFeesRatio: 1, revenueRatio: 0, protocolRevenueRatio: 0 },
@@ -778,12 +866,30 @@ const configs: Record<string, Record<string, any>> = {
   },
 }
 
+const theoremMethodology = {
+  Volume: "Value swapped across the Theorem (Algebra Integral) pools created by the Theorem factory on Ethereum, counting one side of each trade.",
+  Fees: "Swap fees paid by traders. The fee is set per swap by each pool's plugin, so it is measured from the community fee the pool sets aside on every swap (3% of the swap fee) rather than from a fee tier.",
+  UserFees: "Swap fees paid by traders.",
+  Revenue: "The part of the community fee (3% of swap fees) kept by Theorem. The community vault currently pays all of it to Algebra, so this is zero.",
+  ProtocolRevenue: "The part of the community fee (3% of swap fees) kept by Theorem. The community vault currently pays all of it to Algebra, so this is zero.",
+  SupplySideRevenue: "Swap fees earned by liquidity providers (97%), plus the part of the community fee paid to Algebra.",
+}
+
 const methodologyMap: Record<string, any> = {
+  "blotswap-v3": {
+    Volume: "Swap volume of BlotSwap V3 pools on Ink, counted on one side of each swap.",
+    Fees: "Swap fees paid by traders, at each pool's fee tier.",
+    UserFees: "Swap fees paid by traders, at each pool's fee tier.",
+    Revenue: "The share of swap fees BlotSwap keeps, on pools where its protocol fee is turned on.",
+    ProtocolRevenue: "The share of swap fees BlotSwap keeps, on pools where its protocol fee is turned on.",
+    SupplySideRevenue: "The rest of the swap fees, earned by liquidity providers.",
+  },
   "electroswap-v3": {
     Volume: "Swap volume on ElectroSwap V3 pools on Electroneum that hold a major asset.",
     Fees: "Swap fees paid by traders, at each pool's fee tier.",
     UserFees: "Swap fees paid by traders, at each pool's fee tier.",
   },
+  "theorem": theoremMethodology,
   "comet-swap-v3": {
     Volume: "Swap volume on CometSwap V3 pools on Astar.",
     Fees: "Swap fees paid by traders, at each pool's fee tier.",
@@ -839,6 +945,14 @@ const methodologyMap: Record<string, any> = {
     ProtocolRevenue: "The protocol share of OwlSwap V3 pool swap fees, set per pool by slot0().feeProtocol and collected to the OwlSwap fee collector.",
     SupplySideRevenue: "The swap fees of OwlSwap V3 pools earned by liquidity providers.",
   },
+  "sonevibe-v3": {
+    Volume: "Swap volume of the SoneVibe V3 pools (Uniswap V3 pools created by the SoneVibe V3 factories on BSC and Base), from their Swap events, counted on one side of each swap. Excludes the SoneVibe V2 (VibeSwap) pairs, listed separately.",
+    Fees: "Swap fees paid by traders in SoneVibe V3 pools, at the pool fee tier.",
+    UserFees: "Swap fees paid by traders in SoneVibe V3 pools, at the pool fee tier.",
+    Revenue: "The protocol share of SoneVibe V3 pool swap fees, set per pool by slot0().feeProtocol (0 until the factory owner turns it on).",
+    ProtocolRevenue: "The protocol share of SoneVibe V3 pool swap fees, set per pool by slot0().feeProtocol and collectable by the factory owner.",
+    SupplySideRevenue: "The swap fees of SoneVibe V3 pools earned by liquidity providers.",
+  },
   "hydrex": {
     Volume: "Value swapped across the Hydrex Integral (Algebra Integral) pools created by the Hydrex factory on Base, counting one side of each trade. Pools launched through custom deployers are not included.",
   },
@@ -850,8 +964,8 @@ const methodologyMap: Record<string, any> = {
     Fees: "Swap fees estimated from each pool's configured fee tier and one token side of each swap. Excludes V2.5 pools.",
   },
   "bdex-v3": {
-    Volume: "Swap volume from all BDEX V3 pools deployed via the V3 factory on BOT Chain.",
-    Fees: "Users pay each pool's configured fee tier (0.05%, 0.3% or 1%) on every swap.",
+    Volume: "Swap volume from BDEX V3 pools deployed via the V3 factory on BOT Chain, excluding two 78%/79% fee pools traded only by bots funded from their own liquidity provider.",
+    Fees: "Users pay each pool's configured fee tier (0.05%, 0.25%, 0.3% or 1%) on every swap.",
     Revenue: "No protocol fee is taken (feeProtocol is 0 on every pool), all swap fees go to liquidity providers.",
     ProtocolRevenue: "No protocol fee is taken.",
     SupplySideRevenue: "100% of swap fees are distributed to liquidity providers.",
@@ -911,6 +1025,13 @@ const methodologyMap: Record<string, any> = {
     Revenue: "The protocol's per-pool share of swap fees: 10% on all pools since 2026-11-06, 0% before.",
     ProtocolRevenue: "The protocol's per-pool share of swap fees (10% on all pools since 2026-11-06, 0% before), collectable by the factory owner.",
     SupplySideRevenue: "Swap fees earned by liquidity providers: 90% of swap fees since 2026-11-06, all of them before.",
+  },
+  "etcswap-v3": {
+    Fees: "Swap fees paid by traders at each pool's fee tier (0.01%, 0.05%, 0.3% or 1%).",
+    UserFees: "Swap fees paid by traders at each pool's fee tier (0.01%, 0.05%, 0.3% or 1%).",
+    Revenue: "25% of swap fees, set as the protocol share on every pool at creation.",
+    ProtocolRevenue: "25% of swap fees, collected by the ETCswap factory owner.",
+    SupplySideRevenue: "75% of swap fees, earned by liquidity providers.",
   },
   "tradegpt": {
     Fees: "Swap fees paid by traders at each pool's fee tier.",
@@ -1264,6 +1385,12 @@ protocols['9mm'].breakdownMethodology = {
   HoldersRevenue: { 'Tokenholder fees': 'The other half of the kept share, passed on to token holders.' },
   SupplySideRevenue: { 'LP fees': 'Swap fee left after the protocol share, kept by the liquidity providers.' },
 }
+// the shared PoolCreated cache for this factory only holds pools created from 2026-10-06, so take the pools from the window's swaps
+protocols['9mm'].adapter[CHAIN.PULSECHAIN].fetch = async (options: FetchOptions) => {
+  const config = configs['9mm'][CHAIN.PULSECHAIN]
+  const pools = await getPoolsFromSwapLogs(options, config.factory, config.swapEvent)
+  return getUniV3LogAdapter({ ...config, factory: undefined, pools })(options)
+}
 
 feesProtocols['cleopatra-exchange'].breakdownMethodology = {
   Fees: { 'Token Swap Fees': 'Fees paid by users on each swap, with variable rates of 0.05%, 0.30%, or 1% depending on pool tier' },
@@ -1388,6 +1515,24 @@ protocols['doma-dex-v3'].breakdownMethodology = {
   SupplySideRevenue: { 'LP fees': 'The part of swap fees earned by liquidity providers.' },
 }
 
+protocols['etcswap-v3'].breakdownMethodology = {
+  Fees: { 'Token Swap Fees': "Swap fees paid by traders in ETCswap V3 pools, at the pool fee tier." },
+  UserFees: { 'Trading fees': "Swap fees paid by traders in ETCswap V3 pools, at the pool fee tier." },
+  Revenue: { 'Protocol fees': '25% of swap fees, set as the protocol share on every pool at creation.' },
+  ProtocolRevenue: { 'Protocol fees': '25% of swap fees, collected by the ETCswap factory owner.' },
+  SupplySideRevenue: { 'LP fees': '75% of swap fees, earned by liquidity providers.' },
+}
+protocols['etcswap-v3'].skipBreakdownValidation = false
+
+protocols['sonevibe-v3'].breakdownMethodology = {
+  Fees: { 'Token Swap Fees': methodologyMap['sonevibe-v3'].Fees },
+  UserFees: { 'Trading fees': methodologyMap['sonevibe-v3'].UserFees },
+  Revenue: { 'Protocol fees': methodologyMap['sonevibe-v3'].Revenue },
+  ProtocolRevenue: { 'Protocol fees': methodologyMap['sonevibe-v3'].ProtocolRevenue },
+  SupplySideRevenue: { 'LP fees': methodologyMap['sonevibe-v3'].SupplySideRevenue },
+}
+protocols['sonevibe-v3'].skipBreakdownValidation = false
+
 protocols['tradegpt'].breakdownMethodology = {
   Fees: { 'Token Swap Fees': "Swap fees paid by traders in Zia pools, at the pool fee tier." },
   UserFees: { 'Trading fees': "Swap fees paid by traders in Zia pools, at the pool fee tier." },
@@ -1403,6 +1548,27 @@ protocols['fluxion-network'].breakdownMethodology = {
   ProtocolRevenue: { 'Protocol fees': 'The protocol share of swap fees (slot0().feeProtocol per pool), collectable by the factory owner, excluding swaps by the listed wash and incentive-farming wallets.' },
   SupplySideRevenue: { 'LP fees': 'The part of swap fees earned by liquidity providers, excluding swaps by the listed wash and incentive-farming wallets.' },
 }
+
+protocols['theorem'].breakdownMethodology = {
+  Fees: { 'Token Swap Fees': 'Swap fees paid by traders in Theorem pools, measured from the community fee each pool sets aside per swap.' },
+  UserFees: { 'Trading fees': 'Swap fees paid by traders in Theorem pools.' },
+  Revenue: { 'Protocol fees': 'The part of the community fee (3% of swap fees) the community vault keeps for Theorem, currently none.' },
+  ProtocolRevenue: { 'Protocol fees': 'The part of the community fee (3% of swap fees) the community vault keeps for Theorem, currently none.' },
+  SupplySideRevenue: {
+    'LP fees': 'The 97% of swap fees earned by liquidity providers.',
+    'Algebra fees': 'The part of the community fee (3% of swap fees) the community vault pays to Algebra, currently all of it.',
+  },
+}
+protocols['theorem'].skipBreakdownValidation = false
+
+protocols['blotswap-v3'].breakdownMethodology = {
+  Fees: { 'Token Swap Fees': methodologyMap['blotswap-v3'].Fees },
+  UserFees: { 'Trading fees': methodologyMap['blotswap-v3'].UserFees },
+  Revenue: { 'Protocol fees': methodologyMap['blotswap-v3'].Revenue },
+  ProtocolRevenue: { 'Protocol fees': methodologyMap['blotswap-v3'].ProtocolRevenue },
+  SupplySideRevenue: { 'LP fees': methodologyMap['blotswap-v3'].SupplySideRevenue },
+}
+protocols['blotswap-v3'].skipBreakdownValidation = false
 
 export const { protocolList, getAdapter } = createFactoryExports(protocols)
 export const fees = createFactoryExports(feesProtocols)

@@ -2,6 +2,7 @@ import ADDRESSES from '../helpers/coreAssets.json';
 import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { queryDuneResult, queryDuneSql } from "../helpers/dune";
+import { SOLANA_FLAT_TRANSFER_LAMPORTS } from "../helpers/solana";
 
 // Labels for breakdownMethodology compliance.
 
@@ -74,7 +75,8 @@ const fetch = async (options: FetchOptions) => {
           AND tx_success
           AND address = '${TROJAN_BOT_FEE_WALLET}'
           AND token_mint_address IS NULL
-          AND balance_change > 0) AS bot_fee_lamports,
+          AND balance_change > 0
+          AND balance_change NOT IN (${SOLANA_FLAT_TRANSFER_LAMPORTS})) AS bot_fee_lamports,
       -- Terminal fees (SOL): native-SOL inflows to the terminal wallets.
       (SELECT COALESCE(SUM(balance_change), 0)
          FROM solana.account_activity
@@ -83,7 +85,8 @@ const fetch = async (options: FetchOptions) => {
           AND tx_success
           AND address IN (${terminalFeeWalletsSql})
           AND token_mint_address IS NULL
-          AND balance_change > 0) AS terminal_fee_lamports,
+          AND balance_change > 0
+          AND balance_change NOT IN (${SOLANA_FLAT_TRANSFER_LAMPORTS})) AS terminal_fee_lamports,
       -- Terminal fees (USDC): SPL transfers into the terminal wallets.
       (SELECT COALESCE(SUM(amount), 0)
          FROM tokens_solana.transfers

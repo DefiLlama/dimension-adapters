@@ -250,6 +250,10 @@ const SOLANA_CLAW_POOL_FUNDERS = [
   "37N2ww3itDNgQBNWzuDCYyv7ssX9uriKC868ibPFwm6S",
   "DVNnFArZavoagFdyHyEYH9gmRRoma2vLW5dsy8Y2q9WR", // marketplace creator-fee wallet
   "GjCxW9PdP5AAa4gR6Gsfb4gA4Jk64Aza4ZqYgKyo3B2t",
+  "GbrgaBuLmLH6PN8xE12HCTdZRwh3HxJoC4fVzfezgEnp", // marketplace platform-fee wallet from 2026-12-22
+  "D4GbMJzwDZsHkuvj4NnKJFQBiez5Ldh4BiMosw3QsLN6",
+  "6ZwUzXdnqkrU5XJWD2TC8bcxmRjrTcxjZPGGKq881iix", // marketplace creator-fee wallet from 2026-12-22
+  "32phXC8T9S9C7TrH6GdxcEs6KWfjYvM35mGH7w7y9EaZ",
   "9DervLqafe1AJSgBiLxzf2S88eeYNnJurb8FZUcM919d", // drop program vault (drop sale proceeds)
   "6tRZbWA2j5SwZFPTiKH6oPPj4pqZzMShzbFKg9dY9Ued",
   "485uyGQxqU9FbV4hLmHLJswp8GbfukrgtxmijM4gPhmy", // custody wallet
@@ -270,8 +274,10 @@ const BUYBACK_EXECUTED_EVENT = "0xe445a52e51cb9a1d966d9d0a7c1826bd";
 // The Core royalties plugin's platform + creator split on a marketplace sale.
 const SOLANA_MARKETPLACE_FEE_BPS = 600;
 const SOLANA_MARKETPLACE_FEE_WALLETS = [
-  "ppUYoqfCmntA9MBtH5PjD1HS3WQQUw58PmpzbNA4e4p", // marketplace platform fee
-  "DVNnFArZavoagFdyHyEYH9gmRRoma2vLW5dsy8Y2q9WR", // marketplace creator fee
+  "GbrgaBuLmLH6PN8xE12HCTdZRwh3HxJoC4fVzfezgEnp", // marketplace platform fee, from 2026-12-22
+  "6ZwUzXdnqkrU5XJWD2TC8bcxmRjrTcxjZPGGKq881iix", // marketplace creator fee, from 2026-12-22
+  "ppUYoqfCmntA9MBtH5PjD1HS3WQQUw58PmpzbNA4e4p", // marketplace platform fee, until 2026-12-22
+  "DVNnFArZavoagFdyHyEYH9gmRRoma2vLW5dsy8Y2q9WR", // marketplace creator fee, until 2026-12-22
 ];
 
 const fetchSolanaSwapVolume = async (options: FetchOptions) => {

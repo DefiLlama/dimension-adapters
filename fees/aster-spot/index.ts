@@ -28,7 +28,9 @@ async function getSpotFills(fromMs: number, toMs: number): Promise<AsterFill[]> 
     method: "aster_spotUserFills",
     params: [BUYBACK_WALLET, null, fromMs, toMs - 1, "latest"],
   });
-  const fills: AsterFill[] = res?.result?.fills ?? [];
+  // a failed call comes back as http 200 with an `error` body: fail the slot instead of booking $0 for it
+  if (!res?.result) throw new Error(`aster_spotUserFills failed for ${fromMs}-${toMs}: ${JSON.stringify(res?.error ?? res).slice(0, 200)}`);
+  const fills: AsterFill[] = res.result.fills ?? []; // the key is absent when the window has no fills
 
   if (fills.length >= MAX_RECORDS && toMs - fromMs > 60_000) {
     const mid = Math.floor((fromMs + toMs) / 2);

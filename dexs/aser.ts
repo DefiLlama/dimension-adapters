@@ -1,6 +1,7 @@
 import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { queryDuneSql } from "../helpers/dune";
+import { SOLANA_FLAT_TRANSFER_LAMPORTS } from "../helpers/solana";
 
 // ASER (https://aser.trade) routes every swap through the underlying Solana venues (pump.fun, PumpSwap,
 // Raydium, Jupiter), so its volume double-counts those DEXs -> doublecounted. The 1% fee lands in this
@@ -22,6 +23,7 @@ const fetch = async (options: FetchOptions) => {
         AND tx_success
         AND address = '${ASER_FEE_WALLET}'
         AND balance_change > 0
+        AND balance_change NOT IN (${SOLANA_FLAT_TRANSFER_LAMPORTS})
     ),
     aserTrades AS (
       SELECT
@@ -56,7 +58,7 @@ const adapter: SimpleAdapter = {
     isExpensiveAdapter: true,
     doublecounted: true,
     methodology: {
-        Volume: "Total USD value of spot swaps routed through ASER (transactions that pay ASER's fee wallet), taken as one swap per trader per transaction so multi-hop routes aren't counted more than once.",
+        Volume: "Total USD value of spot swaps routed through ASER (transactions that pay ASER's fee wallet more than a tiny flat SOL amount), taken as one swap per trader per transaction so multi-hop routes aren't counted more than once.",
     },
 };
 

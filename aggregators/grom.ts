@@ -1,12 +1,8 @@
-import { FetchOptions, FetchResultVolume, SimpleAdapter } from "../adapters/types";
-import { LifiDiamonds } from "../helpers/aggregators/lifi";
-import { getDefaultDexTokensBlacklisted } from "../helpers/lists";
+import { FetchOptions, SimpleAdapter } from "../adapters/types";
+import { fetchIntegratorVolumeFromLIFIAPI } from "../helpers/aggregators/lifi";
 import { CHAIN } from "../helpers/chains";
-import { formatAddress } from "../utils/utils";
 
-const LifiSwapEvent = "event LiFiGenericSwapCompleted(bytes32 indexed transactionId, string integrator, string referrer, address receiver, address fromAssetId, address toAssetId, uint256 fromAmount, uint256 toAmount)"
-const integrators = ['grom-exchange']
-const START = '2026-08-22'
+const INTEGRATORS = ["grom-exchange"];
 
 const chains = [
   CHAIN.ETHEREUM,
@@ -16,32 +12,26 @@ const chains = [
   CHAIN.ARBITRUM,
   CHAIN.AVAX,
   CHAIN.BASE,
-]
+  CHAIN.ROBINHOOD,
+  CHAIN.HYPERLIQUID,
+  CHAIN.MONAD,
+];
 
-const fetch = async (options: FetchOptions): Promise<FetchResultVolume> => {
-  const dailyVolume = options.createBalances();
-  const logs: any[] = await options.getLogs({
-    target: LifiDiamonds[options.chain].id,
-    eventAbi: LifiSwapEvent,
-  });
-
-  logs.forEach((log: any) => {
-    if (integrators.includes(log.integrator) && !getDefaultDexTokensBlacklisted(options.chain).includes(formatAddress(log.toAssetId)) && !getDefaultDexTokensBlacklisted(options.chain).includes(formatAddress(log.fromAssetId))) {
-      dailyVolume.add(log.toAssetId, log.toAmount);
-    }
-  });
-
+// LI.FI's on-chain swap events no longer carry the integrator name, so volume is read from its analytics API
+const fetch = async (options: FetchOptions) => {
+  const dailyVolume = await fetchIntegratorVolumeFromLIFIAPI(options.chain, options.startTimestamp, options.endTimestamp, INTEGRATORS, "same-chain");
   return { dailyVolume };
 };
 
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
+  doublecounted: true, // GROM Instant Swap volume is also included in the LI.FI swap adapter
   fetch,
   chains,
-  start: START,
+  start: "2026-08-22",
   methodology: {
-    Volume: "Same-chain swap volume completed through GROM Instant Swap on LI.FI. Other GROM routers are excluded.",
+    Volume: "USD value sent in same-chain swaps made through GROM Instant Swap and routed through LI.FI (integrator grom-exchange). Cross-chain transfers and swaps through other GROM routers are excluded.",
   },
 };
 

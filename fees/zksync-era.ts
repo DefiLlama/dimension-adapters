@@ -28,7 +28,9 @@ const DUNE_ROLLUP_NAME = 'zksync era'; // name in rollup_economics_ethereum.l1_f
 // part of settling it. Before that block they were a dry run. Sample approval: 0x597842c0dbc41d5ccf70e4b05a2cb52a1f0948ec7485a92d01890d15a306f0c7
 // The validators are funded by the same Safe 0x9e543149DdfEEE18e95A4655D07096398Dd2Bf52 as the batch operators.
 const ERA_MULTISIG_VALIDATOR = '0xdc26b08f0335b68721f64001c38b05d0bc9b539d';
-const APPROVE_HASH = '0xd4d9bdcd'; // approveHash(bytes32)
+// The validators first called approveHash(bytes32); the validator now takes approveHash(bytes32,bytes32,bytes,bytes32[])
+// (emits HashApproved(bytes32,address,bytes32)). Both are approvals, so both selectors count.
+const APPROVE_HASH_SELECTORS = ['0xd4d9bdcd', '0x9e7d56d7'];
 const APPROVALS_REQUIRED_FROM_BLOCK = 24993002;
 const APPROVALS_REQUIRED_FROM = 1777553063; // timestamp of that block
 
@@ -66,7 +68,7 @@ const settlementCostSql = (options: FetchOptions) => {
 				AND (
 					b.transaction_hash IS NOT NULL
 					-- approveHash reverts NotSigner for non-members, so successful calls are validator approvals
-					OR (t.to_address = '${ERA_MULTISIG_VALIDATOR}' AND LEFT(t.input, 10) = '${APPROVE_HASH}' AND t.block_number >= ${APPROVALS_REQUIRED_FROM_BLOCK})
+					OR (t.to_address = '${ERA_MULTISIG_VALIDATOR}' AND LEFT(t.input, 10) IN (${APPROVE_HASH_SELECTORS.map((s) => `'${s}'`).join(', ')}) AND t.block_number >= ${APPROVALS_REQUIRED_FROM_BLOCK})
 				)
 		)
 		SELECT

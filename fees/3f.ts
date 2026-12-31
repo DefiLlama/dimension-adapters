@@ -6,7 +6,10 @@ import { CHAIN } from "../helpers/chains";
 import { METRIC } from "../helpers/metrics";
 
 const POSITION_MANAGER_FACTORY = "0x8e0667429d1717b3e5fe783a6c472d6d901fe5fa";
-const FACTORY_DEPLOY_BLOCK = 24844184;
+const FACTORY_DEPLOY_BLOCK: Record<string, number> = {
+  [CHAIN.ETHEREUM]: 24844184,
+  [CHAIN.BASE]: 53251921,
+};
 
 const Abis = {
   PositionManagerCreated: "event PositionManagerCreated(address indexed positionManager, address indexed owner, address indexed collateralAsset, address debtAsset, uint256 ltv, address transferGuard)",
@@ -35,7 +38,7 @@ const fetch = async (options: FetchOptions) => {
   const factoryLogs = await options.getLogs({
     target: POSITION_MANAGER_FACTORY,
     eventAbi: Abis.PositionManagerCreated,
-    fromBlock: FACTORY_DEPLOY_BLOCK,
+    fromBlock: FACTORY_DEPLOY_BLOCK[options.chain],
     cacheInCloud: true,
   });
 
@@ -170,6 +173,10 @@ const adapter: SimpleAdapter = {
     [CHAIN.ETHEREUM]: {
       fetch,
       start: "2026-04-09",
+    },
+    [CHAIN.BASE]: {
+      fetch,
+      start: "2026-10-29",
     },
   },
   methodology: {

@@ -56,6 +56,36 @@ const adapter = buildStablecoinAdapter(CHAIN.OFF_CHAIN, '262', 30,
   // https://worldlibertyfinancial.com/usd1/attestation-reports
   [
     {
+      time: '2026-10',
+      circulation: 3.85,
+      allocated: 2.79,
+    },
+    {
+      time: '2026-09',
+      circulation: 4.42,
+      allocated: 3.25,
+    },
+    {
+      time: '2026-08',
+      circulation: 4.2,
+      allocated: 3.07,
+    },
+    {
+      time: '2026-07',
+      circulation: 4.0,
+      allocated: 2.9,
+    },
+    {
+      time: '2026-06',
+      circulation: 4.63,
+      allocated: 3.46,
+    },
+    {
+      time: '2026-05',
+      circulation: 4.73,
+      allocated: 4.02,
+    },
+    {
       time: '2026-04',
       circulation: 4.5,
       allocated: 3.8,

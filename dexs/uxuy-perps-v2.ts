@@ -80,8 +80,7 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const adapter: SimpleAdapter = {
-  version: 2,
-  pullHourly: true,
+  version: 1, // revenue is confirmed late after each hour closes, so hourly v2 runs keep failing on the newest hour
   chains: [CHAIN.OFF_CHAIN],
   // First trades 2026-07-06 10:00 UTC, but the source never confirmed revenue for that hour ($767 volume); 07-07 is the first full day.
   start: '2026-07-07',

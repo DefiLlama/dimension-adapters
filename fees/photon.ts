@@ -1,6 +1,8 @@
 import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { queryAllium } from "../helpers/allium";
+import ADDRESSES from "../helpers/coreAssets.json";
+import { SOLANA_FLAT_TRANSFER_LAMPORTS } from "../helpers/solana";
 
 const FEE_WALLET = 'AVUCZyuT35YSuj4RH7fwiyPu82Djn2Hfg7y2ND2XcnZH'
 
@@ -13,6 +15,7 @@ const fetch: any = async (options: FetchOptions) => {
     WHERE t.to_address IN ('${FEE_WALLET}')
       AND t.block_timestamp >= TO_TIMESTAMP_NTZ(${options.startTimestamp})
       AND t.block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
+      AND NOT (t.mint = '${ADDRESSES.solana.SOL}' AND t.raw_amount IN (${SOLANA_FLAT_TRANSFER_LAMPORTS}))
       AND NOT EXISTS (
         SELECT 1
         FROM solana.assets.transfers o

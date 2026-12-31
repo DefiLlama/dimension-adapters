@@ -27,6 +27,7 @@ const revenueFromAddresses: any = {
   [CHAIN.ETHEREUM]: [
     '0xe900b3Edc1BA0430CFa9a204A1027B90825ac951', // Zora Disburser
     '0x99c9fc46f92e8a1c0dec1b1747d010903e884be1', // OPM L1 Standard Bridge
+    '0xbEb5Fc579115071764c7423A4f12eDde41f106Ed', // OPM OptimismPortal: fee vaults v1.6.1 withdraw via L2ToL1MessagePasser
     '0xed4811010a86f7c39134fbc20206d906ad1176b6', // Mode Disburser
     '0x13f37e6b638ca83e7090bb3722b3ae04bf884019', // Conduit Disburser 1
     '0x4a4962275DF8C60a80d3a25faEc5AA7De116A746', // Conduit Disburser 3

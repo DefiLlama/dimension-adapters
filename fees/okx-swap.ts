@@ -321,6 +321,23 @@ const routers: Record<string, IRouter> = {
       { address: '0x7c5bEE2a8091C3ef39072f64F18Fac913060AEaF' },
     ],
   },
+  // The first commission log on Robinhood Chain is 2026-07-09 07:18 UTC on 0xe58b3089, whose commissions
+  // and trims stop on 2026-08-24, the rotation day of the other chains.
+  [CHAIN.ROBINHOOD]: {
+    addresses: [
+      { address: '0xe58b3089df6667fbf99b75595a1671baf6797d6d', retiredOn: '2026-08-24' },
+      { address: '0x6e2a35a7ad683cf634d91492d73bb7ff774c6919' },
+    ],
+    start: '2026-07-09',
+  },
+  // The first commission log on Arc is 2026-09-14 13:51 UTC. 0xe353f0bf emitted the same events there on
+  // 2026-09-08..15, $0.07 in all to one referrer outside OKX_FEE_ACCOUNTS, so it is left out.
+  [CHAIN.ARC]: {
+    addresses: [
+      { address: '0x4e3bcce28caf98a143fd8bd9e4875ccab3e7bbe0' },
+    ],
+    start: '2026-09-14',
+  },
 }
 
 const fetch: any = async (options: FetchOptions) => {

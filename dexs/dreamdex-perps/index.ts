@@ -53,9 +53,7 @@ const adapter: SimpleAdapter = {
     },
   },
   methodology: {
-    Volume:
-      "Perpetual futures trading volume on dreamDEX (Somnia Tokyo), counted once per fill. The USDso notional of every " +
-      "perp market is summed from the dreamDEX indexer's hourly candles and valued at the USDso price.",
+    Volume: "Perpetual futures trading volume on dreamDEX (Somnia Tokyo).",
     Fees: "Fees charged by the dreamDEX perp engine, in USDso: liquidation fees, plus maker and taker trading fees (zero since launch).",
     Revenue: "Perp fees credited to the protocol's fee-recipient Safe, after keeper gas refunds on liquidations, maker rebates and the insurance fund's share.",
     ProtocolRevenue: "Perp fees credited to the protocol's fee-recipient Safe, after keeper gas refunds on liquidations, maker rebates and the insurance fund's share.",

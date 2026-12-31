@@ -1,49 +1,85 @@
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
-import { getTimestampAtStartOfDayUTC } from "../utils/date";
-import fetchURL from "../utils/fetchURL";
 import { CHAIN } from "../helpers/chains";
 
-const feeEndpointV2 = "https://fjord-api.vercel.app/api/daily-stats?version=2";
+const poolCreatedEvent = "event PoolCreated(address pool)";
+const buyEvent = "event Buy(address indexed caller, uint256 assets, uint256 shares, uint256 swapFee)";
+const sellEvent = "event Sell(address indexed caller, uint256 shares, uint256 assets, uint256 swapFee)";
 
-const v2ChainIDs: any = {
-    [CHAIN.ETHEREUM]: 1,
-    [CHAIN.POLYGON]: 137,
-    [CHAIN.ARBITRUM]: 42161,
-    [CHAIN.AVAX]: 43114,
-    [CHAIN.BASE]: 8453,
-    [CHAIN.BLAST]: 81457,
-    [CHAIN.BSC]: 56,
+type Factory = { target: string; fromBlock: number };
+
+const chainConfig: Record<string, { start: string; factories: Factory[] }> = {
+  [CHAIN.ETHEREUM]: {
+    start: "2023-12-18",
+    factories: [
+      { target: "0x0516a838c4c3225bd57ffc40768a634f6adf4e4b", fromBlock: 18803158 },
+      { target: "0x53e6dd5164a07f98d296f05c5e139c2a5651a7b8", fromBlock: 20311381 },
+    ],
+  },
+  [CHAIN.POLYGON]: {
+    start: "2023-12-18",
+    factories: [
+      { target: "0x880f17fb7b1d5aafaf36d0ac9d5a81f5c543d71d", fromBlock: 51154748 },
+      { target: "0x23f651904a3fc96d926bdcec94025a23f3347cc3", fromBlock: 59797794 },
+    ],
+  },
+  [CHAIN.ARBITRUM]: {
+    start: "2023-12-18",
+    factories: [
+      { target: "0x880f17fb7b1d5aafaf36d0ac9d5a81f5c543d71d", fromBlock: 160823202 },
+      { target: "0x53e6dd5164a07f98d296f05c5e139c2a5651a7b8", fromBlock: 233028598 },
+    ],
+  },
+  [CHAIN.AVAX]: {
+    start: "2023-12-18",
+    factories: [{ target: "0xa5033a6bdb31e52ce6ba9c67bff7331ac2686e72", fromBlock: 39152074 }],
+  },
+  [CHAIN.BASE]: {
+    start: "2024-01-06",
+    factories: [
+      { target: "0x880f17fb7b1d5aafaf36d0ac9d5a81f5c543d71d", fromBlock: 8866641 },
+      { target: "0x53e6dd5164a07f98d296f05c5e139c2a5651a7b8", fromBlock: 17199788 },
+    ],
+  },
+  [CHAIN.BSC]: {
+    start: "2024-07-25",
+    factories: [{ target: "0x53e6dd5164a07f98d296f05c5e139c2a5651a7b8", fromBlock: 40786189 }],
+  },
+  // chain halted, no working public RPC
+  // [CHAIN.BLAST]: {
+  //   start: "2023-12-18",
+  //   factories: [{ target: "0x53e6dd5164a07f98d296f05c5e139c2a5651a7b8", fromBlock: 6557829 }],
+  // },
 };
 
-const fetch = async (options: FetchOptions) => {
-  const endTimestamp = options.toTimestamp;
-  const chainId = v2ChainIDs[options.chain];
-    const dayTimestamp = getTimestampAtStartOfDayUTC(endTimestamp)
-    const historicalVolume = (await fetchURL(feeEndpointV2))
+const fetch = async ({ chain, api, getLogs, createBalances, startTimestamp }: FetchOptions) => {
+  const dailyVolume = createBalances();
 
-    const chainData = historicalVolume.stats.evm.find((cd: any) => cd.chainId === chainId);
-    if (!chainData) throw new Error(`Chain data not found for chainId: ${chainId}`);
+  const poolLogs = await Promise.all(chainConfig[chain].factories.map((factory) =>
+    getLogs({ ...factory, eventAbi: poolCreatedEvent, cacheInCloud: true })
+  ));
+  const pools = poolLogs.flat().map((log: any) => log.pool);
+  const saleEnds = await api.multiCall({ abi: "uint256:saleEnd", calls: pools });
+  const openPools = pools.filter((_, i) => Number(saleEnds[i]) > startTimestamp);
+  if (!openPools.length) return { dailyVolume };
 
-    // the API publishes an explicit row per day, so a 0 volume is a real quiet day, not missing data
-    const dailyVolume = chainData.stats
-        .find((dayItem: any) => dayItem.timestamp === dayTimestamp)?.volume;
-    if (dailyVolume === undefined || dailyVolume === null) throw new Error(`Daily volume not found for timestamp: ${dayTimestamp}`);
+  const [assets, buys, sells] = await Promise.all([
+    api.multiCall({ abi: "address:asset", calls: openPools }),
+    getLogs({ targets: openPools, eventAbi: buyEvent, flatten: false }),
+    getLogs({ targets: openPools, eventAbi: sellEvent, flatten: false }),
+  ]);
 
-    return {
-        dailyVolume,
-    };
+  openPools.forEach((_, i) => {
+    [...buys[i], ...sells[i]].forEach((swap: any) => dailyVolume.add(assets[i], swap.assets));
+  });
+
+  return { dailyVolume };
 };
 
 const adapter: SimpleAdapter = {
-    adapter: Object.keys(v2ChainIDs).reduce((acc, chain) => {
-        return {
-            ...acc,
-            [chain]: {
-                fetch,
-                start: '2023-12-18',
-            },
-        }
-    }, {}),
-}
+  version: 2,
+  pullHourly: true,
+  fetch,
+  adapter: chainConfig,
+};
 
 export default adapter;

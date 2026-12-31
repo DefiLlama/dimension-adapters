@@ -29,7 +29,7 @@ These guidelines apply to ALL adapters in this repository.
 
 ### getLogs / event handling
 
-- Pass `getLogs({ targets: [...] })` with the full list of contracts instead of using `noTarget` and filtering afterwards - `noTarget` scans every log on the chain and is very heavy
+- Pass `getLogs({ targets: [...] })` with the full list of contracts instead of using `noTarget` and filtering afterwards - `noTarget` scans every log on the chain and is very heavy (one exception, see "getLogs performance")
 - Use a human-readable `eventAbi` instead of raw `topics` - easier to review and maintain
 - When matching trades to fee transfers, do NOT assume they share the same transaction hash - many protocols emit the fee transfer in a separate tx
 
@@ -236,7 +236,7 @@ These are the issues that come up most often in review - check every PR for them
 - Double-counting (both taker and maker volume in perps; both buy and sell legs; routed volume already counted in the underlying protocol; buybacks already counted in a parent listing)
 - Dune adapters not set to `version: 1`, or duplicate Dune date filters
 - v2 adapters keying time windows off `startOfDay` instead of `startTimestamp`
-- `noTarget` getLogs, raw `topics`, missing `multiCall`, or `try/catch` that swallows errors
+- `noTarget` getLogs outside the exception in "getLogs performance", raw `topics`, missing `multiCall`, or `try/catch` that swallows errors
 - Cumulative data returned where 24h/daily data is expected
 
 ## Testing an adapter locally
@@ -330,7 +330,8 @@ The wrong vehicle is a blocker, decide this first:
 
 ## getLogs performance
 
-- Hundreds of targets is the sanctioned exception to `targets`: fetching all logs by `topic0` and filtering client-side is more efficient there (the indexer caps no-target queries at 10k-block ranges).
+- Exception to `targets`: on chains without our indexer, with more than ~50 targets, use `noTarget` and filter by address client-side (the SDK sends one `getLogs` per target there). Check that the chain's RPC accepts `getLogs` without an address.
+- On indexer chains keep `targets`, even for hundreds of contracts: they go in one request, while `noTarget` is split into 10k-block requests and refused above 500k blocks. The shared Uniswap helper picks per chain itself (`scanLogsByTopic`).
 - The number of `getLogs` calls per run is a budget: one call with `targets` beats one call per pool. Avoid `streamLogs`; avoid per-event RPC calls and full-block scans; do not raise public-RPC pressure (slow but un-rate-limited wins). An adapter that 429s in CI is blocked: remove request concurrency first, then ask the team for better endpoints.
 
 ## Maintaining existing adapters

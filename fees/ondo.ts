@@ -71,6 +71,11 @@ const OndoContracts: any = {
     OUSG_ISSUER: 'rHuiXXjHLpMP8ZE9sSQU5aADQVWDwv6h5p',
     OUSG_CURRENCY: '4F55534700000000000000000000000000000000',
   },
+  [CHAIN.TEMPO]: {
+    // TIP-20 token, bridged from Ethereum by burn and mint (https://docs.ondo.finance/addresses)
+    USDY: '0x20c000000000000000000000D479B9f6eC0ceFf9',
+    decimals: 6,
+  },
 }
 
 const OndoAbis = {
@@ -173,10 +178,12 @@ async function getSupply(useChainApi: sdk.ChainApi): Promise<{
       ],
       permitFailure: true,
     })
+    if (OndoContracts[useChainApi.chain].USDY && supplyUSDY == null) throw new Error(`USDY totalSupply read failed on ${useChainApi.chain}`)
+    const scale = 10 ** (OndoContracts[useChainApi.chain].decimals ?? 18)
 
     return {
-      OUSG: Number(supplyOUSG ? supplyOUSG : 0) / 1e18,
-      USDY: (Number(supplyUSDY ? supplyUSDY : 0) + Number(supplyUSDYc ? supplyUSDYc : 0)) / 1e18,
+      OUSG: Number(supplyOUSG ? supplyOUSG : 0) / scale,
+      USDY: (Number(supplyUSDY ? supplyUSDY : 0) + Number(supplyUSDYc ? supplyUSDYc : 0)) / scale,
     }
   }
 }
@@ -205,6 +212,7 @@ const adapter: SimpleAdapter = {
   version: 2,
   methodology,
   runAtCurrTime: true,
+  pullHourly: false, // the Solana, Sui, Noble, Stellar and XRPL legs read current supply (runAtCurrTime), so a past hour cannot be read again
   adapter: {
     [CHAIN.ETHEREUM]: {
       fetch,
@@ -246,6 +254,10 @@ const adapter: SimpleAdapter = {
     },
     [CHAIN.RIPPLE]: {
       fetch: fetch,
+    },
+    [CHAIN.TEMPO]: {
+      fetch,
+      start: '2026-08-20', // first USDY mint on Tempo, block 35716052
     },
   },
 }

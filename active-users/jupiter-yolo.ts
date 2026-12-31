@@ -26,7 +26,7 @@ const adapter: SimpleAdapter = {
   start: YOLO_START,
   dependencies: [Dependencies.ALLIUM],
   methodology: {
-    ActiveUsers: 'Unique wallets that opened or closed a Jupiter YOLO position that day. Wallets whose only activity was being liquidated are not counted, since liquidations are submitted by Jupiter\'s keeper.',
+    ActiveUsers: 'Unique wallets that opened or closed a Jupiter 1000x position that day. Wallets whose only activity was being liquidated are not counted, since liquidations are submitted by Jupiter\'s keeper.',
     TransactionsCount: 'Number of successful open and close transactions submitted by traders that day. Liquidations, which Jupiter\'s keeper submits, are not counted.',
   },
 }

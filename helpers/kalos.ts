@@ -1,10 +1,12 @@
 import { getProvider } from "@defillama/sdk";
+import asyncRetry from "async-retry";
 import { EventFragment } from "ethers";
 import { FetchOptions } from "../adapters/types";
+import { sleep } from "../utils/utils";
 import ADDRESSES from "./coreAssets.json";
 
 // Kalos (https://www.kalos.fun) on Kinetiq Elysium: values and logic shared by the Kalos adapters
-// (aggregators/kalos-trade, dexs/kalos-launchpad and dexs/kalos-marketplace).
+// (aggregators/kalos-trade, dexs/kalos-launchpad, dexs/kalos-marketplace and dexs/kalos-fate).
 // Contracts: https://www.kalos.fun/learn/contracts, fees: https://www.kalos.fun/learn/fees
 
 // KalosRevenueSplitterV2 (proxy): receives every Kalos fee (https://elysium.kinetiq.xyz/address/0xcA105395094Ceb27e6AfdA492c6379cBF468CDb8)
@@ -54,6 +56,16 @@ const SwapEvents = {
   uniV3: 'event Swap(address indexed sender, address indexed recipient, int256 amount0, int256 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick)',
   uniV4: 'event Swap(bytes32 indexed id, address indexed sender, int128 amount0, int128 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick, uint24 fee)',
 };
+
+/** Decoded logs of one contract; Elysium's public RPC answers 429 to bursts and can return a log twice when a range is split */
+export async function getKalosLogs(options: FetchOptions, target: string, eventAbi: string): Promise<any[]> {
+  const logs = await asyncRetry(async () => {
+    await sleep(300);
+    return options.getLogs({ target, eventAbi, onlyArgs: false });
+  }, { retries: 2, minTimeout: 3000, factor: 1 });
+  const argsByLog = new Map(logs.map((log: any) => [`${log.transactionHash}-${log.logIndex}`, log.args]));
+  return [...argsByLog.values()];
+}
 
 /** topic0 of a human-readable event ABI, for matching raw receipt logs */
 export const eventTopic = (eventAbi: string) => EventFragment.from(eventAbi).topicHash;

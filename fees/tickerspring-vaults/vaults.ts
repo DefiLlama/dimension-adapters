@@ -3,23 +3,25 @@ import ADDRESSES from '../../helpers/coreAssets.json';
 import { FetchOptions } from '../../adapters/types';
 import { getConfig } from '../../helpers/cache';
 
-// Vaults that replaced V7 (the audited release, live 2026-10-23), one per pool on Uniswap V3, Uniswap V4, Up, Ramses or
-// Fables. Each is deployed directly by the TickerSpring admin wallet (no factory), so the list comes from the TickerSpring
-// API; every amount is read on-chain. Same list as the TVL adapter (DefiLlama-Adapters projects/tickerspring-vaults).
+// Vaults that replaced V7 (the audited release, live 2026-10-23), one per pool on Uniswap V3, Uniswap V4, Up, Ramses,
+// Fables or Aerodrome (first vault 2026-12-15). Each is deployed directly by the TickerSpring admin wallet (no factory),
+// so the list comes from the TickerSpring API; every amount is read on-chain. Same list as the TVL adapter (DefiLlama-Adapters projects/tickerspring-vaults).
 const VAULTS_API = 'https://api.tickerspring.com/v1/merged/vaults';
 
-const KINDS = ['v3', 'v4', 'up', 'ramses', 'fables'] as const;
+const KINDS = ['v3', 'v4', 'up', 'ramses', 'fables', 'aerodrome'] as const;
 type Kind = typeof KINDS[number];
 type Listed = { vault: string; kind: Kind };
 
 const V4_STATE_VIEW = '0xf3334192d15450cdd385c8b70e03f9a6bd9e673b';
-// positions() and ticks() are read as raw words. Uniswap V3 and Up (Slipstream) positions: 12 words (liquidity 7,
-// feeGrowthInside0/1LastX128 8-9, tokensOwed0/1 10-11); Ramses: 10 (5, 6-7, 8-9). Uniswap V3 and Ramses ticks: 8 words
-// (feeGrowthOutside0/1X128 2-3); Up: 10 (3-4).
+// positions() and ticks() are read as raw words. Uniswap V3, Up and Aerodrome (both Slipstream) positions: 12 words
+// (liquidity 7, feeGrowthInside0/1LastX128 8-9, tokensOwed0/1 10-11); Ramses: 10 (5, 6-7, 8-9). Uniswap V3 and Ramses
+// ticks: 8 words (feeGrowthOutside0/1X128 2-3); Up and Aerodrome: 10 (3-4).
 const NPM_LAYOUT = {
   v3: { manager: '0x73991a25C818Bf1f1128dEAaB1492D45638DE0D3', positions: 12, liquidity: 7, inside: 8, owed: 10, ticks: 8, outside: 2 },
   up: { manager: '0x07F44c47743A2f36414A82b9F558ECFCf0EEdCEf', positions: 12, liquidity: 7, inside: 8, owed: 10, ticks: 10, outside: 3 },
   ramses: { manager: '0x2eBd7B85a4E08D5B508b04BA147976C94afE6590', positions: 10, liquidity: 5, inside: 6, owed: 8, ticks: 8, outside: 2 },
+  // Aerodrome CL ("AERO-CL") position manager on Robinhood Chain, pinned in the vault's AerodromeVenue
+  aerodrome: { manager: '0x4857DB576eE0e45F10525eC59527BfD10beeC60b', positions: 12, liquidity: 7, inside: 8, owed: 10, ticks: 10, outside: 3 },
 };
 
 const abi = {
@@ -34,8 +36,11 @@ const abi = {
   spot: 'function spot() view returns (uint160 sqrtPriceX96, int24 tick)',
   poolId: 'function poolId() view returns (bytes32)',
   stakedContains: 'function stakedContains(address depositor, uint256 tokenId) view returns (bool)',
+  // Aerodrome venue: whether its position NFT is in the gauge now (full signature: it changes by block)
+  staked: 'function staked() view returns (bool)',
   // Gauge rewards owed to the vault and not yet claimed, before its fee shares (full signatures: both change by block).
   // Ramses venue: RAM in the gauge or held by the venue. Up (Slipstream) gauge: UP earned by the staked position NFT.
+  // Aerodrome venue: xAERO it holds plus what the gauge would pay it now (net of the early-exit penalty).
   pendingRewards: 'function pendingRewards() view returns (uint256)',
   gaugeEarned: 'function earned(address account, uint256 tokenId) view returns (uint256)',
   getPositionInfo: 'function getPositionInfo(bytes32 poolId, address owner, int24 tickLower, int24 tickUpper, bytes32 salt) view returns (uint128 liquidity, uint256 feeGrowthInside0LastX128, uint256 feeGrowthInside1LastX128)',
@@ -61,8 +66,8 @@ const owedFees = (liquidity: bigint, inside: bigint, insideLast: bigint, tokensO
 type Uncollected = { fees: [bigint, bigint]; reward: bigint };
 
 /** Each vault's amounts not yet collected at the api's block: its trading fees in pool order (zero with no position, for
- *  a staked Up NFT or on Fables) and its unclaimed gauge rewards (Up, Ramses and Fables only); all zero before the vault
- *  exists or in recovery. */
+ *  a staked Up or Aerodrome NFT or on Fables) and its unclaimed gauge rewards (Up, Ramses, Fables and Aerodrome only);
+ *  all zero before the vault exists or in recovery. */
 async function uncollected(api: ChainApi, vaults: Listed[]): Promise<Uncollected[]> {
   const result: Uncollected[] = vaults.map(() => ({ fees: [0n, 0n], reward: 0n }));
   const venues = await api.multiCall({ abi: abi.venue, calls: vaults.map(v => v.vault), permitFailure: true });
@@ -76,7 +81,8 @@ async function uncollected(api: ChainApi, vaults: Listed[]): Promise<Uncollected
 
   // Ramses: RAM the venue is owed by the gauge or holds, which the next harvest claims (0 with gauge rewards off)
   // Fables: FABLES claimed to the venue, which its staked hook shares earn instead of trading fees
-  const pending = open.filter(v => v.kind === 'ramses' || v.kind === 'fables');
+  // Aerodrome: xAERO the venue holds plus what the gauge would pay it now, staked or not (AerodromeVenue.pendingRewards)
+  const pending = open.filter(v => v.kind === 'ramses' || v.kind === 'fables' || v.kind === 'aerodrome');
   const pendingRewards = await api.multiCall({ abi: abi.pendingRewards, calls: pending.map(v => v.venue) });
   pending.forEach((v, j) => { result[v.i].reward = BigInt(pendingRewards[j]); });
 
@@ -110,9 +116,12 @@ async function uncollected(api: ChainApi, vaults: Listed[]): Promise<Uncollected
   const stakedUp = up.map((v, j) => ({ ...v, gauge: gauges[j] })).filter((_, j) => staked[j]);
   const upEarned = await api.multiCall({ abi: abi.gaugeEarned, calls: stakedUp.map(v => ({ target: v.gauge, params: [v.venue, v.tokenId] })) });
   stakedUp.forEach((v, j) => { result[v.i].reward = BigInt(upEarned[j]); });
-  const earning = minted.filter(v => v.kind !== 'up' || !staked[up.indexOf(v)]);
+  // A staked Aerodrome NFT earns no trading fees either (they go to Aerodrome's voters); the venue reports its own state
+  const aerodrome = minted.filter(v => v.kind === 'aerodrome');
+  const aerodromeStaked = await api.multiCall({ abi: abi.staked, calls: aerodrome.map(v => v.venue) });
+  const earning = minted.filter(v => v.kind === 'up' ? !staked[up.indexOf(v)] : v.kind === 'aerodrome' ? !aerodromeStaked[aerodrome.indexOf(v)] : true);
   // Ramses' gauge can also pay pool-token rewards, which a harvest claims; they are counted when claimed, not here
-  for (const kind of ['v3', 'up', 'ramses'] as const) {
+  for (const kind of ['v3', 'up', 'ramses', 'aerodrome'] as const) {
     const group = earning.filter(v => v.kind === kind);
     if (!group.length) continue;
     const layout = NPM_LAYOUT[kind];
@@ -155,7 +164,7 @@ export async function vaultFees(options: FetchOptions): Promise<VaultFee[]> {
     options.getLogs({ targets: vaults.map(v => v.vault), eventAbi: abi.harvest, flatten: false }),
     options.toApi.multiCall({ abi: 'address:usdg', calls: vaults.map(v => v.vault) }),
     options.toApi.multiCall({ abi: 'address:token', calls: vaults.map(v => v.vault) }),
-    // Immutable: UP on Up, RAM on Ramses, FABLES on Fables, address(0) on Uniswap
+    // Immutable: UP on Up, RAM on Ramses, FABLES on Fables, xAERO on Aerodrome, address(0) on Uniswap
     options.toApi.multiCall({ abi: 'address:rewardToken', calls: vaults.map(v => v.vault) }),
     options.toApi.multiCall({ abi: 'address:token0', calls: venues.filter(Boolean) }),
     options.toApi.multiCall({ abi: abi.config, calls: vaults.map(v => v.vault) }),

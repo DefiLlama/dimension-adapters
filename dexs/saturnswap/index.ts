@@ -22,6 +22,7 @@ const adapter: SimpleAdapter = {
     fetch,
     chains: [CHAIN.CARDANO],
     start: '2024-06-13',
+    deadFrom: '2026-12-21', // taken offline after its server provider was breached (notice on saturnswap.io); last fill 2026-12-20
 };
 
 export default adapter;

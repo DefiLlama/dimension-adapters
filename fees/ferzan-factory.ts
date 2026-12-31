@@ -84,10 +84,16 @@ async function fetchEvm(options: FetchOptions) {
   const curves = Object.keys(creatorOf);
   if (!curves.length) return { dailyFees, dailyUserFees: dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue, dailySupplySideRevenue };
 
-  const trades = await options.getLogs({ targets: curves, eventAbi: TRADE, entireLog: true, parseLog: true });
+  const trades = await options.getLogs({
+    ...(options.chain === CHAIN.TRON ? { targets: curves } : { noTarget: true }),
+    eventAbi: TRADE,
+    entireLog: true,
+    parseLog: true,
+  });
   for (const t of trades) {
-    const { trader, fee, referrer } = t.args;
     const curve = String(t.address).toLowerCase();
+    if (!(curve in creatorOf)) continue;
+    const { trader, fee, referrer } = t.args;
     const total = BigInt(fee);
     if (total === 0n) continue;
     const toCreator = (total * CREATOR_SHARE) / BPS;

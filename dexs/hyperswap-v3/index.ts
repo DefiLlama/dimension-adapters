@@ -55,6 +55,29 @@ const getPoolDayDatas = async (startOfDay: number) => {
   return poolDayDatas
 }
 
+// Volume only: in each tx one contract swapped against liquidity it minted and burned in that same tx, but the protocol fee was still paid.
+const SELF_TRADES: Record<string, { pool: string, txs: string[] }> = {
+  '2026-11-15': {
+    pool: '0x5cbe810071de393de35e574fb2830e16da794bab', // WHYPE/kHYPE 0.01%
+    txs: [
+      '0x0faf87788a56af18b87dcd04e3fc85e8d3138c81f35931a357cf2edfb26acb94',
+      '0x42767dc0b42c7edb73496680d9c59e5d17b350a2733380dbff3184a9f27a1321',
+    ],
+  },
+}
+
+const getSelfTradeVolume = async ({ pool, txs }: { pool: string, txs: string[] }): Promise<number> => {
+  const query = gql`
+    query q{
+      swaps(where: {pool: "${pool}", transaction_in: ${JSON.stringify(txs)}}, first: 1000) {
+        amountUSD
+      }
+    }
+  `
+  const data = await request(GRAPH_URL, query)
+  return data.swaps.reduce((total: number, swap: any) => total + Number(swap.amountUSD), 0)
+}
+
 const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   const dailyVolume = options.createBalances()
   const dailyFees = options.createBalances()
@@ -82,6 +105,9 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
     dailySupplySideRevenue.addUSDValue(fees - protocolFees, 'Token Swap Fees To LPs')
     dailyHoldersRevenue.addUSDValue(protocolFees * BUYBACK_SHARE, METRIC.TOKEN_BUY_BACK)
   })
+
+  const selfTrades = SELF_TRADES[options.dateString]
+  if (selfTrades) dailyVolume.addUSDValue(-(await getSelfTradeVolume(selfTrades)))
 
   return {
     dailyVolume,

@@ -1,9 +1,9 @@
-import ADDRESSES from '../../helpers/coreAssets.json'
 import { Dependencies, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { queryDuneSql } from "../../helpers/dune";
 import { FetchOptions } from "../../adapters/types";
 import { getSolanaReceived } from '../../helpers/token';
+import { isCoreAsset } from '../../helpers/prices';
 
 interface IData {
     quote_mint: string;
@@ -81,13 +81,8 @@ const fetch = async (options: FetchOptions) => {
     const dailyProtocolRevenue = options.createBalances();
     const dailySupplySideRevenue = options.createBalances();
 
-    const accepted_quote_mints = [
-        ADDRESSES.solana.SOL,
-        ADDRESSES.solana.USDC,
-        ADDRESSES.solana.JUP
-    ]
     data.forEach(row => {
-        if (!accepted_quote_mints.includes(row.quote_mint)) return;
+        if (!isCoreAsset(CHAIN.SOLANA, row.quote_mint)) return;
         const totalFees = Number(row.total_trading_fees) + Number(row.total_protocol_fees) + Number(row.total_referral_fees);
 
         dailyVolume.add(row.quote_mint, Number(row.total_volume));

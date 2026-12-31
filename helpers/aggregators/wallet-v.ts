@@ -3,6 +3,7 @@ import { FetchOptions } from '../../adapters/types';
 import { getAlliumChain, queryAllium } from '../allium';
 import { CHAIN } from '../chains';
 import ADDRESSES from '../coreAssets.json';
+import { getRelayRequestsPayingAppFee, RELAY_CHAINS } from '../relay';
 
 // https://bscscan.com/tx/0x99971e414cdb5fdf2fe0d15c081efdd1f970ff03a6c3b95ed12616ce3a23a9c3
 export const FEE_WALLET = '0xd64a453da8fcdd049697aa5c6dabfff09916c795';
@@ -26,6 +27,44 @@ export const chainConfig: Record<string, { start: string }> = {
   [CHAIN.ROBINHOOD]: { start: '2026-09-01' },
   [CHAIN.SOLANA]: { start: '2025-05-21' },
 };
+
+const relayStarts: Record<string, string> = {
+  [CHAIN.ARBITRUM]: '2025-09-05',
+  [CHAIN.SOLANA]: '2025-09-05',
+  [CHAIN.HYPERLIQUID]: '2025-09-08',
+  [CHAIN.ETHEREUM]: '2025-09-16',
+  [CHAIN.BSC]: '2025-09-16',
+  [CHAIN.POLYGON]: '2025-09-16',
+  [CHAIN.BASE]: '2025-09-16',
+  [CHAIN.OPTIMISM]: '2025-09-16',
+  [CHAIN.AVAX]: '2025-09-16',
+  [CHAIN.TRON]: '2026-08-18',
+  [CHAIN.ROBINHOOD]: '2026-09-01',
+};
+
+export function withRelayChains(config: Record<string, { start: string }>): Record<string, { start: string }> {
+  const merged = { ...config };
+  for (const [chain, start] of Object.entries(relayStarts)) {
+    if (!merged[chain] || start < merged[chain].start) merged[chain] = { start };
+  }
+  return merged;
+}
+
+export type RelayTotals = Record<string, { volumeUsd: number; feesUsd: number }>;
+
+// Wallet V's Relay requests are the filled ones paying its app fee to FEE_WALLET. Relay holds the app fees until Wallet V
+// claims them, so they are not transfers inside the request's transactions.
+export async function fetchRelayTotals(options: FetchOptions): Promise<any> {
+  const totals: RelayTotals = {};
+  for (const { fromChainId, toChainId, inUsd, feeUsd } of await getRelayRequestsPayingAppFee(options, FEE_WALLET)) {
+    const chain = RELAY_CHAINS[fromChainId as number];
+    if (!relayStarts[chain]) throw new Error(`Wallet V: Relay request from unlisted chain ${fromChainId}`);
+    const chainTotals = totals[chain] ??= { volumeUsd: 0, feesUsd: 0 };
+    if (toChainId !== fromChainId) chainTotals.volumeUsd += inUsd || 0;
+    chainTotals.feesUsd += feeUsd;
+  }
+  return totals;
+}
 
 export type WalletVRow = { kind: 'volume' | 'swap' | 'rango'; token: string; amount: string };
 

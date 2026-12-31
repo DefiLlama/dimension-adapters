@@ -1,7 +1,7 @@
-import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
+import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { METRIC } from "../helpers/metrics";
-import { getETHReceived, nullAddress } from "../helpers/token";
+import { addGasTokensReceived, nullAddress } from "../helpers/token";
 
 const fetch = async (options: FetchOptions) => {
     const dailyFees = options.createBalances()
@@ -15,7 +15,7 @@ const fetch = async (options: FetchOptions) => {
         dailyFees.add(nullAddress, log._amount0, METRIC.TRADING_FEES)
         dailySupplySideRevenue.add(nullAddress, log._amount0, METRIC.TRADING_FEES)
     })
-    const revenue = await getETHReceived({ options, target: "0x673A039f6a959Fa9dB65D16781e6deFDe30375D9" })
+    const revenue = await addGasTokensReceived({ options, multisig: "0x673A039f6a959Fa9dB65D16781e6deFDe30375D9" })
     dailyFees.addBalances(revenue, METRIC.PROTOCOL_FEES)
     dailyRevenue.addBalances(revenue, METRIC.PROTOCOL_FEES)
 
@@ -39,7 +39,6 @@ const adapter: SimpleAdapter = {
     pullHourly: true,
     fetch,
     chains: [CHAIN.BASE],
-    dependencies: [Dependencies.ALLIUM],
     methodology: {
         Fees: "Tokens trading and launching fees paid by users.",
         SupplySideRevenue: "The portion of trading fees going to token creators.",

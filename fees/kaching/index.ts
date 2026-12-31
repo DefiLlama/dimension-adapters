@@ -79,6 +79,7 @@ const breakdownMethodology = {
 }
 
 const adapter: SimpleAdapter = {
+  deadFrom: '2026-12-26', // last ticket purchase was 2026-12-25; lottery contract idle since 2026-10-08, API host removed
   adapter: {
     [CHAIN.APTOS]: {
       fetch: fetchAptos,

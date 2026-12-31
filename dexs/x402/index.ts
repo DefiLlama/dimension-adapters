@@ -22,6 +22,15 @@ const DUNE_CHAIN_MAP: Record<string, string> = {
   [CHAIN.ARC]: 'arc',
 }
 
+// Payers excluded from volume: self-funded loops that inflate settled volume.
+// 0x64e8...2c13 (Central City, Base and Arc): pays a seller (0x524c...78b1 on Base, 0x393e...f9a8 on Arc)
+// $36 + $4 fee to the Central City treasury 0xaf36...2aa9 per call; the seller share comes back to the payer
+// via 0xf273...b42f and the treasury sends the fees back to the payer too.
+// https://github.com/DefiLlama/dimension-adapters/issues/11595
+const EXCLUDED_PAYERS = [
+  '0x64e8ffb436a236da487d1c20ff2548a70cf82c13',
+]
+
 function arrayToQuotedString(items: string[]): string {                                                                                                                                                                                                                                                                                                                    
   return items.map(item => `'${item}'`).join(', ');                                                                                                                                                                                                                                                                                                                        
 }     
@@ -34,7 +43,7 @@ const prefetch = async (options: FetchOptions) => {
       SUM(amount_raw) as volume
     from tokens.transfers t
     where t.tx_from IN ( ${facilitators.EVM} )
-    and t."from" != tx_from and t."from" != t."to" and t.blockchain IN (${arrayToQuotedString(Object.values(DUNE_CHAIN_MAP))})
+    and t."from" != tx_from and t."from" != t."to" and t."from" NOT IN ( ${EXCLUDED_PAYERS} ) and t.blockchain IN (${arrayToQuotedString(Object.values(DUNE_CHAIN_MAP))})
     and TIME_RANGE
     group by blockchain, contract_address
     union all

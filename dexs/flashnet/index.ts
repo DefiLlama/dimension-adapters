@@ -1,32 +1,27 @@
-import BigNumber from "bignumber.js";
-
-import { httpGet } from "../../utils/fetchURL"
 import { CHAIN } from "../../helpers/chains";
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
+import { getSparkTokenTransactions } from "../../helpers/sparkTokens";
 
-const BASE_URL = "https://wonderingtrader.flashnet.xyz/flashnet/v1/";
+// Every Flashnet swap settles its USDB leg through this address: https://www.sparkscan.io/address/037579aee81891fc3a28cbe7b13e565031d46248b420fb39dcb308598f472b4513
+const SETTLEMENT_ADDRESS = "037579aee81891fc3a28cbe7b13e565031d46248b420fb39dcb308598f472b4513";
+// Moves USDB between the issuer and the settlement address, not swaps: https://www.sparkscan.io/address/0313b7ede6f4132d8146566a18582f52766c5a677172c8302918ccc3ba7e42bdb1
+const REBALANCER_ADDRESS = "0313b7ede6f4132d8146566a18582f52766c5a677172c8302918ccc3ba7e42bdb1";
+// https://www.sparkscan.io/token/btkn1xgrvjwey5ngcagvap2dzzvsy4uk8ua9x69k82dwvt5e7ef9drm9qztux87
+const USDB = "3206c93b24a4d18ea19d0a9a213204af2c7e74a6d16c7535cc5d33eca4ad1eca";
+const USDB_DECIMALS = 6;
 
-const fetch = async (options: FetchOptions) => {
-    const dailyVolume = options.createBalances();
+const fetch = async ({ createBalances, startTimestamp, endTimestamp }: FetchOptions) => {
+    const dailyVolume = createBalances();
 
-    const startTimestamp = new Date(options.startTimestamp * 1000).toISOString();
-    const endTimestamp = new Date(options.endTimestamp * 1000).toISOString();
+    const settlements = await getSparkTokenTransactions({ owner: SETTLEMENT_ADDRESS, token: USDB, startTimestamp, endTimestamp });
+    const rebalances = await getSparkTokenTransactions({ owner: REBALANCER_ADDRESS, token: USDB, startTimestamp, endTimestamp });
+    const rebalanceHashes = new Set(rebalances.map(({ hash }) => hash));
 
-    const res = await httpGet(`${BASE_URL}dex/volume`, {
-        params: {
-            startTime: startTimestamp,
-            endTime: endTimestamp,
-        }
-    });
+    settlements
+        .filter(({ hash }) => !rebalanceHashes.has(hash))
+        .forEach(({ outputs: [payment] }) => dailyVolume.addUSDValue(Number(payment.amount) / 10 ** USDB_DECIMALS)); // later outputs are change
 
-    const volumeSats = BigNumber(res.volume);
-    const volumeBTC = volumeSats.div(1e8);
-
-    dailyVolume.addCGToken('bitcoin', volumeBTC.toNumber());
-
-    return {
-        dailyVolume,
-    }
+    return { dailyVolume };
 }
 
 const adapter: SimpleAdapter = {
@@ -34,9 +29,9 @@ const adapter: SimpleAdapter = {
     pullHourly: true,
     fetch,
     chains: [CHAIN.SPARK],
-    start: '2025-09-22',
+    start: '2026-02-08',
     methodology: {
-        Volume: "Flashnet DEX volume",
+        Volume: "Swaps settled onchain on Spark through Flashnet's settlement address, valued by their USDB side at $1 per USDB. Transfers that only move USDB between the issuer and the settlement address are excluded. Pools without USDB, and activity that does not settle on Spark, are not included.",
     }
 };
 

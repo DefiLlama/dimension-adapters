@@ -3,6 +3,7 @@ import { CHAIN } from "../helpers/chains";
 import { addTokensReceived } from "../helpers/token";
 import { METRIC } from "../helpers/metrics";
 
+// LayerZero Foundation ZRO buyback wallet, https://layerzero.foundation/zro-buybacks
 const ZRO_BUYBACK_WALLET = "0x6ac55e733dff03a54251670df0667774e8f7d28f";
 const ZRO_TOKEN = "0x6985884c4392d348587b19cb9eaaf157f13271cd";
 
@@ -84,7 +85,6 @@ const config: Record<string, ChainConfig> = {
 const fetch = async (options: FetchOptions) => {
   const { chain } = options;
   const dailyFees = options.createBalances();
-  const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
   const dailyHoldersRevenue = options.createBalances();
 
@@ -122,14 +122,12 @@ const fetch = async (options: FetchOptions) => {
       target: ZRO_BUYBACK_WALLET,
       tokens: [ZRO_TOKEN],
     });
-    const buybackHolders = buyback.clone(1, METRIC.TOKEN_BUY_BACK);
-    dailyRevenue.addBalances(buybackHolders);
-    dailyHoldersRevenue.addBalances(buybackHolders);
+    dailyHoldersRevenue.addBalances(buyback, METRIC.TOKEN_BUY_BACK);
   }
 
   return {
     dailyFees,
-    dailyRevenue,
+    dailyRevenue: 0,
     dailyProtocolRevenue: 0,
     dailyHoldersRevenue,
     dailySupplySideRevenue,
@@ -143,9 +141,9 @@ const adapter: Adapter = {
   adapter: config,
   methodology: {
     Fees: "Native token fees paid by users for cross-chain messaging, summed from ExecutorFeePaid and DVNFeePaid events on SendUln302 (V2 default) and SendUln301 (V1-compat through V2 endpoints) across supported chains.",
-    Revenue: "ZRO buybacks funded by Stargate ecosystem allocation routed to LayerZero Foundation. LayerZero takes a 0% protocol take rate on messaging fees.",
+    Revenue: "LayerZero takes a 0% protocol take rate on messaging fees.",
     ProtocolRevenue: "LayerZero takes a 0% protocol take rate on messaging fees.",
-    HoldersRevenue: "ZRO buybacks distributed to ZRO holders.",
+    HoldersRevenue: "Monthly ZRO buybacks by the LayerZero Foundation, funded by Stargate revenue net of operating costs and counted when the bought ZRO reaches the Foundation's buyback wallet on Ethereum.",
     SupplySideRevenue: "Approximately 100% of messaging fees flow to DVNs and Executors that secure and deliver cross-chain messages.",
   },
   breakdownMethodology: {
@@ -153,11 +151,8 @@ const adapter: Adapter = {
       'DVN_FEES': "Native token fees paid to required and optional DVNs that verify cross-chain messages.",
       'EXECUTOR_FEES': "Native token fees paid to Executors that deliver and execute messages on the destination chain.",
     },
-    Revenue: {
-      [METRIC.TOKEN_BUY_BACK]: "ZRO bought back using Stargate ecosystem revenue.",
-    },
     HoldersRevenue: {
-      [METRIC.TOKEN_BUY_BACK]: "ZRO bought back and distributed to holders.",
+      [METRIC.TOKEN_BUY_BACK]: "Monthly ZRO buybacks funded by Stargate net revenue (https://layerzero.foundation/zro-buybacks).",
     },
     SupplySideRevenue: {
       'DVN_FEES': "Fees earned by DVNs.",

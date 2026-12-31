@@ -7,7 +7,7 @@ import { createFactoryExports } from "./registry";
 const protocolChainMap: Record<string, string> = {
   "acala": CHAIN.ACALA,
   "ancient8": CHAIN.ANCIENT8,
-  "apechain": CHAIN.APECHAIN,
+  // "apechain": CHAIN.APECHAIN, moved to fees/apechain.ts: apechain.calderaexplorer.xyz is no longer Blockscout, fees now come from RPC receipts
   "aurora": CHAIN.AURORA,
   "bitcichain": CHAIN.BITCICHAIN,
   "bitgert": CHAIN.BITGERT,
@@ -28,7 +28,6 @@ const protocolChainMap: Record<string, string> = {
   "iota_evm": CHAIN.IOTAEVM,
   "karak": CHAIN.KARAK,
   "kardia": CHAIN.KARDIA,
-  "kcc": CHAIN.KCC,
   "lightlink": CHAIN.LIGHTLINK_PHOENIX,
   "lisk": CHAIN.LISK,
   "merlin-chain": CHAIN.MERLIN,
@@ -44,7 +43,7 @@ const protocolChainMap: Record<string, string> = {
   "story": CHAIN.STORY,
   "swellchain": CHAIN.SWELLCHAIN,
   "syscoin": CHAIN.SYSCOIN,
-  "telos": CHAIN.TELOS,
+  // "telos": CHAIN.TELOS, moved to fees/telos.ts: teloscan.io daily stats end at 2026-12-01 (totalfees null after), fees now come from RPC receipts
   "thundercore": CHAIN.THUNDERCORE,
   "velas": CHAIN.VELAS,
   "winr": CHAIN.WINR,
@@ -57,11 +56,11 @@ const protocolChainMap: Record<string, string> = {
   "somnia": CHAIN.SOMNIA,
   "energyweb": CHAIN.ENERGYWEB,
   "superposition": CHAIN.SUPERPOSITION,
-  "appchain": CHAIN.APPCHAIN,
+  // "appchain": CHAIN.APPCHAIN, moved to fees/appchain.ts: explorer.appchain.xyz 404 since Dec 2026, fees now come from RPC receipts
   "xrplevm": CHAIN.XRPL_EVM,
   "alienx": CHAIN.ALIENX,
   "adventure-layer": CHAIN.ADVENTURE_LAYER,
-  "deri-chain": CHAIN.DERI_CHAIN,
+  // "deri-chain": CHAIN.DERI_CHAIN, moved to fees/deri-chain.ts: explorer stats api 404 since Dec 2026, fees now come from RPC receipts
   "earnm": CHAIN.EARNM,
   "ethereal": CHAIN.ETHEREAL,
   "eventum": CHAIN.EVENTUM,
@@ -73,7 +72,7 @@ const protocolChainMap: Record<string, string> = {
   "xchain": CHAIN.XCHAIN,
   "capx": CHAIN.CAPX,
   "rari": CHAIN.RARI,
-  "shibarium": CHAIN.SHIBARIUM,
+  // "shibarium": CHAIN.SHIBARIUM, moved to fees/shibarium.ts: shibariumscan.io is down since Dec 2026, fees now come from RPC receipts
   "vana": CHAIN.VANA,
   "neo-x-mainnet": CHAIN.NEO_X_MAINNET,
   "kub": CHAIN.BITKUB,
@@ -111,10 +110,10 @@ const protocolChainMap: Record<string, string> = {
   "exsat": CHAIN.EXSAT,
   "kroma": CHAIN.KROMA,
   "eni": CHAIN.ENI,
-  "coti": CHAIN.COTI,
+  // "coti": CHAIN.COTI, moved to fees/coti.ts: explorer api 503 since Dec 2026, fees now come from RPC receipts
   "mezo": CHAIN.MEZO,
   // "world-mobile": CHAIN.WORLD_MOBILE, moved to fees/world-mobile.ts to report revenue
-  "rise": CHAIN.RISE,
+  // "rise": CHAIN.RISE, moved to fees/rise.ts to account for Ethereum settlement costs
   "citrea": CHAIN.CITREA,
   "moca": CHAIN.MOCA,
   "fluent": CHAIN.FLUENT,

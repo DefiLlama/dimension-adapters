@@ -2,6 +2,7 @@ import { Dependencies, FetchOptions, SimpleAdapter } from '../adapters/types';
 import { CHAIN } from '../helpers/chains';
 import ADDRESSES from '../helpers/coreAssets.json';
 import { queryDuneSql } from '../helpers/dune';
+import { SOLANA_FLAT_TRANSFER_LAMPORTS } from '../helpers/solana';
 
 const feeWallets = [
   '7LCZckF6XXGQ1hDY6HFXBKWAtiUgL9QY5vj1C4Bn1Qjj',
@@ -81,18 +82,23 @@ const assertIndexed = (options: FetchOptions) => {
   }
 };
 
+// Dune sometimes attaches a swap's amounts to the wrong mints; real swaps stay under $3M per SOL of fee (571 sampled over RPC).
+const MAX_USD_PER_SOL_FEE = 10_000_000;
+
 const prefetch = async (options: FetchOptions) => {
   assertIndexed(options);
   const formattedFeeWallets = formatAddresses(feeWallets);
 
   return queryDuneSql(options, `
     WITH axiom_txs AS (
-      SELECT tx_id
+      SELECT tx_id, SUM(balance_change) / 1e9 AS fee_sol
       FROM solana.account_activity
       WHERE TIME_RANGE
         AND tx_success
         AND address IN (${formattedFeeWallets})
         AND balance_change > 0
+        AND balance_change NOT IN (${SOLANA_FLAT_TRANSFER_LAMPORTS})
+      GROUP BY tx_id
     ),
     botTrades AS (
       SELECT
@@ -111,6 +117,7 @@ const prefetch = async (options: FetchOptions) => {
       JOIN axiom_txs a ON t.tx_id = a.tx_id
       WHERE TIME_RANGE
         AND t.trader_id NOT IN (${formattedFeeWallets})
+        AND COALESCE(t.amount_usd, 0) <= a.fee_sol * ${MAX_USD_PER_SOL_FEE}
     )
     SELECT 'solana' AS chain, COALESCE(SUM(amount_usd), 0) AS total_volume
     FROM botTrades
@@ -147,7 +154,7 @@ const adapter: SimpleAdapter = {
   fetch,
   prefetch,
   methodology: {
-    Volume: "Total US-dollar value of the token swaps people make through Axiom, counting each swap once even when it is routed through several pools. A swap counts when its transaction pays a fee to Axiom. Swaps Axiom routes through venues that are not yet indexed are not included, so the figure is a floor.",
+    Volume: "Total US-dollar value of the token swaps people make through Axiom, counting each swap once even when it is routed through several pools. A swap counts when its transaction pays a fee to Axiom; swaps made elsewhere that only send its fee wallets a tiny flat SOL amount are excluded. Swaps Axiom routes through venues that are not yet indexed are not included, so the figure is a floor.",
   },
   adapter: chainConfig,
   isExpensiveAdapter: true,

@@ -78,19 +78,22 @@ const isActive = (row: ExclusionRow, dateString: string) =>
   isDate(row.effective_from) && row.effective_from <= dateString &&
   (!row.effective_to || row.effective_to > dateString);
 
-async function getRows(kind: string, chain: string, dateString: string): Promise<Array<ExclusionRow>> {
+// strict: throw when there is no feed and no cache instead of running without feed exclusions, for callers
+// where the feed is the only thing keeping a market out
+async function getRows(kind: string, chain: string, dateString: string, strict = false): Promise<Array<ExclusionRow>> {
   const exclusions = await getExclusions();
+  if (!exclusions && strict) throw new Error("morpho exclusions: no valid feed and no cache");
   const rows = exclusions?.[kind] ?? [];
   return rows.filter((row) => row.chain === chain && isActive(row, dateString));
 }
 
 // Market ids morpho excludes on `chain`, active on `dateString` (effective_from inclusive, effective_to exclusive).
-export const getExcludedMarketIds = async (chain: string, dateString: string): Promise<Array<string>> =>
-  (await getRows("markets", chain, dateString)).map((i) => i.market_id.toLowerCase());
+export const getExcludedMarketIds = async (chain: string, dateString: string, strict = false): Promise<Array<string>> =>
+  (await getRows("markets", chain, dateString, strict)).map((i) => i.market_id.toLowerCase());
 
 // Asset addresses morpho excludes on `chain`, active on `dateString` (effective_from inclusive, effective_to exclusive).
-export const getExcludedAssets = async (chain: string, dateString: string): Promise<Array<string>> =>
-  (await getRows("assets", chain, dateString)).map((i) => i.asset_address.toLowerCase());
+export const getExcludedAssets = async (chain: string, dateString: string, strict = false): Promise<Array<string>> =>
+  (await getRows("assets", chain, dateString, strict)).map((i) => i.asset_address.toLowerCase());
 
 // Vault addresses morpho excludes on `chain`, active on `dateString` (effective_from inclusive, effective_to exclusive).
 export const getExcludedVaults = async (chain: string, dateString: string): Promise<Array<string>> =>
