@@ -14,13 +14,15 @@ const CONTRACTS = {
   }
 };
 
-// Fee parameters: https://docs.veno.finance/veno-finance/protocol/fees-and-rewards
-const CRONOS_FEE_RATE = 0.1; // 10% on staking rewards
-const ZKSYNC_FEE_RATE = 0.12; // 12% on staking rewards
-const ZKSYNC_PROTOCOL_SHARE = 0.5; // half of the fee, the other half is paid to Kiln
+// Fee on staking rewards and who receives it:
+// https://docs.veno.finance/veno-finance/protocol/fees-and-rewards
+// https://docs.veno.finance/veno-finance/protocol/reservoir
+const CRONOS_FEE = { rate: 0.1, protocol: 1, vnoLockers: 0, kiln: 0 };
+const ZKSYNC_FEE = { rate: 0.12, protocol: 0, vnoLockers: 0.5, kiln: 0.5 };
 
 const STAKING_REWARDS_TO_HOLDERS = 'Staking Rewards To Holders';
 const STAKING_REWARDS_TO_KILN = 'Staking Rewards To Kiln';
+const STAKING_REWARDS_TO_VNO_LOCKERS = 'Staking Rewards To VNO Lockers';
 
 // Yield of the liquid staking token holders. It is already net of the Veno fee: LiquidCro.accrueReward adds the whole
 // reported amount to totalPooledCro and mints no shares to the treasury, so all of it belongs to holders.
@@ -61,24 +63,26 @@ async function calculateLSTYield(
 }
 
 // gross rewards = holders yield / (1 - fee rate)
-function splitRewards(options: FetchOptions, holdersYield: Balances, feeRate: number, protocolShare: number) {
+function splitRewards(options: FetchOptions, holdersYield: Balances, fee: typeof CRONOS_FEE) {
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
+  const dailyProtocolRevenue = options.createBalances();
+  const dailyHoldersRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
-  const feeToYield = feeRate / (1 - feeRate);
 
-  dailyFees.addBalances(holdersYield.clone(1 / (1 - feeRate)), METRIC.STAKING_REWARDS);
-  dailyRevenue.addBalances(holdersYield.clone(feeToYield * protocolShare), METRIC.PROTOCOL_FEES);
+  const totalFee = holdersYield.clone(fee.rate / (1 - fee.rate));
+  const protocolFee = totalFee.clone(fee.protocol);
+  const vnoLockersFee = totalFee.clone(fee.vnoLockers);
+
+  dailyFees.addBalances(holdersYield.clone(1 / (1 - fee.rate)), METRIC.STAKING_REWARDS);
+  dailyRevenue.addBalances(protocolFee, METRIC.PROTOCOL_FEES);
+  dailyRevenue.addBalances(vnoLockersFee, STAKING_REWARDS_TO_VNO_LOCKERS);
+  dailyProtocolRevenue.addBalances(protocolFee, METRIC.PROTOCOL_FEES);
+  dailyHoldersRevenue.addBalances(vnoLockersFee, STAKING_REWARDS_TO_VNO_LOCKERS);
   dailySupplySideRevenue.addBalances(holdersYield, STAKING_REWARDS_TO_HOLDERS);
-  if (protocolShare < 1) dailySupplySideRevenue.addBalances(holdersYield.clone(feeToYield * (1 - protocolShare)), STAKING_REWARDS_TO_KILN);
+  dailySupplySideRevenue.addBalances(totalFee.clone(fee.kiln), STAKING_REWARDS_TO_KILN);
 
-  return {
-    dailyFees,
-    dailyRevenue,
-    dailyProtocolRevenue: dailyRevenue.clone(),
-    dailySupplySideRevenue,
-    dailyHoldersRevenue: 0,
-  };
+  return { dailyFees, dailyRevenue, dailyProtocolRevenue, dailyHoldersRevenue, dailySupplySideRevenue };
 }
 
 const fetchCronosFees = async (options: FetchOptions) => {
@@ -96,7 +100,7 @@ const fetchCronosFees = async (options: FetchOptions) => {
     holdersYield.addCGToken("cosmos", atomYield);
   }
 
-  return splitRewards(options, holdersYield, CRONOS_FEE_RATE, 1);
+  return splitRewards(options, holdersYield, CRONOS_FEE);
 };
 
 const fetchZkSyncFees = async (options: FetchOptions) => {
@@ -108,15 +112,15 @@ const fetchZkSyncFees = async (options: FetchOptions) => {
     holdersYield.addGasToken(ethYield * 1e18);
   }
 
-  return splitRewards(options, holdersYield, ZKSYNC_FEE_RATE, ZKSYNC_PROTOCOL_SHARE);
+  return splitRewards(options, holdersYield, ZKSYNC_FEE);
 };
 
 const methodology = {
   Fees: "Total staking rewards earned from delegated CRO, ATOM, TIA, and ETH.",
-  Revenue: "Veno charges a 10% fee on staking rewards on Cronos (includes validator commission) and a 12% fee on zkSync Era (split 50/50 between protocol and Kiln). Additionally, a 0.2% withdrawal fee is charged when users unstake.",
-  ProtocolRevenue: "On Cronos: 10% of staking rewards. On zkSync Era: 6% of staking rewards (50% of the 12% fee, with the other 50% going to Kiln).",
+  Revenue: "Veno charges a 10% fee on staking rewards on Cronos (includes validator commission) and a 12% fee on zkSync Era (split 50/50 between VNO lockers in the Reservoir and Kiln). Additionally, a 0.2% withdrawal fee is charged when users unstake.",
+  ProtocolRevenue: "On Cronos: 10% of staking rewards. On zkSync Era: none, the Veno half of the fee goes to VNO lockers.",
   SupplySideRevenue: "On Cronos: 90% of staking rewards. On zkSync Era: 88% of staking rewards to stakers and 6% to Kiln, the staking provider.",
-  HoldersRevenue: "No revenue share to VNO token holders.",
+  HoldersRevenue: "On zkSync Era: 6% of staking rewards (50% of the 12% fee) go to VNO lockers in the Reservoir.",
 }
 
 const breakdownMethodology = {
@@ -124,10 +128,14 @@ const breakdownMethodology = {
     [METRIC.STAKING_REWARDS]: "Staking rewards before the Veno fee.",
   },
   Revenue: {
-    [METRIC.PROTOCOL_FEES]: "Veno share of staking rewards: 10% on Cronos, 6% on zkSync Era.",
+    [METRIC.PROTOCOL_FEES]: "10% of staking rewards on Cronos.",
+    [STAKING_REWARDS_TO_VNO_LOCKERS]: "6% of staking rewards on zkSync Era, half of the 12% fee.",
   },
   ProtocolRevenue: {
-    [METRIC.PROTOCOL_FEES]: "Veno share of staking rewards: 10% on Cronos, 6% on zkSync Era.",
+    [METRIC.PROTOCOL_FEES]: "10% of staking rewards on Cronos.",
+  },
+  HoldersRevenue: {
+    [STAKING_REWARDS_TO_VNO_LOCKERS]: "6% of staking rewards on zkSync Era, half of the 12% fee, sent to VNO lockers in the Reservoir.",
   },
   SupplySideRevenue: {
     [STAKING_REWARDS_TO_HOLDERS]: "Staking rewards left to LCRO, LATOM and LETH holders: 90% on Cronos, 88% on zkSync Era.",
