@@ -62,6 +62,13 @@ const OFFCHAIN_REVENUE_LABELS: Record<string, string> = {
   other: 'Other Revenue',
 };
 
+// Bankr's one-off handover (2026-11-24) of $aeon fees its seats had claimed, e.g. tx 0x6b18cbb53f9ec0f036a4ceeabb5d9c70e400093a0cd8b49cce70499e50d3a0ed
+const BANKR_HANDOVER_SENDERS = [
+  '0x0a12cb732a1aed333d9310ce0028e2a17c867a93',
+  '0x2cdd33d6ff2a897180c7f4e5a20f018bf0c16fd1', // Bankr beneficiary seat
+  '0xf60633d02690e2a15a54ab919925f3d038df163e', // Bankr beneficiary seat
+];
+
 // $aeon arriving in the Aeon wallets from these addresses is not a buyback:
 // fee claims (already counted as swap fee revenue), transfers between Aeon's
 // own wallets / Safe owners, and Bankr handing over $aeon its seats had claimed.
@@ -75,9 +82,7 @@ const NOT_BUYBACK_SENDERS = new Set([
   '0x7e0512f8089886003798cdeb60c898b145634bd3', // Safe owner
   '0x0000ce08fa224696a819877070bf378e8b131acf', // Safe owner
   '0xc436834cefcb1bae4dc2988ffc0043beafb61133', // Safe owner
-  '0x0a12cb732a1aed333d9310ce0028e2a17c867a93', // Bankr handover, e.g. tx 0x6b18cbb53f9ec0f036a4ceeabb5d9c70e400093a0cd8b49cce70499e50d3a0ed
-  '0x2cdd33d6ff2a897180c7f4e5a20f018bf0c16fd1', // Bankr beneficiary seat
-  '0xf60633d02690e2a15a54ab919925f3d038df163e', // Bankr beneficiary seat
+  ...BANKR_HANDOVER_SENDERS,
 ].map((a) => a.toLowerCase()));
 
 const SWAP_EVENT = 'event Swap(bytes32 indexed id, address indexed sender, int128 amount0, int128 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick, uint24 fee)';
@@ -88,6 +93,8 @@ async function fetch(options: FetchOptions) {
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
   const dailyHoldersRevenue = options.createBalances();
+  // treasury share of the fees paid in $aeon, taken into the treasury as $aeon instead of being sold for WETH
+  const aeonFeesKept = options.createBalances();
 
   // treasury share of swap fees (WAD), read on-chain so beneficiary updates are reflected
   const shares = await options.api.multiCall({
@@ -129,6 +136,7 @@ async function fetch(options: FetchOptions) {
     if (BigInt(log.amount1) < 0n) {
       const treasuryFee = (fee * aeonPaidTreasuryShareWad) / WAD;
       dailyRevenue.add(WETH, treasuryFee, "AEON-Paid Swap Fees to Treasury");
+      aeonFeesKept.add(WETH, treasuryFee);
       dailySupplySideRevenue.add(WETH, fee - treasuryFee, "AEON-Paid Swap Fees to Launch Platform");
     } else {
       const treasuryFee = (fee * treasuryShareWad) / WAD;
@@ -166,10 +174,21 @@ async function fetch(options: FetchOptions) {
     logFilter: (log: any) => !NOT_BUYBACK_SENDERS.has(String(log.from).toLowerCase()),
   });
   dailyHoldersRevenue.addBalances(buybacks, "Token Buy Back");
+  dailyHoldersRevenue.addBalances(aeonFeesKept, "AEON Fees Kept By Treasury");
 
-  // buybacks are paid out of treasury income, so ProtocolRevenue = Revenue - HoldersRevenue
+  // buybacks and kept $aeon fees come out of treasury income, so both leave ProtocolRevenue
   const dailyProtocolRevenue = dailyRevenue.clone();
-  dailyProtocolRevenue.subtract(dailyHoldersRevenue, "Token Swap Fees to Treasury");
+  dailyProtocolRevenue.subtract(buybacks, "Token Swap Fees to Treasury");
+  dailyProtocolRevenue.subtract(aeonFeesKept, "AEON-Paid Swap Fees to Treasury");
+
+  // was Bankr's supply side share when earned, never Aeon revenue, so it is not taken out of ProtocolRevenue
+  const bankrHandover = await addTokensReceived({
+    options,
+    target: TREASURY_SAFE,
+    token: AEON_TOKEN,
+    logFilter: (log: any) => BANKR_HANDOVER_SENDERS.includes(String(log.from).toLowerCase()),
+  });
+  dailyHoldersRevenue.addBalances(bankrHandover, "Bankr Fee Handover");
 
   return {
     dailyFees,
@@ -216,9 +235,9 @@ const adapter: SimpleAdapter = {
     Fees: 'Dynamic swap fee (1.2% steady-state) paid by users trading on the WETH/AEON Uniswap v4 pool on Base, plus USDC, USDT or WETH paid by clients into the dedicated client payments wallet or by verified outside payers into the Aeon wallets (security audits and other services), and payments Aeon reports as made off-chain. Liquidity is protocol-owned multicurve positions, there are no third-party LPs.',
     UserFees: 'Swap fees paid by traders on the WETH/AEON pool, plus payments by Aeon clients for security audits, API usage and other services, on-chain or off-chain.',
     Revenue: 'Aeon treasury share of swap fees per the on-chain beneficiary split: 57% of fees paid in WETH, and 57% of fees paid in $aeon before 2026-11-24, 95% since, when Bankr\'s 38% seat moved to a splitter that pays its $aeon to Aeon. Plus all client and outside payments, on-chain or off-chain.',
-    ProtocolRevenue: 'Aeon treasury share of swap fees (57% of fees paid in WETH; 57% of fees paid in $aeon before 2026-11-24, 95% since) plus all client and outside payments, on-chain or off-chain, minus what the treasury spends on $aeon buybacks.',
+    ProtocolRevenue: 'Aeon treasury share of swap fees paid in WETH (57%) plus all client and outside payments, on-chain or off-chain, minus what the treasury spends on $aeon buybacks. Swap fees paid in $aeon are kept as $aeon and counted as holders revenue instead.',
     SupplySideRevenue: 'Swap fees going to the launch platform beneficiaries (Bankr/Doppler & interface): 43% of fees paid in WETH, and 43% of fees paid in $aeon before 2026-11-24, 5% since.',
-    HoldersRevenue: '$aeon bought back on the market by the Aeon wallets (deployer wallet, treasury Safe and buyback wallet) and kept by the treasury. Moves between Aeon wallets are not counted.',
+    HoldersRevenue: '$aeon bought back on the market by the Aeon wallets (deployer wallet, treasury Safe and buyback wallet), plus the treasury share of swap fees paid in $aeon, which the treasury takes in as $aeon (57% before 2026-11-24, 95% since), plus the past $aeon fees Bankr handed to the treasury on 2026-11-24. Moves between Aeon wallets are not counted.',
   },
   breakdownMethodology: {
     Fees: {
@@ -242,7 +261,7 @@ const adapter: SimpleAdapter = {
     },
     ProtocolRevenue: {
       "Token Swap Fees to Treasury": '57% treasury share of swap fees paid in WETH, per the on-chain beneficiary split, minus $aeon buybacks.',
-      "AEON-Paid Swap Fees to Treasury": 'Treasury share of swap fees paid in $aeon: 57% before 2026-11-24, 95% since.',
+      "AEON-Paid Swap Fees to Treasury": 'Treasury share of swap fees paid in $aeon, minus the same amount counted as holders revenue because it is kept as $aeon.',
       "Security Audit Fees To Treasury": 'Client payments for security audits, kept in full by Aeon.',
       "API Fees To Treasury": 'Off-chain payments for Aeon API usage, kept in full by Aeon.',
       "Other Revenue To Treasury": 'Other outside payments, kept in full by Aeon.',
@@ -253,6 +272,8 @@ const adapter: SimpleAdapter = {
     },
     HoldersRevenue: {
       "Token Buy Back": '$aeon bought on the market by the Aeon wallets through swap routers.',
+      "AEON Fees Kept By Treasury": 'Treasury share of swap fees paid in $aeon, taken in as $aeon: 57% before 2026-11-24, 95% since.',
+      "Bankr Fee Handover": 'Past $aeon swap fees of the launch platform that Bankr handed to the Aeon treasury on 2026-11-24.',
     },
   },
   doublecounted: true, // uniswap
