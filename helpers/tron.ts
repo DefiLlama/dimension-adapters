@@ -1,7 +1,8 @@
-// Tronscan REST helpers (not RPC): `sdk.chains.tron` only provides the endpoint (`TRONSCAN_API`),
-// the paging over `/api/transfer/trx` lives here.
+// Tron REST helpers (not RPC): paging over Tronscan's `/api/transfer/trx` (`sdk.chains.tron` only provides
+// the endpoint, `TRONSCAN_API`) and over TronGrid's contract events.
 import * as sdk from "@defillama/sdk";
-import { httpGet } from "../utils/fetchURL";
+import { fetchURLAutoHandleRateLimit, httpGet } from "../utils/fetchURL";
+import { sleep } from "../utils/utils";
 import { getEnv } from "./env";
 const plimit = require('p-limit');
 
@@ -95,4 +96,36 @@ export async function sumTronscanTrxTransfers({ address, fromTimestamp, endTimes
         (acc, tx) => excludeFrom.includes(tx?.from) ? acc : acc + Number(tx?.amount || 0) / 1_000_000,
         0
     );
+}
+
+const TRONGRID_PAGE_SIZE = 200;
+const TRONGRID_PAGES_MAX = 200;
+// Public TronGrid answers 429 for longer than the default 3 tries, 5 s apart.
+const TRONGRID_TRIES = 12;
+// Pause to keep between two TronGrid requests.
+export const TRONGRID_DELAY_MS = 2500;
+
+// Fetch all `eventName` events of `contract` (base58) between the two timestamps (seconds, both included), walking
+// every TronGrid page.
+export async function getTronGridEvents(contract: string, eventName: string, fromTimestamp: number, toTimestamp: number) {
+    const events: any[] = [];
+    let fingerprint: string | undefined;
+    for (let page = 0; page < TRONGRID_PAGES_MAX; page++) {
+        const params = [
+            `event_name=${eventName}`,
+            `min_block_timestamp=${fromTimestamp * 1000}`,
+            // toTimestamp is the last second of the window: take that second whole
+            `max_block_timestamp=${toTimestamp * 1000 + 999}`,
+            "order_by=block_timestamp,asc",
+            `limit=${TRONGRID_PAGE_SIZE}`,
+        ];
+        if (fingerprint) params.push(`fingerprint=${fingerprint}`);
+        const res = await fetchURLAutoHandleRateLimit(`https://api.trongrid.io/v1/contracts/${contract}/events?${params.join("&")}`, TRONGRID_TRIES);
+        if (res?.success !== true || !Array.isArray(res.data)) throw new Error(`TronGrid ${eventName} request failed on ${contract}`);
+        events.push(...res.data);
+        fingerprint = res.meta?.fingerprint;
+        if (!fingerprint || res.data.length === 0) return events;
+        await sleep(TRONGRID_DELAY_MS);
+    }
+    throw new Error(`TronGrid: more than ${TRONGRID_PAGES_MAX} pages of ${eventName} on ${contract}`);
 }

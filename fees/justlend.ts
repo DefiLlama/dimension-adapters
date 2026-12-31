@@ -1,18 +1,20 @@
 import ADDRESSES from '../helpers/coreAssets.json'
-import { Adapter, ChainBlocks, FetchOptions, FetchResultFees } from "../adapters/types"
+import { Adapter, FetchOptions, FetchResultFees } from "../adapters/types"
 import { CHAIN } from "../helpers/chains";
+import { LIQUIDATION_FEES_TO_LIQUIDATORS } from "../helpers/compoundV2";
+import { METRIC } from "../helpers/metrics";
+import { getTronGridEvents, TRONGRID_DELAY_MS } from "../helpers/tron";
+import { sleep } from "../utils/utils";
 import * as sdk from "@defillama/sdk";
 import { BigNumberish } from "ethers";
-import { fetchURLAutoHandleRateLimit } from "../utils/fetchURL";
 
 const { tronToEvmAddress, evmToTronAddress } = sdk.util;
 
+// A liquidator takes collateral worth 8% more than the debt it repays. The comptroller's liquidationIncentiveMantissa is 1.08, set only once, on 2020-12-05:
+// https://tronscan.org/#/transaction/c0a65deee5db1b0318a512ceba2efe9a5e7dc65ad108c0a382b8823a21d20d1e
+const LIQUIDATION_PENALTY = 0.08;
+
 interface IContext {
-  currentTimestamp: number;
-  startTimestamp: number;
-  endTimestamp: number;
-  startBlock: number;
-  endBlock: number;
   markets: string[];
   underlyings: string[];
   reserveFactors: string[];
@@ -50,28 +52,30 @@ const getReserveFactor = (market: string, initialFactor: string, timestamp: numb
 }
 
 const fetch = async ({ createBalances, fromTimestamp, toTimestamp, }: FetchOptions): Promise<FetchResultFees> => {
-  const context = await getContext(toTimestamp, {}, { fromTimestamp, toTimestamp });
   const dailyProtocolFees = createBalances();
   const dailyProtocolRevenue = createBalances();
-  await getDailyProtocolFees(context, { dailyProtocolFees, dailyProtocolRevenue, });
+  const dailyLiquidationFees = createBalances();
+  await getDailyProtocolFees(getContext(), { fromTimestamp, toTimestamp }, { dailyProtocolFees, dailyProtocolRevenue, dailyLiquidationFees });
   const dailySupplySideRevenue = createBalances();
   const tempBalance = dailyProtocolFees.clone();
   tempBalance.subtract(dailyProtocolRevenue);
   dailySupplySideRevenue.addBalances(tempBalance, 'Borrow Interest');
 
+  // added after the split above, as the liquidators keep the whole penalty and not the lenders
+  dailyProtocolFees.addBalances(dailyLiquidationFees, METRIC.LIQUIDATION_FEES);
+  dailySupplySideRevenue.addBalances(dailyLiquidationFees, LIQUIDATION_FEES_TO_LIQUIDATORS);
+
   // Energy Rental market income is paid to sTRX and counted in fees/justlend-strx.ts
   return {
     dailyFees: dailyProtocolFees,
     dailyRevenue: dailyProtocolRevenue,
+    dailyProtocolRevenue,
     dailyHoldersRevenue: 0,
     dailySupplySideRevenue: dailySupplySideRevenue
   }
 }
 
-const getContext = async (timestamp: number, _: ChainBlocks, { fromTimestamp, toTimestamp }: { fromTimestamp: number, toTimestamp: number }): Promise<IContext> => {
-  const min_block_timestamp = fromTimestamp * 1000;
-  const max_block_timestamp = toTimestamp * 1000;
-
+const getContext = (): IContext => {
   const underlyings: string[] = [
     ADDRESSES.tron.WTRX,
     ADDRESSES.tron.USDT,
@@ -149,64 +153,31 @@ const getContext = async (timestamp: number, _: ChainBlocks, { fromTimestamp, to
   ]
 
   return {
-    currentTimestamp: timestamp,
-    startTimestamp: fromTimestamp,
-    endTimestamp: toTimestamp,
-    startBlock: min_block_timestamp,
-    endBlock: max_block_timestamp,
     markets: allMarketAddressess,
     underlyings,
     reserveFactors,
   };
 };
 
-const endpoint = `https://api.trongrid.io`
-const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-// public TronGrid 429s for longer than the default 3 tries, 5 s apart
-const TRONGRID_TRIES = 12;
-
-// TronGrid caps each events response at 200. On busy days a single market emits more than
-// 200 AccrueInterest events in a day (e.g. 398 on the USDT market on 2024-12-03), so a single
-// capped request silently drops the remainder and undercounts borrow interest. Paginate with
-// the fingerprint cursor.
-const getLogs = async (tronAddress: string, eventName: string, min_block_timestamp: number, max_block_timestamp: number) => {
-  let logs: any[] = [];
-  let fingerprint: string | undefined = undefined;
-  for (let page = 0; page < 200; page++) {
-    const params = [
-      `event_name=${eventName}`,
-      `min_block_timestamp=${min_block_timestamp}`,
-      `max_block_timestamp=${max_block_timestamp}`,
-      'order_by=block_timestamp,asc',
-      'limit=200',
-    ];
-    if (fingerprint) params.push(`fingerprint=${fingerprint}`);
-    const url = `${endpoint}/v1/contracts/${tronAddress}/events?${params.join('&')}`;
-    const res = await fetchURLAutoHandleRateLimit(url, TRONGRID_TRIES);
-    if (res?.success === false) throw new Error(`justlend: TronGrid events request failed for ${eventName} on ${tronAddress}`);
-    const events = res.data ?? [];
-    logs = logs.concat(events);
-    fingerprint = res.meta?.fingerprint;
-    if (!fingerprint || !events.length) break;
-    await delay(2500);
-  }
-  return logs;
-}
 const getDailyProtocolFees = async ({
   markets,
   underlyings,
   reserveFactors,
-  startBlock,
-  endBlock,
-}: IContext, { dailyProtocolFees, dailyProtocolRevenue }: { dailyProtocolFees: sdk.Balances, dailyProtocolRevenue: sdk.Balances }) => {
+}: IContext, { fromTimestamp, toTimestamp }: { fromTimestamp: number, toTimestamp: number }, { dailyProtocolFees, dailyProtocolRevenue, dailyLiquidationFees }: { dailyProtocolFees: sdk.Balances, dailyProtocolRevenue: sdk.Balances, dailyLiquidationFees: sdk.Balances }) => {
 
   let logs: any[] = [];
   for (let i = 0; i < markets.length; i++) {
-    const address = markets[i];
-    await delay(2500)
-    const _logs = await getLogs(evmToTronAddress(address), 'AccrueInterest', startBlock, endBlock);
+    const address = evmToTronAddress(markets[i]);
+    await sleep(TRONGRID_DELAY_MS)
+    const _logs = await getTronGridEvents(address, 'AccrueInterest', fromTimestamp, toTimestamp);
     logs = logs.concat(_logs);
-    await delay(2500)
+
+    // a liquidation first accrues interest on the market of the repaid debt, so a market without accruals had none
+    if (!_logs.length) continue;
+    await sleep(TRONGRID_DELAY_MS)
+    const liquidations = await getTronGridEvents(address, 'LiquidateBorrow', fromTimestamp, toTimestamp);
+    // BigInt throws on a missing amount
+    for (const { result } of liquidations) dailyLiquidationFees.add(underlyings[i].toLowerCase(), Number(BigInt(result.repayAmount)) * LIQUIDATION_PENALTY);
   }
 
   const raw_data: IAccrueInterestLog[] = logs.map((e: any) => {
@@ -238,15 +209,16 @@ const adapter: Adapter = {
   start: '2023-11-19',
   // runAtCurrTime: true,
   methodology: {
-    Fees: "Total interest paid by borrowers across all lending markets",
+    Fees: "Total interest paid by borrowers across all lending markets, plus the 8% liquidation penalty paid by liquidated borrowers",
     Revenue: "Protocol's share of interest based on each market's reserve factor",
     ProtocolRevenue: "Protocol's share of interest based on each market's reserve factor",
     HoldersRevenue: "No revenue distributed to JST holders",
-    SupplySideRevenue: "Interest paid to lenders in liquidity pools",
+    SupplySideRevenue: "Interest paid to lenders in liquidity pools, plus the liquidation penalty, which liquidators keep in full",
   },
   breakdownMethodology: {
     Fees: {
       'Borrow Interest': 'Interest accrued from borrowers across all lending markets, calculated from AccrueInterest events',
+      [METRIC.LIQUIDATION_FEES]: 'Liquidation penalty paid by borrowers: collateral worth 8% more than the debt repaid for them, calculated from LiquidateBorrow events',
     },
     Revenue: {
       'Protocol Reserve Share': 'Portion of borrow interest kept by the protocol based on each market\'s reserve factor',
@@ -256,6 +228,7 @@ const adapter: Adapter = {
     },
     SupplySideRevenue: {
       'Borrow Interest': 'Borrow interest distributed to lenders (total interest minus protocol reserve share)',
+      [LIQUIDATION_FEES_TO_LIQUIDATORS]: 'The whole liquidation penalty, JustLend V1 takes no share of it',
     },
   }
 };
