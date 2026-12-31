@@ -3,10 +3,12 @@ import ADDRESSES from "../../helpers/coreAssets.json";
 import { fetchTransfersFromLIFIAPI, LifiDiamonds, LifiFeeCollectors, LifiTransfer } from "../../helpers/aggregators/lifi";
 import { CHAIN } from "../../helpers/chains";
 import { DefaultDexTokensBlacklisted } from "../../helpers/lists";
+import { addTokensReceived, nullAddress } from "../../helpers/token";
 import { JumperFeeStart, JumperIntegrators } from "../lifi/feeSources";
 
 const SwapFee = 'Swap Fees';
 const BridgeFee = 'Bridge Fees';
+const DirectFee = 'Direct Integration Fees';
 
 // LI.FI API 'LIFI Fixed Fee' leg, equal to FeesForwarded per tx on EVM. Fee wallets: solana 34FKjAdVcTax2DHqV2XnbXa9J3zmyKcFuFKWbcmgxjgm,
 // bitcoin bc1qn2cstnjlvhxf60j3ujeyq0h0rqc7kklap8j94g, sui 0x90efcc7705e4b7753d79ae6c7430b9cb91c40ff281bc259c82f537f60be268a6
@@ -34,6 +36,46 @@ const getJumperTransfers = (start: number, end: number): Promise<LifiTransfer[]>
   return jumperTransfers.get(key)!;
 };
 
+// Providers Jumper integrates directly (not through LI.FI) pay its fee to this wallet, so these fees are not in the LI.FI
+// API. LI.FI fees go to another wallet, 0x26AB8F21E4C179627D96a34f799002177224F4d1, and stay counted from the API above.
+const DirectFeeWallet = '0xfEb7CDa5629Ad2EF4E55725E18385e625879Fd74';
+const DirectFeeStart = '2026-12-01';
+// Arbitrum is left out: it is where the collected fees are swept to
+const DirectFeeChains: string[] = [CHAIN.BASE, CHAIN.ETHEREUM, CHAIN.BSC, CHAIN.ROBINHOOD, CHAIN.HYPERLIQUID, CHAIN.AVAX, CHAIN.POLYGON];
+// Relay pays its app fees (https://api.relay.link/app-fees/<wallet>/claims) from its solver: listed under bridges, every
+// other provider under swaps
+const RelaySolver = '0xf70da97812cb96acdf810712aa562db8dfa3dbef';
+
+// Jumper swaps and bridges the collected fees back to the same wallet. Those transfers all go through LI.FI, so their
+// transactions are left out. A bridge can land in a later window than it was sent in, hence the one-day lookback.
+const sweepTxs = new Map<string, Promise<Set<string>>>();
+const getSweepTxs = (start: number, end: number): Promise<Set<string>> => {
+  const key = `${start}-${end}`;
+  if (!sweepTxs.has(key)) {
+    if (sweepTxs.size >= 24) sweepTxs.delete(sweepTxs.keys().next().value!);
+    sweepTxs.set(key, fetchTransfersFromLIFIAPI(start - 24 * 3600, end, [], undefined, DirectFeeWallet)
+      .then((transfers) => new Set(transfers.flatMap((transfer) => [transfer.sending.txHash, transfer.receiving.txHash])
+        .filter((hash) => hash !== undefined).map((hash) => hash.toLowerCase())))
+      .catch((error) => {
+        sweepTxs.delete(key);
+        throw error;
+      }));
+  }
+  return sweepTxs.get(key)!;
+};
+
+const getDirectFees = async (options: FetchOptions, category: 'swap' | 'bridge') => {
+  const sweeps = await getSweepTxs(options.startTimestamp, options.endTimestamp);
+  // the diamond only pays this wallet its own swaps, and mints are CCTP bridges
+  const notFees = [nullAddress, LifiDiamonds[options.chain].id.toLowerCase()];
+  return addTokensReceived({
+    options,
+    target: DirectFeeWallet,
+    logFilter: (log) => !notFees.includes(log.from) && (log.from === RelaySolver) === (category === 'bridge')
+      && !sweeps.has(String(log.transactionHash).toLowerCase()),
+  });
+};
+
 const fetch = (category: 'swap' | 'bridge') => async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
   const blacklist = new Set((DefaultDexTokensBlacklisted[options.chain] ?? []).map((token) => token.toLowerCase()));
@@ -59,6 +101,9 @@ const fetch = (category: 'swap' | 'bridge') => async (options: FetchOptions) => 
     }
   }
 
+  if (DirectFeeChains.includes(options.chain) && options.dateString >= DirectFeeStart)
+    dailyFees.add(await getDirectFees(options, category), DirectFee);
+
   return { dailyFees, dailyRevenue: dailyFees.clone(), dailyProtocolRevenue: dailyFees.clone() };
 };
 
@@ -75,19 +120,22 @@ export const createJumperFeeAdapter = (category: 'swap' | 'bridge'): SimpleAdapt
     return [chain, { start: chainStart && chainStart > JumperFeeStart ? chainStart : JumperFeeStart, deadFrom: getDeadFrom(chain) }];
   })),
   methodology: {
-    Fees: `Jumper platform fees (0-5 bps depending on the assets) paid by users on ${product}.`,
-    Revenue: 'All platform fees are kept by Jumper.',
-    ProtocolRevenue: 'All platform fees are kept by Jumper.',
+    Fees: `Jumper platform fees (0-5 bps depending on the assets) paid by users on ${product}, and the fees providers integrated directly by Jumper pay to its fee wallet.`,
+    Revenue: 'All fees are kept by Jumper.',
+    ProtocolRevenue: 'All fees are kept by Jumper.',
   },
   breakdownMethodology: {
     Fees: {
       [label]: `Jumper platform fees on ${product}.`,
+      [DirectFee]: `Fees on ${product} from providers Jumper integrates directly, counted when they reach Jumper's fee wallet, without Jumper's own transfers between chains.`,
     },
     Revenue: {
       [label]: `Jumper platform fees on ${product}.`,
+      [DirectFee]: `Fees on ${product} from providers Jumper integrates directly, counted when they reach Jumper's fee wallet, without Jumper's own transfers between chains.`,
     },
     ProtocolRevenue: {
       [label]: `Jumper platform fees on ${product}.`,
+      [DirectFee]: `Fees on ${product} from providers Jumper integrates directly, counted when they reach Jumper's fee wallet, without Jumper's own transfers between chains.`,
     },
   },
   };
