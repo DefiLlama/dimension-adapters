@@ -27,9 +27,9 @@ interface IVolumeall {
   timestamp: string;
 }
 
-// The 1D endpoints return 30-minute buckets, but each datapoint is emitted twice —
-// once at :30 and again at the following :00 with the identical value — so summing
-// every bucket counts each hour of activity twice.
+// The 1D endpoints return 30-minute buckets, but each datapoint is emitted twice:
+// once at :30 and again at the following :00, with the same value up to the last
+// float digit, so summing every bucket counts each hour of activity twice.
 const sumBuckets = (points: IVolumeall[]) => {
   const sorted = [...points].sort((a, b) => Number(a.timestamp) - Number(b.timestamp));
   return sorted.reduce((total: number, point: IVolumeall, i: number) => {
