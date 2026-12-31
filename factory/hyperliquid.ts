@@ -1368,6 +1368,21 @@ const builderConfigs: Record<string, BuilderConfig> = {
     },
     breakdownFees: true,
   },
+  "alphayou-perps": {
+    // AlphaYou (https://alphayou.net), a US stock intelligence and Hyperliquid perps/copy-trading interface.
+    // Non-custodial: users trade via a trade-only agent key with no withdrawal rights.
+    // Verifiable: the address's Hyperliquid `referral` state holds the referral code ALPHAYOU.
+    addresses: ["0x0ba48503f3d7000b885fc90ba33459731727fe0c"],
+    // First day with a file at https://stats-data.hyperliquid.xyz/Mainnet/builder_fills/<address>/<YYYYMMDD>.csv.lz4
+    start: "2026-05-26",
+    methodology: {
+      Volume: "Notional volume of Hyperliquid perpetual trades placed through AlphaYou with its builder code.",
+      Fees: "Builder code fees (0.015% manual perps, 0.045% copy trading and baskets) paid by users on Hyperliquid perpetual trades placed through AlphaYou; excludes Hyperliquid's own trading fees.",
+      Revenue: "All builder code fees go to AlphaYou.",
+      ProtocolRevenue: "All builder code fees go to AlphaYou.",
+    },
+    breakdownFees: true,
+  },
   "inolah-perps": {
     addresses: ["0x5c351ec169f98beed8fb2913cf4cca110d332383"],
     start: "2026-12-15",
