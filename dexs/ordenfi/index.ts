@@ -17,6 +17,9 @@ const SEND_ACTIONS = [
   "0xabe10091a9dd3b4a136c5c04d76935b6c180b5737ebaee6fd6fb40159e10d874", // keccak256("SEND_ERC20")
 ];
 
+// Written by the app when a user tops up their own agent wallet, which is not a payment either.
+const AGENT_FUNDING_TAG = "ordenfi.xyz:agent-fund";
+
 const abi = {
   action:
     "event OrdenFiAction(address indexed user, bytes32 indexed actionType, address indexed tokenIn, address recipient, uint256 amountIn, string tag)",
@@ -35,6 +38,7 @@ const fetch = async (options: FetchOptions) => {
   actions
     .filter((log) => SEND_ACTIONS.includes(log.actionType.toLowerCase()))
     .filter((log) => log.user.toLowerCase() !== log.recipient.toLowerCase()) // a transfer to yourself is not a payment
+    .filter((log) => log.tag !== AGENT_FUNDING_TAG)
     .forEach((log) => dailyVolume.add(log.tokenIn, log.amountIn)); // tokenIn is the null address for native USDC
 
   const tokenBatches = await options.getLogs({ target: DISPERSE, eventAbi: abi.dispersedToken });
@@ -58,7 +62,7 @@ const adapter: SimpleAdapter = {
   fetch,
   methodology: {
     Volume:
-      "Value of payments made with Ordenfi on Arc: direct sends and invoice payments, batch payments, and escrow payouts to the worker. Excludes swaps, bridge transfers, deposits still held in escrow, and transfers a wallet makes to itself.",
+      "Value of payments made with Ordenfi on Arc: direct sends (by the user or their AI agent), invoice payments, batch payments, and escrow payouts to the worker. Excludes swaps, bridge transfers, deposits still held in escrow, transfers a wallet makes to itself, and top-ups of a user's own agent wallet.",
   },
 };
 
