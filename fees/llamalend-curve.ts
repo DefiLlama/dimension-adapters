@@ -1,10 +1,12 @@
 import { BaseAdapter, FetchOptions, FetchV2, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
+import { getLlamaLendMarkets, getLlammaLiquidationLosses } from "../helpers/curve/liquidations";
+import { METRIC } from "../helpers/metrics";
 
 const methodology = {
-  Fees: "Total borrow interest paid by borrowers plus AMM swap fees from LLAMMA liquidation AMMs.",
+  Fees: "Total borrow interest paid by borrowers, plus AMM swap fees from LLAMMA liquidation AMMs, plus what borrowers lose to liquidators in hard liquidations. Loans closed by their own borrower, and the ones forced by the sDOLA market exploit of 2026-03-02, are not counted.",
   Revenue: "AMM admin fees collected by Curve DAO.",
-  SupplySideRevenue: "Borrow interest distributed to lenders plus AMM swap fees distributed to LPs.",
+  SupplySideRevenue: "Borrow interest distributed to lenders, plus AMM swap fees distributed to LPs, plus liquidation fees, which go to liquidators.",
   ProtocolRevenue: "AMM admin fees collected by Curve DAO.",
 };
 
@@ -12,6 +14,7 @@ const breakdownMethodology = {
   Fees: {
     'LlamaLend Borrow Interest': 'Interest paid by borrowers on their loans, accrued daily based on utilization rate',
     'LlamaLend AMM Swap Fees': 'Fees from token swaps in LLAMMA (Lending-Liquidating AMM Algorithm) pools used for soft liquidations',
+    [METRIC.LIQUIDATION_FEES]: 'What borrowers lose in hard liquidations: the value of the position that the liquidator takes, above the debt repaid for it. Collateral without a DefiLlama price counts as $0. Loans closed by their own borrower, and the ones forced by the sDOLA market exploit of 2026-03-02, are not counted.',
   },
   Revenue: {
     'LlamaLend AMM Admin Fees': 'Admin share of AMM swap fees collected by Curve DAO',
@@ -21,6 +24,7 @@ const breakdownMethodology = {
   },
   SupplySideRevenue: {
     'LlamaLend Lender & LP Revenue': 'Borrow interest paid to lenders plus AMM swap fees earned by liquidity providers (net of admin fees)',
+    'Liquidation Fees To Liquidators': 'What borrowers lose in hard liquidations, kept by the liquidators.',
   },
 };
 
@@ -29,6 +33,7 @@ interface OneWayLendingFactory {
   start: string;
   fromBlock: number;
   blacklists?: Array<string>;
+  excludeTxHashes?: Array<string>;
 }
 
 export const OneWayLendingFactories: {[key: string]: OneWayLendingFactory} = {
@@ -38,6 +43,12 @@ export const OneWayLendingFactories: {[key: string]: OneWayLendingFactory} = {
     fromBlock: 19422660,
     blacklists: [
       '0x01144442fba7adccb5c9dc9cf33dd009d50a9e1d',
+    ],
+    // 2026-03-02 sDOLA/crvUSD market (controller 0xad444663c6c92b497225c6ce65fee2e7f78bfb86) flash-loan +
+    // donation oracle-inflation exploit that forced hard liquidations on 28 borrowers (~$24.6M crvUSD)
+    excludeTxHashes: [
+      '0xb93506af8f1a39f6a31e2d34f5f6a262c2799fef6e338640f42ab8737ed3d8a4', // block 24566937, 27 positions
+      '0xb484224883464bdb1a998508009b95059ca22608962755bd9ebaf3f70286c7a9', // block 24567962, follow-up liquidation
     ],
   },
   [CHAIN.ARBITRUM]: {
@@ -175,6 +186,12 @@ const fetch: FetchV2 = async (options: FetchOptions) => {
   const tempBalance = dailyFees.clone();
   tempBalance.subtract(dailyRevenue);
   dailySupplySideRevenue.addBalances(tempBalance, 'LlamaLend Lender & LP Revenue');
+
+  // added after the split above, as the liquidators keep it and not the lenders or LPs
+  const factory = OneWayLendingFactories[options.chain];
+  const liquidationLosses = await getLlammaLiquidationLosses(options, await getLlamaLendMarkets(options, factory), factory.excludeTxHashes);
+  dailyFees.addBalances(liquidationLosses, METRIC.LIQUIDATION_FEES);
+  dailySupplySideRevenue.addBalances(liquidationLosses, 'Liquidation Fees To Liquidators');
 
   return {
     dailyVolume,

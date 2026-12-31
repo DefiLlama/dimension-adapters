@@ -1,5 +1,7 @@
 import { FetchOptions, FetchV2, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
+import { getLlamaLendMarkets, getLlammaLiquidationLosses } from "../helpers/curve/liquidations";
+import { METRIC } from "../helpers/metrics";
 
 const LABELS = {
   BorrowInterest: 'LlamaLend Borrow Interest',
@@ -7,12 +9,15 @@ const LABELS = {
   AmmSwapFees: 'LlamaLend AMM Swap Fees',
   BorrowInterestToLenders: 'LlamaLend Borrow Interest To Lenders',
   AmmSwapFeesToLPs: 'LlamaLend AMM Swap Fees To LPs',
+  LiquidationFees: METRIC.LIQUIDATION_FEES,
+  LiquidationFeesToLiquidators: 'Liquidation Fees To Liquidators',
 };
 
 interface LlamaLendV2Factory {
   address: string;
   start: string;
   fromBlock: number;
+  blacklists?: Array<string>; // vaults, lowercase
 }
 
 // v2 uses LlamaLend Factory 2.0.0 — separate from v1 OneWayLendingFactory on the same chains.
@@ -51,6 +56,10 @@ const fetch: FetchV2 = async (options: FetchOptions) => {
   const dailySupplySideRevenue = options.createBalances();
 
   const factory = LlamaLendV2Factories[options.chain];
+  const liquidationLosses = await getLlammaLiquidationLosses(options, await getLlamaLendMarkets(options, factory));
+  dailyFees.addBalances(liquidationLosses, LABELS.LiquidationFees);
+  dailySupplySideRevenue.addBalances(liquidationLosses, LABELS.LiquidationFeesToLiquidators);
+
   const fromBlock = await options.getFromBlock();
   const vaultCreatedEvents = (await options.getLogs({
     eventAbi: EventNewVault,
@@ -60,7 +69,7 @@ const fetch: FetchV2 = async (options: FetchOptions) => {
     entireLog: true,
     parseLog: true,
   }))
-    .filter((log: any) => Number(log.blockNumber) <= fromBlock)
+    .filter((log: any) => Number(log.blockNumber) <= fromBlock && !factory.blacklists?.includes(log.args.vault.toLowerCase()))
     .map((log: any) => log.args);
   if (vaultCreatedEvents.length === 0) {
     return {
@@ -199,9 +208,9 @@ const fetch: FetchV2 = async (options: FetchOptions) => {
 
 const methodology = {
   Volume: "Token swap volume on LLAMMA liquidation AMMs during soft liquidations.",
-  Fees: "Total borrow interest paid by borrowers plus AMM swap fees from LLAMMA liquidation AMMs.",
+  Fees: "Total borrow interest paid by borrowers, plus AMM swap fees from LLAMMA liquidation AMMs, plus what borrowers lose to liquidators in hard liquidations. Loans closed by their own borrower are not counted.",
   Revenue: "Borrow admin fees accrued or collected by Curve DAO via per-market fee receivers.",
-  SupplySideRevenue: "Borrow interest to vault depositors plus AMM swap fees to LLAMMA LPs.",
+  SupplySideRevenue: "Borrow interest to vault depositors, plus AMM swap fees to LLAMMA LPs, plus liquidation fees, which go to liquidators.",
   ProtocolRevenue: "Borrow admin fees accrued or collected by Curve DAO via per-market fee receivers.",
   HoldersRevenue: "Not applicable — protocol fees route to Curve DAO fee receivers, not CRV token holders.",
   NotionalVolume: "Not applicable — lending protocol with no derivatives notional volume.",
@@ -213,6 +222,7 @@ const breakdownMethodology = {
   Fees: {
     [LABELS.BorrowInterest]: 'Net borrow interest from vault pricePerShare accrual plus admin fee changes; can be negative when share price drops.',
     [LABELS.AmmSwapFees]: 'Swap fees from LLAMMA soft-liquidation AMMs. v2 AMMs have no admin fee split; fees go to LPs.',
+    [LABELS.LiquidationFees]: 'What borrowers lose in hard liquidations: the value of the position that the liquidator takes, above the debt repaid for it. Collateral without a DefiLlama price counts as $0. Loans closed by their own borrower are not counted.',
   },
   Revenue: {
     [LABELS.BorrowAdminFees]: 'Admin share of borrow interest accrued in controller.admin_fees or collected via CollectFees.',
@@ -223,6 +233,7 @@ const breakdownMethodology = {
   SupplySideRevenue: {
     [LABELS.BorrowInterestToLenders]: 'Net borrow interest to vault depositors (lenders); can be negative when share price drops.',
     [LABELS.AmmSwapFeesToLPs]: 'AMM swap fees distributed to LLAMMA liquidity providers.',
+    [LABELS.LiquidationFeesToLiquidators]: 'What borrowers lose in hard liquidations, kept by the liquidators.',
   },
 };
 
