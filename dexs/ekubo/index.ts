@@ -3,6 +3,7 @@ import { Adapter, FetchOptions } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { queryClickhouse } from "../../helpers/indexer";
 import { httpGet } from "../../utils/fetchURL";
+import { sleep } from "../../utils/utils";
 import BigNumber from "bignumber.js";
 
 const chainConfig: Record<string, { start: string, chainId: String }> = {
@@ -15,6 +16,7 @@ const chainConfig: Record<string, { start: string, chainId: String }> = {
 }
 
 const DELAY_SECONDS = 2 * 60 * 60
+const CDN_MAX_AGE_SECONDS = 600
 
 // Since 2026-05-23 (block 25158086) Positions v3.1.1 0x02D9876A21AF7545f8632C3af76eC90b5ad4b66D, which earns the
 // Ethereum protocol fees, is owned by PositionsRevenueBuybacks 0x7ca5f67ee6025a4d433ca0595889c76cc960c48a. It sells the
@@ -48,6 +50,19 @@ function toAddress(numberString: string, chain: string): string {
   const hex = new BigNumber(numberString).toString(16)
   if (hex === '0') return ADDRESSES.null
   return chain === CHAIN.STARKNET ? `0x${hex}` : `0x${hex.padStart(40, '0')}`
+}
+
+// The API sends `cache-control: public, max-age=600, stale-while-revalidate=86400` and its CDN ignores extra query params,
+// so the first request can get a copy that is hours old and made before the day ended. That request also makes the CDN
+// refresh its copy, so ask again until the copy is new enough.
+async function getFreshOverview(path: string, options: FetchOptions) {
+  const minCreatedAt = options.endTimestamp + DELAY_SECONDS - CDN_MAX_AGE_SECONDS
+  for (let attempt = 0; attempt < 5; attempt++) {
+    if (attempt) await sleep(5000)
+    const { data, headers } = await httpGet(`https://prod-api.ekubo.org/overview/${path}`, undefined, { withMetadata: true })
+    if (Date.now() / 1e3 - Number(headers.age ?? 0) >= minCreatedAt) return data
+  }
+  throw new Error(`ekubo: the CDN keeps serving a copy of ${path} from before ${options.dateString} was complete`)
 }
 
 async function getExcludedEthereumVolume(options: FetchOptions, dateStr: string) {
@@ -84,14 +99,11 @@ const fetch = async (options: FetchOptions) => {
   const chainId = chainConfig[options.chain].chainId
   const dateStr = new Date(options.startOfDay * 1000).toISOString().split('T')[0]
 
-  // Some stored days hold only part of the day. Wait a couple of hours after the day ends, and skip the CDN copy:
-  // the API sends `cache-control: public, max-age=600, stale-while-revalidate=86400`, so a cached copy can be up to
-  // a day old. A query param that changes every 10 minutes gets a fresh response.
+  // Some stored days hold only part of the day, so wait a couple of hours after the day ends.
   if (options.endTimestamp > Date.now() / 1e3 - DELAY_SECONDS)
     throw new Error(`ekubo: waiting until ${DELAY_SECONDS / 3600}h after ${dateStr} ends, the API may not have the whole day yet`)
-  const cacheBust = Math.floor(Date.now() / 600_000)
-  const responseVolumes: any[] = (await httpGet(`https://prod-api.ekubo.org/overview/volume?chainId=${chainId}&t=${cacheBust}`)).volumeByTokenByDate
-  const responseRevenue: any[] = (await httpGet(`https://prod-api.ekubo.org/overview/revenue?chainId=${chainId}&t=${cacheBust}`)).revenueByTokenByDate
+  const responseVolumes: any[] = (await getFreshOverview(`volume?chainId=${chainId}`, options)).volumeByTokenByDate
+  const responseRevenue: any[] = (await getFreshOverview(`revenue?chainId=${chainId}`, options)).revenueByTokenByDate
 
   // The API serves a rolling window of about 31 days and its first day is cut short, so that day and anything
   // older would otherwise come back partial or 0.
