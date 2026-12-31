@@ -95,8 +95,9 @@ const fetch = async (options: FetchOptions) => {
         const isBuy = pairAmount > 0n;
         const volume = isBuy ? pairAmount : -pairAmount;
 
-        // A buy pays the fee in the pair token and a sale in the launched token, which is valued at the trade's own price
-        const fee = volume / 100n;
+        // A buy pays 1% of the pair token it puts in. A sale pays 1% of the launched token it puts in, so the pair token
+        // it gets is for the other 99%, and the fee at the trade's own price is 1/99 of that
+        const fee = isBuy ? volume / 100n : volume / 99n;
         // Uniswap's fee switch, one half of the byte per input token: 1/n of the fee, 0 is off
         const feeIsToken0 = isBuy === pairIsToken0;
         const uniswapDenominator = feeIsToken0 ? feeProtocol % 16 : feeProtocol >> 4;
