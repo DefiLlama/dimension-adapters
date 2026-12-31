@@ -2,7 +2,7 @@ import ADDRESSES from '../helpers/coreAssets.json'
 import { FetchOptions, SimpleAdapter } from '../adapters/types'
 import { CHAIN } from '../helpers/chains'
 import { METRIC } from '../helpers/metrics'
-import { getTronGridEvents, TRONGRID_DELAY_MS } from '../helpers/tron'
+import { getTronGridEvents, TRONGRID_DELAY_MS, TronGridEvent } from '../helpers/tron'
 import { sleep } from '../utils/utils'
 
 // Staked TRX proxy, verified implementation https://tronscan.org/#/contract/TUAV6ZSCXtF8KVvDKSeVmAbJEovTBf4HtG/code
@@ -17,7 +17,7 @@ const RENT_RESERVE_FACTOR = 2n * 10n ** 17n
 const VOTE_RESERVE_FACTOR = 2n * 10n ** 17n
 if (RENT_RESERVE_FACTOR > SCALE || VOTE_RESERVE_FACTOR > SCALE) throw new Error('justlend-strx: reserve factor above SCALE')
 
-const getAmount = (event: any, field: string): bigint => {
+const getAmount = (event: TronGridEvent, field: string): bigint => {
   const value = event.result?.[field]
   if (typeof value !== 'string' || !/^\d+$/.test(value)) throw new Error(`justlend-strx: ${event.event_name} ${event.transaction_id} has no ${field}`)
   return BigInt(value)

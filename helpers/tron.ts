@@ -105,10 +105,23 @@ const TRONGRID_TRIES = 12;
 // Pause to keep between two TronGrid requests.
 export const TRONGRID_DELAY_MS = 2500;
 
-// Fetch all `eventName` events of `contract` (base58) between the two timestamps (seconds, both included), walking
-// every TronGrid page.
-export async function getTronGridEvents(contract: string, eventName: string, fromTimestamp: number, toTimestamp: number) {
-    const events: any[] = [];
+export interface TronGridEvent {
+    event_name: string;
+    contract_address: string;
+    transaction_id: string;
+    block_timestamp: number; // milliseconds
+    result: Record<string, string>; // event arguments by name, numbers as decimal strings
+}
+
+/**
+ * Fetches all events of one kind that a contract emitted in the window, walking every TronGrid page.
+ * @param contract base58 address
+ * @param fromTimestamp first second of the window, included
+ * @param toTimestamp last second of the window, included
+ * @returns the events, oldest first
+ */
+export async function getTronGridEvents(contract: string, eventName: string, fromTimestamp: number, toTimestamp: number): Promise<TronGridEvent[]> {
+    const events: TronGridEvent[] = [];
     let fingerprint: string | undefined;
     for (let page = 0; page < TRONGRID_PAGES_MAX; page++) {
         const params = [

@@ -3,7 +3,7 @@ import { Adapter, FetchOptions, FetchResultFees } from "../adapters/types"
 import { CHAIN } from "../helpers/chains";
 import { LIQUIDATION_FEES_TO_LIQUIDATORS } from "../helpers/compoundV2";
 import { METRIC } from "../helpers/metrics";
-import { getTronGridEvents, TRONGRID_DELAY_MS } from "../helpers/tron";
+import { getTronGridEvents, TRONGRID_DELAY_MS, TronGridEvent } from "../helpers/tron";
 import { sleep } from "../utils/utils";
 import * as sdk from "@defillama/sdk";
 import { BigNumberish } from "ethers";
@@ -165,7 +165,7 @@ const getDailyProtocolFees = async ({
   reserveFactors,
 }: IContext, { fromTimestamp, toTimestamp }: { fromTimestamp: number, toTimestamp: number }, { dailyProtocolFees, dailyProtocolRevenue, dailyLiquidationFees }: { dailyProtocolFees: sdk.Balances, dailyProtocolRevenue: sdk.Balances, dailyLiquidationFees: sdk.Balances }) => {
 
-  let logs: any[] = [];
+  let logs: TronGridEvent[] = [];
   for (let i = 0; i < markets.length; i++) {
     const address = evmToTronAddress(markets[i]);
     await sleep(TRONGRID_DELAY_MS)
@@ -180,7 +180,7 @@ const getDailyProtocolFees = async ({
     for (const { result } of liquidations) dailyLiquidationFees.add(underlyings[i].toLowerCase(), Number(BigInt(result.repayAmount)) * LIQUIDATION_PENALTY);
   }
 
-  const raw_data: IAccrueInterestLog[] = logs.map((e: any) => {
+  const raw_data: IAccrueInterestLog[] = logs.map((e) => {
     const x = e;
     const address = tronToEvmAddress(x.contract_address);
     return {
