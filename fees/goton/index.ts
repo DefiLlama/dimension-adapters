@@ -9,25 +9,38 @@ const LAUNCHPAD_FACTORY_DEPLOY_BLOCK = 132478813;
 const GRADUATOR = "0xA7d15A5Cd49a4a9764Ef23193c54f2e9479eE377";
 const HOOK = "0x02c618481f48159AA40C7D081B387056D0df20CC";
 
-// Arc (5042) and Elysium (99901): tokens launch straight into a locked Uniswap v4 pool through
-// an in-pool factory (no bonding curve). LP fees (quote side) and the pool tax go through each
-// token's fee splitter, which sends protocolFeeBps() to the protocol.
-// Arc hook: https://explorer.arc.io/address/0x02c618481f48159AA40C7D081B387056D0df20CC
-// Arc factory: https://explorer.arc.io/address/0x73487Dc20dbD4086e3a679f98634BaA6B273C4b0
-// Elysium hook: https://elysium.kinetiq.xyz/explorer/address/0x0bEEbD2FF17C13943cB33a0249F7ae357786e0Cc
-// Elysium factory: https://elysium.kinetiq.xyz/explorer/address/0xf08b4B11568d4ca962e8C71A1B28d6051b405E51
-const IN_POOL: Record<string, { factory: string; hook: string; quote?: string }> = {
-  [CHAIN.ARC]: {
-    factory: "0x73487Dc20dbD4086e3a679f98634BaA6B273C4b0",
-    hook: "0x02c618481f48159AA40C7D081B387056D0df20CC",
-    quote: ADDRESSES.arc.USDC, // pools are quoted in the 6-decimal USDC ERC-20
-  },
-  [CHAIN.ELYSIUM]: {
-    factory: "0xf08b4B11568d4ca962e8C71A1B28d6051b405E51",
-    hook: "0x0bEEbD2FF17C13943cB33a0249F7ae357786e0Cc",
-    // quote is native HYPE
-  },
+// Tokens launch straight into a locked Uniswap v4 pool through an in-pool factory (no bonding
+// curve). LP fees (quote side) and the pool tax go through each token's fee splitter, which sends
+// the factory's protocolFeeBps() to the protocol. A redeployed factory comes with its own hook, and
+// earlier tokens keep trading on the hook they launched with, so every stack stays listed.
+// Addresses and deployment blocks: https://docs.goton.fun/integration/indexers (verified on Sourcify)
+type Stack = {
+  factory: string;
+  hook: string;
+  deployed: number; // timestamp of the factory's deployment block; its views revert before it
 };
+const SHARED_FACTORY = "0x7775B09cea9Fb358Ce295df4CeB83b5c6D45d636"; // same address on every chain
+const IN_POOL: Record<string, Stack[]> = {
+  [CHAIN.ROBINHOOD]: [
+    { factory: SHARED_FACTORY, hook: "0x2B79EA741E05F5B0D9bf5ecdda50E4Fa7eB460cC", deployed: Date.UTC(2026, 11, 28, 8, 56, 54) / 1000 },
+  ],
+  [CHAIN.ARC]: [
+    { factory: "0x73487Dc20dbD4086e3a679f98634BaA6B273C4b0", hook: "0x02c618481f48159AA40C7D081B387056D0df20CC", deployed: Date.UTC(2026, 11, 7, 18, 41, 59) / 1000 },
+    { factory: SHARED_FACTORY, hook: "0xFEda5C5d09da09b2E64d82060e3c0A749E40e0cc", deployed: Date.UTC(2026, 11, 28, 8, 57, 17) / 1000 },
+  ],
+  [CHAIN.ELYSIUM]: [
+    { factory: "0xf08b4B11568d4ca962e8C71A1B28d6051b405E51", hook: "0x0bEEbD2FF17C13943cB33a0249F7ae357786e0Cc", deployed: Date.UTC(2026, 11, 7, 18, 45, 28) / 1000 },
+    { factory: SHARED_FACTORY, hook: "0x48A37bb30b2862048f62ac9e48392ea5986FA0cc", deployed: Date.UTC(2026, 11, 28, 8, 57, 52) / 1000 },
+  ],
+  [CHAIN.INK]: [
+    { factory: "0x0f1E83F30f69e11ffF5827813B66a0168d8B3fEf", hook: "0xcb09e7188198b1419e3d2d3875EDa833D133A0cC", deployed: Date.UTC(2026, 11, 25, 23, 37, 41) / 1000 },
+    { factory: "0x530905DEeF3e99A8fA3F9290454550adEf70Cf88", hook: "0xa4Cc43fD5238a0894D7682fb31BCBdA1954b60Cc", deployed: Date.UTC(2026, 11, 26, 13, 6, 25) / 1000 },
+    { factory: "0xCc28C92BA4Eaf9968d46B091934799aF158ab8e4", hook: "0x994448854f92Daf6346a7E1C9102F3357c9460cC", deployed: Date.UTC(2026, 11, 26, 15, 3, 7) / 1000 },
+    { factory: SHARED_FACTORY, hook: "0x89536640f17fA14A50e4cDba968d7c0C985C20cc", deployed: Date.UTC(2026, 11, 28, 6, 9, 55) / 1000 },
+  ],
+};
+// Pools are quoted in the native token, except on Arc: the 6-decimal USDC ERC-20.
+const POOL_QUOTE: Record<string, string> = { [CHAIN.ARC]: ADDRESSES.arc.USDC };
 
 const TOKEN_LAUNCHED_V4 =
   "event TokenLaunchedV4(address indexed token, bytes32 indexed poolId, address indexed creator, address splitter, string name, string symbol, uint256 prebuy, uint256 creatorTokens)";
@@ -56,10 +69,10 @@ const LABEL = {
   taxToTokenSide: "Pool Tax To Creators And Holders",
 };
 
-const fetchRobinhood = async (options: FetchOptions) => {
-  const dailyFees = options.createBalances();
-  const dailyRevenue = options.createBalances();
-  const dailySupplySideRevenue = options.createBalances();
+type FeeBalances = Record<"dailyFees" | "dailyRevenue" | "dailySupplySideRevenue", ReturnType<FetchOptions["createBalances"]>>;
+
+const addBondingCurveFees = async (options: FetchOptions, balances: FeeBalances) => {
+  const { dailyFees, dailyRevenue, dailySupplySideRevenue } = balances;
 
   const launches = await options.getLogs({ target: LAUNCHPAD_FACTORY, eventAbi: TOKEN_LAUNCHED_V2 });
   const allLaunches = await options.getLogs({
@@ -94,21 +107,11 @@ const fetchRobinhood = async (options: FetchOptions) => {
   };
   for (const log of lpLogs) addSplitFee(log.ethFees, LABEL.lp, LABEL.lpToProtocol, LABEL.lpToTokenSide);
   for (const log of taxLogs) addSplitFee(log.amount, LABEL.tax, LABEL.taxToProtocol, LABEL.taxToTokenSide);
-
-  return {
-    dailyFees,
-    dailyUserFees: dailyFees.clone(),
-    dailyRevenue,
-    dailyProtocolRevenue: dailyRevenue.clone(),
-    dailySupplySideRevenue,
-  };
 };
 
-const fetchInPool = async (options: FetchOptions) => {
-  const { factory, hook, quote } = IN_POOL[options.chain];
-  const dailyFees = options.createBalances();
-  const dailyRevenue = options.createBalances();
-  const dailySupplySideRevenue = options.createBalances();
+const addInPoolFees = async (options: FetchOptions, { factory, hook }: Stack, balances: FeeBalances) => {
+  const { dailyFees, dailyRevenue, dailySupplySideRevenue } = balances;
+  const quote = POOL_QUOTE[options.chain];
   // Native value (launch fee) is the gas token; pool fees are in the pool's quote asset.
   const addQuote = (balances: any, amount: bigint, label: string) =>
     quote ? balances.add(quote, amount, label) : balances.addGasToken(amount, label);
@@ -121,7 +124,7 @@ const fetchInPool = async (options: FetchOptions) => {
     options.api.call({ target: factory, abi: "uint16:protocolFeeBps" }),
   ]);
 
-  // launchFee() is 0 on both chains today; counted in case it is turned on.
+  // launchFee() is 0 on the first Arc and Elysium factories.
   if (launches.length && BigInt(launchFee) > 0n) {
     const launchFees = BigInt(launches.length) * BigInt(launchFee);
     dailyFees.addGasToken(launchFees, LABEL.launch);
@@ -136,6 +139,17 @@ const fetchInPool = async (options: FetchOptions) => {
   };
   for (const log of lpLogs) addSplitFee(log.quoteFees, LABEL.lp, LABEL.lpToProtocol, LABEL.lpToTokenSide);
   for (const log of taxLogs) addSplitFee(log.amount, LABEL.tax, LABEL.taxToProtocol, LABEL.taxToTokenSide);
+};
+
+const fetch = async (options: FetchOptions) => {
+  const dailyFees = options.createBalances();
+  const dailyRevenue = options.createBalances();
+  const dailySupplySideRevenue = options.createBalances();
+  const balances = { dailyFees, dailyRevenue, dailySupplySideRevenue };
+
+  if (options.chain === CHAIN.ROBINHOOD) await addBondingCurveFees(options, balances);
+  const stacks = IN_POOL[options.chain].filter(({ deployed }) => deployed < options.toTimestamp);
+  for (const stack of stacks) await addInPoolFees(options, stack, balances);
 
   return {
     dailyFees,
@@ -146,45 +160,40 @@ const fetchInPool = async (options: FetchOptions) => {
   };
 };
 
-const fetch = async (options: FetchOptions) =>
-  options.chain === CHAIN.ROBINHOOD ? fetchRobinhood(options) : fetchInPool(options);
+const LAUNCH_FEE = "Launch fee paid by the creator per token: 0.0005 ETH on Robinhood Chain and Ink, and on the current factory 1 USDC on Arc and 0.012 HYPE on Elysium.";
+const PROTOCOL_SHARE = "20% on pools opened at launch, 30% on Robinhood Chain pools graduated from the bonding curve";
+const TOKEN_SHARE = "80% on pools opened at launch, 70% on Robinhood Chain pools graduated from the bonding curve";
 
 const methodology = {
-  Fees: "Robinhood Chain: a 0.0005 ETH fee per token launch, a 1% fee on bonding curve trades and the 1% LP fee on graduated Uniswap v4 pools (ETH side, counted when collected). Arc and Elysium: the 1% LP fee on goton's Uniswap v4 pools (USDC or HYPE side, counted when collected). On every chain, the optional buy/sell tax a creator sets on their token's pool.",
-  UserFees: "Launch fees paid by token creators on Robinhood Chain, plus bonding curve fees, LP fees and pool tax paid by traders on Robinhood Chain, Arc and Elysium.",
-  Revenue: "All launch fees and bonding curve fees on Robinhood Chain, plus the protocol share of LP fees and pool tax: 30% on Robinhood Chain, 20% on Arc and Elysium.",
-  ProtocolRevenue: "All launch fees and bonding curve fees on Robinhood Chain, plus 30% (Robinhood Chain) or 20% (Arc, Elysium) of LP fees and pool tax, sent to the goton treasury.",
-  SupplySideRevenue: "The rest of LP fees and pool tax (70% on Robinhood Chain, 80% on Arc and Elysium), paid to each token's creator, holders, buyback or liquidity vault as the token's split sets.",
+  Fees: "Launch fees, the 1% fee on bonding curve trades (Robinhood Chain), the 1% LP fee on goton's Uniswap v4 pools (quote side, counted when collected), and the buy/sell tax a creator sets on their token's pool.",
+  UserFees: "Launch fees paid by token creators, plus bonding curve fees, LP fees and pool tax paid by traders.",
+  Revenue: `All launch fees and bonding curve fees, plus the protocol share of LP fees and pool tax (${PROTOCOL_SHARE}).`,
+  ProtocolRevenue: `All launch fees and bonding curve fees, plus the protocol share of LP fees and pool tax (${PROTOCOL_SHARE}), sent to the goton treasury.`,
+  SupplySideRevenue: `The rest of LP fees and pool tax (${TOKEN_SHARE}), paid to each token's creator, holders, buyback or liquidity vault as the token's split sets.`,
+};
+
+const revenueBreakdown = {
+  [LABEL.launchToProtocol]: "All launch fees, sent to the protocol.",
+  [LABEL.curveToProtocol]: "All bonding curve fees, sent to the protocol.",
+  [LABEL.lpToProtocol]: `Protocol share of LP fees: ${PROTOCOL_SHARE}.`,
+  [LABEL.taxToProtocol]: `Protocol share of pool tax: ${PROTOCOL_SHARE}.`,
+};
+
+const feesBreakdown = {
+  [LABEL.launch]: LAUNCH_FEE,
+  [LABEL.curve]: "1% of each bonding curve trade on Robinhood Chain, in ETH.",
+  [LABEL.lp]: "1% Uniswap v4 LP fee on goton pools, quote side, counted when collected from the locked positions.",
+  [LABEL.tax]: "Buy/sell tax (up to 10%) set by the creator at launch, or the higher anti-snipe tax in the first 3 seconds, taken by the goton hook in the pool's quote asset (ETH, USDC or HYPE).",
 };
 
 const breakdownMethodology = {
-  Fees: {
-    [LABEL.launch]: "0.0005 ETH paid by the creator per token launch.",
-    [LABEL.curve]: "1% of each bonding curve trade, in ETH.",
-    [LABEL.lp]: "1% Uniswap v4 LP fee on goton pools (graduated pools on Robinhood Chain, every pool on Arc and Elysium), quote side, counted when collected from the locked positions.",
-    [LABEL.tax]: "Optional buy/sell tax (0 to 10%) set by the creator, taken by the goton hook in the pool's quote asset (ETH, USDC or HYPE).",
-  },
-  UserFees: {
-    [LABEL.launch]: "0.0005 ETH paid by the creator per token launch.",
-    [LABEL.curve]: "1% of each bonding curve trade, paid by the trader in ETH.",
-    [LABEL.lp]: "1% Uniswap v4 LP fee paid by traders on goton pools, quote side.",
-    [LABEL.tax]: "Optional buy/sell tax (0 to 10%) paid by traders in the pool's quote asset.",
-  },
-  Revenue: {
-    [LABEL.launchToProtocol]: "All launch fees, sent to the protocol.",
-    [LABEL.curveToProtocol]: "All bonding curve fees, sent to the protocol.",
-    [LABEL.lpToProtocol]: "30% (Robinhood Chain) or 20% (Arc, Elysium) of LP fees, sent to the protocol.",
-    [LABEL.taxToProtocol]: "30% (Robinhood Chain) or 20% (Arc, Elysium) of pool tax, sent to the protocol.",
-  },
-  ProtocolRevenue: {
-    [LABEL.launchToProtocol]: "All launch fees, sent to the protocol.",
-    [LABEL.curveToProtocol]: "All bonding curve fees, sent to the protocol.",
-    [LABEL.lpToProtocol]: "30% (Robinhood Chain) or 20% (Arc, Elysium) of LP fees, sent to the protocol.",
-    [LABEL.taxToProtocol]: "30% (Robinhood Chain) or 20% (Arc, Elysium) of pool tax, sent to the protocol.",
-  },
+  Fees: feesBreakdown,
+  UserFees: feesBreakdown,
+  Revenue: revenueBreakdown,
+  ProtocolRevenue: revenueBreakdown,
   SupplySideRevenue: {
-    [LABEL.lpToTokenSide]: "70% (Robinhood Chain) or 80% (Arc, Elysium) of LP fees, to the token's creator, holders, buyback or liquidity vault.",
-    [LABEL.taxToTokenSide]: "70% (Robinhood Chain) or 80% (Arc, Elysium) of pool tax, to the token's creator, holders, buyback or liquidity vault.",
+    [LABEL.lpToTokenSide]: `Token side of LP fees: ${TOKEN_SHARE}. Goes to the token's creator, holders, buyback or liquidity vault.`,
+    [LABEL.taxToTokenSide]: `Token side of pool tax: ${TOKEN_SHARE}. Goes to the token's creator, holders, buyback or liquidity vault.`,
   },
 };
 
@@ -196,6 +205,7 @@ const adapter: SimpleAdapter = {
     [CHAIN.ROBINHOOD]: { start: "2026-12-08" },
     [CHAIN.ARC]: { start: "2026-12-10" }, // first goton launch on Arc
     [CHAIN.ELYSIUM]: { start: "2026-12-10" }, // first goton launch on Elysium
+    [CHAIN.INK]: { start: "2026-12-26" }, // first goton factory on Ink was deployed on 2026-12-25 23:37 UTC
   },
   methodology,
   breakdownMethodology,
