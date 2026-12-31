@@ -1,7 +1,7 @@
 import * as sdk from '@defillama/sdk'
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
-import { getDefaultDexTokensBlacklisted } from '../../helpers/lists';
+import { AERO_WASH_WALLETS, getDefaultDexTokensBlacklisted } from '../../helpers/lists';
 import { addOneToken } from '../../helpers/prices';
 import { formatAddress } from '../../utils/utils';
 import PromisePool from "@supercharge/promise-pool";
@@ -116,7 +116,8 @@ const addV3Pools = async (options: FetchOptions, { dailyVolume, dailyFees, daily
     const { token0, token1 } = pools[pool]
     // signed from the pool's side: positive = paid in, negative = paid out
     const a0 = BigInt(log.args.amount0), a1 = BigInt(log.args.amount1)
-    addVolume(dailyVolume, chain, [token0, token1], [a0 < 0n ? -a0 : a0, a1 < 0n ? -a1 : a1])
+    if (!AERO_WASH_WALLETS.has(log.args.recipient.toLowerCase()))
+      addVolume(dailyVolume, chain, [token0, token1], [a0 < 0n ? -a0 : a0, a1 < 0n ? -a1 : a1])
     const flow = flows[pool] ??= newFlow()
     if (a0 > 0n && a1 < 0n) { flow.in[0] += a0; flow.outOther[0] += -a1 }
     if (a1 > 0n && a0 < 0n) { flow.in[1] += a1; flow.outOther[1] += -a0 }
@@ -178,7 +179,7 @@ const fetch = async (options: FetchOptions) => {
 }
 
 const methodology = {
-  Volume: 'Swap volume on Aero Slipstream (concentrated liquidity) pools, counting one side of each swap.',
+  Volume: 'Swap volume on Aero Slipstream (concentrated liquidity) pools, counting one side of each swap and excluding wash trading.',
   Fees: 'Swap fees paid by traders, plus bribes paid to the protocol to attract AERO Rewards to pools.',
   Revenue: 'Swap fees earned by AERO-earning liquidity, the protocol share of fee-earning liquidity fees and bribes, all distributed to sAERO holders.',
   HoldersRevenue: 'Swap fees earned by AERO-earning liquidity, the protocol share of fee-earning liquidity fees and bribes, all distributed to sAERO holders.',
