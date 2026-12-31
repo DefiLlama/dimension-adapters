@@ -56,11 +56,11 @@ const protocolChainMap: Record<string, string> = {
   "somnia": CHAIN.SOMNIA,
   "energyweb": CHAIN.ENERGYWEB,
   "superposition": CHAIN.SUPERPOSITION,
-  "appchain": CHAIN.APPCHAIN,
+  // "appchain": CHAIN.APPCHAIN, moved to fees/appchain.ts: explorer.appchain.xyz 404 since Dec 2026, fees now come from RPC receipts
   "xrplevm": CHAIN.XRPL_EVM,
   "alienx": CHAIN.ALIENX,
   "adventure-layer": CHAIN.ADVENTURE_LAYER,
-  "deri-chain": CHAIN.DERI_CHAIN,
+  // "deri-chain": CHAIN.DERI_CHAIN, moved to fees/deri-chain.ts: explorer stats api 404 since Dec 2026, fees now come from RPC receipts
   "earnm": CHAIN.EARNM,
   "ethereal": CHAIN.ETHEREAL,
   "eventum": CHAIN.EVENTUM,
@@ -72,7 +72,7 @@ const protocolChainMap: Record<string, string> = {
   "xchain": CHAIN.XCHAIN,
   "capx": CHAIN.CAPX,
   "rari": CHAIN.RARI,
-  "shibarium": CHAIN.SHIBARIUM,
+  // "shibarium": CHAIN.SHIBARIUM, moved to fees/shibarium.ts: shibariumscan.io is down since Dec 2026, fees now come from RPC receipts
   "vana": CHAIN.VANA,
   "neo-x-mainnet": CHAIN.NEO_X_MAINNET,
   "kub": CHAIN.BITKUB,

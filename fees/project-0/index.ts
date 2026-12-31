@@ -29,6 +29,9 @@ const fetch = async ({ createBalances }: FetchOptions) => {
 
   const data = await httpGet(METRICS_ENDPOINT);
   const banks: Bank[] = data?.banks ?? [];
+  if (!Array.isArray(banks) || !banks.some((bank) => bank.priced)) {
+    throw new Error("Project 0 bankMetrics returned no priced banks");
+  }
 
   for (const bank of banks) {
     if (!bank.priced) continue;

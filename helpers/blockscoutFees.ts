@@ -84,12 +84,12 @@ export const chainConfigMap: any = {
   [CHAIN.ALEPH_ZERO_EVM]: { CGToken: 'aleph-zero', explorer: "https://evm-explorer.alephzero.org", start: '2024-07-30' },
   [CHAIN.RARI]: { CGToken: 'ethereum', explorer: "https://mainnet.explorer.rarichain.org/", start: '2024-01-20' },
   [CHAIN.XRPL_EVM]: { CGToken: 'ripple', explorer: 'https://explorer.xrplevm.org' },
-  [CHAIN.APPCHAIN]: { CGToken: 'ethereum', explorer: "https://explorer.appchain.xyz/", start: '2024-11-08', verifyEmptyDays: true }, // produces no blocks on idle days; totalfees returns null for them
+  // [CHAIN.APPCHAIN]: moved to fees/appchain.ts (RPC receipts), explorer.appchain.xyz 404 since Dec 2026
   [CHAIN.CAPX]: { CGToken: 'capx-ai', explorer: "https://www.capxscan.com/", deadFrom: '2026-07-31' },
   [CHAIN.BSQUARED]: { CGToken: 'bitcoin', explorer: 'https://backend-blockscout.bsquared.network', start: '2025-07-06' },
   [CHAIN.ALIENX]: { CGToken: 'ethereum', explorer: 'https://explorer.alienxchain.io/api' },
   [CHAIN.ADVENTURE_LAYER]: { CGToken: 'adventure-gold', explorer: 'https://advlayer-mainnet.cloud.blockscout.com/' },
-  [CHAIN.DERI_CHAIN]: { CGToken: 'ethereum', explorer: 'https://explorer-dchain.deri.io/' },
+  // [CHAIN.DERI_CHAIN]: moved to fees/deri-chain.ts (RPC receipts), explorer stats api 404 since Dec 2026
   [CHAIN.EARNM]: { CGToken: 'earnm', explorer: 'https://earnm-mainnet.explorer.alchemy.com/', deadFrom: '2026-12-04' }, // L3 shut down: last batch to its Arbitrum SequencerInbox 0x38d41Ac2fbc3f13FcA7838F6638D8FbDb189e807 on 2026-12-02, RPC and explorer offline
   [CHAIN.EDU_CHAIN]: { CGToken: 'EDU', explorer: 'https://educhain.blockscout.com/' },
   [CHAIN.ETHEREAL]: { CGToken: 'ethena-usde', explorer: 'https://explorer.ethereal.trade/', deadFrom: '2026-08-25' },
@@ -100,7 +100,7 @@ export const chainConfigMap: any = {
   [CHAIN.MOLTEN_NETWORK]: { CGToken: 'molten-2', explorer: 'https://molten.calderaexplorer.xyz/', deadFrom: '2026-05-12' }, // L3 shut down: last batch to its Arbitrum SequencerInbox 0x0fFe9ACC296ddd4De5F616Aa482C99fA4b41A3E2 at 2026-05-11 19:47 UTC (block 461809700, batchCount frozen at 104873), L2BEAT archived it 2026-05-18; Caldera explorer and RPC now 404 and moltennetwork.com is squatted
   [CHAIN.SYNDICATE]: { CGToken: 'syndicate-3', explorer: 'https://explorer.syndicate.io/', deadFrom: '2026-05-21' },
   [CHAIN.XCHAIN]: { CGToken: 'ethereum', explorer: 'https://xchain-explorer.kuma.bid/', deadFrom: '2026-01-24' },
-  [CHAIN.SHIBARIUM]: { CGToken: 'bone-shibaswap', explorer: 'https://shibariumscan.io/' },
+  // [CHAIN.SHIBARIUM]: moved to fees/shibarium.ts (RPC receipts), shibariumscan.io down since Dec 2026
   [CHAIN.VANA]: { CGToken: 'vana', explorer: 'https://vanascan.io/' },
   [CHAIN.NEO_X_MAINNET]: { CGToken: "gas", explorer: "https://xexplorer.neo.org/" },
   [CHAIN.BITKUB]: { CGToken: 'bitkub-coin', explorer: 'https://www.kubscan.com/' },
@@ -116,8 +116,8 @@ export const chainConfigMap: any = {
   [CHAIN.BITGERT]: { CGToken: 'bitrise-token', explorer: 'https://brisescan.com/' },
   [CHAIN.PROM]: { CGToken: 'prometeus', explorer: 'https://promscan.io/' },
   [CHAIN.UNIT0]: { CGToken: 'unit0', explorer: 'https://explorer.unit0.dev/' },
-  [CHAIN.GRX]: { CGToken: 'grx-chain', explorer: 'https://grxscan.io/', allStatsApi: 'https://stats.grxscan.io' }, // legacy totalfees returns null
-  [CHAIN.ZILLIQA]: { CGToken: 'zilliqa', explorer: 'https://zilliqa.blockscout.com/' },
+  [CHAIN.GRX]: { CGToken: 'grx-chain', explorer: 'https://grxscan.io/', allStatsApi: 'https://stats.grxscan.io', deadFrom: '2026-11-25' }, // chain stopped: last transaction 2026-11-24 11:55 UTC (block 13825230), RPC and explorer offline since Dec 2026
+  [CHAIN.ZILLIQA]: { CGToken: 'zilliqa', explorer: 'https://zilliqa.blockscout.com/', deadFrom: '2026-12-19' }, // chain shut down by its team, ZIL moved to Ethereum: last transaction 2026-12-18 18:55 UTC (block 42938443)
   [CHAIN.TOMOCHAIN]: { CGToken: 'tomochain', explorer: 'https://viction.blockscout.com/' },
   [CHAIN.SONGBIRD]: { CGToken: 'songbird', explorer: 'https://songbird-explorer.flare.network/' },
   [CHAIN.ONUS]: { CGToken: 'onus', explorer: 'https://explorer.onuschain.io/' },
@@ -131,7 +131,7 @@ export const chainConfigMap: any = {
   [CHAIN.SAAKURU]: { CGToken: 'oasys', explorer: 'https://explorer.saakuru.network/' },
   [CHAIN.GENESYS]: { CGToken: 'genesys', explorer: 'https://gchainexplorer.genesys.network/' },
   [CHAIN.ROLLUX]: { CGToken: 'rollux', explorer: 'https://explorer.rollux.com/', allStatsApi: 'https://stats-api-explorer.rollux.com' }, // legacy totalfees returns null
-  [CHAIN.TAC]: { CGToken: 'tac', explorer: 'https://explorer.tac.build/' },
+  [CHAIN.TAC]: { CGToken: 'tac', explorer: 'https://explorer.tac.build/', deadFrom: '2026-12-22' }, // chain halted at block 30689463 (2026-12-21 11:21 UTC), all RPCs down
   [CHAIN.ACE]: { CGToken: 'endurance', explorer: 'https://explorer-endurance.fusionist.io/' },
   [CHAIN.SWAN]: { CGToken: 'ethereum', explorer: 'https://mainnet-explorer.swanchain.io/' },
   [CHAIN.BITCICHAIN]: { CGToken: 'bitcicoin', explorer: 'https://v3.bitciexplorer.com/' },

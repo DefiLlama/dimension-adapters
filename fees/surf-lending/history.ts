@@ -1,7 +1,6 @@
 import PromisePool from "@supercharge/promise-pool";
-import * as sdk from "@defillama/sdk";
+import { cardanoClient as cardano } from "./client";
 
-const cardano = sdk.chains.cardano;
 type Tx = Awaited<ReturnType<typeof cardano.getTxUtxos>>;
 
 // Bounded cache of immutable tx bodies (consumed_by_tx stripped), reused across refill windows.

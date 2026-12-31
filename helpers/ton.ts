@@ -77,6 +77,8 @@ export const toRawAddress = ton.toRawAddress
 export const compareAddress = ton.compareAddress
 export const isAddress = ton.isAddress
 export const addressToInt = ton.addressToInt
+// friendly address held in a base64 cell or slice, as returned in a get method stack
+export const readAddressFromSlice = ton.readAddressFromSlice
 
 // BoC codec, for message bodies toncenter does not decode
 export const decodeBase64 = ton.decodeBase64

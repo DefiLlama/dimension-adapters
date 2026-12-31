@@ -1,4 +1,4 @@
-import * as sdk from "@defillama/sdk";
+import { cardanoClient as cardano } from "./client";
 import { decodePlutusData } from "../../helpers/cardano";
 import { BPS, YEAR_MS, historyTx, orderedReads } from "./history";
 
@@ -6,7 +6,6 @@ type Tx = Awaited<ReturnType<typeof historyTx>>;
 type Pool = {poolId: string; auth: string; vault: string; reserveBps: number};
 type Value = {principal: bigint; interest: bigint; reserve: bigint};
 export type Settlement = {source: Tx["inputs"][number]; principal: bigint; hash: string};
-const cardano = sdk.chains.cardano;
 
 function loan(p: Pool, datum: string) {
   const d = decodePlutusData(datum);

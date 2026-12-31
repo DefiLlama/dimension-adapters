@@ -1,90 +1,116 @@
+import { PromisePool } from "@supercharge/promise-pool";
 import { FetchOptions, ProtocolType, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
-import { getTxReceiptsWithRetry } from "../helpers/getTxReceipts";
+import { createUrlRpcSenders, fetchEvmChainMetrics } from "../helpers/evmChainFees";
 import { METRIC } from "../helpers/metrics";
 import { postURL } from "../utils/fetchURL";
 
-// Moved from factory/subscan.ts: hydration.api.subscan.io returns 404 (checked 2026-11-08, last stored day 2026-08-26).
-// Source: Hydration's own Subsquid explorer indexer, the one app.hydration.net reads (VITE_INDEXER_URL in
-// https://github.com/galacticcouncil/hydration-ui/blob/master/apps/main/.env.production), plus the Hydration EVM RPC for receipts.
-//
-// Fee routing (https://github.com/galacticcouncil/hydration-node/tree/master/runtime/hydradx/src):
-// - system.rs: OnChargeTransaction = TransferFees<..., DepositAll<Runtime>, TreasuryAccount, ...>, so the whole fee of a signed
-//   extrinsic, tip included, is deposited to the treasury (py/trsry) in whichever asset the payer uses for fees. Nothing is burned.
-//   TransactionPayment.TransactionFeePaid { actualFee, tip } reports it in HDX, and actualFee includes the tip.
-//   Check: extrinsic 16707991-2 emits actualFee 1,364,240,654,615 (tip 1,010,000,000,000) and a Balances.Deposit of exactly
-//   that amount to py/trsry; same pattern in blocks 1,478,117 (2022) and 4,588,346 (2024).
-// - evm/evm_fee.rs: DepositEvmFeeToTreasury sends EVM gas (priced in WETH, asset 20) to the same treasury.
-// Not counted: gas of substrate-signed EVM.call extrinsics, which has no Ethereum receipt and is only visible as a treasury
-// deposit (~2 calls and ~1 HDX per hour on 2026-11-07).
-const EXPLORER = "https://explorer.hydradx.cloud/graphql";
+// Fee routing (https://github.com/galacticcouncil/hydration-node/tree/master/runtime/hydradx/src): system.rs deposits the whole
+// extrinsic fee, tip included, into the treasury, and evm/evm_fee.rs does the same with EVM gas (priced in WETH). Nothing is burned.
+// Not counted: gas of substrate-signed EVM.call extrinsics, which has no Ethereum receipt.
+const ARCHIVE_RPCS = ["https://rpc.hydradx.cloud", "https://hydration-rpc.n.dwellir.com"];
 const HDX_DECIMALS = 12;
-const PAGE_SIZE = 1000;
+const BATCH_SIZE = 50;
+const BATCH_CONCURRENCY = 4;
 
-async function graphql(query: string, variables: Record<string, any>) {
-  const res = await postURL(EXPLORER, { query, variables });
-  if (res.errors) throw new Error(`hydration explorer: ${JSON.stringify(res.errors).slice(0, 300)}`);
-  return res.data;
-}
+// twox128("Timestamp") ++ twox128("Now")
+const TIMESTAMP_NOW_KEY = "0xf0c365c3cf59d671eb72da0e7a4113c49f1f0515f462cdcf84e0f1d6045dfcbb";
+// twox128("System") ++ twox128("Events")
+const SYSTEM_EVENTS_KEY = "0x26aa394eea5630e07c48ae0c9558cef780d41e5e16056765bc8461851072c9d7";
 
-// Ordering blocks by height times out on the explorer's database, ordering by timestamp uses its index. Up to three parachain
-// blocks share a timestamp (elastic scaling) and the block table holds duplicate rows, so take the lowest height of the
-// earliest timestamp.
-async function firstBlockAtOrAfter(timestamp: number): Promise<number> {
-  const ts = new Date(timestamp * 1000).toISOString();
-  const { blocks } = await graphql(
-    `query($ts: DateTime!) { blocks(limit: 10, orderBy: timestamp_ASC, where: {timestamp_gte: $ts}) { height timestamp } }`,
-    { ts },
-  );
-  // also guards against indexer lag: the window is only complete once a block at or after its end is indexed
-  if (!blocks.length) throw new Error(`hydration explorer has no block at or after ${ts} yet`);
-  return Math.min(...blocks.filter((b: any) => b.timestamp === blocks[0].timestamp).map((b: any) => b.height));
-}
+// SCALE bytes of TransactionPayment.TransactionFeePaid { who, actualFee, tip } (pallet 9, event 0), up to the System event
+// (pallet 1, success or failed) that closes the same extrinsic. actualFee includes the tip, both are u128 in HDX.
+const FEE_PAID_EVENT = /\x00([^]{2}\x00\x00)\x09\x00[^]{32}([^]{8})\x00{8}([^]{8})\x00{8}\x00\x00\1\x01[\x00\x01]/g;
 
-// Event ids start with the zero-padded block height, so an id range selects the blocks [fromBlock, toBlock) through the primary
-// key. Filtering on the joined block instead returns the duplicated block rows twice.
-const blockIdPrefix = (block: number) => String(block).padStart(10, "0");
-
-async function getEventArgs(name: string, fromBlock: number, toBlock: number): Promise<any[]> {
-  const args: any[] = [];
-  let after = blockIdPrefix(fromBlock);
-  const before = blockIdPrefix(toBlock);
-  while (true) {
-    const { events } = await graphql(
-      `query($name: String!, $after: String!, $before: String!) {
-        events(limit: ${PAGE_SIZE}, orderBy: id_ASC, where: {name_eq: $name, id_gt: $after, id_lt: $before}) { id args }
-      }`,
-      { name, after, before },
-    );
-    events.forEach((e: any) => args.push(e.args));
-    if (events.length < PAGE_SIZE) return args;
-    after = events[events.length - 1].id;
+async function rpcBatch(method: string, paramsList: any[][]): Promise<any[]> {
+  const requests = paramsList.map((params, id) => ({ jsonrpc: "2.0", id, method, params }));
+  let lastError: any;
+  for (const rpc of ARCHIVE_RPCS) {
+    try {
+      const responses = await postURL(rpc, requests, 1);
+      const results = new Array(requests.length).fill(null);
+      for (const { id, result } of responses) results[id] = result;
+      if (results.some((result) => !result)) throw new Error(`hydration rpc ${method}: incomplete batch from ${rpc}`);
+      return results;
+    } catch (error) {
+      lastError = error;
+    }
   }
+  throw lastError;
 }
 
-// gas paid by Ethereum transactions, in WETH wei
-async function getEvmGasPaid(txHashes: string[]): Promise<bigint> {
-  const receipts = await getTxReceiptsWithRetry(CHAIN.HYDRADX, txHashes);
-  let total = 0n;
-  receipts.forEach((receipt: any, i) => {
-    if (!receipt) throw new Error(`hydration evm rpc: no receipt for ${txHashes[i]}`);
-    total += BigInt(receipt.gasUsed) * BigInt(receipt.gasPrice ?? receipt.effectiveGasPrice);
-  });
-  return total;
+async function getStorageAtBlocks(key: string, blocks: number[]): Promise<Buffer[]> {
+  const hashes = await rpcBatch("chain_getBlockHash", blocks.map((block) => [block]));
+  const values = await rpcBatch("state_getStorage", hashes.map((hash) => [key, hash]));
+  return values.map((value) => Buffer.from(value.slice(2), "hex"));
 }
 
-const fetch = async (options: FetchOptions) => {
-  const fromBlock = await firstBlockAtOrAfter(options.startTimestamp);
-  const toBlock = await firstBlockAtOrAfter(options.endTimestamp);
+async function getBlockTimestamps(blocks: number[]): Promise<number[]> {
+  const values = await getStorageAtBlocks(TIMESTAMP_NOW_KEY, blocks);
+  return values.map((value) => Number(value.readBigUInt64LE(0)) / 1000);
+}
+
+async function getFinalizedBlock(): Promise<number> {
+  const [hash] = await rpcBatch("chain_getFinalizedHead", [[]]);
+  const [header] = await rpcBatch("chain_getHeader", [[hash]]);
+  return Number(header.number);
+}
+
+// each round reads up to BATCH_SIZE evenly spaced blocks and keeps the gap that contains the timestamp
+async function firstBlockAtOrAfter(timestamp: number, finalizedBlock: number): Promise<number> {
+  let low = 1;
+  let high = finalizedBlock;
+  while (high - low > 1) {
+    const step = Math.ceil((high - low) / BATCH_SIZE);
+    const blocks: number[] = [];
+    for (let block = low + step; block < high; block += step) blocks.push(block);
+    const timestamps = await getBlockTimestamps(blocks);
+    const index = timestamps.findIndex((blockTimestamp) => blockTimestamp >= timestamp);
+    if (index !== -1) high = blocks[index];
+    if (index !== 0) low = blocks[index === -1 ? blocks.length - 1 : index - 1];
+  }
+  return high;
+}
+
+async function getExtrinsicFees(fromBlock: number, toBlock: number) {
+  const batches: number[][] = [];
+  for (let start = fromBlock; start <= toBlock; start += BATCH_SIZE)
+    batches.push(Array.from({ length: Math.min(BATCH_SIZE, toBlock - start + 1) }, (_, i) => start + i));
 
   let feesWithTips = 0n;
   let tips = 0n;
-  for (const { actualFee, tip } of await getEventArgs("TransactionPayment.TransactionFeePaid", fromBlock, toBlock)) {
-    feesWithTips += BigInt(actualFee);
-    tips += BigInt(tip ?? 0);
-  }
-  const evmTxHashes = (await getEventArgs("Ethereum.Executed", fromBlock, toBlock)).map((e) => e.transactionHash);
-  const evmGas = await getEvmGasPaid(evmTxHashes);
+  await PromisePool.withConcurrency(BATCH_CONCURRENCY)
+    .for(batches)
+    .handleError(async (error) => { throw error; })
+    .process(async (blocks) => {
+      for (const events of await getStorageAtBlocks(SYSTEM_EVENTS_KEY, blocks)) {
+        for (const [, , actualFee, tip] of events.toString("latin1").matchAll(FEE_PAID_EVENT)) {
+          feesWithTips += Buffer.from(actualFee, "latin1").readBigUInt64LE(0);
+          tips += Buffer.from(tip, "latin1").readBigUInt64LE(0);
+        }
+      }
+    });
+  return { feesWithTips, tips };
+}
+
+const fetch = async (options: FetchOptions) => {
+  const finalizedBlock = await getFinalizedBlock();
+  const [finalizedTimestamp] = await getBlockTimestamps([finalizedBlock]);
+  if (finalizedTimestamp < options.endTimestamp) throw new Error(`hydration: finalized block ${finalizedBlock} is before the window end`);
+
+  const [fromBlock, nextWindowBlock] = await Promise.all(
+    [options.startTimestamp, options.endTimestamp].map((timestamp) => firstBlockAtOrAfter(timestamp, finalizedBlock)),
+  );
+  const toBlock = nextWindowBlock - 1;
+
+  const { feesWithTips, tips } = await getExtrinsicFees(fromBlock, toBlock);
+  const { totalFeesWei: evmGas } = await fetchEvmChainMetrics({
+    chain: options.chain,
+    fromBlock,
+    toBlock,
+    blockChunkSize: BATCH_SIZE,
+    rpcSenders: createUrlRpcSenders(ARCHIVE_RPCS),
+  });
 
   const dailyFees = options.createBalances();
   const dailyRevenue = options.createBalances();
@@ -111,10 +137,7 @@ const adapter: SimpleAdapter = {
   pullHourly: true,
   fetch,
   chains: [CHAIN.HYDRADX],
-  // TransactionPayment.TransactionFeePaid exists from the runtime upgrade on 2022-11-29, mid-day (616 of that day's 674 signed
-  // extrinsics carry it), and the explorer has no fee for earlier extrinsics; HDX has no price on coins.llama.fi before 2023-01-27,
-  // so the days in between would be stored as $0
-  start: "2023-01-27",
+  start: "2023-01-27", // HDX has no price on coins.llama.fi before this date
   protocolType: ProtocolType.CHAIN,
   methodology: {
     Fees: "Transaction fees and tips paid by users of the Hydration network, for both Substrate extrinsics and EVM transactions. Excludes the EVM gas of Substrate-signed EVM.call extrinsics.",

@@ -1,7 +1,7 @@
 import { Balances, ChainApi } from "@defillama/sdk";
 import { BigNumber } from "bignumber.js";
 import { FetchOptions } from "../../adapters/types";
-import { ABI, EVENT_ABI, TOPIC0, parseInTopic, zeroAddress } from "../fluid/config";
+import { ABI, EVENT_ABI, zeroAddress } from "../fluid/config";
 
 const LIQUIDITY = "0x52Aa899454998Be5b000Ad077a46Bbe360F4e497";
 const LIQUIDITY_RESOLVER = "0xca13A15de31235A37134B4717021C35A3CF25C60";
@@ -14,9 +14,10 @@ const getLiquidityRevenues = async ({ fromApi, api, getLogs, createBalances }: F
   if (!tokens.length) return dailyRevenue;
 
   const calls = tokens.map(t => ({ target: REVENUE_RESOLVER, params: [t] }));
-  const [revenuesFrom, revenuesTo] = await Promise.all([
+  const [revenuesFrom, revenuesTo, collectRevenueLogs] = await Promise.all([
     fromApi.multiCall({ calls, abi: ABI.revenueResolver.getRevenue, permitFailure: true }),
     api.multiCall({ calls, abi: ABI.revenueResolver.getRevenue, permitFailure: true }),
+    getLogs({ target: LIQUIDITY, eventAbi: EVENT_ABI.logCollectRevenue }),
   ]);
 
   for (const [index, token] of tokens.entries()) {
@@ -24,14 +25,7 @@ const getLiquidityRevenues = async ({ fromApi, api, getLogs, createBalances }: F
     const initialRev = new BigNumber(revenuesFrom[index] || "0");
     const finalRev = new BigNumber(revenuesTo[index] || "0");
 
-    const collectedLogs = await getLogs({
-      target: LIQUIDITY,
-      onlyArgs: true,
-      topics: [TOPIC0.logCollectRevenue, parseInTopic(token)],
-      eventAbi: EVENT_ABI.logCollectRevenue,
-      skipCacheRead: true,
-      skipIndexer: true,
-    });
+    const collectedLogs = collectRevenueLogs.filter((log: any) => log.token.toLowerCase() === token);
 
     const collected = collectedLogs.reduce(
       (acc: BigNumber, log: any) => acc.plus(new BigNumber(log.amount || "0")),

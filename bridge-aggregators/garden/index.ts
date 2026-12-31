@@ -259,6 +259,7 @@ const fetch = async (options: FetchOptions) => {
 const adapter: SimpleAdapter = {
     version: 2,
     pullHourly: true,
+    deadFrom: '2026-12-02', // last completed swap was 2026-12-01, API host later removed from DNS
     fetch,
     adapter: chainMapper,
     prefetch: prefetch as any

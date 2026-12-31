@@ -3,7 +3,7 @@
 
 import ADDRESSES from './coreAssets.json'
 
-import { api2, Balances, ChainApi, cache, coins, getProvider } from "@defillama/sdk";
+import { api2, Balances, ChainApi, cache, coins, getProvider, util } from "@defillama/sdk";
 import { BaseAdapter, FetchOptions, FetchV2, IJSON, SimpleAdapter } from "../adapters/types";
 import { addOneToken, isCoreAsset } from "./prices";
 import { queryDune } from "./dune";
@@ -12,6 +12,7 @@ import { getTxReceiptsWithRetry } from "./getTxReceipts";
 import { getBlock } from "./getBlock";
 import { ethers } from "ethers";
 import { toPositionedLogArgs } from "./logs";
+import fetchURL from "../utils/fetchURL";
 
 const ZERO_ADDRESS = ADDRESSES.null;
 
@@ -100,9 +101,12 @@ export async function getEstablishedTokens(chain: string, tokens: string[]): Pro
     if (token === ZERO_ADDRESS || isCoreAsset(chain, token)) established.add(token);
     else unknown.add(token);
   }
-  const priceData = await coins.getPrices([...unknown].map(t => `${chain}:${t}`), 'now');
-  for (const [key, info] of Object.entries(priceData) as [string, any][]) {
-    if ((info?.confidence ?? 0) >= 0.9) established.add(key.split(':')[1].toLowerCase());
+  // coins.getPrices returns no confidence, this endpoint does
+  for (const tokenChunk of util.sliceIntoChunks([...unknown], 50)) {
+    const { coins: prices } = await fetchURL(`https://coins.llama.fi/prices/current/${tokenChunk.map(t => `${chain}:${t}`).join(',')}`);
+    for (const [key, info] of Object.entries(prices) as [string, any][]) {
+      if ((info.confidence ?? 0) >= 0.9) established.add(key.split(':')[1].toLowerCase());
+    }
   }
   return established;
 }

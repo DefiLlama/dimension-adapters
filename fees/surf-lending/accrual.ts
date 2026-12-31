@@ -1,8 +1,7 @@
 import { BPS, YEAR_MS, historyTx, orderedReads } from "./history";
-import * as sdk from "@defillama/sdk";
+import { cardanoClient as cardano } from "./client";
 import { decodePlutusData } from "../../helpers/cardano";
 
-const cardano = sdk.chains.cardano;
 type Output = Awaited<ReturnType<typeof cardano.getTxUtxos>>["inputs"][number];
 type Market = {orderAddress: string; poolId: string; vault: string; auth: string; reserveBps: number};
 type Snapshot = {principal: bigint; interest: bigint; reserve: bigint};
