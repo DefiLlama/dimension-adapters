@@ -24,8 +24,8 @@ const HL_BUILDER_FEES_LABEL = "Hyperliquid Builder Code Fees";
 const EXTENDED_BUILDER_NAME = "JUMPER";
 
 // From this day fees are what Jumper's perps fee wallet receives, when Jumper withdraws them from the venues. Earlier days
-// keep the fees each venue reports per trade: they are already stored, so counting their withdrawal would repeat them.
-const WALLET_FEES_START = "2027-01-01";
+// keep the fees each venue reports per trade, so withdrawals of fees earned before this day are counted a second time.
+const WALLET_FEES_START = "2026-12-01";
 const WALLET_FEES_LABEL = "Perps Fees Received";
 
 const chainConfig: Record<string, { start: string; venue?: "hyperliquid" | "lighter" | "extended"; collectsFees?: boolean; lighterAccounts?: LighterAccountConfig[] }> = {
@@ -77,7 +77,7 @@ const adapter: SimpleAdapter = {
   doublecounted: true, // the trades are already counted in the Hyperliquid, Lighter and Extended listings
   methodology: {
     Volume: "Notional volume of perpetual trades placed through Jumper on Hyperliquid, Lighter and Extended.",
-    Fees: "Fees on perpetual trades placed through Jumper. Since 2027-01-01: what Jumper's perps fee wallet receives, counted when the fees are withdrawn from the venues, without Jumper's own transfers between chains. Before: builder code fees on Hyperliquid and partner fees on Lighter, counted per trade.",
+    Fees: "Fees on perpetual trades placed through Jumper. Since 2026-12-01: what Jumper's perps fee wallet receives, counted when the fees are withdrawn from the venues, without Jumper's own transfers between chains. Before: builder code fees on Hyperliquid and partner fees on Lighter, counted per trade.",
     Revenue: "All fees, kept by Jumper.",
     ProtocolRevenue: "All fees, sent to Jumper.",
   },
