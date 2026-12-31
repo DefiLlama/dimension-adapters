@@ -79,7 +79,7 @@ function getFetch(exportConfig: ExportConfig, feesConfig?: ExportFeesConfig): Fe
       }
 
       if (Object.keys(pairs).length > 0) {
-        // one topic-only query filtered by pair below: `targets` costs one eth_getLogs per pair, and avax has 46k pairs
+        // no `targets`: they are queried in small batches (one by one off the indexer), and avax has 46k pairs
         const swapEvents = await options.getLogs({
           noTarget: true,
           eventAbi: factory.version === 2 ? Abis.SwapEvent : Abis.SwapEventV21,

@@ -143,7 +143,7 @@ async function fetch(options: FetchOptions) {
 
     do {
         page++;
-        // 1000 pools per request (the API maximum) instead of the default 50: same pools, same order, same cursors
+        // 1000 is the API maximum, the default is 50
         const currentUrl = nextCursor ? `${url}?limit=1000&after=${nextCursor}` : `${url}?limit=1000`;
         const response: StatsApiResponse = await asyncRetry(
             async () => {

@@ -67,8 +67,7 @@ async function fetchCurve(options: FetchOptions) {
   const curves = new Set<string>(launches.map((log: any) => String(log.curve).toLowerCase()));
   if (!curves.size) return { dailyFees, dailyRevenue, dailySupplySideRevenue };
 
-  // One topic-only query for the window, filtered to our curves here: a `targets` query costs
-  // one eth_getLogs per curve, and there are well over a thousand curves.
+  // Arc is not on our indexer, so `targets` would cost one eth_getLogs per curve
   const trades = await options.getLogs({ noTarget: true, eventAbi: TRADE_EVENT, onlyArgs: false, allowParseFailure: true });
   for (const log of trades) {
     if (!curves.has(String(log.address).toLowerCase())) continue;
@@ -101,8 +100,7 @@ async function fetchGraduatedPool(options: FetchOptions) {
     pairsCreated.map((log: any) => [log.pair.toLowerCase(), [log.token0, log.token1]]),
   );
 
-  // One topic-only query for the window instead of one eth_getLogs per pool; swaps of other
-  // Uniswap V2 forks on Arc share the topic and are dropped by the pairTokens lookup.
+  // Swaps of other Uniswap V2 forks share the topic and are skipped by the pairTokens lookup.
   const swapLogs = await options.getLogs({ noTarget: true, eventAbi: SWAP_EVENT, onlyArgs: false, allowParseFailure: true });
   for (const log of swapLogs) {
     const tokens = pairTokens.get(String(log.address).toLowerCase());

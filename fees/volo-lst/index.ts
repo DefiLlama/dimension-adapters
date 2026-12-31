@@ -11,9 +11,7 @@ const STAKE_POOL =
 const BPS = 10_000;
 const OLD_WINDOW_SECONDS = 10 * 24 * 60 * 60;
 
-// queryEvents pages back from the newest event to the window (~4 requests per day of age across the three types,
-// 394 for a window 100 days back), queryEventsInWindow starts at the window's checkpoint (~35 requests whatever the
-// age), so refills of old windows use the latter.
+// queryEvents pages back from the newest event, so old windows start from their own checkpoint instead
 const getEvents = (eventType: string, options: FetchOptions): Promise<any[]> =>
   options.startTimestamp < Date.now() / 1e3 - OLD_WINDOW_SECONDS
     ? queryEventsInWindow(eventType, options)
