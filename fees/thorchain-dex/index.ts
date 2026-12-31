@@ -23,6 +23,7 @@ const chainConfig: Record<string, { start: string; symbol: string, deadFrom?: st
   [CHAIN.RIPPLE]: { start: '2025-06-04', symbol: 'XRP' },
   [CHAIN.SOLANA]: { start: '2026-02-24', symbol: 'SOL' },
   [CHAIN.TRON]: { start: '2025-10-01', symbol: 'TRON' },
+  [CHAIN.ZEC]: { start: '2026-10-02', symbol: 'ZEC' },
 }
 
 interface Pool {
