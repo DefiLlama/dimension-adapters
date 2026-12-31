@@ -135,6 +135,7 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
 
   // Fetch fees for each market
   await PromisePool.withConcurrency(concurrency)
+    .handleError((error) => { throw error })
     .for(markets)
     .process(async (market: OrderBookDetail) => {
       const [makerFee, takerFee, liquidationFee] = await Promise.all([

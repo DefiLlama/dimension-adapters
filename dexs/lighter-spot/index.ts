@@ -28,6 +28,7 @@ const fetch = async (options: FetchOptions) => {
   options.api.log('Spot markets #', filteredMarkets?.length || 0);
 
   await PromisePool.withConcurrency(5)
+    .handleError((error) => { throw error })
     .for(filteredMarkets)
     .process(async ({ market_id }: any) => {
       const params = {
