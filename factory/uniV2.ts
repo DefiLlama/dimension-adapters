@@ -70,7 +70,7 @@ const configs: Record<string, Record<string, any>> = {
   "qomswap": {
     // Factory from the QomSwap TVL adapter (DefiLlama-Adapters registries/uniswapV2.js, entry 'qomswap-qomx')
     // scanLogsByTopic off: the getLogs override below needs targets and scans by Swap topic itself
-    [CHAIN.QOM_CHAIN]: { factory: QOMSWAP_FACTORY, start: '2026-11-24', fees: 0.003, userFeesRatio: 1, allowReadPairs: true, noStablePairs: true, scanLogsByTopic: false, customLogic: qomswapFees },
+    [CHAIN.QOM_CHAIN]: { factory: QOMSWAP_FACTORY, start: '2026-11-24', fees: 0.003, userFeesRatio: 1, revenueRatio: 0, protocolRevenueRatio: 0, holdersRevenueRatio: 0, allowReadPairs: true, noStablePairs: true, scanLogsByTopic: false, customLogic: qomswapFees },
   },
   "blotswap-v2": {
     // Factory: https://blot.wtf/docs/contracts, fee split: https://blot.wtf/docs/fees
