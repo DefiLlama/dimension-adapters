@@ -230,10 +230,18 @@ const getSwaps = async (
         ? decodeAddress(topics[1]) === pool.address
         : topics[2] === saleRecipient,
     );
+
+    if (!transfers.length) {
+      // Some collections don't log transfers. Every swap is for at least one NFT
+      console.warn(
+        `sudoswap-v1: missing transfer logs, counting as one NFT for swap ${log.transactionHash}`,
+      );
+    }
+
     return {
       pool,
       isBuy,
-      nftCount: swappedNfts.length,
+      nftCount: transfers.length ? swappedNfts.length : 1,
       ...applyStateUpdates(poolStates[pool.address], earlierPoolLogs),
     };
   });
