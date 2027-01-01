@@ -358,45 +358,34 @@ async function fetchV5_V6Vol({ api, getLogs }: FetchOptions, dailyVolume: Balanc
     rawVols.push({ token, rawFloat: input.toString() })
   })
 
-  // convert the set to list for indexing
-  const tokenList = Array.from(tokenSet);
+  if (!rawVols.length) return
 
-  // get decimals of the tokens
+  // some tokens do not implement decimals. keep the token with each conversion.
+  const tokens = Array.from(tokenSet)
   const decimals = await api.multiCall({
     permitFailure: true,
     abi: 'uint8:decimals',
-    calls: tokenList.map((target) => ({ target })),
-  });
-
-  // keep only rawVols whose token has a resolved decimals value, and keep the
-  // filtered array itself (not the original rawVols) so `vols[i]` always lines
-  // up with `validRawVols[i]` below - indexing back into the unfiltered rawVols
-  // after a filter silently mis-attributes every entry past the first drop.
-  const validRawVols = rawVols.filter((rawVol) => {
-    const index = tokenList.indexOf(rawVol.token);
-    return index > -1 && typeof decimals[index] !== 'undefined' && decimals[index] !== null
+    calls: tokens.map(target => ({ target })),
   })
+  const byToken = new Map(tokens.map((token, i) => [token, decimals[i]]))
+  const trades = rawVols.filter(({ token }) => byToken.get(token) != null)
+  if (!trades.length) return
 
-  // format the floats to actual token value
+  // a failed conversion for a supported token would undercount the whole window
   const vols = await api.multiCall({
-    permitFailure: true,
     target: floats[api.chain],
     abi: ABI_V5_V6.float.toFixedDecimalLossy,
-    calls: validRawVols.map((rawVol) => ({
-      params: [rawVol.rawFloat, decimals[tokenList.indexOf(rawVol.token)]]
+    calls: trades.map(({ token, rawFloat }) => ({
+      params: [rawFloat, byToken.get(token)]
     })),
-  });
-
-  // add vols
-  vols.forEach((vol, i) => {
-    if (!vol) return // skip error results
-    dailyVolume.add(validRawVols[i].token, vol[0].toString())
   })
+
+  vols.forEach((vol, i) => dailyVolume.add(trades[i].token, vol[0].toString()))
 }
 
 const fetchVolume: FetchV2 = async function (options: FetchOptions) {
   const dailyVolume = options.createBalances()
-  await Promise.allSettled([
+  await Promise.all([
     fetchV3Vol(options, dailyVolume),
     fetchV4Vol(options, dailyVolume),
     fetchV5_V6Vol(options, dailyVolume),
