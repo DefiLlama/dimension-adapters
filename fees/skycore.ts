@@ -21,7 +21,8 @@ const REWARD_SWAPPERS = [
 // (fixed at deploy); the rest goes to the depositor, in USDC and/or AERO
 const POSITION_SETTLED_EVENT =
   "event PositionSettled(uint256 indexed tokenId, uint32 indexed roundId, uint256 grossUsdc, uint256 feeUsdc, uint256 paidUsdc, uint256 aero)";
-// fee is in tokenOut and already taken out of amountOut, so it is not part of grossUsdc
+// fee is in tokenOut. On a reward sale it is taken before the USDC reaches the vault, so grossUsdc does not include it.
+// On the conversion of a round's USDC to AERO (payouts in AERO) it comes out of USDC that grossUsdc already counts
 const SWAPPED_EVENT =
   "event Swapped(address indexed caller, address indexed tokenIn, address indexed tokenOut, uint256 amountIn, uint256 amountOut, uint256 fee, address router)";
 
@@ -42,9 +43,11 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   }
 
   const swaps = await options.getLogs({ targets: REWARD_SWAPPERS, eventAbi: SWAPPED_EVENT });
-  for (const { tokenOut, fee } of swaps) {
-    dailyFees.add(tokenOut, fee, METRIC.SWAP_FEES);
+  for (const { tokenIn, tokenOut, fee } of swaps) {
     dailyRevenue.add(tokenOut, fee, METRIC.SWAP_FEES);
+    if (tokenIn.toLowerCase() === ADDRESSES.base.USDC.toLowerCase())
+      dailySupplySideRevenue.add(tokenOut, -fee, LABELS.REWARDS_TO_DEPOSITORS); // already in grossUsdc, paid by the depositors' share
+    else dailyFees.add(tokenOut, fee, METRIC.SWAP_FEES);
   }
 
   return {
@@ -57,21 +60,22 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
 
 const REVENUE_BREAKDOWN = {
   [METRIC.PERFORMANCE_FEES]: "15% of each NFT's share of the round, paid to the Skycore treasury in USDC.",
-  [METRIC.SWAP_FEES]: "0.15% routing fee on the reward sales, paid to the Skycore treasury.",
+  [METRIC.SWAP_FEES]: "0.15% routing fee on the reward sales and on the conversion to AERO, paid to the Skycore treasury.",
 };
 
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
+  allowNegativeValue: true, // the USDC to AERO conversion fee (a few cents) can fall in an earlier hour than the settlement it belongs to
   doublecounted: true, // the pool fees and incentives are also counted on Aero, which pays them to its voters
   chains: [CHAIN.BASE],
   start: "2026-12-10", // Skyvault V3.2 deployment; the first round settled on 2026-12-17
   fetch,
   methodology: {
     Fees: "Rewards earned by the sAERO vote NFTs in Skyvault (pool fees and voting incentives), valued at the USDC they were sold for and counted when a round settles, about once a week, plus the routing fee on those sales.",
-    Revenue: "15% performance fee on the settled rewards plus the 0.15% routing fee on reward sales.",
+    Revenue: "15% performance fee on the settled rewards plus the 0.15% routing fee on reward sales and on the conversion to AERO for payouts in AERO.",
     ProtocolRevenue: "All revenue goes to the Skycore treasury.",
-    SupplySideRevenue: "The settled rewards after the 15% fee, paid to the depositors in USDC or AERO.",
+    SupplySideRevenue: "The settled rewards after the 15% fee and the routing fee on the conversion to AERO, paid to the depositors in USDC or AERO.",
   },
   breakdownMethodology: {
     Fees: {
@@ -81,7 +85,7 @@ const adapter: SimpleAdapter = {
     Revenue: REVENUE_BREAKDOWN,
     ProtocolRevenue: REVENUE_BREAKDOWN,
     SupplySideRevenue: {
-      [LABELS.REWARDS_TO_DEPOSITORS]: "The rewards left after the 15% performance fee, paid to the depositors in USDC or AERO.",
+      [LABELS.REWARDS_TO_DEPOSITORS]: "The rewards left after the 15% performance fee and the routing fee on the conversion to AERO, paid to the depositors in USDC or AERO.",
     },
   },
 };
