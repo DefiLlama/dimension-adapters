@@ -182,6 +182,18 @@ const applyStateUpdates = (state: PoolState, logs: Log[]) => {
   }, state);
 };
 
+// Given a pool's state before a swap, and its logs during the swap, returns the state the swap was priced with
+const getPoolStateFromSwap = (stateBefore: PoolState, logs: Log[]) => {
+  const stateAfter = applyStateUpdates(stateBefore, logs);
+  // The last price change is the swap's own, unless the pool has no delta, where swaps don't move the price.
+  const swapPriceIndex = logs
+    .map(({ topics }) => topics[0])
+    .lastIndexOf(SPOT_PRICE_CHANGED_TOPIC);
+  return swapPriceIndex === -1 || stateAfter.delta === 0n
+    ? stateAfter
+    : applyStateUpdates(stateBefore, logs.slice(0, swapPriceIndex));
+};
+
 const getSwaps = async (
   options: FetchOptions,
   pools: Pool[],
@@ -224,14 +236,15 @@ const getSwaps = async (
     const logsBeforeSwap = logs.slice(0, swapStartIndex);
     const logsDuringSwap = logs.slice(swapStartIndex, i);
 
-    // Swaps never change the fee or owner, so these changes always came before the swap.
-    const feeAndOwnerChanges = logsDuringSwap.filter(({ topics }) =>
-      [FEE_CHANGED_TOPIC, OWNER_CHANGED_TOPIC].includes(topics[0]),
+    const stateBeforeSwap = applyStateUpdates(
+      poolStates[pool.address],
+      logsBeforeSwap.filter(({ address }) => address === pool.address),
     );
-    const earlierPoolLogs = [...logsBeforeSwap, ...feeAndOwnerChanges].filter(
-      ({ address }) => address === pool.address,
+    const state = getPoolStateFromSwap(
+      stateBeforeSwap,
+      logsDuringSwap.filter(({ address }) => address === pool.address),
     );
-    const state = applyStateUpdates(poolStates[pool.address], earlierPoolLogs);
+
     const transfers = logsDuringSwap.filter(
       ({ address }) => address === pool.nft,
     );

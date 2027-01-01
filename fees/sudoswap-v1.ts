@@ -27,7 +27,7 @@ const fetch = async (options: FetchOptions): Promise<FetchResultFees> => {
   return {
     dailyFees,
     dailyRevenue,
-    dailyProtocolRevenue: dailyRevenue,
+    dailyProtocolRevenue: dailyRevenue.clone(),
     dailySupplySideRevenue,
   };
 };
