@@ -5,12 +5,14 @@ import { getTrades } from "../helpers/sudoswap-v1";
 const fetch = async (options: FetchOptions) => {
   const trades = await getTrades(options);
   const dailyVolume = options.createBalances();
-  trades.forEach(({ token, volume }) => dailyVolume.add(token, volume));
+  trades
+    .filter(({ isSelfTrade }) => !isSelfTrade)
+    .forEach(({ token, volume }) => dailyVolume.add(token, volume));
   return { dailyVolume };
 };
 
 const methodology = {
-  Volume: "Total value of NFTs traded in Sudoswap v1 pools before seller fees are deducted",
+  Volume: "Total value of NFTs traded in Sudoswap v1 pools before seller fees are deducted. Excludes self-trades (a pool's owner trading with their own pool)",
 };
 
 export default {

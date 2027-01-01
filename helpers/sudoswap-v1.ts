@@ -35,6 +35,7 @@ type Pool = {
   nft: string;
   bondingCurve: string;
   token: string;
+  owner: string;
 };
 type Log = {
   address: string;
@@ -68,16 +69,18 @@ const getPools = async ({ toApi }: FetchOptions, addresses: string[]) => {
     permitFailure: true,
   });
   const calls = addresses.filter((_, i) => isPair[i]);
-  const [nfts, bondingCurves, tokens] = await Promise.all([
+  const [nfts, bondingCurves, tokens, owners] = await Promise.all([
     toApi.multiCall({ abi: "address:nft", calls }),
     toApi.multiCall({ abi: "address:bondingCurve", calls }),
     toApi.multiCall({ abi: "address:token", calls, permitFailure: true }),
+    toApi.multiCall({ abi: "address:owner", calls }),
   ]);
   return calls.map((address, i) => ({
     address,
     nft: nfts[i].toLowerCase(),
     bondingCurve: bondingCurves[i],
     token: tokens[i] ?? nullAddress, // ETH pools have no token
+    owner: owners[i].toLowerCase(),
   })) satisfies Pool[];
 };
 
@@ -231,6 +234,11 @@ const getSwaps = async (
         : topics[2] === saleRecipient,
     );
 
+    // The trader is whoever received the bought NFTs or sent the sold ones.
+    const isSelfTrade = swappedNfts.some(
+      ({ topics }) => decodeAddress(topics[isBuy ? 2 : 1]) === pool.owner,
+    );
+
     if (!transfers.length) {
       // Some collections don't log transfers. Every swap is for at least one NFT
       console.warn(
@@ -242,6 +250,7 @@ const getSwaps = async (
       pool,
       isBuy,
       nftCount: transfers.length ? swappedNfts.length : 1,
+      isSelfTrade,
       ...applyStateUpdates(poolStates[pool.address], earlierPoolLogs),
     };
   });
@@ -286,7 +295,7 @@ export const getTrades = async (options: FetchOptions) => {
       })),
     });
 
-    return sameSideSwaps.map(({ pool, nftCount, fee }, i) => {
+    return sameSideSwaps.map(({ pool, nftCount, fee, isSelfTrade }, i) => {
       const { errorCode, amount } = prices[i];
       if (Number(errorCode) !== 0) {
         throw new Error(
@@ -301,6 +310,7 @@ export const getTrades = async (options: FetchOptions) => {
         token: pool.token,
         volume: isBuy ? price + lpFee + protocolFee : price,
         lpFee,
+        isSelfTrade,
       };
     });
   };
