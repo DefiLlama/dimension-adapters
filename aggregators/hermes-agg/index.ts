@@ -67,17 +67,24 @@ const fetch = async (options: FetchOptions) => {
         AND timestamp < from_unixtime(${options.endTimestamp})
     ),
     priced AS (
-      SELECT m.tx_id, m.mint, m.amount, p.price
+      SELECT m.tx_id, m.hour, m.mint, m.amount, p.price
       FROM moves m
       LEFT JOIN day_prices p ON p.contract_address = m.mint AND p.timestamp = m.hour
       WHERE m.amount <> 0
     ),
-    -- prices.hour is filled forward for every token Dune prices, so a priced token missing an hour means Dune is behind
+    first_priced AS (
+      SELECT contract_address, min(timestamp) AS first_hour
+      FROM day_prices
+      GROUP BY 1
+    ),
+    -- prices.hour is filled forward from a token's first priced hour, so a missing hour after that means Dune is behind.
+    -- Before that hour the token simply had no price yet: it counts as $0 like an unpriced token.
     lagged AS (
       SELECT count(*) AS n
-      FROM priced
-      WHERE price IS NULL
-        AND mint IN (SELECT contract_address FROM day_prices)
+      FROM priced q
+      JOIN first_priced f ON f.contract_address = q.mint
+      WHERE q.price IS NULL
+        AND q.hour >= f.first_hour
     ),
     -- A token Dune never prices counts as $0; GREATEST below then takes the swap's priced side
     per_tx AS (
@@ -92,6 +99,7 @@ const fetch = async (options: FetchOptions) => {
       (SELECT SUM(GREATEST(out_usd, in_usd)) FROM per_tx) AS volume,
       (SELECT count(*) FROM per_tx WHERE GREATEST(out_usd, in_usd) = 0) AS unpriced_txs,
       (SELECT n FROM lagged) AS lagged_moves,
+      (SELECT count(*) FROM txs t WHERE NOT EXISTS (SELECT 1 FROM activity a WHERE a.tx_id = t.tx_id)) AS missing_activity,
       (SELECT to_unixtime(max(block_time)) FROM solana.transactions WHERE TIME_RANGE) AS last_block,
       (SELECT to_unixtime(max(timestamp)) FROM day_prices WHERE contract_address = from_base58('${ADDRESSES.solana.SOL}')) AS last_price_hour
   `);
@@ -103,8 +111,11 @@ const fetch = async (options: FetchOptions) => {
   // A NULL volume on a fully indexed day is a real zero: no Hermes swaps that day.
   if (row.last_block == null || Number(row.last_block) < options.endTimestamp - DUNE_COVERAGE_SLACK)
     throw new Error(`hermes-agg: Dune has not indexed Solana up to ${new Date(options.endTimestamp * 1e3).toISOString()} yet`);
+  // Volume comes from solana.account_activity: every successful transaction pays a fee, so each marked one must have rows there
+  if (Number(row.missing_activity) > 0)
+    throw new Error(`hermes-agg: ${row.missing_activity} Hermes swaps on ${options.dateString} have no account activity in Dune yet`);
 
-  // Dune must have priced the window's last hour, and every token it prices must have a price at each hour it moved,
+  // Dune must have priced the window's last hour, and every token it prices must have a price at each hour it moved from its first priced hour on,
   // so price lag throws instead of storing an undercount
   if (row.last_price_hour == null || Number(row.last_price_hour) < options.endTimestamp - 3600)
     throw new Error(`hermes-agg: Dune has no hourly prices up to ${new Date(options.endTimestamp * 1e3).toISOString()} yet`);
