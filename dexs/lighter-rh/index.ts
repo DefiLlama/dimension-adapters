@@ -1,7 +1,7 @@
 import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { httpGet, fetchURLAutoHandleRateLimit } from "../../utils/fetchURL";
-import PromisePool from "@supercharge/promise-pool";
+import { sleep } from "../../utils/utils";
 
 const chainConfig: Record<string, { api: string; start: string }> = {
   [CHAIN.ROBINHOOD]: {
@@ -23,25 +23,22 @@ const fetch = async (options: FetchOptions) => {
   const filteredMarkets = markets.order_books.filter(({ market_type }: any) => market_type === 'perp');
   options.api.log('Perp markets #', filteredMarkets?.length || 0);
 
-  await PromisePool.withConcurrency(1)
-    .handleError((error) => { throw error })
-    .for(filteredMarkets)
-    .process(async ({ market_id }: any) => {
-      const params = {
-        market_id,
-        resolution: "1d",
-        start_timestamp: start,
-        end_timestamp: start + 1,
-        count_back: 1,
-      }
-      const url = `${api}/candles?${new URLSearchParams(params as any).toString()}`;
-      const data = await fetchURLAutoHandleRateLimit(url);
+  // One request at a time, 750ms apart: Lighter allows 80 candle requests a minute per IP (weight 300 of 24,000) and
+  // answers 429 above that, https://docs.lighter.xyz/developers/reference/rate-limits. A market that fails throws.
+  for (const { market_id } of filteredMarkets) {
+    const params = {
+      market_id,
+      resolution: "1d",
+      start_timestamp: start,
+      end_timestamp: start + 1,
+      count_back: 1,
+    }
+    const url = `${api}/candles?${new URLSearchParams(params as any).toString()}`;
+    const data = await fetchURLAutoHandleRateLimit(url);
 
-      const candle = data?.c?.[0];
-      if (!candle) return;
-
-        dailyVolume += Number(candle.V || 0); // already in $;
-      });
+    dailyVolume += Number(data?.c?.[0]?.V || 0); // already in $
+    await sleep(750);
+  }
 
   return { dailyVolume, };
 };

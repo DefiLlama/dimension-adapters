@@ -2,13 +2,14 @@ import { FetchOptions, FetchResultV2, SimpleAdapter } from '../../adapters/types
 import { CHAIN } from '../../helpers/chains'
 import { METRIC } from '../../helpers/metrics'
 import fetchURL from '../../utils/fetchURL'
-import PromisePool from '@supercharge/promise-pool'
+import { sleep } from '../../utils/utils'
 
 const TREASURY_ACCOUNT_INDEX = 0
 const MAX_TRADES_PER_REQUEST = 100
 const BUYBACK_MARKET_INDEX = 2049
 const MAX_TRADE_PAGES = 600
 const API_BASE = 'https://mainnet.zklighter.elliot.ai/api/v1'
+// exchangeMetrics weighs 120 of the 24,000 Lighter allows per minute per IP: https://docs.lighter.xyz/developers/reference/rate-limits
 const RATE_LIMIT_PER_MINUTE = 200
 
 interface MarketTrade {
@@ -122,39 +123,27 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
   // Get all active perp markets
   const markets = await getActivePerpMarkets(options.api)
   
-  // Calculate concurrency based on rate limit
-  // 3 fee types per market, 200 requests per minute limit
-  const concurrency = 1
-  const batchSize = concurrency
-  const delayBetweenBatches = 60000 / (RATE_LIMIT_PER_MINUTE / 3) * batchSize // milliseconds
-  
+  // 3 fee types per market, then a pause that keeps the requests within the rate limit
+  const delayBetweenMarkets = 60000 / (RATE_LIMIT_PER_MINUTE / 3) // milliseconds
+
   let totalMakerFee = 0
   let totalTakerFee = 0
   let totalLiquidationFee = 0
-  let processedCount = 0
 
-  // Fetch fees for each market
-  await PromisePool.withConcurrency(concurrency)
-    .handleError((error) => { throw error })
-    .for(markets)
-    .process(async (market: OrderBookDetail) => {
-      const [makerFee, takerFee, liquidationFee] = await Promise.all([
-        fetchExchangeMetricByMarket('maker_fee', market.symbol, options.startOfDay),
-        fetchExchangeMetricByMarket('taker_fee', market.symbol, options.startOfDay),
-        fetchExchangeMetricByMarket('liquidation_fee', market.symbol, options.startOfDay),
-      ])
+  // Fetch fees for each market, one market at a time; a market that fails throws
+  for (const market of markets) {
+    const [makerFee, takerFee, liquidationFee] = await Promise.all([
+      fetchExchangeMetricByMarket('maker_fee', market.symbol, options.startOfDay),
+      fetchExchangeMetricByMarket('taker_fee', market.symbol, options.startOfDay),
+      fetchExchangeMetricByMarket('liquidation_fee', market.symbol, options.startOfDay),
+    ])
 
-      totalMakerFee += makerFee
-      totalTakerFee += takerFee
-      totalLiquidationFee += liquidationFee
-      
-      processedCount++
-      
-      // Add delay after each batch to respect rate limits
-      if (processedCount % batchSize === 0 && processedCount < markets.length) {
-        await new Promise(resolve => setTimeout(resolve, delayBetweenBatches))
-      }
-    })
+    totalMakerFee += makerFee
+    totalTakerFee += takerFee
+    totalLiquidationFee += liquidationFee
+
+    await sleep(delayBetweenMarkets)
+  }
 
   // Fetch global fees once
   const [totalTransferFee, totalWithdrawFee] = await Promise.all([
