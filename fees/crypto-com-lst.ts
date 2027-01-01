@@ -9,6 +9,13 @@ const STAKE_POOL_WITHDRAW_AUTHORITY = "GiqwVAud4dH939qajy4F33Cht84kzutxJnGHez4ur
 const LST_FEE_TOKEN_ACCOUNT = "EJFWuuqatTzwmL4oh4XrwtFHL4twbnAqSfdQRzkLxArT";
 const LST_MINT = 'CDCSoLckzozyktpAp9FWT3w92KFJVEUxAU7cNu2Jn3aX';
 
+const CDCETH_FEE_RATE = 0.15; // commission on ETH staking rewards
+
+const LABELS = {
+  CRYPTO_COM: 'Staking Rewards To Crypto.com',
+  STAKERS: 'Staking Rewards To Stakers',
+};
+
 const chainConfig = {
   [CHAIN.SOLANA]: { start: '2025-03-31' },
   [CHAIN.CRONOS]: { start: '2024-02-01' },
@@ -49,10 +56,16 @@ const fetch = async (options: FetchOptions) => {
     const totalSupply = await options.fromApi.call({ target: token, abi: "uint256:totalSupply" });
     const exchangeRateBefore = await options.fromApi.call({ target: token, abi: "uint256:exchangeRate" });
     const exchangeRateAfter = await options.toApi.call({ target: token, abi: "uint256:exchangeRate" });
-    const df = (totalSupply * (exchangeRateAfter - exchangeRateBefore)) / 1e18 // 15% is the commission for staked ETH
-    // exchangeRate is ETH per CDCETH, so the rewards are ETH amounts
-    dailyFees.addTokenVannila(`${CHAIN.ETHEREUM}:${ADDRESSES.null}`, Number(df), METRIC.STAKING_REWARDS)
-    dailyRevenue.addTokenVannila(`${CHAIN.ETHEREUM}:${ADDRESSES.null}`, Number(df) * 0.15)
+    // exchangeRate is ETH per CDCETH and already net of the commission: https://crypto.com/document/cdceth_whitepaper
+    const stakersRewards = (totalSupply * (exchangeRateAfter - exchangeRateBefore)) / 1e18
+    const totalRewards = stakersRewards / (1 - CDCETH_FEE_RATE)
+    const eth = `${CHAIN.ETHEREUM}:${ADDRESSES.null}`
+    const dailySupplySideRevenue = options.createBalances();
+    dailyFees.addTokenVannila(eth, totalRewards, METRIC.STAKING_REWARDS)
+    dailyRevenue.addTokenVannila(eth, totalRewards * CDCETH_FEE_RATE, LABELS.CRYPTO_COM)
+    dailySupplySideRevenue.addTokenVannila(eth, stakersRewards, LABELS.STAKERS)
+
+    return { dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue, dailySupplySideRevenue }
   } else {
     throw new Error(`Chain ${options.chain} not supported`);
   }
@@ -68,12 +81,22 @@ const methodology = {
   Fees: 'Staking rewards from staked ETH and SOL on Crypto.com EARN Product, including Jito MEV tips claimed by the SOL pool',
   Revenue: 'Includes withdrawal fees and management fees collected by fee collector',
   ProtocolRevenue: 'Revenue going to treasury/team',
+  SupplySideRevenue: 'ETH staking rewards left to CDCETH holders, 85% of the total. Not reported for SOL.',
 }
 
 const breakdownMethodology = {
   Fees: {
     [METRIC.STAKING_REWARDS]: 'Staking rewards from staked ETH and SOL on Crypto.com EARN Product',
     [METRIC.MEV_REWARDS]: "Jito MEV tips claimed by the SOL pool's stake accounts",
+  },
+  Revenue: {
+    [LABELS.CRYPTO_COM]: '15% commission on ETH staking rewards.',
+  },
+  ProtocolRevenue: {
+    [LABELS.CRYPTO_COM]: '15% commission on ETH staking rewards.',
+  },
+  SupplySideRevenue: {
+    [LABELS.STAKERS]: '85% of ETH staking rewards, left to CDCETH holders through the exchange rate.',
   },
 }
 
