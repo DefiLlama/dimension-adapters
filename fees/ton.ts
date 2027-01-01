@@ -1,42 +1,56 @@
-import { Dependencies, SimpleAdapter } from "../adapters/types";
+import { FetchOptions, ProtocolType, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
-import { FetchOptions } from "../adapters/types";
-import { ProtocolType } from "../adapters/types";
-import { queryAllium } from "../helpers/allium";
+import { METRIC } from "../helpers/metrics";
+import { getDateString } from "../helpers/utils";
+import { httpGet } from "../utils/fetchURL";
+
+const BURNED = "Burned Transaction Fees";
+const VALIDATORS = "Transaction Fees To Validators";
 
 const fetch = async (options: FetchOptions) => {
+  const { dateString, startOfDay } = options;
+  const to = getDateString(startOfDay + 86400);
+  const { network, chain } = await httpGet(`https://stats.ton.org/api/v1/chain?from=${dateString}&to=${to}`);
+  const day = chain?.[0];
+  if (network !== "mainnet" || chain?.length !== 1 || day?.day !== dateString || day.is_partial !== 0) {
+    throw new Error(`Missing or incomplete TON data for ${dateString}`);
+  }
+  if (typeof day.fees_nanoton !== "string" || !/^\d+$/.test(day.fees_nanoton)) {
+    throw new Error(`Invalid TON fees for ${dateString}`);
+  }
 
-  const query = `
-    SELECT 
-    SUM(total_fees) AS tx_fees
-    FROM ${options.chain}.raw.transactions
-    WHERE utime >= TO_TIMESTAMP_NTZ(${options.startTimestamp})
-    AND utime < TO_TIMESTAMP_NTZ(${options.endTimestamp})
-  `;
-  const res = await queryAllium(query);
-
+  // The chain total includes the forwarding fees collected when internal messages arrive.
   const dailyFees = options.createBalances();
-  dailyFees.addGasToken(res[0].tx_fees);
-  const dailyRevenue = dailyFees.clone(0.5) // burn 50% of fees
+  dailyFees.addGasToken(day.fees_nanoton, METRIC.TRANSACTION_GAS_FEES);
 
+  // Config 5 burns half the fees. burned_nanoton also includes direct transfers to the burn address.
+  // https://docs.ton.org/foundations/config#param-5-burning-configuration
+  const dailyRevenue = dailyFees.clone(0.5, BURNED);
   return {
     dailyFees,
     dailyRevenue,
-    dailyHoldersRevenue: dailyRevenue
-  }
-}
+    dailyHoldersRevenue: dailyRevenue.clone(),
+    dailySupplySideRevenue: dailyFees.clone(0.5, VALIDATORS),
+  };
+};
 
 const adapter: SimpleAdapter = {
   version: 1,
   fetch,
   chains: [CHAIN.TON],
-  isExpensiveAdapter: true,
+  start: "2024-09-24", // First day of the published TON fee series.
   protocolType: ProtocolType.CHAIN,
-  dependencies: [Dependencies.ALLIUM],
   methodology: {
-    Fees: 'Transaction fees paid by users',
-    Revenue: 'Amount of 50% TON transaction fees that were burned',
-    HoldersRevenue: 'Amount of 50% TON transaction fees that were burned',
+    Fees: "Fees paid for TON transactions, including message forwarding.",
+    Revenue: "TON burns 50% of transaction and message fees.",
+    HoldersRevenue: "Burning half of transaction and message fees reduces the token supply.",
+    SupplySideRevenue: "Validators receive 50% of transaction and message fees, excluding block rewards.",
+  },
+  breakdownMethodology: {
+    Fees: { [METRIC.TRANSACTION_GAS_FEES]: "Transaction and message import fees collected across TON." },
+    Revenue: { [BURNED]: "Half of the fees collected by the network are burned." },
+    HoldersRevenue: { [BURNED]: "Transaction fees burned to reduce supply." },
+    SupplySideRevenue: { [VALIDATORS]: "Fees paid to validators, excluding block rewards." },
   },
 };
 
