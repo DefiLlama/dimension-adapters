@@ -33,18 +33,28 @@ const EVM_TREASURY = [
   "0x05d9f7a3d68f70ac571bafd3665ceda76a492f26", // until 2026-08
 ];
 
-type EvmConfig = {
+type ChainConfig = {
+  /** Bridge contract, or program on Solana */
   bridge: string;
+  /** Omitted where the first date is not confirmed */
   start?: string;
   /** Tokens accepted by Smart Deposit Addresses on the chain. Omitted where they are not offered. */
   sdaTokens?: string[];
+  /** Tron: wallet that activates Smart Deposit Addresses */
+  sdaActivator?: string;
+  /** Solana: fee payer of every Smart Deposit Address sweep */
+  sweeper?: string;
+  /** Solana: operators that sign user payouts */
+  payoutSigners?: string[];
+  /** Solana: mint -> owner of the pool's token account */
+  poolAuthorities?: Record<string, string>;
 };
 
 const USDE_OFT = "0x5d3a1Ff2b6BAb83b63cd9AD0787074081a52ef34"; // same address on every chain but ethereum
 const WBTC_OFT = "0x0555E30da8f98308EdB960aa94C0Db47230d2B9c";
 const ZCHF_CCIP = "0xD4dD9e2F021BB459D5A5f6c24C12fE09c5D45553";
 
-const evmConfig: Record<string, EvmConfig> = {
+const chainConfig: Record<string, ChainConfig> = {
   [CHAIN.ETHEREUM]: {
     bridge: "0xbca3039a18c0d2f2f84ba8a028c67290bc045afa", start: "2025-01-26",
     sdaTokens: [
@@ -177,32 +187,35 @@ const evmConfig: Record<string, EvmConfig> = {
   [CHAIN.OP_BNB]: { bridge: "0x2b4553122d960ca98075028d68735cc6b15deeb5", start: "2024-11-02" },
   [CHAIN.ZIRCUIT]: { bridge: "0x5e023c31e1d3dcd08a1b3e8c96f6ef8aa8fcacd1", start: "2025-01-15" },
   [CHAIN.SONIC]: { bridge: "0x5e023c31e1d3dcd08a1b3e8c96f6ef8aa8fcacd1", start: "2025-02-10" },
+  [CHAIN.TRON]: {
+    bridge: "TT3kgJohTQJNKDUWwTxtRDMHNNWNvNG3i4",
+    // On Tron each Smart Deposit Address signs its own sweep, so the sender is different every time. This wallet activates an
+    // address with a 1 sun TRX transfer before its first sweep, which is what tells these addresses from any other sender.
+    sdaActivator: "TSF6tq1yqfKbsaU1VyyU1fhV7VRRPi1YNN",
+  },
+  [CHAIN.SOLANA]: {
+    bridge: "FCW1uBM3pZ7fQWvEL9sxTe4fNiH41bu9DWX4ErTZ6aMq",
+    sweeper: "J3Xa63xLyBJ9kY3q5FV48sgU8cyAC7GDzB2kM2eahZGg",
+    payoutSigners: ["Rhi6uMjPU4h1QYgDzmg4oHjtwp5BYFQP7D4147Nh7AG", "RhiPo2W6qLxFsRkZka4vxtvn9uXLc8ET8JhhRrmTyU6"],
+    // PDA of [bridge, mint, "authority"] for each supported mint, bridge being the PDA of ["rhino_bridge"]
+    poolAuthorities: {
+      "HzwqbKZw8HxMN6bF2yFZNrht3c2iXXzpKcFu7uBEDKtr": "CVcsSs5KizRbLWAGwpDBVsXwGF5PBASa4VT3L5VESxBk", // EURC
+      "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo": "4tqcXWrksQzJG2jYNgyGTWKKvDz77gbry12A2a2yPaHk", // PYUSD
+      "USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB": "5t7FAn6b39PkArfKf6fawMNoViPK33PZvz88x9SgCBs8", // USD1
+      "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v": "5syTZbCnfXPbAAFFSjUJ7HRn7nLfyitfscgaARxMhAsi", // USDC
+      "2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH": "GQeLLaeUSm9Mw2xYDXSkxsqjUc1ZpvX3eEB2k7ugw5St", // USDG
+      "USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA": "AcARaLpKbTap33vF9FB82f3gQbb8PnzrW9whTjRvVu6t", // USDS
+      "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB": "8VjFPbQQ2R1WdFDPv8wjQ9W9j9JZknEKpN4yDDRyXt28", // USDT
+      "DEkqHyPN7GMRJ5cArtQFAWefqbZb33Hyf6s5iCwjEonT": "EqAbGk4SNzBPggvm7uwGKzQAm5S5TR87aUNNE2Md8BUh", // USDe
+    },
+  },
   // apechain (0x5e023c31e1d3dcd08a1b3e8c96f6ef8aa8fcacd1), cronos_zkevm (0xdd6a084b563731be8ed039df29fa73bebdaaea2c): no recorded volume
   // starknet, paradex, ton, stellar, bitcoin: non-EVM, need their own source
 };
 
-const TRON_BRIDGE = "TT3kgJohTQJNKDUWwTxtRDMHNNWNvNG3i4";
-// On Tron each Smart Deposit Address signs its own sweep, so the sender is different every time. This wallet activates an
-// address with a 1 sun TRX transfer before its first sweep, which is what tells these addresses from any other sender.
-const TRON_SDA_ACTIVATOR = "TSF6tq1yqfKbsaU1VyyU1fhV7VRRPi1YNN";
-
-const SOLANA_PROGRAM = "FCW1uBM3pZ7fQWvEL9sxTe4fNiH41bu9DWX4ErTZ6aMq";
-const SOLANA_SWEEPER = "J3Xa63xLyBJ9kY3q5FV48sgU8cyAC7GDzB2kM2eahZGg"; // fee payer of every sweep
-const SOLANA_PAYOUT_SIGNERS = ["Rhi6uMjPU4h1QYgDzmg4oHjtwp5BYFQP7D4147Nh7AG", "RhiPo2W6qLxFsRkZka4vxtvn9uXLc8ET8JhhRrmTyU6"];
-// anchor discriminators, sha256("global:<name>")[0..8]; both take the u64 amount as their first argument
+// Solana anchor discriminators, sha256("global:<name>")[0..8]; both take the u64 amount as their first argument
 const DEPOSIT_WITH_ID = "df4896c2bef5f58f"; // accounts: bridge, pool, pool authority, depositor, mint, ...
 const WITHDRAW = "b712469c946da122"; // accounts: bridge, pool, pool authority, operator storage, recipient, operator, mint, ...
-// owner of the pool's token account for each supported mint: PDA of [bridge, mint, "authority"], bridge being the PDA of ["rhino_bridge"]
-const SOLANA_POOL_AUTHORITIES: Record<string, string> = {
-  "HzwqbKZw8HxMN6bF2yFZNrht3c2iXXzpKcFu7uBEDKtr": "CVcsSs5KizRbLWAGwpDBVsXwGF5PBASa4VT3L5VESxBk", // EURC
-  "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo": "4tqcXWrksQzJG2jYNgyGTWKKvDz77gbry12A2a2yPaHk", // PYUSD
-  "USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB": "5t7FAn6b39PkArfKf6fawMNoViPK33PZvz88x9SgCBs8", // USD1
-  "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v": "5syTZbCnfXPbAAFFSjUJ7HRn7nLfyitfscgaARxMhAsi", // USDC
-  "2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH": "GQeLLaeUSm9Mw2xYDXSkxsqjUc1ZpvX3eEB2k7ugw5St", // USDG
-  "USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA": "AcARaLpKbTap33vF9FB82f3gQbb8PnzrW9whTjRvVu6t", // USDS
-  "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB": "8VjFPbQQ2R1WdFDPv8wjQ9W9j9JZknEKpN4yDDRyXt28", // USDT
-  "DEkqHyPN7GMRJ5cArtQFAWefqbZb33Hyf6s5iCwjEonT": "EqAbGk4SNzBPggvm7uwGKzQAm5S5TR87aUNNE2Md8BUh", // USDe
-};
 
 const pad = (address: string) => ethers.zeroPadValue(address.toLowerCase(), 32);
 
@@ -222,7 +235,7 @@ async function getSenders(options: FetchOptions, logs: any[]): Promise<Map<strin
 }
 
 const fetchEvm = async (options: FetchOptions) => {
-  const { bridge, sdaTokens } = evmConfig[options.chain];
+  const { bridge, sdaTokens } = chainConfig[options.chain];
   const dailyOutgoingVolume = options.createBalances();
   const dailyIncomingVolume = options.createBalances();
   let dailyOutgoingTxCount = 0;
@@ -270,6 +283,7 @@ async function assertIndexed(options: FetchOptions, tables: string[]) {
 }
 
 const fetchTron = async (options: FetchOptions) => {
+  const { bridge, sdaActivator } = chainConfig[options.chain];
   await assertIndexed(options, ["tron.raw.logs", "tron.assets.trc20_token_transfers", "tron.assets.trx_token_transfers"]);
   const dailyOutgoingVolume = options.createBalances();
   const dailyIncomingVolume = options.createBalances();
@@ -283,7 +297,7 @@ const fetchTron = async (options: FetchOptions) => {
     SELECT topic0, data
     FROM tron.raw.logs
     WHERE ${timeFilter(options)}
-      AND address = '${TRON_BRIDGE}'
+      AND address = '${bridge}'
       AND topic0 IN (${topics.join(", ")})
   `);
   for (const { topic0, data } of logs) {
@@ -303,11 +317,11 @@ const fetchTron = async (options: FetchOptions) => {
     SELECT token_address AS token, SUM(raw_amount)::VARCHAR AS amount, COUNT(*) AS txs
     FROM tron.assets.trc20_token_transfers
     WHERE ${timeFilter(options)}
-      AND to_address = '${TRON_BRIDGE}'
+      AND to_address = '${bridge}'
       AND token_address = '${ADDRESSES.tron.USDT}'
       AND from_address IN (
         SELECT to_address FROM tron.assets.trx_token_transfers
-        WHERE from_address = '${TRON_SDA_ACTIVATOR}' AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
+        WHERE from_address = '${sdaActivator}' AND block_timestamp < TO_TIMESTAMP_NTZ(${options.endTimestamp})
       )
     GROUP BY 1
   `);
@@ -324,6 +338,7 @@ const AMOUNT = `TO_NUMBER(${[15, 14, 13, 12, 11, 10, 9, 8].map((byte) => `SUBSTR
 const toList = (values: string[]) => values.map((value) => `'${value}'`).join(", ");
 
 const fetchSolana = async (options: FetchOptions) => {
+  const { bridge, sweeper, payoutSigners, poolAuthorities } = chainConfig[options.chain];
   await assertIndexed(options, ["solana.raw.instructions", "solana.raw.inner_instructions", "solana.assets.transfers"]);
   const dailyOutgoingVolume = options.createBalances();
   const dailyIncomingVolume = options.createBalances();
@@ -335,7 +350,7 @@ const fetchSolana = async (options: FetchOptions) => {
       SELECT data_hex_first16 AS kind, accounts[4]::STRING AS deposit_mint, accounts[5]::STRING AS operator, accounts[6]::STRING AS withdraw_mint, ${AMOUNT} AS amount
       FROM ${table}
       WHERE ${timeFilter(options)}
-        AND program_id = '${SOLANA_PROGRAM}'
+        AND program_id = '${bridge}'
         AND parent_tx_success
         AND data_hex_first16 IN ('${DEPOSIT_WITH_ID}', '${WITHDRAW}')`).join("\n      UNION ALL");
   const rows: { direction: string; token: string; amount: string; txs: number }[] = await queryAllium(`
@@ -345,14 +360,14 @@ const fetchSolana = async (options: FetchOptions) => {
     FROM calls WHERE kind = '${DEPOSIT_WITH_ID}' GROUP BY 2
     UNION ALL
     SELECT 'incoming', withdraw_mint, SUM(amount)::VARCHAR, COUNT(*)
-    FROM calls WHERE kind = '${WITHDRAW}' AND operator IN (${toList(SOLANA_PAYOUT_SIGNERS)}) GROUP BY 2
+    FROM calls WHERE kind = '${WITHDRAW}' AND operator IN (${toList(payoutSigners!)}) GROUP BY 2
     UNION ALL
     SELECT 'outgoing', mint, SUM(raw_amount)::VARCHAR, COUNT(*)
     FROM solana.assets.transfers
     WHERE ${timeFilter(options)}
-      AND signer = '${SOLANA_SWEEPER}'
-      AND to_address IN (${toList(Object.values(SOLANA_POOL_AUTHORITIES))})
-      AND mint IN (${toList(Object.keys(SOLANA_POOL_AUTHORITIES))})
+      AND signer = '${sweeper}'
+      AND to_address IN (${toList(Object.values(poolAuthorities!))})
+      AND mint IN (${toList(Object.keys(poolAuthorities!))})
     GROUP BY 2
   `);
   for (const { direction, token, amount, txs } of rows) {
@@ -378,11 +393,7 @@ const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
   fetch,
-  adapter: {
-    ...Object.fromEntries(Object.entries(evmConfig).map(([chain, { start }]) => [chain, { start }])),
-    [CHAIN.TRON]: {},
-    [CHAIN.SOLANA]: {},
-  },
+  adapter: chainConfig,
   dependencies: [Dependencies.ALLIUM],
   methodology: {
     OutgoingVolume: "Value deposited into the rhino.fi bridge contract on each chain: direct deposits plus sweeps of users' Smart Deposit Addresses, which are dated by the sweep. Liquidity added by rhino.fi is excluded.",
