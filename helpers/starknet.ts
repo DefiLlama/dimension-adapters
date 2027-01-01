@@ -48,7 +48,8 @@ export async function blockAtOrAfter(timestamp: number, low = 0) {
 
 export async function getStarknetBlockRange(options: FetchOptions) {
   const fromBlock = await blockAtOrAfter(options.fromTimestamp);
-  const toBlock = await blockAtOrAfter(options.toTimestamp, fromBlock) - 1;
+  // endTimestamp, not toTimestamp: that is the last second of the window and its blocks would be skipped
+  const toBlock = await blockAtOrAfter(options.endTimestamp, fromBlock) - 1;
   return { fromBlock, toBlock };
 }
 
