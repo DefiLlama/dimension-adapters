@@ -13,6 +13,7 @@ const POOL_CREATED_TOPIC = id("NewPair(address)");
 const SPOT_PRICE_CHANGED_TOPIC = id("SpotPriceUpdate(uint128)");
 const DELTA_CHANGED_TOPIC = id("DeltaUpdate(uint128)");
 const FEE_CHANGED_TOPIC = id("FeeUpdate(uint96)");
+const OWNER_CHANGED_TOPIC = id("OwnershipTransferred(address)");
 
 const FACTORY_INTERFACE = new Interface([
   "function createPairETH(address nft, address bondingCurve, address assetRecipient, uint8 poolType, uint128 delta, uint96 fee, uint128 spotPrice, uint256[] nftIds)",
@@ -29,13 +30,13 @@ type PoolState = {
   spotPrice: bigint;
   delta: bigint;
   fee: bigint;
+  owner: string;
 };
 type Pool = {
   address: string;
   nft: string;
   bondingCurve: string;
   token: string;
-  owner: string;
 };
 type Log = {
   address: string;
@@ -69,28 +70,27 @@ const getPools = async ({ toApi }: FetchOptions, addresses: string[]) => {
     permitFailure: true,
   });
   const calls = addresses.filter((_, i) => isPair[i]);
-  const [nfts, bondingCurves, tokens, owners] = await Promise.all([
+  const [nfts, bondingCurves, tokens] = await Promise.all([
     toApi.multiCall({ abi: "address:nft", calls }),
     toApi.multiCall({ abi: "address:bondingCurve", calls }),
     toApi.multiCall({ abi: "address:token", calls, permitFailure: true }),
-    toApi.multiCall({ abi: "address:owner", calls }),
   ]);
   return calls.map((address, i) => ({
     address,
     nft: nfts[i].toLowerCase(),
     bondingCurve: bondingCurves[i],
     token: tokens[i] ?? nullAddress, // ETH pools have no token
-    owner: owners[i].toLowerCase(),
   })) satisfies Pool[];
 };
 
 // Given a list of pools, and a block number (api.block), returns each pool's state at that block
 const getPoolStates = async (api: sdk.ChainApi, pools: string[]) => {
   const permitFailure = true;
-  const [spotPrices, deltas, fees] = await Promise.all([
+  const [spotPrices, deltas, fees, owners] = await Promise.all([
     api.multiCall({ abi: "uint128:spotPrice", calls: pools, permitFailure }),
     api.multiCall({ abi: "uint128:delta", calls: pools, permitFailure }),
     api.multiCall({ abi: "uint96:fee", calls: pools, permitFailure }),
+    api.multiCall({ abi: "address:owner", calls: pools, permitFailure }),
   ]);
   return pools.map((_, i) => {
     if (spotPrices[i] === null) return null;
@@ -98,6 +98,7 @@ const getPoolStates = async (api: sdk.ChainApi, pools: string[]) => {
       spotPrice: BigInt(spotPrices[i]),
       delta: BigInt(deltas[i]),
       fee: BigInt(fees[i]),
+      owner: owners[i].toLowerCase(),
     } satisfies PoolState;
   });
 };
@@ -129,7 +130,8 @@ const getPoolStateFromCreationTx = async (
   }
 
   const { spotPrice, delta, fee } = creation.args.params ?? creation.args;
-  return { spotPrice, delta, fee } satisfies PoolState;
+  const owner = tx.from!.toLowerCase();
+  return { spotPrice, delta, fee, owner } satisfies PoolState;
 };
 
 // Given pools and their logs, returns each pool's state at the window start, or before its first swap if created later
@@ -172,6 +174,8 @@ const applyStateUpdates = (state: PoolState, logs: Log[]) => {
         return { ...latest, delta: BigInt(data) };
       case FEE_CHANGED_TOPIC:
         return { ...latest, fee: BigInt(data) };
+      case OWNER_CHANGED_TOPIC:
+        return { ...latest, owner: decodeAddress(topics[1]) };
       default:
         return latest;
     }
@@ -223,6 +227,7 @@ const getSwaps = async (
     const earlierPoolLogs = logsBeforeSwap.filter(
       ({ address }) => address === pool.address,
     );
+    const state = applyStateUpdates(poolStates[pool.address], earlierPoolLogs);
     const transfers = logsDuringSwap.filter(
       ({ address }) => address === pool.nft,
     );
@@ -236,7 +241,7 @@ const getSwaps = async (
 
     // The trader is whoever received the bought NFTs or sent the sold ones.
     const isSelfTrade = swappedNfts.some(
-      ({ topics }) => decodeAddress(topics[isBuy ? 2 : 1]) === pool.owner,
+      ({ topics }) => decodeAddress(topics[isBuy ? 2 : 1]) === state.owner,
     );
 
     if (!transfers.length) {
@@ -252,7 +257,7 @@ const getSwaps = async (
       nftCount: transfers.length ? swappedNfts.length : 1,
       isSelfTrade,
       transactionHash: log.transactionHash,
-      ...applyStateUpdates(poolStates[pool.address], earlierPoolLogs),
+      ...state,
     };
   });
 };
@@ -268,6 +273,7 @@ export const getTrades = async (options: FetchOptions) => {
         SPOT_PRICE_CHANGED_TOPIC,
         DELTA_CHANGED_TOPIC,
         FEE_CHANGED_TOPIC,
+        OWNER_CHANGED_TOPIC,
       ],
     ] as any,
     entireLog: true,
