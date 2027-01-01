@@ -17,6 +17,8 @@ const JITO_TIP_ACCOUNTS = [
   "3AVi9Tg9Uo68tJfuvoKvqKNWKkC5wPdSSdeBnizKZ6jT",
 ];
 const DUNE_INDEXING_DELAY = 10 * 60 * 60;
+// Dune holds a day only once its Solana transactions reach this close to the window end
+const DUNE_COVERAGE_SLACK = 10 * 60;
 
 const fetch = async (options: FetchOptions) => {
   if (options.endTimestamp > Date.now() / 1e3 - DUNE_INDEXING_DELAY)
@@ -56,27 +58,64 @@ const fetch = async (options: FetchOptions) => {
       FROM activity
       GROUP BY 1, 2, 3
     ),
+    -- prices.hour has no block_time column, so TIME_RANGE can't cover it: its own bounds keep it to the day
+    day_prices AS (
+      SELECT contract_address, timestamp, price
+      FROM prices.hour
+      WHERE blockchain = 'solana'
+        AND timestamp >= from_unixtime(${options.startTimestamp})
+        AND timestamp < from_unixtime(${options.endTimestamp})
+    ),
+    priced AS (
+      SELECT m.tx_id, m.mint, m.amount, p.price
+      FROM moves m
+      LEFT JOIN day_prices p ON p.contract_address = m.mint AND p.timestamp = m.hour
+      WHERE m.amount <> 0
+    ),
+    -- prices.hour is filled forward for every token Dune prices, so a priced token missing an hour means Dune is behind
+    lagged AS (
+      SELECT count(*) AS n
+      FROM priced
+      WHERE price IS NULL
+        AND mint IN (SELECT contract_address FROM day_prices)
+    ),
+    -- A token Dune never prices counts as $0; GREATEST below then takes the swap's priced side
     per_tx AS (
       SELECT
-        m.tx_id,
-        SUM(CASE WHEN m.amount < 0 THEN -m.amount * p.price ELSE 0 END) AS out_usd,
-        SUM(CASE WHEN m.amount > 0 THEN m.amount * p.price ELSE 0 END) AS in_usd
-      FROM moves m
-      JOIN prices.hour p
-        ON p.blockchain = 'solana'
-        AND p.contract_address = m.mint
-        AND p.timestamp = m.hour
-        AND p.timestamp >= from_unixtime(${options.startTimestamp})
-        AND p.timestamp < from_unixtime(${options.endTimestamp})
-      GROUP BY m.tx_id
+        tx_id,
+        SUM(CASE WHEN amount < 0 THEN -amount * COALESCE(price, 0) ELSE 0 END) AS out_usd,
+        SUM(CASE WHEN amount > 0 THEN amount * COALESCE(price, 0) ELSE 0 END) AS in_usd
+      FROM priced
+      GROUP BY tx_id
     )
-    SELECT SUM(GREATEST(out_usd, in_usd)) AS volume FROM per_tx
+    SELECT
+      (SELECT SUM(GREATEST(out_usd, in_usd)) FROM per_tx) AS volume,
+      (SELECT count(*) FROM per_tx WHERE GREATEST(out_usd, in_usd) = 0) AS unpriced_txs,
+      (SELECT n FROM lagged) AS lagged_moves,
+      (SELECT to_unixtime(max(block_time)) FROM solana.transactions WHERE TIME_RANGE) AS last_block,
+      (SELECT to_unixtime(max(timestamp)) FROM day_prices WHERE contract_address = from_base58('${ADDRESSES.solana.SOL}')) AS last_price_hour
   `);
 
-  if (!rows?.length) throw new Error(`hermes-agg: no Dune result for ${options.dateString}`);
+  const row = rows?.[0];
+  if (!row) throw new Error(`hermes-agg: no Dune result for ${options.dateString}`);
+
+  // Dune must hold Solana transactions up to the window's last 10 minutes, so an indexing gap throws instead of storing $0.
+  // A NULL volume on a fully indexed day is a real zero: no Hermes swaps that day.
+  if (row.last_block == null || Number(row.last_block) < options.endTimestamp - DUNE_COVERAGE_SLACK)
+    throw new Error(`hermes-agg: Dune has not indexed Solana up to ${new Date(options.endTimestamp * 1e3).toISOString()} yet`);
+
+  // Dune must have priced the window's last hour, and every token it prices must have a price at each hour it moved,
+  // so price lag throws instead of storing an undercount
+  if (row.last_price_hour == null || Number(row.last_price_hour) < options.endTimestamp - 3600)
+    throw new Error(`hermes-agg: Dune has no hourly prices up to ${new Date(options.endTimestamp * 1e3).toISOString()} yet`);
+  if (Number(row.lagged_moves) > 0)
+    throw new Error(`hermes-agg: ${row.lagged_moves} token movements on ${options.dateString} are missing an hourly price Dune should have`);
+
+  if (Number(row.unpriced_txs) > 0)
+    console.log(`hermes-agg: ${row.unpriced_txs} swaps on ${options.dateString} moved only tokens Dune doesn't price, counted as $0`);
 
   const dailyVolume = options.createBalances();
-  dailyVolume.addUSDValue(Number(rows[0].volume ?? 0));
+  dailyVolume.addUSDValue(Number(row.volume ?? 0));
   return { dailyVolume };
 };
 
