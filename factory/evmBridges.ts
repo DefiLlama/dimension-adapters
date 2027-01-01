@@ -5,7 +5,7 @@ import {
   agglayerBridge, alcorBridge, allbridgeClassicBridge, anubisBridge, aoriBridge, assetChainBridge, cctpBridge, circleGatewayBridge, interportBridge, InterportContracts, celerBridge, coinbaseWrappedBridge, connextBridge, coreBitcoinBridge,
   crossCurveBridge, crowdSwapBridge, eclipseBridge, fuseBridge, gnosisBridgeEthereum, gnosisBridgeGnosis,
   helixboxBridge, hopL1Bridge, hopL2Bridge, oftEvents, polygonPosBridge, rainbowBridge,
-  rhinoBridge, rootstockTokenBridge, shimmerBridge, skyLinkArbitrumL2Bridge, skyLinkEthereumEvents, skyLinkOpStackL2Bridge, stargateBridge, starkgateBridge, symbiosisBridge, synapseBridge, thresholdTbtcBridge,
+  rootstockTokenBridge, shimmerBridge, skyLinkArbitrumL2Bridge, skyLinkEthereumEvents, skyLinkOpStackL2Bridge, stargateBridge, starkgateBridge, symbiosisBridge, synapseBridge, thresholdTbtcBridge,
   universalXBridge, wanBridge, wbtcBridge, xswapBridge, xyBridge, zkBridge,
 } from "../helpers/bridges/config";
 import { createFactoryExports } from "./registry";
@@ -257,32 +257,6 @@ const configs: Record<string, { [chain: string]: BridgeChainConfig | boolean | R
     [CHAIN.MANTA]: crossCurveBridge("2025-03-27"),
     [CHAIN.SONIC]: crossCurveBridge("2025-03-27"),
     [CHAIN.CELO]: crossCurveBridge("2025-04-18"),
-  },
-  "rhino-fi": {
-    [CHAIN.ETHEREUM]: rhinoBridge("0xbca3039a18c0d2f2f84ba8a028c67290bc045afa", "2025-01-26"),
-    [CHAIN.ARBITRUM]: rhinoBridge("0x10417734001162Ea139e8b044DFe28DbB8B28ad0", "2023-09-18"),
-    [CHAIN.BSC]: rhinoBridge("0xb80a582fa430645a043bb4f6135321ee01005fef", "2023-09-18"),
-    [CHAIN.POLYGON]: rhinoBridge("0xBA4EEE20F434bC3908A0B18DA496348657133A7E", "2023-09-18"),
-    [CHAIN.OPTIMISM]: rhinoBridge("0x0bca65bf4b4c8803d2f0b49353ed57caaf3d66dc", "2023-09-18"),
-    [CHAIN.BASE]: rhinoBridge("0x2f59e9086ec8130e21bd052065a9e6b2497bb102", "2023-09-18"),
-    [CHAIN.ERA]: rhinoBridge("0x1fa66e2b38d0cc496ec51f81c3e05e6a6708986f", "2023-09-18"),
-    [CHAIN.POLYGON_ZKEVM]: rhinoBridge("0x65a4b8a0927c7fd899aed24356bf83810f7b9a3f", "2023-09-18"),
-    [CHAIN.LINEA]: rhinoBridge("0xcf68a2721394dcf5dcf66f6265c1819720f24528", "2023-09-18"),
-    [CHAIN.SCROLL]: rhinoBridge("0x87627c7e586441eef9ee3c28b66662e897513f33", "2023-10-19"),
-    [CHAIN.MANTA]: rhinoBridge("0x2b4553122d960ca98075028d68735cc6b15deeb5", "2024-06-20"),
-    [CHAIN.AVAX]: rhinoBridge("0x5e023c31e1d3dcd08a1b3e8c96f6ef8aa8fcacd1", "2024-06-20"),
-    [CHAIN.MANTLE]: rhinoBridge("0x5e023c31e1d3dcd08a1b3e8c96f6ef8aa8fcacd1", "2024-06-20"),
-    [CHAIN.MODE]: rhinoBridge("0x5e023c31e1d3dcd08a1b3e8c96f6ef8aa8fcacd1", "2024-06-20"),
-    [CHAIN.BLAST]: rhinoBridge("0x5e023c31e1d3dcd08a1b3e8c96f6ef8aa8fcacd1", "2024-06-20"),
-    [CHAIN.XLAYER]: rhinoBridge("0x5e023c31e1d3dcd08a1b3e8c96f6ef8aa8fcacd1", "2024-06-20"),
-    [CHAIN.TAIKO]: rhinoBridge("0x1df2de291f909baa50c1456c87c71edf9fb199d5", "2024-07-20"),
-    [CHAIN.OP_BNB]: rhinoBridge("0x2b4553122d960ca98075028d68735cc6b15deeb5", "2024-11-02"),
-    [CHAIN.ZIRCUIT]: rhinoBridge("0x5e023c31e1d3dcd08a1b3e8c96f6ef8aa8fcacd1", "2025-01-15"),
-    [CHAIN.SONIC]: rhinoBridge("0x5e023c31e1d3dcd08a1b3e8c96f6ef8aa8fcacd1", "2025-02-10"),
-    [CHAIN.INK]: rhinoBridge("0x5e023c31e1d3dcd08a1b3e8c96f6ef8aa8fcacd1", "2025-02-11"),
-    [CHAIN.ARC]: rhinoBridge("0x5e023c31e1d3dcd08a1b3e8c96f6ef8aa8fcacd1", "2026-09-20"),
-    // apechain (0x5e023c31e1d3dcd08a1b3e8c96f6ef8aa8fcacd1), cronos_zkevm (0xdd6a084b563731be8ed039df29fa73bebdaaea2c): no recorded volume
-    // starknet, paradex, ton, tron, solana: non-EVM, need their own source
   },
   "connext": {
     [CHAIN.ETHEREUM]: connextBridge("0x8898B472C54c31894e3B9bb83cEA802a5d0e63C6", "2024-03-28"),
