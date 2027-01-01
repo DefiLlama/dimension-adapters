@@ -85,6 +85,13 @@ interface IPool {
   currency1: string;
 }
 
+interface ISwapTotals {
+  amount0: number;
+  amount1: number;
+  fee0: number;
+  fee1: number;
+}
+
 const SwapEvent = 'event Swap(bytes32 indexed id, address indexed sender, int128 amount0, int128 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick, uint24 fee)';
 const ModifyLiquidityEvent = 'event ModifyLiquidity(bytes32 indexed id, address indexed sender, int24 tickLower, int24 tickUpper, int256 liquidityDelta, bytes32 salt)';
 const InitializeEvent = 'event Initialize(bytes32 indexed id, address indexed currency0, address indexed currency1, uint24 fee, int24 tickSpacing, address hooks, uint160 sqrtPriceX96, int24 tick)';
@@ -512,6 +519,47 @@ const prefetch: any = async (options: FetchOptions) => {
   return { washPools, broadPools, skipSenders };
 }
 
+// Sums the swaps per pool about an hour of blocks at a time, a busy chain's full day of logs does not fit in memory.
+// A tx never spans two block ranges, so the per-tx phantom check still sees all of its swaps.
+async function getSwapTotals(options: FetchOptions, config: IUniswapConfig): Promise<Record<string, ISwapTotals>> {
+  const skipSenders: Set<string> | undefined = options.preFetchedResults?.skipSenders?.[options.chain];
+  const skipPools = new Set((config.blacklistPoolIds ?? []).map(i => i.toLowerCase()));
+  const totals: Record<string, ISwapTotals> = {};
+  const lastBlock = Number(options.toApi.block);
+  const firstBlock = Number(await options.getFromBlock());
+  const hours = Math.max(1, Math.round((options.toTimestamp - options.fromTimestamp) / 3600));
+  const step = Math.max(1, Math.ceil((lastBlock - firstBlock + 1) / hours));
+
+  for (let fromBlock = firstBlock; fromBlock <= lastBlock; fromBlock += step) {
+    const logParams = {
+      chain: options.chain,
+      target: config.poolManager,
+      fromBlock,
+      toBlock: Math.min(fromBlock + step - 1, lastBlock),
+      maxBlockRange: 10000,
+      onlyArgs: false, // tx hash needed to group a tx's swaps per pool
+    };
+    const [swapLogs, liquidityLogs] = await Promise.all([
+      sdk.getEventLogs({ ...logParams, eventAbi: SwapEvent }),
+      sdk.getEventLogs({ ...logParams, eventAbi: ModifyLiquidityEvent }),
+    ]);
+    // swaps the singleton settled with no tokens changing hands - see getPhantomSwapKeys
+    const phantom = getPhantomSwapKeys(swapLogs, liquidityLogs);
+
+    for (const log of swapLogs) {
+      const { id, sender, amount0, amount1, fee } = log.args;
+      if (skipPools.has(String(id).toLowerCase()) || skipSenders?.has(String(sender).toLowerCase()) || phantom.has(phantomSwapKey(log))) continue;
+      const pool = totals[id] ??= { amount0: 0, amount1: 0, fee0: 0, fee1: 0 };
+      const abs0 = Math.abs(Number(amount0)), abs1 = Math.abs(Number(amount1)), feeRate = Number(fee) / 1e6;
+      pool.amount0 += abs0;
+      pool.amount1 += abs1;
+      pool.fee0 += abs0 * feeRate;
+      pool.fee1 += abs1 * feeRate;
+    }
+  }
+  return totals;
+}
+
 async function fetch(options: FetchOptions) {
   const dailyFees = options.createBalances()
   const dailyVolume = options.createBalances()
@@ -522,38 +570,13 @@ async function fetch(options: FetchOptions) {
   }
 
   if (config.source === 'LOGS') {
-    const logParams = {
-      chain: options.chain,
-      target: config.poolManager,
-      fromBlock: Number(await options.getFromBlock()),
-      toBlock: Number(options.toApi.block),
-      maxBlockRange: 10000,
-      onlyArgs: false, // tx hash needed to group a tx's swaps per pool
-    };
-    const swapLogs = await sdk.getEventLogs({ ...logParams, eventAbi: SwapEvent });
-    const liquidityLogs = await sdk.getEventLogs({ ...logParams, eventAbi: ModifyLiquidityEvent });
-    // swaps the singleton settled with no tokens changing hands - see getPhantomSwapKeys
-    const phantom = getPhantomSwapKeys(swapLogs, liquidityLogs);
-    const skipSenders: Set<string> | undefined = options.preFetchedResults?.skipSenders?.[options.chain];
-    const events = swapLogs
-      .filter(log => !phantom.has(phantomSwapKey(log)))
-      .filter(log => !skipSenders?.has(String(log.args.sender).toLowerCase()))
-      .map(log => log.args);
+    const swapTotals = await getSwapTotals(options, config);
+    const poolIds = Object.keys(swapTotals);
 
-    if (events.length > 0) {
-      const skipPools = new Set((config.blacklistPoolIds ?? []).map(i => i.toLowerCase()))
-
-      const pools: { [key: string]: IPool | null } = {}
-      for (const event of events) {
-        if (skipPools.has(String(event.id).toLowerCase())) {
-          // ignore blacklist pools
-          continue;
-        }
-        pools[event.id] = null
-      }
+    if (poolIds.length > 0) {
+      const pools: { [key: string]: IPool } = {}
 
       // query pools info
-      const poolIds = Object.keys(pools)
       const poolKeys = await options.api.multiCall({
         abi: FunctionPoolKeys,
         calls: poolIds.map(poolId => {
@@ -587,32 +610,28 @@ async function fetch(options: FetchOptions) {
       let establishedTokens = new Set<string>()
       if (washPools?.size) {
         const flaggedTokens = Object.values(pools)
-          .filter((p): p is IPool => !!p && washPools.has(p.poolId.toLowerCase()))
+          .filter(p => washPools.has(p.poolId.toLowerCase()))
           .flatMap(p => [p.currency0, p.currency1])
         if (flaggedTokens.length) establishedTokens = await getEstablishedTokens(options.chain, flaggedTokens)
       }
-      for (const event of events) {
-        const poolId = String(event.id)
-        if (pools[poolId] as IPool) {
-          const { currency0, currency1 } = pools[poolId] as IPool
-          if (blacklistTokens.has(formatAddress(currency0)) || blacklistTokens.has(formatAddress(currency1))) {
-            continue;
-          }
-
-          if (washPools?.has(poolId.toLowerCase())
-            && !(establishedTokens.has(currency0.toLowerCase()) && establishedTokens.has(currency1.toLowerCase()))) {
-            continue;
-          }
-
-          // price via the native coin (currency0 is the zero address in native pools)
-          // or a core asset where possible, so long-tail tokens with thin liquidity
-          // don't set the USD value - same preference addOneToken applies for v2/v3
-          const useToken0 = currency0 === ADDRESSES.null || isCoreAsset(options.chain, currency0) || !isCoreAsset(options.chain, currency1)
-          const token = useToken0 ? currency0 : currency1
-          const amount = Math.abs(Number(useToken0 ? event.amount0 : event.amount1))
-          dailyFees.add(token, amount * (Number(event.fee) / 1e6), METRIC.SWAP_FEES)
-          dailyVolume.add(token, amount)
+      for (const { poolId, currency0, currency1 } of Object.values(pools)) {
+        if (blacklistTokens.has(formatAddress(currency0)) || blacklistTokens.has(formatAddress(currency1))) {
+          continue;
         }
+
+        if (washPools?.has(poolId.toLowerCase())
+          && !(establishedTokens.has(currency0.toLowerCase()) && establishedTokens.has(currency1.toLowerCase()))) {
+          continue;
+        }
+
+        // price via the native coin (currency0 is the zero address in native pools)
+        // or a core asset where possible, so long-tail tokens with thin liquidity
+        // don't set the USD value - same preference addOneToken applies for v2/v3
+        const useToken0 = currency0 === ADDRESSES.null || isCoreAsset(options.chain, currency0) || !isCoreAsset(options.chain, currency1)
+        const token = useToken0 ? currency0 : currency1
+        const { amount0, amount1, fee0, fee1 } = swapTotals[poolId]
+        dailyFees.add(token, useToken0 ? fee0 : fee1, METRIC.SWAP_FEES)
+        dailyVolume.add(token, useToken0 ? amount0 : amount1)
       }
     }
   }
