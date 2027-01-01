@@ -4,7 +4,7 @@ import { FetchOptions } from "../adapters/types";
 import { getTransactionsWithRetry } from "./getTxReceipts";
 import { nullAddress } from "./token";
 
-export const FACTORY = "0xb16c1342E617A5B6E4b631EB114483FDB289c0A4";
+const FACTORY = "0xb16c1342E617A5B6E4b631EB114483FDB289c0A4";
 
 const NFT_BOUGHT_TOPIC = id("SwapNFTOutPair()");
 const NFT_SOLD_TOPIC = id("SwapNFTInPair()");
@@ -318,6 +318,7 @@ export const getTrades = async (options: FetchOptions) => {
         token: pool.token,
         volume: isBuy ? price + lpFee + protocolFee : price,
         lpFee,
+        protocolFee,
         isSelfTrade,
         transactionHash,
       };

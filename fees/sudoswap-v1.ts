@@ -1,50 +1,22 @@
-import * as sdk from "@defillama/sdk";
 import { Adapter, FetchOptions, FetchResultFees } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { METRIC } from "../helpers/metrics";
-import { FACTORY, getTrades } from "../helpers/sudoswap-v1";
-import { addTokensReceived } from "../helpers/token";
+import { getTrades } from "../helpers/sudoswap-v1";
 
 const PROTOCOL_FEE_LABEL = "Protocol fees";
 const PROTOCOL_FEES_TO_SUDOSWAP_LABEL = "Protocol Fees To Sudoswap";
 const LP_FEES_TO_LIQUIDITY_PROVIDERS_LABEL = "LP Fees To Liquidity Providers";
 
-// The factory holds protocol fees until withdrawal. ETH deposits pass through to the pool in the same transaction.
-const getProtocolFees = async (options: FetchOptions) => {
-  const { fromApi, toApi, createBalances } = options;
-  const [startBalance, endBalance] = await Promise.all(
-    [fromApi, toApi].map(async ({ chain, block }) => {
-      const { output } = await sdk.api2.eth.getBalance({
-        target: FACTORY,
-        chain,
-        block: block as number,
-      });
-      return BigInt(output);
-    }),
-  );
-
-  // Withdrawals empty the factory, so the remaining balance is new fees.
-  const isWithdrawn = endBalance < startBalance;
-  const protocolFees = createBalances();
-  protocolFees.addGasToken(
-    isWithdrawn ? endBalance : endBalance - startBalance,
-  );
-
-  // ERC-20 deposits bypass the factory, so all incoming tokens are fees.
-  await addTokensReceived({ options, target: FACTORY, balances: protocolFees });
-  return protocolFees;
-};
-
 const fetch = async (options: FetchOptions): Promise<FetchResultFees> => {
   const dailyFees = options.createBalances();
+  const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  const protocolFees = await getProtocolFees(options);
-  dailyFees.addBalances(protocolFees, PROTOCOL_FEE_LABEL);
-
   const trades = await getTrades(options);
-  trades.forEach(({ token, lpFee }) => {
+  trades.forEach(({ token, protocolFee, lpFee }) => {
+    dailyFees.add(token, protocolFee, PROTOCOL_FEE_LABEL);
     dailyFees.add(token, lpFee, METRIC.LP_FEES);
+    dailyRevenue.add(token, protocolFee, PROTOCOL_FEES_TO_SUDOSWAP_LABEL);
     dailySupplySideRevenue.add(
       token,
       lpFee,
@@ -54,11 +26,8 @@ const fetch = async (options: FetchOptions): Promise<FetchResultFees> => {
 
   return {
     dailyFees,
-    dailyRevenue: protocolFees.clone(1, PROTOCOL_FEES_TO_SUDOSWAP_LABEL),
-    dailyProtocolRevenue: protocolFees.clone(
-      1,
-      PROTOCOL_FEES_TO_SUDOSWAP_LABEL,
-    ),
+    dailyRevenue,
+    dailyProtocolRevenue: dailyRevenue,
     dailySupplySideRevenue,
   };
 };
