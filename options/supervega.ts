@@ -3,7 +3,7 @@ import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import ADDRESSES from "../helpers/coreAssets.json";
 import { getEnv } from "../helpers/env";
-import { getStarknetBlockRange, getStarknetEvents, starknetCall, StarknetEvent, STARKNET_TRANSFER_SELECTOR } from "../helpers/starknet";
+import { blockAtOrAfter, getStarknetEvents, starknetCall, StarknetEvent, STARKNET_TRANSFER_SELECTOR } from "../helpers/starknet";
 import { postURL } from "../utils/fetchURL";
 
 const starknet = sdk.chains.starknet;
@@ -217,7 +217,10 @@ const fetch = async (options: FetchOptions) => {
   const dailyNotionalVolume = options.createBalances();
   const dailyPremiumVolume = options.createBalances();
 
-  const range = await getStarknetBlockRange(options);
+  // endTimestamp is exclusive, toTimestamp is the last second of the window
+  const fromBlock = await blockAtOrAfter(options.startTimestamp);
+  const toBlock = await blockAtOrAfter(options.endTimestamp, fromBlock) - 1;
+  const range = { fromBlock, toBlock };
   const buys = [...await getOrderBookBuys(range, options), ...await getQuoteBuys(range)];
   if (!buys.length) return { dailyNotionalVolume, dailyPremiumVolume };
 
