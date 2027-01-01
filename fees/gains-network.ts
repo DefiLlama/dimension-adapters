@@ -15,8 +15,7 @@ const chainConfig: Record<string, { diamond: string; start: string; deadFrom?: s
 const charged = (name: string) => `event ${name}(address indexed trader, uint8 indexed collateralIndex, uint256 amountCollateral)`;
 
 // Fee events of the diamond (@gainsnetwork/sdk GNSMultiCollatDiamond ABI, v8 to v10).
-// GnsStakingFeeCharged (v8/v9) was renamed GnsOtcFeeCharged; BorrowingFeeCharged (v8/v9) became
-// part of HoldingFeesChargedOnTrade in v10.
+// GnsStakingFeeCharged was renamed GnsOtcFeeCharged. In v10, borrowing fees moved to the holding fee events.
 const FEE_EVENTS: [string, string][] = [
   [charged("GovFeeCharged"), METRIC.PROTOCOL_FEES],
   [charged("GnsStakingFeeCharged"), METRIC.STAKING_REWARDS],
@@ -27,6 +26,8 @@ const FEE_EVENTS: [string, string][] = [
   [charged("ReferralFeeCharged"), "Referral Fees"],
   [charged("TriggerFeeCharged"), METRIC.OPERATORS_FEES],
   [charged("BorrowingFeeCharged"), "Borrowing Fees"],
+  // v9 added the trade index, so its borrowing fees have a different event signature.
+  ["event BorrowingFeeCharged(address indexed trader, uint32 indexed index, uint8 indexed collateralIndex, uint256 amountCollateral)", "Borrowing Fees"],
 ];
 const HOLDING_FEES_CHARGED = "event HoldingFeesChargedOnTrade(uint8 indexed collateralIndex, address indexed trader, uint32 indexed index, uint64 currentPairPrice, (int256 fundingFeeCollateral, uint256 borrowingFeeCollateral, uint256 borrowingFeeCollateral_old, int256 totalFeeCollateral) tradeHoldingFees, uint256 availableCollateralInDiamond, uint256 amountSentToVaultCollateral, uint256 newRealizedTradingFeesCollateral, int256 newRealizedPnlCollateral)";
 const HOLDING_FEES_REALIZED = "event HoldingFeesRealizedOnTrade(uint8 indexed collateralIndex, address indexed trader, uint32 indexed index, uint64 currentPairPrice, (int256 fundingFeeCollateral, uint256 borrowingFeeCollateral, uint256 borrowingFeeCollateral_old, int256 totalFeeCollateral) tradeHoldingFees, int256 newRealizedPnlCollateral)";
