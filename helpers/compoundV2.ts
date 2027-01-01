@@ -401,13 +401,24 @@ export function compoundV2LiquidationsExport(
           }
         }
 
-        for (const cToken of cTokens) {
-          const events: any[] = await options.getLogs({
-            target: cToken,
-            eventAbi: LiquidateBorrowEvent,
-            maxBlockRange: maxLogBlockRange[chain],
-          })
-          if (events.length === 0) continue
+        if (cTokens.length) {
+          const cTokenSet = new Set(cTokens.map((c: string) => c.toLowerCase()))
+          const useTopicScan = !sdk.indexer.isIndexerEnabled(chain) && cTokens.length > 1
+          const events: any[] = useTopicScan
+            ? (await options.getLogs({
+                noTarget: true,
+                eventAbi: LiquidateBorrowEvent,
+                maxBlockRange: maxLogBlockRange[chain],
+                onlyArgs: false,
+                allowParseFailure: true, // forks emit LiquidateBorrow with indexed args, which fails to decode against this ABI
+              }))
+                .filter((log: any) => cTokenSet.has(String(log.address).toLowerCase()))
+                .map((log: any) => log.args)
+            : await options.getLogs({
+                targets: cTokens,
+                eventAbi: LiquidateBorrowEvent,
+                maxBlockRange: maxLogBlockRange[chain],
+              })
 
           for (const event of events) {
             const collateralCToken = event.cTokenCollateral.toLowerCase()

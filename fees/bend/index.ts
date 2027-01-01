@@ -170,30 +170,44 @@ const fetchPerformanceFees = async (options: FetchOptions): Promise<Array<Perfor
       options.api.multiCall({
         abi: abi.metaMorphoFunctions.asset,
         calls: vaults,
+        permitFailure: true,
       }
       )
     ])
 
-  return Promise.all(vaults.map(async (v: string, idx: number) => {
-    const sharesAmount = (await options.getLogs({
-      target: v,
-      eventAbi: abi.metaMorphoEvents.Transfer,
-    }))
-      .filter(log => log[0] == ZERO_ADDRESS && log[1] == feeRecipient)
-      .map(log => log[2])
-      .reduce((totalAmount: bigint, value: bigint) => totalAmount + value, 0n);
+  const padTopic = (addr: string) => '0x' + addr.toLowerCase().replace(/^0x/, '').padStart(64, '0');
+  const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+  const transferLogs = vaults.length
+    ? await options.getLogs({
+        targets: vaults,
+        eventAbi: abi.metaMorphoEvents.Transfer,
+        topics: [TRANSFER_TOPIC, padTopic(ZERO_ADDRESS), padTopic(feeRecipient)],
+        onlyArgs: false,
+      })
+    : [];
 
-    const assetAmount = await options.api.call({
-      target: v,
-      abi: abi.metaMorphoFunctions.convertToAssets,
-      params: [sharesAmount]
-    })
+  const sharesByVault = new Map<string, bigint>();
+  for (const log of transferLogs) {
+    const vault = String(log.address).toLowerCase();
+    sharesByVault.set(vault, (sharesByVault.get(vault) ?? 0n) + BigInt(log.args[2]));
+  }
 
-    return {
-      token: underlyingAssets[idx],
-      amount: assetAmount
-    } as PerformanceFee
-  }))
+  const activeIndices = vaults
+    .map((v: string, idx: number) => ({ v, idx, shares: sharesByVault.get(v.toLowerCase()) ?? 0n }))
+    .filter(({ shares }) => shares > 0n);
+
+  if (!activeIndices.length) return [];
+
+  const assetAmounts = await options.api.multiCall({
+    abi: abi.metaMorphoFunctions.convertToAssets,
+    calls: activeIndices.map(({ v, shares }) => ({ target: v, params: [shares.toString()] })),
+    permitFailure: true,
+  });
+
+  // a vault whose asset() or convertToAssets() call failed is skipped, the rest are still counted
+  return activeIndices
+    .map(({ idx }, i) => ({ token: underlyingAssets[idx], amount: assetAmounts[i] } as PerformanceFee))
+    .filter(({ token, amount }) => token && amount != null);
 }
 
 const fetch: FetchV2 = async (options: FetchOptions) => {

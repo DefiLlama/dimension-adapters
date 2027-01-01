@@ -31,32 +31,38 @@ const fetch = async (options: FetchOptions) => {
   const dailyRevenue = options.createBalances();
 
   const stakingVaults = INSTANCES.map(({ stakingVault }) => stakingVault);
+  const yieldVaults = INSTANCES.map(({ yieldVault }) => yieldVault);
   const ppsCalls = stakingVaults.map((target) => ({ target, params: [ONE_SHARE] }));
-  const ppsStart: string[] = await options.fromApi.multiCall({ abi: CONVERT_TO_ASSETS, calls: ppsCalls });
-  const ppsEnd: string[] = await options.toApi.multiCall({ abi: CONVERT_TO_ASSETS, calls: ppsCalls });
-  const sharesStart: string[] = await options.fromApi.multiCall({ abi: "uint256:totalSupply", calls: stakingVaults });
+  const [ppsStart, ppsEnd, sharesStart, perfLogsByVault, unstakeLogsByVault] = await Promise.all([
+    options.fromApi.multiCall({ abi: CONVERT_TO_ASSETS, calls: ppsCalls, permitFailure: true }),
+    options.toApi.multiCall({ abi: CONVERT_TO_ASSETS, calls: ppsCalls, permitFailure: true }),
+    options.fromApi.multiCall({ abi: "uint256:totalSupply", calls: stakingVaults, permitFailure: true }),
+    options.getLogs({ targets: yieldVaults, eventAbi: "event PerformanceFeePaid(address indexed strategy, uint256 strategyDebt, uint256 profit, uint256 fee)", flatten: false }),
+    options.getLogs({ targets: stakingVaults, eventAbi: "event WithdrawFeeCharged(address indexed owner, address indexed receiver, address indexed collector, uint256 feeAmount)", flatten: false }),
+  ]);
 
-  for (const [i, { asset, assetDecimals, yieldVault, stakingVault }] of INSTANCES.entries()) {
+  for (const [i, { asset, assetDecimals }] of INSTANCES.entries()) {
     // sUSDv/sETHv shares and USDv/ETHv are 18 decimals, redeemable 1:1 for the 6-dec USDC / 18-dec WETH
     const toAsset = (amount: bigint) => amount / 10n ** BigInt(18 - assetDecimals);
 
     // yield streamed to stakers = share price growth x share supply at the window start
-    const yieldToStakers = toAsset((BigInt(ppsEnd[i]) - BigInt(ppsStart[i])) * BigInt(sharesStart[i]) / 10n ** 18n);
-    dailyFees.add(asset, yieldToStakers, METRIC.ASSETS_YIELDS);
-    dailySupplySideRevenue.add(asset, yieldToStakers, METRIC.ASSETS_YIELDS);
+    // (skipped for this vault only if one of its reads failed; its fee logs below are still counted)
+    if (ppsStart[i] != null && ppsEnd[i] != null && sharesStart[i] != null) {
+      const yieldToStakers = toAsset((BigInt(ppsEnd[i]) - BigInt(ppsStart[i])) * BigInt(sharesStart[i]) / 10n ** 18n);
+      dailyFees.add(asset, yieldToStakers, METRIC.ASSETS_YIELDS);
+      dailySupplySideRevenue.add(asset, yieldToStakers, METRIC.ASSETS_YIELDS);
+    }
 
     // performance fee (0 bps since launch, listed in the docs' fee table) is minted out of strategy profit as
     // yield vault shares to the strategy fee collector (0x45ff0e3b..., the Vesper fee recipient) before the
     // rest reaches stakers, so it is added back on top of the share price growth
-    const performanceFees = await options.getLogs({ target: yieldVault, eventAbi: "event PerformanceFeePaid(address indexed strategy, uint256 strategyDebt, uint256 profit, uint256 fee)" });
-    for (const { fee } of performanceFees) {
+    for (const { fee } of perfLogsByVault[i]) {
       dailyFees.add(asset, fee, METRIC.PERFORMANCE_FEES);
       dailyRevenue.add(asset, fee, METRIC.PERFORMANCE_FEES);
     }
 
     // 10 bps charged on sUSDv/sETHv unstakes that skip the 7-day cooldown, paid to the Vesper treasury multisig
-    const unstakeFees = await options.getLogs({ target: stakingVault, eventAbi: "event WithdrawFeeCharged(address indexed owner, address indexed receiver, address indexed collector, uint256 feeAmount)" });
-    for (const { feeAmount } of unstakeFees) {
+    for (const { feeAmount } of unstakeLogsByVault[i]) {
       dailyFees.add(asset, toAsset(BigInt(feeAmount)), INSTANT_UNSTAKE_FEES);
       dailyRevenue.add(asset, toAsset(BigInt(feeAmount)), INSTANT_UNSTAKE_FEES);
     }

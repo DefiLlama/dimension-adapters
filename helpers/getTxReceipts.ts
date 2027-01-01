@@ -94,15 +94,36 @@ const INDEXER_HASH_BATCH = 50;
 
 // Transactions inside the fetch window: indexer first, RPC per hash when the chain isn't indexed or the indexer trails the window
 export async function getWindowTransactions(options: FetchOptions, txHashes: string[]): Promise<any[]> {
+  if (!txHashes.length) return [];
   if (indexer.isIndexerEnabled(options.chain)) {
     try {
-      const from_block = await options.getFromBlock();
-      const to_block = await options.getToBlock();
-      const txs: any[] = [];
-      for (let i = 0; i < txHashes.length; i += INDEXER_HASH_BATCH)
-        txs.push(...(await indexer.getTransactions({ chain: options.chain, transaction_hashes: txHashes.slice(i, i + INDEXER_HASH_BATCH), from_block, to_block }) ?? []));
-      if (txs.length === txHashes.length) return txs;
-      console.error(`indexer returned ${txs.length} of ${txHashes.length} ${options.chain} txs, falling back to RPC`);
+      const [from_block, to_block] = await Promise.all([options.getFromBlock(), options.getToBlock()]);
+      const batches: string[][] = [];
+      for (let i = 0; i < txHashes.length; i += INDEXER_HASH_BATCH) {
+        batches.push(txHashes.slice(i, i + INDEXER_HASH_BATCH));
+      }
+      const { results, errors } = await PromisePool
+        .withConcurrency(8)
+        .for(batches)
+        .process(async (batch) => (await indexer.getTransactions({ chain: options.chain, transaction_hashes: batch, from_block, to_block })) ?? []);
+      if (errors.length) throw errors[0];
+
+      // Keyed by hash: the pool does not keep batch order and a repeated row must not count as two transactions.
+      const byHash = new Map<string, any>();
+      for (const tx of results.flat()) if (tx?.hash) byHash.set(String(tx.hash).toLowerCase(), tx);
+
+      // Keep all hashes the indexer already returned and only fetch the missing ones over RPC.
+      const missing = txHashes.filter((h) => !byHash.has(h.toLowerCase()));
+      if (missing.length < txHashes.length) {
+        if (missing.length) {
+          console.error(`indexer returned ${byHash.size} of ${txHashes.length} ${options.chain} txs, fetching ${missing.length} missing via RPC`);
+          const missingTxs = await getTransactionsWithRetry(options.chain, missing);
+          missing.forEach((h, i) => byHash.set(h.toLowerCase(), missingTxs[i]));
+        }
+        // Hash order, with null where neither source has the transaction, so callers' missing-transaction checks still fire.
+        return txHashes.map((h) => byHash.get(h.toLowerCase()) ?? null);
+      }
+      console.error(`indexer returned 0 of ${txHashes.length} ${options.chain} txs, falling back to RPC`);
     } catch (e) {
       console.error(`indexer failed on ${options.chain}, falling back to RPC`, (e as any)?.message);
     }

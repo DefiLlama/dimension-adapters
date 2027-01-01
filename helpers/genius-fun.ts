@@ -90,7 +90,8 @@ export async function getCurveTrades(options: FetchOptions) {
   const targets = [...byCurve.keys()];
   const readTrades = async (eventAbi: string) => {
     if (!targets.length) return [] as EventLog[];
-    const logs: EventLog[] = await options.getLogs({ targets, eventAbi, ...range, entireLog: true, parseLog: true });
+    // allowParseFailure: other contracts' same-topic logs with a different layout must not fail the scan
+    const logs: EventLog[] = await options.getLogs({ noTarget: true, eventAbi, ...range, entireLog: true, parseLog: true, allowParseFailure: true });
     return logs.filter(log => byCurve.has(lower(log.address)));
   };
   const buys = await readTrades(events.buy);

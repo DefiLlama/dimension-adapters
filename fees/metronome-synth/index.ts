@@ -408,9 +408,10 @@ const fetch = async (options: FetchOptions) => {
 
   // 1. AMO harvest profits (minted to treasury as synth tokens).
   const amoBalances = options.createBalances();
-  for (const controller of (AMO_CONTROLLERS[options.chain] ?? [])) {
+  const amoControllers = AMO_CONTROLLERS[options.chain] ?? [];
+  if (amoControllers.length) {
     const harvestLogs = await options.getLogs({
-      target: controller,
+      targets: amoControllers,
       eventAbi: HARVEST_EVENT_ABI,
     });
     for (const log of harvestLogs) {

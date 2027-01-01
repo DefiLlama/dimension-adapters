@@ -57,7 +57,7 @@ async function fetchCurve(options: FetchOptions) {
   // Arc is not on our indexer, so `targets` would cost one eth_getLogs per curve
   const trades = await options.getLogs({ noTarget: true, eventAbi: TRADE_EVENT, onlyArgs: false, allowParseFailure: true });
   for (const log of trades) {
-    if (!curves.has(String(log.address).toLowerCase())) continue;
+    if (!curves.has(String(log.address).toLowerCase()) || !log.args) continue;
     // usdcGross is the gross value on both sides (verified: matches the pre-fee amount,
     // not net of the 1% curve fee), so no add-back is needed for sells.
     dailyVolume.addGasToken(BigInt(log.args.usdcGross));
@@ -131,7 +131,7 @@ async function fetchGraduatedPools(options: FetchOptions) {
   const swapLogs = await options.getLogs({ noTarget: true, eventAbi: SWAP_EVENT, onlyArgs: false, allowParseFailure: true });
   for (const log of swapLogs) {
     const side = usdcSideOfPair.get(String(log.address).toLowerCase());
-    if (side === null || side === undefined) continue;
+    if (side === null || side === undefined || !log.args) continue;
     const args = log.args ?? log;
     // A normal swap moves one side in and the other out, but a flash swap can carry both an in
     // and an out on the same side. Adding the two would count the same dollars twice, so take

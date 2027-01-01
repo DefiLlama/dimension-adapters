@@ -29,25 +29,39 @@ for (let i = 0; i < 20; i++) {
 async function fetch(options: FetchOptions): Promise<FetchResultV2> {
   const dailyFees = options.createBalances()
 
-  for (const pool of yETHPools) {
-    const assets: Array<string> = await options.api.multiCall({
+  const swapEventsByPool = await options.getLogs({
+    eventAbi: ContractAbis.SwapEvent,
+    targets: yETHPools,
+    flatten: false,
+  })
+
+  const activePools = yETHPools.filter((_, i) => swapEventsByPool[i].length > 0)
+  if (activePools.length) {
+    const assetCalls = activePools.flatMap((pool) => CoinIndexs.map((idx) => ({ target: pool, params: [idx] })))
+    const allAssets: Array<string> = await options.api.multiCall({
       abi: ContractAbis.assets,
-      target: pool,
-      calls: CoinIndexs,
+      calls: assetCalls,
       permitFailure: true,
     })
-    const swapEvents = await options.getLogs({
-      eventAbi: ContractAbis.SwapEvent,
-      target: pool,
+    const assetsByPool = new Map<string, Array<string>>()
+    activePools.forEach((pool, i) => {
+      assetsByPool.set(pool, allAssets.slice(i * CoinIndexs.length, (i + 1) * CoinIndexs.length))
     })
-    for (const event of swapEvents) {
-      dailyFees.add(assets[Number(event.asset_in)], Number(event.amount_in) * SwapFeesRate)
-    }
+
+    yETHPools.forEach((pool, i) => {
+      const assets = assetsByPool.get(pool)
+      if (!assets) return
+      for (const event of swapEventsByPool[i]) {
+        const assetIn = assets[Number(event.asset_in)]
+        if (!assetIn) continue // assets() call failed for this index
+        dailyFees.add(assetIn, Number(event.amount_in) * SwapFeesRate)
+      }
+    })
   }
 
   return {
     dailyFees,
-    dailySupplySideRevenue: dailyFees,
+    dailySupplySideRevenue: dailyFees.clone(),
     dailyRevenue: 0,
     dailyProtocolRevenue: 0,
   }

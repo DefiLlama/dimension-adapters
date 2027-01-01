@@ -78,7 +78,7 @@ const fetch = async (options: FetchOptions) => {
     fromBlock: cfg.fromBlock,
     cacheInCloud: true,
   });
-  const curves: string[] = allLaunchLogs.map((log: any) => log.curve);
+  const curveSet = new Set<string>(allLaunchLogs.map((log: any) => String(log.curve).toLowerCase()));
 
   // Launch fees: charged per launch in this window and forwarded straight to the
   // platform address by the factory, so they are 100% protocol revenue.
@@ -98,25 +98,55 @@ const fetch = async (options: FetchOptions) => {
     dailyRevenue.addGasToken(amount, LAUNCH_FEES);
   });
 
-  if (curves.length) {
-    // Per-curve immutables, needed to split each trade's fee into its three parts.
-    const [boughtLogs, soldLogs, gradLogs, feeBpsList, creatorTaxBpsList, creatorShareBpsList] =
-      await Promise.all([
-        options.getLogs({ targets: curves, eventAbi: BOUGHT_EVENT, flatten: false }),
-        options.getLogs({ targets: curves, eventAbi: SOLD_EVENT, flatten: false }),
-        options.getLogs({ targets: curves, eventAbi: GRADUATED_EVENT, flatten: false }),
-        options.api.multiCall({ abi: FEE_BPS_ABI, calls: curves }),
-        options.api.multiCall({ abi: CREATOR_TAX_BPS_ABI, calls: curves }),
-        options.api.multiCall({ abi: CREATOR_SHARE_BPS_ABI, calls: curves }),
+  if (curveSet.size) {
+    const [rawBought, rawSold, rawGrad] = await Promise.all([
+      // allowParseFailure: other contracts' Bought/Sold/Graduated logs with a different layout must not fail the scan
+      options.getLogs({ noTarget: true, eventAbi: BOUGHT_EVENT, onlyArgs: false, allowParseFailure: true }),
+      options.getLogs({ noTarget: true, eventAbi: SOLD_EVENT, onlyArgs: false, allowParseFailure: true }),
+      options.getLogs({ noTarget: true, eventAbi: GRADUATED_EVENT, onlyArgs: false, allowParseFailure: true }),
+    ]);
+
+    const boughtLogs = rawBought.filter((log: any) => curveSet.has(String(log.address).toLowerCase()));
+    const soldLogs = rawSold.filter((log: any) => curveSet.has(String(log.address).toLowerCase()));
+    const gradLogs = rawGrad.filter((log: any) => curveSet.has(String(log.address).toLowerCase()));
+
+    // Graduation: 2% of the amount actually raised, 100% to the protocol (no per-curve multicalls needed).
+    for (const log of gradLogs) {
+      const gradFee = (BigInt(log.args.realQuoteAtGraduation) * GRADUATION_FEE_BPS) / BPS;
+      if (!gradFee) continue;
+      dailyFees.addGasToken(gradFee, GRADUATION_FEES);
+      dailyRevenue.addGasToken(gradFee, GRADUATION_FEES);
+    }
+
+    const activeTradeCurves = Array.from(new Set<string>([
+      ...boughtLogs.map((log: any) => String(log.address).toLowerCase()),
+      ...soldLogs.map((log: any) => String(log.address).toLowerCase()),
+    ]));
+
+    if (activeTradeCurves.length) {
+      // Per-curve immutables, read only for curves that actually traded in this window.
+      const [feeBpsList, creatorTaxBpsList, creatorShareBpsList] = await Promise.all([
+        options.api.multiCall({ abi: FEE_BPS_ABI, calls: activeTradeCurves, permitFailure: true }),
+        options.api.multiCall({ abi: CREATOR_TAX_BPS_ABI, calls: activeTradeCurves, permitFailure: true }),
+        options.api.multiCall({ abi: CREATOR_SHARE_BPS_ABI, calls: activeTradeCurves, permitFailure: true }),
       ]);
 
-    curves.forEach((_, i) => {
-      const feeBps = BigInt(feeBpsList[i]);
-      const creatorTaxBps = BigInt(creatorTaxBpsList[i]);
-      const creatorShareBps = BigInt(creatorShareBpsList[i]);
+      const cfgByCurve = new Map<string, { feeBps: bigint; creatorTaxBps: bigint; creatorShareBps: bigint }>();
+      activeTradeCurves.forEach((curve, i) => {
+        // a failed read skips only this curve's trades
+        if (feeBpsList[i] == null || creatorTaxBpsList[i] == null || creatorShareBpsList[i] == null) return;
+        cfgByCurve.set(curve, {
+          feeBps: BigInt(feeBpsList[i]),
+          creatorTaxBps: BigInt(creatorTaxBpsList[i]),
+          creatorShareBps: BigInt(creatorShareBpsList[i]),
+        });
+      });
 
-      const settle = (gross: bigint, fee: bigint, withSnipeTax: boolean) => {
+      const settle = (curve: string, gross: bigint, fee: bigint, withSnipeTax: boolean) => {
         if (fee === 0n) return;
+        const curveCfg = cfgByCurve.get(curve);
+        if (!curveCfg) return;
+        const { feeBps, creatorTaxBps, creatorShareBps } = curveCfg;
         const baseFee = (gross * feeBps) / BPS;
         const creatorTax = (gross * creatorTaxBps) / BPS;
         // Whatever is left is the anti-snipe tax. Clamped at 0 so a rounding
@@ -135,22 +165,15 @@ const fetch = async (options: FetchOptions) => {
       };
 
       // Buy: quoteIn is the gross amount paid in; snipe tax only applies here.
-      for (const log of boughtLogs[i] || []) {
-        settle(BigInt(log.quoteIn), BigInt(log.fee), true);
+      for (const log of boughtLogs) {
+        settle(String(log.address).toLowerCase(), BigInt(log.args.quoteIn), BigInt(log.args.fee), true);
       }
       // Sell: quoteOut is net of the fee, so gross = quoteOut + fee.
-      for (const log of soldLogs[i] || []) {
-        const fee = BigInt(log.fee);
-        settle(BigInt(log.quoteOut) + fee, fee, false);
+      for (const log of soldLogs) {
+        const fee = BigInt(log.args.fee);
+        settle(String(log.address).toLowerCase(), BigInt(log.args.quoteOut) + fee, fee, false);
       }
-      // Graduation: 2% of the amount actually raised, 100% to the protocol.
-      for (const log of gradLogs[i] || []) {
-        const gradFee = (BigInt(log.realQuoteAtGraduation) * GRADUATION_FEE_BPS) / BPS;
-        if (!gradFee) continue;
-        dailyFees.addGasToken(gradFee, GRADUATION_FEES);
-        dailyRevenue.addGasToken(gradFee, GRADUATION_FEES);
-      }
-    });
+    }
   }
 
   return {

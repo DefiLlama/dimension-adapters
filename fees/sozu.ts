@@ -77,9 +77,10 @@ function decodeReward(hex: string) {
   const feeTotal = data.readBigUInt64LE(end - 48);
   const feePool = data.readBigUInt64LE(end - 40);
   const operation = data[end - 8];
-  if (operation > 1 || feeTotal > amount || feePool > feeTotal)
+  // Per-provisioner integer rounding can push feePool a few LUX above feeTotal (seen: +1 LUX at height 4495096).
+  if (operation > 1 || feeTotal > amount || feePool > feeTotal + 100n)
     throw new Error(`sozu: unexpected reward layout (length ${end}, operation ${operation})`);
-  return { amount, feeTotal, feePool };
+  return { amount, feeTotal, feePool: feePool > feeTotal ? feeTotal : feePool };
 }
 
 // DepositEvent has no out-of-line data, so it is all root: amount, fee, total_stake and token_total_supply as

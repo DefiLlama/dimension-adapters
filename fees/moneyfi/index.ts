@@ -64,39 +64,29 @@ const fetch = async (options: FetchOptions) => {
   const dailySupplySideRevenue = options.createBalances();
 
   const cfg = CHAINS_CONFIG[options.chain];
+  const addresses = cfg.contracts.map((c) => c.address);
+  const [withdrawByContract, rebalanceByContract] = await Promise.all([
+    options.getLogs({ targets: addresses, eventAbi: abiWithdraw, flatten: false }),
+    options.getLogs({ targets: addresses, eventAbi: abiRebalance, flatten: false }),
+  ]);
 
-  for (const { address, decimals } of cfg.contracts) {
+  cfg.contracts.forEach(({ decimals }, i) => {
+    const scale = 10n ** BigInt(decimals);
 
-    const withdrawLogs = await options.getLogs({
-      target: address,
-      eventAbi: abiWithdraw,
+    withdrawByContract[i].forEach((ev: any) => {
+      const protocolFee = ev[4];
+      const normalizedFee = Number(protocolFee) / Number(scale);
+      dailyRevenue.addUSDValue(normalizedFee);
+      dailySupplySideRevenue.addUSDValue(normalizedFee * 4);
     });
 
-    if (withdrawLogs.length > 0) {
-      withdrawLogs.forEach((ev: any) => {
-        const protocolFee = ev[4];
-        const scale = 10n ** BigInt(decimals);
-        const normalizedFee = Number(protocolFee) / Number(scale);
-        dailyRevenue.addUSDValue(normalizedFee);
-        dailySupplySideRevenue.addUSDValue(normalizedFee * 4);
-      });
-    }
-
-    const rebalanceLogs = await options.getLogs({
-      target: address,
-      eventAbi: abiRebalance,
+    rebalanceByContract[i].forEach((ev: any) => {
+      const protocolFee = ev[5];
+      const normalizedFee = Number(protocolFee) / Number(scale);
+      dailyRevenue.addUSDValue(normalizedFee);
+      dailySupplySideRevenue.addUSDValue(normalizedFee * 4);
     });
-
-    if (rebalanceLogs.length > 0) {
-      rebalanceLogs.forEach((ev: any) => {
-        const protocolFee = ev[5];
-        const scale = 10n ** BigInt(decimals);
-        const normalizedFee = Number(protocolFee) / Number(scale);
-        dailyRevenue.addUSDValue(normalizedFee);
-        dailySupplySideRevenue.addUSDValue(normalizedFee * 4);
-      });
-    }
-  }
+  });
 
   const dailyFees = dailyRevenue.clone();
   dailyFees.addBalances(dailySupplySideRevenue);

@@ -67,18 +67,23 @@ async function addBribes(options: FetchOptions, totalFees: Balances) {
     calls: plugins.map((plugin: any) => ({
       target: plugin,
     })),
+    permitFailure: true,
   });
 
-  for (const bribe of bribes) {
-    const logs = await options.getLogs({
-      target: bribe,
-      eventAbi:
-        "event Bribe__RewardNotified(address indexed rewardToken, uint256 reward)",
-    });
+  const bribeSet = new Set(bribes.filter(Boolean).map((b: string) => b.toLowerCase()));
+  if (!bribeSet.size) return;
 
-    logs.forEach((log) => {
-      totalFees.add(log.rewardToken, log.reward, "Bribes from external protocols");
-    });
+  const logs = await options.getLogs({
+    noTarget: true,
+    eventAbi:
+      "event Bribe__RewardNotified(address indexed rewardToken, uint256 reward)",
+    onlyArgs: false,
+    allowParseFailure: true, // other contracts' same-topic logs with a different layout must not fail the scan
+  });
+
+  for (const log of logs) {
+    if (!bribeSet.has(String(log.address).toLowerCase())) continue;
+    totalFees.add(log.args.rewardToken, log.args.reward, "Bribes from external protocols");
   }
 }
 

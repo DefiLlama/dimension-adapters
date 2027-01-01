@@ -71,48 +71,47 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
     )
   );
 
-  const auctionAddresses = Array.from(
-    new Set(createdLogsByFactory.flat().map((log: any) => formatAddress(log.auction)))
+  const auctionSet = new Set<string>(
+    createdLogsByFactory.flat().map((log: any) => formatAddress(log.auction))
   );
 
-  if (!auctionAddresses.length) return { dailyVolume, dailyNotionalVolume };
+  if (!auctionSet.size) return { dailyVolume, dailyNotionalVolume };
+
+  const [rawBidV1, rawBidV1_1, rawSweeps] = await Promise.all([
+    // allowParseFailure: other contracts' same-topic logs with a different layout must not fail the scan
+    options.getLogs({ noTarget: true, eventAbi: BID_SUBMITTED_V1, onlyArgs: false, allowParseFailure: true }),
+    options.getLogs({ noTarget: true, eventAbi: BID_SUBMITTED_V1_1, onlyArgs: false, allowParseFailure: true }),
+    options.getLogs({ noTarget: true, eventAbi: CURRENCY_SWEPT, onlyArgs: false, allowParseFailure: true }),
+  ]);
+
+  const bidLogs = [...rawBidV1, ...rawBidV1_1].filter((log: any) => auctionSet.has(formatAddress(log.address)));
+  const sweepLogs = rawSweeps.filter((log: any) => auctionSet.has(formatAddress(log.address)));
+
+  const activeAuctions = Array.from(new Set<string>([
+    ...bidLogs.map((log: any) => formatAddress(log.address)),
+    ...sweepLogs.map((log: any) => formatAddress(log.address)),
+  ]));
+  if (!activeAuctions.length) return { dailyVolume, dailyNotionalVolume };
 
   const currencies = await options.api.multiCall({
     abi: CURRENCY,
-    calls: auctionAddresses,
+    calls: activeAuctions,
+    permitFailure: true,
   });
 
+  // an auction whose currency() call failed is skipped, the rest are still counted
   const auctionCurrencyByAddress: Record<string, string> = {};
-  for (let i = 0; i < auctionAddresses.length; i++) {
-    auctionCurrencyByAddress[auctionAddresses[i]] = formatAddress(currencies[i]);
+  for (let i = 0; i < activeAuctions.length; i++) {
+    if (currencies[i]) auctionCurrencyByAddress[activeAuctions[i]] = formatAddress(currencies[i]);
   }
 
-  const [bidLogsV1, bidLogsV1_1, sweepLogs] = await Promise.all([
-    options.getLogs({
-      targets: auctionAddresses,
-      eventAbi: BID_SUBMITTED_V1,
-      flatten: false,
-    }),
-    options.getLogs({
-      targets: auctionAddresses,
-      eventAbi: BID_SUBMITTED_V1_1,
-      flatten: false,
-    }),
-    options.getLogs({
-      targets: auctionAddresses,
-      eventAbi: CURRENCY_SWEPT,
-      flatten: false,
-    }),
-  ]);
-
-  for (let i = 0; i < auctionAddresses.length; i++) {
-    const currency = auctionCurrencyByAddress[auctionAddresses[i]];
-    for (const log of bidLogsV1[i].concat(bidLogsV1_1[i])) {
-      dailyNotionalVolume.add(currency, log.amount);
-    }
-    for (const log of sweepLogs[i]) {
-      dailyVolume.add(currency, log.currencyAmount);
-    }
+  for (const log of bidLogs) {
+    const currency = auctionCurrencyByAddress[formatAddress(log.address)];
+    if (currency) dailyNotionalVolume.add(currency, log.args.amount);
+  }
+  for (const log of sweepLogs) {
+    const currency = auctionCurrencyByAddress[formatAddress(log.address)];
+    if (currency) dailyVolume.add(currency, log.args.currencyAmount);
   }
 
   return { dailyVolume, dailyNotionalVolume };

@@ -47,57 +47,68 @@ const fetch = async (options: FetchOptions) => {
     skipIndexer: true,
   });
 
-  const bribeContracts: string[] = createBribeLogs.map((e: any) => e.bribe.toLowerCase());
+  const bribeSet = new Set<string>(createBribeLogs.map((e: any) => e.bribe.toLowerCase()));
 
-  // Query TYPE() on each bribe contract to determine if internal or external
-  const bribeTypes = await api.multiCall({
-    abi: 'function TYPE() view returns (string)',
-    calls: bribeContracts,
-  });
-
-  // Map contracts to their types (external if contains "Bribe", otherwise internal)
-  const isExternalBribe = new Map<string, boolean>();
-  bribeContracts.forEach((contract, i) => {
-    const typeStr = (bribeTypes[i] || '').toLowerCase();
-    const isExternal = typeStr.includes('bribe');
-    isExternalBribe.set(contract, isExternal);
-  });
-
-  // Transactions in which the protocol reserve pays out USDC: bribes in these transactions are funded by Hydrex itself
-  const reserveTransfers = await getLogs({
-    target: ADDRESSES.base.USDC,
-    eventAbi: event_transfer,
-    topics: [TRANSFER_TOPIC, ethers.zeroPadValue(PROTOCOL_RESERVE, 32)],
-    onlyArgs: false,
-  });
-  const reserveFundedTxs = new Set<string>(reserveTransfers.map((log: any) => log.transactionHash.toLowerCase()));
-
-  // 3. Get all RewardAdded events from bribe contracts (DEX fees, Omni fees, and external bribes)
-  // Fetch logs per contract to know which address emitted each event
-  for (const contract of bribeContracts) {
-    const isExternal = isExternalBribe.get(contract);
-
-    const logs = await getLogs({
-      target: contract,
+  // 3. Scan RewardAdded once by topic and filter to Hydrex bribe contracts,
+  // then query TYPE() and reserve transfers only for active emitters in this window.
+  if (bribeSet.size > 0) {
+    const rawLogs = await getLogs({
+      noTarget: true,
       eventAbi: event_reward_added,
       onlyArgs: false,
+      allowParseFailure: true, // other contracts' same-topic logs with a different layout must not fail the scan
     });
+    const logs = rawLogs.filter((rawLog: any) => bribeSet.has((rawLog.address || '').toLowerCase()));
 
-    logs.forEach(({ args: log, transactionHash }: any) => {
-      if (reserveFundedTxs.has(transactionHash.toLowerCase())) {
-        // Paid out of the protocol's own reserve, not a fee: a distribution to voters, moved from protocol revenue to holders revenue
-        dailyHoldersRevenue.add(log.rewardToken, log.reward, 'Protocol-Funded Voter Incentives');
-        dailyProtocolRevenue.subtractToken(log.rewardToken, log.reward, 'Option Exercise Fees');
-      } else if (isExternal) {
-        dailyFees.add(log.rewardToken, log.reward, 'Bribes Rewards');
-        dailyRevenue.add(log.rewardToken, log.reward, 'Bribes Revenue');
-        dailyHoldersRevenue.add(log.rewardToken, log.reward, 'Bribes Revenue');
-      } else {
-        dailyFees.add(log.rewardToken, log.reward, 'DEX Fees');
-        dailyRevenue.add(log.rewardToken, log.reward, 'DEX Fees');
-        dailyHoldersRevenue.add(log.rewardToken, log.reward, 'DEX Fees To Holders');
-      }
-    });
+    if (logs.length > 0) {
+      const activeBribes = [...new Set<string>(logs.map((rawLog: any) => (rawLog.address || '').toLowerCase()))];
+
+      // Query TYPE() only on bribe contracts that emitted RewardAdded in this window
+      const [bribeTypes, reserveTransfers] = await Promise.all([
+        api.multiCall({
+          abi: 'function TYPE() view returns (string)',
+          calls: activeBribes,
+          permitFailure: true,
+        }),
+        // Transactions in which the protocol reserve pays out USDC: bribes in these transactions are funded by Hydrex itself
+        getLogs({
+          target: ADDRESSES.base.USDC,
+          eventAbi: event_transfer,
+          topics: [TRANSFER_TOPIC, ethers.zeroPadValue(PROTOCOL_RESERVE, 32)],
+          onlyArgs: false,
+        }),
+      ]);
+
+      const isExternalBribe = new Map<string, boolean>();
+      activeBribes.forEach((contract, i) => {
+        // TYPE() failed: leave the contract out so its rewards are skipped below instead of mislabelled as DEX fees
+        if (bribeTypes[i] == null) return;
+        isExternalBribe.set(contract, String(bribeTypes[i]).toLowerCase().includes('bribe'));
+      });
+      const reserveFundedTxs = new Set<string>(reserveTransfers.map((log: any) => log.transactionHash.toLowerCase()));
+
+      logs.forEach((rawLog: any) => {
+        const log = rawLog.args;
+        const contract = (rawLog.address || '').toLowerCase();
+        const isExternal = isExternalBribe.get(contract);
+
+        if (reserveFundedTxs.has((rawLog.transactionHash || '').toLowerCase())) {
+          // Paid out of the protocol's own reserve, not a fee: a distribution to voters, moved from protocol revenue to holders revenue
+          dailyHoldersRevenue.add(log.rewardToken, log.reward, 'Protocol-Funded Voter Incentives');
+          dailyProtocolRevenue.subtractToken(log.rewardToken, log.reward, 'Option Exercise Fees');
+        } else if (isExternal === undefined) {
+          return;
+        } else if (isExternal) {
+          dailyFees.add(log.rewardToken, log.reward, 'Bribes Rewards');
+          dailyRevenue.add(log.rewardToken, log.reward, 'Bribes Revenue');
+          dailyHoldersRevenue.add(log.rewardToken, log.reward, 'Bribes Revenue');
+        } else {
+          dailyFees.add(log.rewardToken, log.reward, 'DEX Fees');
+          dailyRevenue.add(log.rewardToken, log.reward, 'DEX Fees');
+          dailyHoldersRevenue.add(log.rewardToken, log.reward, 'DEX Fees To Holders');
+        }
+      });
+    }
   }
 
   return {

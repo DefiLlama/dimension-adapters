@@ -23,71 +23,87 @@ const fetch = async (options: FetchOptions) => {
   const dailyRevenue = options.createBalances();
 
   // Get list of all vaults from data provider
-  const vaults = await options.api.call({
+  const vaults: string[] = await options.api.call({
     target: DATA_PROVIDER_ADDRESS,
     abi: 'function getAllVaults() external view returns (address[])',
   });
+  const vaultSet = new Set(vaults.map((v) => v.toLowerCase()));
+  if (!vaultSet.size) return { dailyFees, dailyRevenue };
 
-  for (const vault of vaults) {
-    // Get underlying asset address for the vault
-    const assetAddress = await options.api.call({
-      target: vault,
-      abi: 'function asset() view returns (address)',
-    });
+  const [fromBlock, toBlock] = await Promise.all([options.getFromBlock(), options.getToBlock()]);
 
-    // Get block range for the day
-    const fromBlock = await options.getFromBlock();
-    const toBlock = await options.getToBlock();
-
-    // Fetch all relevant events for the day
-    const vaultStates = await getPositionedLogArgs(options, {
-      target: vault,
-      eventAbi: "event VaultState(uint256 indexed totalAssets, uint256 indexed totalSupply)",
-      fromBlock,
-      toBlock
-    }) || [];
-
-    const vaultManagementFeesLogs = await options.getLogs({
-      target: vault,
+  // Scan both unique fee events once across the chain, filtered to BasisOS vaults
+  const [rawMgmtLogs, rawPerfLogs] = await Promise.all([
+    options.getLogs({
+      noTarget: true,
       eventAbi: "event ManagementFeeCollected(address indexed feeRecipient, uint256 indexed feeShares)",
       fromBlock,
-      toBlock
-    }) || [];
-
-    const vaultPerformanceFeesLogs = await options.getLogs({
-      target: vault,
+      toBlock,
+      onlyArgs: false,
+      allowParseFailure: true, // other contracts' same-topic logs with a different layout must not fail the scan
+    }),
+    options.getLogs({
+      noTarget: true,
       eventAbi: "event PerformanceFeeCollected(address indexed feeRecipient, uint256 indexed feeShares)",
       fromBlock,
-      toBlock
-    }) || [];
+      toBlock,
+      onlyArgs: false,
+      allowParseFailure: true,
+    }),
+  ]);
 
-    // Sort vault states by block number for chronological processing
-    const sortedStates = vaultStates.sort((a, b) => a.blockNumber - b.blockNumber);
+  const mgmtByVault = new Map<string, number>();
+  const perfByVault = new Map<string, number>();
+  const activeVaultSet = new Set<string>();
 
-    // Calculate fee shares for management fees
-    const managementFeeShares = vaultManagementFeesLogs.reduce((sum, event) =>
-      sum + Number(event.feeShares), 0);
+  for (const log of rawMgmtLogs) {
+    const v = String(log.address).toLowerCase();
+    if (!vaultSet.has(v)) continue;
+    activeVaultSet.add(v);
+    mgmtByVault.set(v, (mgmtByVault.get(v) ?? 0) + Number(log.args.feeShares));
+  }
+  for (const log of rawPerfLogs) {
+    const v = String(log.address).toLowerCase();
+    if (!vaultSet.has(v)) continue;
+    activeVaultSet.add(v);
+    perfByVault.set(v, (perfByVault.get(v) ?? 0) + Number(log.args.feeShares));
+  }
 
-    // Calculate fee shares for performance fees
-    const performanceFeeShares = vaultPerformanceFeesLogs.reduce((sum, event) =>
-      sum + Number(event.feeShares), 0);
+  const activeVaults = Array.from(activeVaultSet);
+  if (!activeVaults.length) return { dailyFees, dailyRevenue };
+
+  const [assetAddresses, rawVaultStates] = await Promise.all([
+    options.api.multiCall({ abi: 'function asset() view returns (address)', calls: activeVaults, permitFailure: true }),
+    options.getLogs({
+      targets: activeVaults,
+      eventAbi: "event VaultState(uint256 indexed totalAssets, uint256 indexed totalSupply)",
+      fromBlock,
+      toBlock,
+      flatten: false,
+      onlyArgs: false,
+    }),
+  ]);
+
+  for (let i = 0; i < activeVaults.length; i++) {
+    const vault = activeVaults[i];
+    const assetAddress = assetAddresses[i];
+    if (!assetAddress) continue; // asset() failed: skip only this vault
+    const managementFeeShares = mgmtByVault.get(vault) ?? 0;
+    const performanceFeeShares = perfByVault.get(vault) ?? 0;
+    const sortedStates = (rawVaultStates[i] ?? []).sort((a: any, b: any) => Number(a.blockNumber) - Number(b.blockNumber));
 
     let sharePrice: number | undefined;
 
-    // Determine share price based on the number of states found in the daily range
     if (sortedStates.length > 1) {
-      // If multiple states, calculate average share price
-      const totalSharePrice = sortedStates.reduce((sum, state: any) => {
-        const sp = Number(state.totalAssets) / Number(state.totalSupply);
+      const totalSharePrice = sortedStates.reduce((sum: number, state: any) => {
+        const sp = Number(state.args.totalAssets) / Number(state.args.totalSupply);
         return sum + sp;
       }, 0);
       sharePrice = totalSharePrice / sortedStates.length;
     } else if (sortedStates.length === 1) {
-      // If only one state, use its share price
-      const state: any = sortedStates[0];
+      const state: any = sortedStates[0].args;
       sharePrice = Number(state.totalAssets) / Number(state.totalSupply);
     } else {
-      // If no states in current period, search backwards for the latest state
       let currentBlock = fromBlock;
       let latestState = null;
 
@@ -113,17 +129,13 @@ const fetch = async (options: FetchOptions) => {
       }
     }
 
-    // Calculate and add fees if we determined a valid share price
     if (sharePrice !== undefined) {
-      // Convert fee shares to underlying asset amount using the determined share price
       const managementFeeInAssets = managementFeeShares * sharePrice;
       const performanceFeeInAssets = performanceFeeShares * sharePrice;
 
-      // Add management fees with metric
       dailyFees.add(assetAddress, managementFeeInAssets, METRIC.MANAGEMENT_FEES);
       dailyRevenue.add(assetAddress, managementFeeInAssets, METRIC.MANAGEMENT_FEES);
 
-      // Add performance fees with metric
       dailyFees.add(assetAddress, performanceFeeInAssets, METRIC.PERFORMANCE_FEES);
       dailyRevenue.add(assetAddress, performanceFeeInAssets, METRIC.PERFORMANCE_FEES);
     }

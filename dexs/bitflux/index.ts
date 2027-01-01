@@ -42,18 +42,22 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
   const dailyFees = options.createBalances()
   const dailyRevenue = options.createBalances()
 
-  for (const pool of Pools) {
-    const swapEvents = await options.getLogs({
-      target: pool.address,
-      eventAbi: SwapEvent,
-    });
-    for (const event of swapEvents) {
-      dailyVolume.add(pool.tokens[event.soldId], event.tokensSold);
+  const poolByAddress = new Map<string, IPool>(Pools.map((p) => [p.address.toLowerCase(), p]));
+  const swapEvents = await options.getLogs({
+    noTarget: true,
+    eventAbi: SwapEvent,
+    onlyArgs: false,
+    allowParseFailure: true, // other contracts' same-topic logs with a different layout must not fail the scan
+  });
+  for (const log of swapEvents) {
+    const pool = poolByAddress.get(String(log.address).toLowerCase());
+    if (!pool) continue;
+    const event = log.args;
+    dailyVolume.add(pool.tokens[event.soldId], event.tokensSold);
 
-      const feeAmount = Number(event.tokensSold) * pool.swapFeeRate;
-      dailyFees.add(pool.tokens[event.soldId], feeAmount);
-      dailyRevenue.add(pool.tokens[event.soldId], feeAmount * pool.adminFeeRate);
-    }
+    const feeAmount = Number(event.tokensSold) * pool.swapFeeRate;
+    dailyFees.add(pool.tokens[event.soldId], feeAmount);
+    dailyRevenue.add(pool.tokens[event.soldId], feeAmount * pool.adminFeeRate);
   }
 
   const dailySupplySideRevenue = dailyFees.clone()

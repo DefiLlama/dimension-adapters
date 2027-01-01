@@ -48,31 +48,60 @@ async function fetch(options: FetchOptions) {
         cacheInCloud: true,
     });
 
-    const vaults = vaultCreationLogs.map((log: any) => log.vault);
+    const vaults = vaultCreationLogs.map((log: any) => String(log.vault).toLowerCase());
+    if (!vaults.length) {
+        return { dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue, dailySupplySideRevenue };
+    }
+
+    const vaultSet = new Set(vaults);
+    const logsByVault = new Map<string, any[]>();
+    if (vaults.length > 10) {
+        const rawLogs = await options.getLogs({
+            noTarget: true,
+            eventAbi: collectFeesEvent,
+            onlyArgs: false,
+            allowParseFailure: true, // other contracts' same-topic logs with a different layout must not fail the scan
+        });
+        for (const log of rawLogs) {
+            const addr = String(log.address).toLowerCase();
+            if (!vaultSet.has(addr)) continue;
+            const bucket = logsByVault.get(addr);
+            if (bucket) bucket.push(log.args);
+            else logsByVault.set(addr, [log.args]);
+        }
+    } else {
+        const feeCollectLogs = await options.getLogs({
+            targets: vaults,
+            eventAbi: collectFeesEvent,
+            flatten: false,
+        });
+        vaults.forEach((v, i) => {
+            if (feeCollectLogs[i]?.length) logsByVault.set(v, feeCollectLogs[i]);
+        });
+    }
+
+    const activeVaults = [...logsByVault.keys()];
+    if (!activeVaults.length) {
+        return { dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue, dailySupplySideRevenue };
+    }
 
     const [token0, token1] = await Promise.all([options.api.multiCall({
         abi: 'address:token0',
-        calls: vaults,
+        calls: activeVaults,
         permitFailure: true,
     }), options.api.multiCall({
         abi: 'address:token1',
-        calls: vaults,
+        calls: activeVaults,
         permitFailure: true,
     })]);
 
-    const feeCollectLogs = await options.getLogs({
-        targets: vaults,
-        eventAbi: collectFeesEvent,
-        flatten: false,
-    });
-
-    for (let i = 0; i < vaults.length; i++) {
+    for (let i = 0; i < activeVaults.length; i++) {
         const tokenZero = token0[i];
         const tokenOne = token1[i];
 
         if(!tokenZero || !tokenOne) continue;
 
-        feeCollectLogs[i].forEach((log: any) => {
+        logsByVault.get(activeVaults[i])!.forEach((log: any) => {
             dailyFees.add(tokenZero, log.feesToVault0 + log.feesToManager0, METRIC.SWAP_FEES);
             dailyFees.add(tokenOne, log.feesToVault1 + log.feesToManager1, METRIC.SWAP_FEES);
 

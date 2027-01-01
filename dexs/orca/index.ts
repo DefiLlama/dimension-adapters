@@ -141,6 +141,12 @@ async function fetch(options: FetchOptions) {
     let nextCursor: string | null = null;
     let page = 0;
 
+    let emptyPages = 0;
+    // The API has no working sort parameter (sortBy/sortDirection are ignored) and returns pools in descending
+    // volumeUsdc24h order by default. The empty-page early stop below is only valid while that holds, so it is
+    // switched off for the rest of the run as soon as a pool breaks the order.
+    let volumeSorted = true;
+    let lastVolume = Infinity;
     do {
         page++;
         // 1000 is the API maximum, the default is 50
@@ -158,6 +164,20 @@ async function fetch(options: FetchOptions) {
         );
         allWhirlpools = allWhirlpools.concat(response.data);
         nextCursor = response.meta?.cursor?.next || null;
+
+        for (const p of response.data) {
+            const volume = Number(p.volumeUsdc24h) || 0;
+            if (volume > lastVolume) volumeSorted = false;
+            lastVolume = volume;
+        }
+
+        const hasActivity = response.data.some((p) => Number(p.volumeUsdc24h) > 0 || Number(p.feesUsdc24h) > 0);
+        if (!hasActivity) {
+            emptyPages++;
+            if (volumeSorted && emptyPages >= 2) break;
+        } else {
+            emptyPages = 0;
+        }
 
         // Add delay between requests to prevent rate limiting
         if (nextCursor) {

@@ -51,26 +51,32 @@ const chainConfig: Record<string, { start: string; factories: Factory[] }> = {
   // },
 };
 
-const fetch = async ({ chain, api, getLogs, createBalances, startTimestamp }: FetchOptions) => {
+const fetch = async ({ chain, api, getLogs, createBalances }: FetchOptions) => {
   const dailyVolume = createBalances();
 
   const poolLogs = await Promise.all(chainConfig[chain].factories.map((factory) =>
     getLogs({ ...factory, eventAbi: poolCreatedEvent, cacheInCloud: true })
   ));
-  const pools = poolLogs.flat().map((log: any) => log.pool);
-  const saleEnds = await api.multiCall({ abi: "uint256:saleEnd", calls: pools });
-  const openPools = pools.filter((_, i) => Number(saleEnds[i]) > startTimestamp);
-  if (!openPools.length) return { dailyVolume };
+  const poolSet = new Set<string>(poolLogs.flat().map((log: any) => String(log.pool).toLowerCase()));
+  if (!poolSet.size) return { dailyVolume };
 
-  const [assets, buys, sells] = await Promise.all([
-    api.multiCall({ abi: "address:asset", calls: openPools }),
-    getLogs({ targets: openPools, eventAbi: buyEvent, flatten: false }),
-    getLogs({ targets: openPools, eventAbi: sellEvent, flatten: false }),
+  const [rawBuys, rawSells] = await Promise.all([
+    // allowParseFailure: other contracts' Buy/Sell logs with a different layout must not fail the scan
+    getLogs({ noTarget: true, eventAbi: buyEvent, onlyArgs: false, allowParseFailure: true }),
+    getLogs({ noTarget: true, eventAbi: sellEvent, onlyArgs: false, allowParseFailure: true }),
   ]);
 
-  openPools.forEach((_, i) => {
-    [...buys[i], ...sells[i]].forEach((swap: any) => dailyVolume.add(assets[i], swap.assets));
-  });
+  const swaps = [...rawBuys, ...rawSells].filter((log: any) => poolSet.has(String(log.address).toLowerCase()));
+  if (!swaps.length) return { dailyVolume };
+
+  const activePools = Array.from(new Set<string>(swaps.map((log: any) => String(log.address).toLowerCase())));
+  const assets = await api.multiCall({ abi: "address:asset", calls: activePools, permitFailure: true });
+  const assetByPool = new Map<string, string>(activePools.map((pool, i) => [pool, assets[i]]));
+
+  for (const log of swaps) {
+    const asset = assetByPool.get(String(log.address).toLowerCase());
+    if (asset) dailyVolume.add(asset, log.args.assets);
+  }
 
   return { dailyVolume };
 };

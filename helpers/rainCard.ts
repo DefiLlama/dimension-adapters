@@ -89,12 +89,13 @@ export function rainCardAdapterExport(
         });
       });
 
-      for (const coordinator of RainCoordinatorContracts[options.chain] ?? []) {
-        if (options.endTimestamp <= coordinator.start) continue;
-        if (coordinator.end != null && options.startTimestamp >= coordinator.end) continue;
+      const activeCoordinators = (RainCoordinatorContracts[options.chain] ?? [])
+        .filter((c) => options.endTimestamp > c.start && (c.end == null || options.startTimestamp < c.end))
+        .map((c) => c.address);
 
+      if (activeCoordinators.length) {
         const coordinatorLogs = await options.getLogs({
-          target: coordinator.address,
+          targets: activeCoordinators,
           eventAbi: COORDINATOR_LIQUIDATION_EVENT,
           topics: [COORDINATOR_LIQUIDATION_TOPIC, topic(chainConfig.collateralProxy)],
         });

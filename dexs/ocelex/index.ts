@@ -40,11 +40,18 @@ export const fees_bribes = async ({
   const bribes_contract: string[] = logs_geuge_created.map((e: any) =>
     e.external_bribe.toLowerCase()
   );
+  if (!bribes_contract.length) return dailyFees;
 
-  const logs = await getLogs({
-    targets: bribes_contract,
-    eventAbi: event_reward_added,
-  });
+  const bribeSet = new Set(bribes_contract);
+  const logs = bribes_contract.length > 10
+    // allowParseFailure: other contracts' same-topic logs with a different layout must not fail the scan
+    ? (await getLogs({ noTarget: true, eventAbi: event_reward_added, onlyArgs: false, allowParseFailure: true }))
+        .filter((e: any) => bribeSet.has(String(e.address).toLowerCase()))
+        .map((e: any) => e.args)
+    : await getLogs({
+        targets: bribes_contract,
+        eventAbi: event_reward_added,
+      });
   logs.map((e: any) => {
     if (e.rewardToken.toLowerCase() === bveOCX) dailyFees.add(OCX, e.reward);
     else dailyFees.add(e.rewardToken, e.reward);

@@ -33,37 +33,54 @@ const getFees = async (options: FetchOptions, configs: FraxlenExportConfigs) => 
   const dailyRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
-  const allPairs = await options.api.call({
+  const allPairs: string[] = await options.api.call({
     target: configs.registries[options.chain],
     abi: FUNCTION_ABI.ALL_PAIRS,
   });
+  const pairSet = new Set(allPairs.map((p) => p.toLowerCase()));
+  if (!pairSet.size) return { dailyFees, dailyRevenue, dailySupplySideRevenue };
 
-  await Promise.all(
-    allPairs.map(async (pairAddress: string) => {
-      const [asset, collateralContract, interestOccuralLogs1, interestOccuralLogs2, liquidationLogs] = await Promise.all([
-        options.api.call({
-          target: pairAddress,
-          abi: FUNCTION_ABI.BORROW_ASSET,
-        }),
-        options.api.call({
-          target: pairAddress,
-          abi: FUNCTION_ABI.COLLATERAL_CONTRACT,
-        }),
-        options.getLogs({
-          target: pairAddress,
-          eventAbi: EVENT_ABI.ADD_INTEREST,
-        }),
-        options.getLogs({
-          target: pairAddress,
-          eventAbi: EVENT_ABI.ADD_INTEREST2,
-        }),
-        options.getLogs({
-          target: pairAddress,
-          eventAbi: EVENT_ABI.LIQUIDATION,
-        })
-      ]);
+  const [rawInterest1, rawInterest2, rawLiquidations] = await Promise.all([
+    // allowParseFailure: other contracts' same-topic logs with a different layout must not fail the scan
+    options.getLogs({ noTarget: true, eventAbi: EVENT_ABI.ADD_INTEREST, onlyArgs: false, allowParseFailure: true }),
+    options.getLogs({ noTarget: true, eventAbi: EVENT_ABI.ADD_INTEREST2, onlyArgs: false, allowParseFailure: true }),
+    options.getLogs({ noTarget: true, eventAbi: EVENT_ABI.LIQUIDATION, onlyArgs: false, allowParseFailure: true }),
+  ]);
 
-      const interestOccuralLogs = interestOccuralLogs1.length > 0 ? interestOccuralLogs1 : interestOccuralLogs2;
+  const interest1ByPair = new Map<string, any[]>();
+  const interest2ByPair = new Map<string, any[]>();
+  const liqByPair = new Map<string, any[]>();
+  const activePairsSet = new Set<string>();
+
+  const collect = (logs: any[], map: Map<string, any[]>) => {
+    for (const log of logs) {
+      const pair = String(log.address).toLowerCase();
+      if (!pairSet.has(pair)) continue;
+      activePairsSet.add(pair);
+      const list = map.get(pair);
+      if (list) list.push(log.args);
+      else map.set(pair, [log.args]);
+    }
+  };
+  collect(rawInterest1, interest1ByPair);
+  collect(rawInterest2, interest2ByPair);
+  collect(rawLiquidations, liqByPair);
+
+  const activePairs = Array.from(activePairsSet);
+  if (activePairs.length) {
+    const [assets, collaterals] = await Promise.all([
+      options.api.multiCall({ abi: FUNCTION_ABI.BORROW_ASSET, calls: activePairs, permitFailure: true }),
+      options.api.multiCall({ abi: FUNCTION_ABI.COLLATERAL_CONTRACT, calls: activePairs, permitFailure: true }),
+    ]);
+
+    activePairs.forEach((pair, i) => {
+      const asset = assets[i];
+      const collateralContract = collaterals[i];
+      // a failed read skips only this pair
+      if (!asset || !collateralContract) return;
+      const logs1 = interest1ByPair.get(pair) ?? [];
+      const logs2 = interest2ByPair.get(pair) ?? [];
+      const interestOccuralLogs = logs1.length > 0 ? logs1 : logs2;
 
       interestOccuralLogs.forEach((interest) => {
         // feesAmount is minted to the protocol out of interestEarned
@@ -74,13 +91,13 @@ const getFees = async (options: FetchOptions, configs: FraxlenExportConfigs) => 
         dailySupplySideRevenue.add(asset, interestEarned - feesAmount, LABELS.InterestToLenders);
       });
 
-      liquidationLogs.forEach(liquidation => {
+      (liqByPair.get(pair) ?? []).forEach((liquidation) => {
         // fees in collateral asset
         dailyFees.add(collateralContract, liquidation.feesAmount, METRIC.LIQUIDATION_FEES);
         dailyRevenue.add(collateralContract, liquidation.feesAmount, LABELS.LiquidationToProtocol);
       });
-    })
-  );
+    });
+  }
 
   return {
     dailyFees,

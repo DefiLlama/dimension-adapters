@@ -104,37 +104,37 @@ async function addSpotRouterMarkets(options: FetchOptions, { dailyVolume, dailyF
     }
   }
 
-  const orderBooks = Object.keys(spotMarkets)
-  const tradeLogs: any[][] = await options.getLogs({
-    targets: orderBooks,
+  const tradeLogs: any[] = await options.getLogs({
+    noTarget: true,
     eventAbi: ABIS.EventTradesPacked,
-    flatten: false,
+    onlyArgs: false,
+    allowParseFailure: true, // other contracts' same-topic logs with a different layout must not fail the scan
   })
 
-  for (let i = 0; i < orderBooks.length; i++) {
-    const market = spotMarkets[orderBooks[i]]
-    for (const event of tradeLogs[i]) {
-      let matchQuote = 0n
-      let matchMakerFee = 0n
-      for (const record of decodePackedTrades(event.packedTrades)) {
-        const quote = rawQuote(record.price, record.fillSize, market.sizePrecision, market.pricePrecision, market.quoteScale)
-        dailyVolume.add(market.quoteToken, quote)
-        matchQuote += quote
-        matchMakerFee += feeDown(quote, record.makerFeePps)
-        if (!record.matchEnd) continue
+  for (const log of tradeLogs) {
+    const market = spotMarkets[formatAddress(log.address)]
+    if (!market) continue
+    const event = log.args
+    let matchQuote = 0n
+    let matchMakerFee = 0n
+    for (const record of decodePackedTrades(event.packedTrades)) {
+      const quote = rawQuote(record.price, record.fillSize, market.sizePrecision, market.pricePrecision, market.quoteScale)
+      dailyVolume.add(market.quoteToken, quote)
+      matchQuote += quote
+      matchMakerFee += feeDown(quote, record.makerFeePps)
+      if (!record.matchEnd) continue
 
-        const takerFee = feeUp(matchQuote, BigInt(event.effectiveTakerFeePps))
-        if (takerFee > 0n) {
-          dailyFees.add(market.quoteToken, takerFee, 'Taker Fees')
-          dailyRevenue.add(market.quoteToken, takerFee, 'Taker Fees To Protocol')
-        }
-        if (matchMakerFee > 0n) {
-          dailyFees.add(market.quoteToken, matchMakerFee, 'Maker Fees')
-          dailyRevenue.add(market.quoteToken, matchMakerFee, 'Maker Fees To Protocol')
-        }
-        matchQuote = 0n
-        matchMakerFee = 0n
+      const takerFee = feeUp(matchQuote, BigInt(event.effectiveTakerFeePps))
+      if (takerFee > 0n) {
+        dailyFees.add(market.quoteToken, takerFee, 'Taker Fees')
+        dailyRevenue.add(market.quoteToken, takerFee, 'Taker Fees To Protocol')
       }
+      if (matchMakerFee > 0n) {
+        dailyFees.add(market.quoteToken, matchMakerFee, 'Maker Fees')
+        dailyRevenue.add(market.quoteToken, matchMakerFee, 'Maker Fees To Protocol')
+      }
+      matchQuote = 0n
+      matchMakerFee = 0n
     }
   }
 
@@ -195,55 +195,39 @@ async function fetch(options: FetchOptions) {
       takerFeeBps: BigInt(log.takerFeeBps),
       makerFeeBps: BigInt(log.makerFeeBps),
     }
-
-    if (log.quoteAsset === ADDRESSES.null) {
-      quoteAssetPrecisions[formatAddress(log.quoteAsset)] = BigInt(1e18);
-    } else {
-      quoteAssetPrecisions[formatAddress(log.quoteAsset)] = BigInt(0);
-    }
-
-    if (log.baseAsset === ADDRESSES.null) {
-      baseAssetPrecisions[formatAddress(log.baseAsset)] = BigInt(1e18);
-    } else {
-      baseAssetPrecisions[formatAddress(log.baseAsset)] = BigInt(0);
-    }
   }
 
-  const quoteAssets = Object.keys(quoteAssetPrecisions)
-  const decimals = await options.api.multiCall({
-    abi: ABIS.decimals,
-    permitFailure: true,
-    calls: quoteAssets,
-  });
-  for (let i = 0; i < quoteAssets.length; i++) {
-    if (decimals[i]) {
-      quoteAssetPrecisions[quoteAssets[i]] = BigInt(10 ** Number(decimals[i]))
-    }
-  }
-
-  const baseAssets = Object.keys(baseAssetPrecisions)
-  const baseDecimals = await options.api.multiCall({
-    abi: ABIS.decimals,
-    permitFailure: true,
-    calls: baseAssets,
-  });
-  for (let i = 0; i < baseAssets.length; i++) {
-    if (baseDecimals[i]) {
-      baseAssetPrecisions[baseAssets[i]] = BigInt(10 ** Number(baseDecimals[i]))
-    }
-  }
-
-  const marketAddresses = MarketRegisteredEvents.map((m: any) => m.market)
-  const TradeEvents = await options.getLogs({
-    targets: marketAddresses,
+  const rawTradeEvents = await options.getLogs({
+    noTarget: true,
     eventAbi: ABIS.EventTrade,
-    flatten: false,
-    parseLog: false,
+    onlyArgs: false,
+    allowParseFailure: true, // other contracts' Trade logs with a different layout must not fail the scan
   })
+  const tradeEvents = rawTradeEvents.filter((log: any) => Boolean(markets[formatAddress(log.address)]))
 
-  for (let i = 0; i < marketAddresses.length; i++) {
-    const market = markets[formatAddress(marketAddresses[i])]
-    for (const marketTradeEvent of TradeEvents[i]) {
+  if (tradeEvents.length) {
+    for (const log of tradeEvents) {
+      const market = markets[formatAddress(log.address)]
+      quoteAssetPrecisions[market.quoteAsset] = market.quoteAsset === ADDRESSES.null ? BigInt(1e18) : BigInt(0)
+      baseAssetPrecisions[market.baseAsset] = market.baseAsset === ADDRESSES.null ? BigInt(1e18) : BigInt(0)
+    }
+
+    const quoteAssets = Object.keys(quoteAssetPrecisions).filter((a) => a !== ADDRESSES.null)
+    const baseAssets = Object.keys(baseAssetPrecisions).filter((a) => a !== ADDRESSES.null)
+    const [decimals, baseDecimals] = await Promise.all([
+      quoteAssets.length ? options.api.multiCall({ abi: ABIS.decimals, permitFailure: true, calls: quoteAssets }) : [],
+      baseAssets.length ? options.api.multiCall({ abi: ABIS.decimals, permitFailure: true, calls: baseAssets }) : [],
+    ])
+    for (let i = 0; i < quoteAssets.length; i++) {
+      if (decimals[i]) quoteAssetPrecisions[quoteAssets[i]] = BigInt(10 ** Number(decimals[i]))
+    }
+    for (let i = 0; i < baseAssets.length; i++) {
+      if (baseDecimals[i]) baseAssetPrecisions[baseAssets[i]] = BigInt(10 ** Number(baseDecimals[i]))
+    }
+
+    for (const log of tradeEvents) {
+      const market = markets[formatAddress(log.address)]
+      const marketTradeEvent = log.args
       // volume = price * filledSize * quoteDecimalMultiplier / (size_precision * 10**18)
       const volumeQuote = BigInt(marketTradeEvent.price)
         * BigInt(marketTradeEvent.filledSize)

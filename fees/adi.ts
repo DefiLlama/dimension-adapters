@@ -6,6 +6,7 @@ import { METRIC } from "../helpers/metrics";
 const metricConfig = {
   chain: CHAIN.ADI,
   rpcSenders: createUrlRpcSenders(["https://rpc.adifoundation.ai"]), // adi.drpc.org free plan rejects JSON-RPC batches over 3 calls
+  feeHistoryScreenSize: 100,
 };
 
 const fetch = async (options: FetchOptions) => {

@@ -26,21 +26,23 @@ const WithdrawalEvent = 'event Withdrawal(address to,bytes32 nullifierHash,addre
 const fetch = async (options: FetchOptions) => {
   const dailyFees = options.createBalances()
 
-  for (const pool of ZAPFI_CONTRACTS[options.chain]) {
-    const events = await options.getLogs({
-      eventAbi: WithdrawalEvent,
-      target: pool.poolAddress,
-    });
+  const pools = ZAPFI_CONTRACTS[options.chain];
+  const eventsByPool = await options.getLogs({
+    eventAbi: WithdrawalEvent,
+    targets: pools.map((p) => p.poolAddress),
+    flatten: false,
+  });
 
-    for (const event of events) {
-      dailyFees.add(pool.token, event.fee)
+  pools.forEach((pool, i) => {
+    for (const event of eventsByPool[i]) {
+      dailyFees.add(pool.token, event.fee);
     }
-  }
+  });
 
   return {
     dailyFees,
-    dailyRevenue: dailyFees,
-    dailyProtocolRevenue: dailyFees,
+    dailyRevenue: dailyFees.clone(),
+    dailyProtocolRevenue: dailyFees.clone(),
   }
 }
 
