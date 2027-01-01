@@ -58,7 +58,7 @@ const fetch = async (options: FetchOptions) => {
       FROM activity
       GROUP BY 1, 2, 3
     ),
-    -- prices.hour has no block_time column, so TIME_RANGE can't cover it: its own bounds keep it to the day
+    -- prices.hour has no block_time column, so the day's block-time filter can't cover it: its own price bounds keep it to the day
     day_prices AS (
       SELECT contract_address, timestamp, price
       FROM prices.hour
