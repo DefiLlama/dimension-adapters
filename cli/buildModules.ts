@@ -1,11 +1,13 @@
 // console.log("Building import files for tvl/dimensions/emissions/liquidations adapters")
 
-import { execFileSync } from "child_process";
+import { execFile } from "child_process";
 import { readdir, writeFile } from "fs/promises";
+import { promisify } from "util";
 import { ADAPTER_TYPES, AdapterType, whitelistedBaseAdapterKeys } from "../adapters/types";
 import { setModuleDefaults } from "../adapters/utils/runAdapter";
 import { listHelperProtocols, deadAdapters } from "../factory/registry";
 
+const execFileAsync = promisify(execFile);
 const extensions = ['ts', 'md', 'js']
 
 
@@ -14,50 +16,50 @@ run().catch(console.error).then(() => process.exit(0))
 async function run() {
   const outputFile = __dirname + "/dimensionModules.json"
 
-
+  // Start git history walk in parallel with module imports when enabled
+  const gitInfoPromise = process.env.INCLUDE_GIT_ADDED_INFO === 'true'
+    ? getGitAddedInfo().catch((e) => {
+        console.error('Error reading git added info:', e)
+        return null
+      })
+    : Promise.resolve(null)
 
   const excludeKeys = new Set(["index", "README", '.gitkeep', 'AGENTS.md'])
   const baseFolderPath = __dirname + "/.." // path relative to current working directory -> `cd /defi`
   const dimensionsImports: any = {}
 
-  for (const folderPath of ADAPTER_TYPES)
-    await addAdapterType(folderPath)
+  const adapterFolders = ADAPTER_TYPES.filter(f => f !== AdapterType.DERIVATIVES)
+  const folderFiles = await Promise.all(
+    adapterFolders.map(async (folderPath) => ({
+      folderPath,
+      paths: await getDirectoriesAsync(`${baseFolderPath}/${folderPath}`),
+    }))
+  )
+
+  for (const { folderPath, paths } of folderFiles) {
+    dimensionsImports[folderPath] = {}
+    const promises = paths.map(async (path) => {
+      if (excludeKeys.has(path)) return;
+      await createDimensionAdaptersModule(path, folderPath)
+    })
+    await Promise.all(promises)
+  }
 
   // Add helper-based adapters for all adapter types
   await addFactoryAdapters()
   addDeadAdapters()
-  if (process.env.INCLUDE_GIT_ADDED_INFO === 'true') {
-    stampGitAddedInfo()
+
+  const gitInfo = await gitInfoPromise
+  if (gitInfo) {
+    stampGitAddedInfo(gitInfo)
   }
 
   await writeFile(outputFile, JSON.stringify(dimensionsImports))
 
-  async function addAdapterType(folderPath: string) {
-    if (folderPath === AdapterType.DERIVATIVES) {
-      return; // skip derivatives as they use the same folder as dexs
-    }
-
-    dimensionsImports[folderPath] = {}
-
-    try {
-      const paths_keys = await getDirectoriesAsync(`${baseFolderPath}/${folderPath}`)
-      // console.log(`Found ${paths_keys.length} adapters in ${folderPath}`)
-
-      const promises = paths_keys.map(async (path) => {
-        if (excludeKeys.has(path)) return;
-        await createDimensionAdaptersModule(path, folderPath)
-      })
-
-      return Promise.all(promises)
-
-    } catch (error) {
-      console.error(`Error getting directories for ${folderPath}:`, error)
-    }
-  }
-
   async function addFactoryAdapters() {
     // Get all protocols from factory registry
     const factoryProtocols = listHelperProtocols();
+    const helperModuleCache = new Map<string, any>();
 
     for (let { protocolName, factoryName, adapterType, sourcePath, exportName } of factoryProtocols) {
       if (!dimensionsImports[adapterType]) {
@@ -66,21 +68,27 @@ async function run() {
 
       // Guard: Skip if file-based adapter already exists (file-based takes precedence)
       if (dimensionsImports[adapterType][protocolName]) {
-        // console.log(`Skipping factory adapter ${protocolName} in ${adapterType} - file-based adapter already exists`);
         continue;
       }
 
       try {
-        // Import based on source path
+        // Import based on source path (cached per factory module)
         if (sourcePath === 'users.ts')
           sourcePath = 'users/list.ts' // special case for users factory which has named exports
-        let helperModule = sourcePath.startsWith('factory/')
-          ? await import(`../${sourcePath.replace('.ts', '')}`)
-          : sourcePath.includes('/') ? await import(`../${sourcePath}`) : await import(`../helpers/${factoryName}`);
+        const importSpecifier = sourcePath.startsWith('factory/')
+          ? `../${sourcePath.replace('.ts', '')}`
+          : sourcePath.includes('/') ? `../${sourcePath}` : `../helpers/${factoryName}`;
+
+        let helperModule = helperModuleCache.get(importSpecifier);
+        if (!helperModule) {
+          helperModule = require(importSpecifier);
+          helperModuleCache.set(importSpecifier, helperModule);
+        }
 
         if (exportName) helperModule = helperModule[exportName];
 
         const adapter = helperModule.getAdapter(protocolName);
+        if (!adapter) continue;
 
         if (adapter.adapter) {
           Object.keys(adapter.adapter).forEach(chain => {
@@ -93,8 +101,6 @@ async function run() {
             }
           })
         }
-
-        if (!adapter) continue;
 
         await setModuleDefaults(adapter);
         const mockedAdapter = mockFunctions({ default: adapter });
@@ -116,7 +122,7 @@ async function run() {
       const moduleFilePath = `${adapterType}/${fileKey}`
       const importPath = `../${adapterType}/${fileKey}`
 
-      let module = await import(importPath)
+      let module = require(importPath)
       if (!module.default) {
         throw new Error(`Module ${moduleFilePath} does not have a default export`)
       }
@@ -135,9 +141,8 @@ async function run() {
 
   // stamp each adapter with the commit that added its code file (addedCommit),
   // so consumers (born-to-llama bot) do not need a local clone for commit links
-  function stampGitAddedInfo() {
+  function stampGitAddedInfo({ fileMap, dirMap }: { fileMap: Record<string, string>; dirMap: Record<string, string> }) {
     try {
-      const { fileMap, dirMap } = getGitAddedInfo()
       for (const adapters of Object.values(dimensionsImports)) {
         for (const entry of Object.values(adapters as any)) {
           const codePath = (entry as any).codePath
@@ -179,21 +184,21 @@ async function run() {
 // walk git history once and map every file to the commit that added it
 // fileMap: exact file path -> latest commit that added it (handles delete + re-add)
 // dirMap: directory path -> commit that added the first file under it (adapter creation)
-function getGitAddedInfo() {
+async function getGitAddedInfo() {
   const since = process.env.GIT_ADDED_INFO_SINCE || '1 month ago'
   // --first-parent: walk only the mainline, so a file shows as added at the
   // commit or PR merge that landed it on master, never at a side-branch commit
   // --no-renames: files moved into place still show as added instead of renamed
-  const output = execFileSync(
+  const { stdout } = await execFileAsync(
     'git',
     ['log', '--first-parent', '--no-renames', `--since=${since}`, '--format=%H|', '--name-only', '--diff-filter=A'],
     { maxBuffer: 1024 * 1024 * 512, cwd: __dirname + '/..' }
-  ).toString()
+  )
 
   const fileMap: Record<string, string> = {}
   const dirMap: Record<string, string> = {}
   let commit = ''
-  for (const line of output.split('\n')) {
+  for (const line of stdout.split('\n')) {
     if (!line) continue
     if (line.length === 41 && line[40] === '|' && /^[0-9a-f]{40}$/.test(line.slice(0, 40))) {
       commit = line.slice(0, 40)
