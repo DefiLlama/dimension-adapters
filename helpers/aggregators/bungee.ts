@@ -67,10 +67,7 @@ export const BungeeGatewayContracts: {[key: string]: {
     unaudited: ['0x652e1b759516fe79b2b63753f1c7b3c44faa3df8'],
   },
   [CHAIN.XDAI]: {
-    audited: [
-      '0x5e01dbBBe59F8987673FAdD1469DdD2Be71e00af',
-      '0x5e01dbBBe59F8987673FAdD1469DdD2Be71e00af',
-    ],
+    audited: ['0x5e01dbBBe59F8987673FAdD1469DdD2Be71e00af'],
     unaudited: ['0x8f503B6d9fFdae8d375d1E226b71B4B3144D3849'],
   },
   [CHAIN.LINEA]: {
