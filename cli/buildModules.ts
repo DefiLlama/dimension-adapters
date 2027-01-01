@@ -1,6 +1,6 @@
 // console.log("Building import files for tvl/dimensions/emissions/liquidations adapters")
 
-import { execSync } from "child_process";
+import { execFileSync } from "child_process";
 import { readdir, writeFile } from "fs/promises";
 import { ADAPTER_TYPES, AdapterType, whitelistedBaseAdapterKeys } from "../adapters/types";
 import { setModuleDefaults } from "../adapters/utils/runAdapter";
@@ -26,7 +26,9 @@ async function run() {
   // Add helper-based adapters for all adapter types
   await addFactoryAdapters()
   addDeadAdapters()
-  stampGitAddedInfo()
+  if (process.env.INCLUDE_GIT_ADDED_INFO === 'true') {
+    stampGitAddedInfo()
+  }
 
   await writeFile(outputFile, JSON.stringify(dimensionsImports))
 
@@ -178,10 +180,15 @@ async function run() {
 // fileMap: exact file path -> latest commit that added it (handles delete + re-add)
 // dirMap: directory path -> commit that added the first file under it (adapter creation)
 function getGitAddedInfo() {
+  const since = process.env.GIT_ADDED_INFO_SINCE || '1 month ago'
   // --first-parent: walk only the mainline, so a file shows as added at the
   // commit or PR merge that landed it on master, never at a side-branch commit
   // --no-renames: files moved into place still show as added instead of renamed
-  const output = execSync('git log --first-parent --no-renames --format="%H|" --name-only --diff-filter=A', { maxBuffer: 1024 * 1024 * 512, cwd: __dirname + '/..' }).toString()
+  const output = execFileSync(
+    'git',
+    ['log', '--first-parent', '--no-renames', `--since=${since}`, '--format=%H|', '--name-only', '--diff-filter=A'],
+    { maxBuffer: 1024 * 1024 * 512, cwd: __dirname + '/..' }
+  ).toString()
 
   const fileMap: Record<string, string> = {}
   const dirMap: Record<string, string> = {}

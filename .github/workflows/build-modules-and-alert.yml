@@ -29,6 +29,8 @@ jobs:
         run: pnpm install
 
       - name: Run buildImports script
+        env:
+          INCLUDE_GIT_ADDED_INFO: "true"
         run: pnpm run build
 
       - name: Publish dimensionModules.json as "latest" release
