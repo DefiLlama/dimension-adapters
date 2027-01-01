@@ -257,19 +257,20 @@ const fetchEvm = async (options: FetchOptions) => {
   return { dailyOutgoingVolume, dailyIncomingVolume, dailyOutgoingTxCount, dailyIncomingTxCount };
 };
 
-// Allium lags the chain: a window it has not reached yet must fail, not be stored as zero
+// Allium lags the chain and each table on its own: a window that any source table has not reached yet must fail, not be stored as zero
 const indexedCheck = (table: string, end: number) => `
-  SELECT MAX(block_timestamp) >= TO_TIMESTAMP_NTZ(${end}) AS indexed
+  SELECT '${table}' AS source, MAX(block_timestamp) >= TO_TIMESTAMP_NTZ(${end}) AS indexed
   FROM ${table}
   WHERE block_timestamp >= TO_TIMESTAMP_NTZ(${end - 600}) AND block_timestamp < TO_TIMESTAMP_NTZ(${end + 600})`;
 
-async function assertIndexed(options: FetchOptions, table: string) {
-  const [row] = await queryAllium(indexedCheck(table, options.endTimestamp));
-  if (!row?.indexed) throw new Error(`rhino-fi: ${table} is not indexed up to ${options.endTimestamp} yet`);
+async function assertIndexed(options: FetchOptions, tables: string[]) {
+  const rows: { source: string; indexed: boolean | null }[] = await queryAllium(tables.map((table) => indexedCheck(table, options.endTimestamp)).join("\n  UNION ALL"));
+  const behind = tables.filter((table) => !rows.find((row) => row.source === table)?.indexed);
+  if (behind.length) throw new Error(`rhino-fi: ${behind.join(", ")} not indexed up to ${options.endTimestamp} yet`);
 }
 
 const fetchTron = async (options: FetchOptions) => {
-  await assertIndexed(options, "tron.raw.logs");
+  await assertIndexed(options, ["tron.raw.logs", "tron.assets.trc20_token_transfers", "tron.assets.trx_token_transfers"]);
   const dailyOutgoingVolume = options.createBalances();
   const dailyIncomingVolume = options.createBalances();
   let dailyOutgoingTxCount = 0;
@@ -323,7 +324,7 @@ const AMOUNT = `TO_NUMBER(${[15, 14, 13, 12, 11, 10, 9, 8].map((byte) => `SUBSTR
 const toList = (values: string[]) => values.map((value) => `'${value}'`).join(", ");
 
 const fetchSolana = async (options: FetchOptions) => {
-  await assertIndexed(options, "solana.raw.inner_instructions");
+  await assertIndexed(options, ["solana.raw.instructions", "solana.raw.inner_instructions", "solana.assets.transfers"]);
   const dailyOutgoingVolume = options.createBalances();
   const dailyIncomingVolume = options.createBalances();
   let dailyOutgoingTxCount = 0;
