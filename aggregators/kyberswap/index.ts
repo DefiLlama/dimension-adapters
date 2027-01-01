@@ -31,6 +31,7 @@ const chainConfig: Record<string, { id: number, start: string, deadFrom?: string
   [CHAIN.ARC]: { id: 5042, start: '2026-09-14' },
   [CHAIN.ELYSIUM]: { id: 99901, start: '2026-11-04' },
   [CHAIN.RONIN]: { id: 2020, start: '2026-09-23' },
+  [CHAIN.INK]: { id: 57073, start: '2026-12-23' },
 };
 
 // Swaps the API counts at a wrong token price; reportedUsd is AmountOutUSD from the router's ClientData event
