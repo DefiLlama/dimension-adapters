@@ -54,7 +54,7 @@ These guidelines apply to ALL adapters in this repository.
 - **Dune adapters must always be `version: 1`.** Dune queries run once per day; a v2 adapter runs every hour and would re-run the same expensive query each hour.
 - For v2 adapters, drive time windows off `options.startTimestamp`/`options.fromTimestamp` (and `options.getFromBlock()`), NOT `options.startOfDay`. Because v2 runs hourly, keying off start-of-day sends the same request every hour and breaks granular/hourly data.
 - New adapters must be `version: 2` unless they rely on Dune or on an external API that only returns daily aggregates.
-- **Every `version: 2` adapter must explicitly set the `pullHourly` key.** Default to `pullHourly: true`. Only set `pullHourly: false` when the data genuinely cannot be pulled hourly, and add a comment explaining why.
+- **Every `version: 2` adapter must explicitly set the `pullHourly` key.** Default to `pullHourly: true`. Only set `pullHourly: false` when the data genuinely cannot be pulled hourly, and add a comment explaining why. Any adapter that returns `openInterestAtEnd` must use `pullHourly: false`: open interest is a snapshot and the server sums the hourly slices.
 
 ### Dune query rules
 

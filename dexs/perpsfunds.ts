@@ -131,7 +131,7 @@ const fetch = async (options: FetchOptions) => {
 
 const adapter: SimpleAdapter = {
   version: 2,
-  pullHourly: true,
+  pullHourly: false, // OI is a snapshot; hourly records would be summed into the daily value
   fetch,
   chains: [CHAIN.ROBINHOOD],
   start: "2026-10-08",
