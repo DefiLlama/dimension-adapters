@@ -42,15 +42,16 @@ export default {
   start: '2025-01-24',
   chains: [CHAIN.ETHEREUM],
   methodology: {
-    Fees: 'Total interest, redemption fees paid by borrowers and liquidation gas compensate. Excludes the transactions of the 2026-11-18 sBOLD exploit, which opened and closed a trove in the same transaction.',
+    Fees: 'Total interest, redemption fees paid by borrowers, liquidation gas compensations and liquidation profit. Excludes the transactions of the 2026-11-18 sBOLD exploit, which opened and closed a trove in the same transaction.',
     Revenue: '25% of borrow interests are collected as protocol liquidity incentives.',
-    SupplySideRevenue: '75% of borrow interests to stability pools takers, all redemption fees paid to borrowers and all gas compensations to liquidators.',
+    SupplySideRevenue: '75% of borrow interests to stability pools takers, all redemption fees paid to borrowers, all gas compensations to liquidators, and the liquidation profit to stability pool depositors and to the borrowers any remainder is redistributed to.',
   },
   breakdownMethodology: {
     Fees: {
       [METRIC.BORROW_INTEREST]: 'Borrow interests paid by borrowers.',
       [METRICS.RedemptionFee]: 'Redemption fees paid by borrowers.',
       [METRICS.GasCompensation]: 'Gas compensations paid to liquidator when trigger liquidations.',
+      [METRICS.LiquidationProfit]: 'Collateral seized from liquidated troves less the debt it cleared, at the oracle price used by the liquidation and with the debt at $1. A liquidation worth less than its debt counts as 0.',
     },
     Revenue: {
       [METRICS.ProtocolIncentivizedLiquidity]: '25% of borrow interests collected as protocol liquidity incentives.',
@@ -59,6 +60,7 @@ export default {
       [METRICS.BorrowInterestToStabilityPools]: '75% of borrow interests to stability pools stakers.',
       [METRICS.RedemptionFeeToBorrowers]: 'All redemtion fees are distributed to borrowers.',
       [METRICS.GasCompensation]: 'All gas compensations paid to liquidator when trigger liquidations.',
+      [METRICS.LiquidationProfit]: 'Collateral seized from liquidated troves less the debt it cleared, going to stability pool depositors and to the borrowers any remainder is redistributed to.',
     },
   },
 }
