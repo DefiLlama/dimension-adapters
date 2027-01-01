@@ -251,6 +251,7 @@ const getSwaps = async (
       isBuy,
       nftCount: transfers.length ? swappedNfts.length : 1,
       isSelfTrade,
+      transactionHash: log.transactionHash,
       ...applyStateUpdates(poolStates[pool.address], earlierPoolLogs),
     };
   });
@@ -295,7 +296,8 @@ export const getTrades = async (options: FetchOptions) => {
       })),
     });
 
-    return sameSideSwaps.map(({ pool, nftCount, fee, isSelfTrade }, i) => {
+    return sameSideSwaps.map((swap, i) => {
+      const { pool, nftCount, fee, isSelfTrade, transactionHash } = swap;
       const { errorCode, amount } = prices[i];
       if (Number(errorCode) !== 0) {
         throw new Error(
@@ -311,6 +313,7 @@ export const getTrades = async (options: FetchOptions) => {
         volume: isBuy ? price + lpFee + protocolFee : price,
         lpFee,
         isSelfTrade,
+        transactionHash,
       };
     });
   };
