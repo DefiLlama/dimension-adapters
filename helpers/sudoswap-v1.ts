@@ -224,7 +224,11 @@ const getSwaps = async (
     const logsBeforeSwap = logs.slice(0, swapStartIndex);
     const logsDuringSwap = logs.slice(swapStartIndex, i);
 
-    const earlierPoolLogs = logsBeforeSwap.filter(
+    // Swaps never change the fee or owner, so these changes always came before the swap.
+    const feeAndOwnerChanges = logsDuringSwap.filter(({ topics }) =>
+      [FEE_CHANGED_TOPIC, OWNER_CHANGED_TOPIC].includes(topics[0]),
+    );
+    const earlierPoolLogs = [...logsBeforeSwap, ...feeAndOwnerChanges].filter(
       ({ address }) => address === pool.address,
     );
     const state = applyStateUpdates(poolStates[pool.address], earlierPoolLogs);
