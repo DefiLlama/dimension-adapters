@@ -55,6 +55,7 @@ const usdt = ADDRESSES.bsc.USDT;
 // sLisUSD savings pool: depositors earn through the getRate() index.
 const LISUSD_POOL_SET = "0x37DB1AE9B24055D1F9fE973Aea40B7EB2995D0Bf";
 const RATE_SCALE = 10n ** 27n;
+const savingsPoolStart = 1732320000; // 2024-11-23 00:00 UTC, pool deployed 2024-11-22 08:28 (block 44227778)
 // Lending yield became the pool's main funding on this day; keep in step with fees/lista-lending.
 const slisUsdCostToLending = 1790899200; // 2026-10-02 00:00 UTC
 
@@ -216,7 +217,7 @@ const fetch = async (options: FetchOptions) => {
 
   // Interest accrued to sLisUSD depositors. lisUSD transfers into the pool are user deposits or top-ups, not cost.
   const dailySupplySideRevenue = options.createBalances();
-  if (options.startTimestamp < slisUsdCostToLending) {
+  if (options.startTimestamp >= savingsPoolStart && options.startTimestamp < slisUsdCostToLending) {
     const [rateFrom, rateTo, poolSupply] = await Promise.all([
       options.fromApi.call({ target: LISUSD_POOL_SET, abi: "uint256:getRate" }),
       options.toApi.call({ target: LISUSD_POOL_SET, abi: "uint256:getRate" }),

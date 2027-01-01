@@ -232,6 +232,21 @@ function findWashTrading(swaps: Swap[]): Set<Swap> {
   return washSwaps;
 }
 
+const EXPLOITS = [
+  {
+    fromPoolId: 7206,
+    toPoolId: 8538,
+    reason: "2026-04-16 margin trading exploit looped borrowed funds through the attacker's zero-fee fake-token pools",
+  },
+];
+
+const isExploitSwap = (swap: Swap) =>
+  swap.venue === "exchange" &&
+  EXPLOITS.some(
+    ({ fromPoolId, toPoolId }) =>
+      Number(swap.pool_id) >= fromPoolId && Number(swap.pool_id) <= toPoolId,
+  );
+
 // Fee rate history on the exchange contract
 const FEE_BPS_BEFORE_CHANGE: {
   [poolId: number]: [changeDay: string, bpsBefore: number][];
@@ -359,7 +374,9 @@ const fetch = async (options: FetchOptions) => {
       `ref-finance: (Rhea Dex) missing Dune NEAR index for ${options.dateString}`,
     );
 
-  const swaps = rows.filter((row): row is QueryRow & Swap => !!row.venue);
+  const swaps = rows
+    .filter((row): row is QueryRow & Swap => !!row.venue)
+    .filter((swap) => !isExploitSwap(swap));
   const washSwaps = findWashTrading(swaps);
 
   const exchangePools = new Set(
