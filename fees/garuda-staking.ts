@@ -1,9 +1,15 @@
 import { FetchOptions, SimpleAdapter } from '../adapters/types';
 import { CHAIN } from '../helpers/chains';
+import { METRIC } from '../helpers/metrics';
 
 const GETH_CONTRACT = '0x3802c218221390025bceabbad5d8c59f40eb74b8';
 const SERVICE_FEE_RATE = 0.1; // 10% of rewards
 const DEFAULT_APY = 0.03; // Fallback if API fails
+
+const LABELS = {
+  GUARDA: 'Staking Rewards To Guarda',
+  STAKERS: 'Staking Rewards To Stakers',
+};
 
 const fetch = async (options: FetchOptions) => {
   const dailyFees = options.createBalances();
@@ -12,18 +18,19 @@ const fetch = async (options: FetchOptions) => {
 
   const totalSupply = await options.fromApi.call({ target: GETH_CONTRACT, abi: 'uint256:totalSupply' });
 
-  const yearInSecs = 265 * 24 * 3600
+  const yearInSecs = 365 * 24 * 3600
   const timeframe = options.toTimestamp - options.fromTimestamp
   const totalStakingRewards = Number(totalSupply) * DEFAULT_APY * timeframe / yearInSecs / (1 - SERVICE_FEE_RATE)
 
-  dailyFees.addGasToken(totalStakingRewards);
-  dailyRevenue.addGasToken(totalStakingRewards * SERVICE_FEE_RATE);
-  dailySupplySideRevenue.addGasToken(totalStakingRewards * (1 - SERVICE_FEE_RATE));
+  dailyFees.addGasToken(totalStakingRewards, METRIC.STAKING_REWARDS);
+  dailyRevenue.addGasToken(totalStakingRewards * SERVICE_FEE_RATE, LABELS.GUARDA);
+  dailySupplySideRevenue.addGasToken(totalStakingRewards * (1 - SERVICE_FEE_RATE), LABELS.STAKERS);
 
   return {
     dailyFees,
     dailyRevenue,
     dailyProtocolRevenue: dailyRevenue,
+    dailySupplySideRevenue,
   };
 };
 
@@ -32,6 +39,21 @@ const methodology = {
   Revenue: '10% service fee on staking rewards to cover validator infrastructure costs.',
   ProtocolRevenue: 'Same as Revenue - 10% of estimated staking rewards.',
   SupplySideRevenue: '90% of estimated staking rewards to stakers.',
+};
+
+const breakdownMethodology = {
+  Fees: {
+    [METRIC.STAKING_REWARDS]: 'Estimated ETH staking rewards before the Guarda service fee.',
+  },
+  Revenue: {
+    [LABELS.GUARDA]: '10% service fee on staking rewards kept by Guarda.',
+  },
+  ProtocolRevenue: {
+    [LABELS.GUARDA]: '10% service fee on staking rewards kept by Guarda.',
+  },
+  SupplySideRevenue: {
+    [LABELS.STAKERS]: '90% of staking rewards left to GETH holders.',
+  },
 };
 
 const adapter: SimpleAdapter = {
@@ -44,6 +66,7 @@ const adapter: SimpleAdapter = {
     },
   },
   methodology,
+  breakdownMethodology,
 };
 
 export default adapter;
