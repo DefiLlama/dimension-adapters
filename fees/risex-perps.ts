@@ -83,6 +83,9 @@ const fetch = async (options: FetchOptions) => {
 
   const getLogs = ({ eventAbi, maxBlockRange }: { eventAbi: string, maxBlockRange: number }, target = FEE_MANAGER) =>
     options.getLogs({ target, eventAbi, maxBlockRange })
+  // One call per event on purpose: each maxBlockRange is sized to that event's own density. A single OR'd-topic call
+  // would stack all four densities into one response and hit the RISE RPC result cap, which truncates silently, and the
+  // counter check below does not cover builder or liquidation fees.
   const [collectedLogs, deductedLogs, builderLogs, liquidationLogs, withdrawLogs, payoutLogs, reportLogs, counterBefore, counterAfter] = await Promise.all([
     getLogs(EVENTS.collected),
     getLogs(EVENTS.deducted),

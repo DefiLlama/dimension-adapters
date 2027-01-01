@@ -34,12 +34,18 @@ const fetch = async (options: FetchOptions): Promise<FetchResultV2> => {
   const dailySupplySideRevenue = options.createBalances();
 
   const tokenGraduatedLogs = await options.getLogs({ targets: FACTORIES, eventAbi: TOKEN_GRADUATED_EVENT, fromBlock: 917852, cacheInCloud: true })
-  const graduatedTokens = tokenGraduatedLogs.map((log) => log.token)
+  const graduatedSet = new Set<string>(tokenGraduatedLogs.map((log) => String(log.token).toLowerCase()))
 
-  const buyLogs = await options.getLogs({ targets: FACTORIES, eventAbi: BUY_EVENT });
-  const sellLogs = await options.getLogs({ targets: FACTORIES, eventAbi: SELL_EVENT });
-  const feeLogs = await options.getLogs({ targets: FACTORIES, eventAbi: FEE_COLLECTED_EVENT });
-  const feeSwappedLogs = graduatedTokens.length > 0 ? await options.getLogs({ targets: graduatedTokens, eventAbi: FEE_SWAPPED_EVENT }) : [];
+  const [buyLogs, sellLogs, feeLogs, rawFeeSwappedLogs] = await Promise.all([
+    options.getLogs({ targets: FACTORIES, eventAbi: BUY_EVENT }),
+    options.getLogs({ targets: FACTORIES, eventAbi: SELL_EVENT }),
+    options.getLogs({ targets: FACTORIES, eventAbi: FEE_COLLECTED_EVENT }),
+    // allowParseFailure: other contracts' same-topic logs with a different layout must not fail the scan
+    graduatedSet.size > 0 ? options.getLogs({ noTarget: true, eventAbi: FEE_SWAPPED_EVENT, onlyArgs: false, allowParseFailure: true }) : [],
+  ]);
+  const feeSwappedLogs = rawFeeSwappedLogs
+    .filter((log: any) => graduatedSet.has(String(log.address).toLowerCase()))
+    .map((log: any) => log.args);
 
   buyLogs.forEach((log) => dailyVolume.addGasToken(log.ethIn));
   sellLogs.forEach((log) => dailyVolume.addGasToken(log.ethOut));

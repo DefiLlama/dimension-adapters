@@ -27,9 +27,9 @@ const fetch = async (options: FetchOptions) => {
       .process(async (_: any, index: number) => {
         const response = await fetchURL(`https://api-v3.raydium.io/pools/info/list?poolType=all&poolSortField=volume24h&sortType=desc&pageSize=1000&page=${page + index}`)
         const data = response.data.data
-        const validPoolCount = addPoolData(data)
+        addPoolData(data)
         // pools are sorted by 24h volume, so the pages after a zero-volume pool add nothing
-        if (data.length === 0 || !data[data.length - 1].day.volume) {
+        if (data.length === 0 || !(Number(data[data.length - 1]?.day?.volume) > 0)) {
           hasMore = false
         }
         /* if (data.length) {

@@ -25,6 +25,10 @@ const RAW_LOG_CHAINS: Record<string, { table: string; address: string }> = {
 };
 const OFT_SENT = "event OFTSent(bytes32 indexed guid, uint32 dstEid, address indexed fromAddress, uint256 amountSentLD, uint256 amountReceivedLD)";
 const OFT_RECEIVED = "event OFTReceived(bytes32 indexed guid, uint32 srcEid, address indexed toAddress, uint256 amountReceivedLD)";
+const OFT_IFACE = new ethers.Interface([OFT_SENT, OFT_RECEIVED]);
+const OFT_SENT_TOPIC = OFT_IFACE.getEvent("OFTSent")!.topicHash.toLowerCase();
+const OFT_RECEIVED_TOPIC = OFT_IFACE.getEvent("OFTReceived")!.topicHash.toLowerCase();
+const OFT_TOPICS = [OFT_SENT_TOPIC, OFT_RECEIVED_TOPIC];
 
 // Tokens whose transfers are skipped entirely, keyed by chain (lowercase addresses)
 const EXCLUDED_TOKENS: Record<string, string[]> = {
@@ -58,10 +62,29 @@ const addOftTransfers = async (options: FetchOptions, sent: OftTransfer[], recei
 };
 
 const fetchEvm = async (options: FetchOptions) => {
-  const getOftLogs = async (eventAbi: string, amountArg: string): Promise<OftTransfer[]> =>
-    (await options.getLogs({ eventAbi, noTarget: true, entireLog: true, parseLog: true, maxBlockRange: MAX_BLOCK_RANGE[options.chain] }))
-      .map((log: any) => ({ oapp: log.address.toLowerCase(), amount: log.args[amountArg] }));
-  return addOftTransfers(options, await getOftLogs(OFT_SENT, "amountSentLD"), await getOftLogs(OFT_RECEIVED, "amountReceivedLD"));
+  const logs: any[] = await options.getLogs({
+    topics: [OFT_TOPICS] as any,
+    noTarget: true,
+    entireLog: true,
+    onlyArgs: false,
+    maxBlockRange: MAX_BLOCK_RANGE[options.chain],
+  });
+  const sent: OftTransfer[] = [];
+  const received: OftTransfer[] = [];
+  for (const log of logs) {
+    const topic0 = log.topics?.[0]?.toLowerCase();
+    // chain-wide scan: a foreign contract can emit the same topic0 with different indexing, which makes parseLog throw
+    let parsed: ethers.LogDescription | null = null;
+    try { parsed = OFT_IFACE.parseLog(log); } catch { continue; }
+    if (!parsed) continue;
+    const oapp = log.address.toLowerCase();
+    if (topic0 === OFT_SENT_TOPIC) {
+      sent.push({ oapp, amount: parsed.args.amountSentLD.toString() });
+    } else if (topic0 === OFT_RECEIVED_TOPIC) {
+      received.push({ oapp, amount: parsed.args.amountReceivedLD.toString() });
+    }
+  }
+  return addOftTransfers(options, sent, received);
 };
 
 const fetchRawLogs = async (options: FetchOptions) => {

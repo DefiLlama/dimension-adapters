@@ -98,20 +98,31 @@ async function getHookFeeLogs(options: FetchOptions, curves: string[]) {
 const fetchRobinhood = async (options: FetchOptions) => {
   const { dailyVolume, addFees, result } = createMetrics(options, ADDRESSES.null);
   const curves = await getCurves(options);
+  const curveSet = new Set(curves.map((c) => c.toLowerCase()));
 
-  const buys = await options.getLogs({ targets: curves, eventAbi: BOUGHT_EVENT });
-  for (const log of buys) {
-    dailyVolume.addGasToken(log.ethIn);
-    addFees(log.platformFee, log.creatorFee);
-  }
+  if (curveSet.size) {
+    const [rawBuys, rawSells] = await Promise.all([
+      // allowParseFailure: other contracts' Bought/Sold logs with a different layout must not fail the scan
+      options.getLogs({ noTarget: true, eventAbi: BOUGHT_EVENT, onlyArgs: false, allowParseFailure: true }),
+      options.getLogs({ noTarget: true, eventAbi: SOLD_EVENT, onlyArgs: false, allowParseFailure: true }),
+    ]);
 
-  const sells = await options.getLogs({ targets: curves, eventAbi: SOLD_EVENT });
-  for (const log of sells) {
-    // ethOut is what the seller received, fees already taken
-    dailyVolume.addGasToken(log.ethOut);
-    dailyVolume.addGasToken(log.platformFee);
-    dailyVolume.addGasToken(log.creatorFee);
-    addFees(log.platformFee, log.creatorFee);
+    for (const raw of rawBuys) {
+      if (!curveSet.has(String(raw.address).toLowerCase())) continue;
+      const log = raw.args;
+      dailyVolume.addGasToken(log.ethIn);
+      addFees(log.platformFee, log.creatorFee);
+    }
+
+    for (const raw of rawSells) {
+      if (!curveSet.has(String(raw.address).toLowerCase())) continue;
+      const log = raw.args;
+      // ethOut is what the seller received, fees already taken
+      dailyVolume.addGasToken(log.ethOut);
+      dailyVolume.addGasToken(log.platformFee);
+      dailyVolume.addGasToken(log.creatorFee);
+      addFees(log.platformFee, log.creatorFee);
+    }
   }
 
   for (const log of await getHookFeeLogs(options, curves)) {

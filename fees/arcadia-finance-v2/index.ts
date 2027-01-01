@@ -2,7 +2,6 @@ import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { CHAIN } from "../../helpers/chains";
 import { METRIC } from "../../helpers/metrics";
 import ADDRESSES from "../../helpers/coreAssets.json";
-import PromisePool from "@supercharge/promise-pool";
 
 type ChainConfig = {
   lendingPools: { address: string, underlying: string }[];
@@ -147,53 +146,52 @@ const fetch = async (options: FetchOptions) => {
   const dailySupplySideRevenue = options.createBalances();
   const dailyHoldersRevenue = options.createBalances();
 
-  const tasks = config.lendingPools.flatMap(pool => [
-    { pool, type: "interest", event: INTEREST_SYNCED_EVENT },
-    { pool, type: "borrow", event: BORROW_EVENT },
-    { pool, type: "liquidation", event: AUCTION_FINISHED_EVENT },
-  ]);
+  const poolAddresses = config.lendingPools.map((pool) => pool.address);
+  const underlyingByPool = new Map<string, string>(
+    config.lendingPools.map((pool) => [pool.address.toLowerCase(), pool.underlying])
+  );
 
-  const { errors } = await PromisePool
-    .withConcurrency(3)
-    .for(tasks)
-    .process(async ({ pool, type, event }) => {
-      const logs = await options.getLogs({ target: pool.address, eventAbi: event });
-      if (type === "interest") {
-        for (const interestSync of logs) {
-          const treasuryShare = interestSync.interest * INTEREST_TREASURY_SHARE / 100n;
-          const lpShare = interestSync.interest - treasuryShare;
-          dailyFees.add(pool.underlying, interestSync.interest, METRIC.BORROW_INTEREST);
-          dailyRevenue.add(pool.underlying, treasuryShare, METRIC.BORROW_INTEREST);
-          dailySupplySideRevenue.add(pool.underlying, lpShare, METRIC.BORROW_INTEREST);
-        };
-      };
+  if (poolAddresses.length) {
+    const [interestLogs, borrowLogs, liquidationLogs] = await Promise.all([
+      options.getLogs({ targets: poolAddresses, eventAbi: INTEREST_SYNCED_EVENT, onlyArgs: false }),
+      options.getLogs({ targets: poolAddresses, eventAbi: BORROW_EVENT, onlyArgs: false }),
+      options.getLogs({ targets: poolAddresses, eventAbi: AUCTION_FINISHED_EVENT, onlyArgs: false }),
+    ]);
 
-      if (type === "borrow") {
-        for (const borrow of logs) {
-          dailyFees.add(pool.underlying, borrow.fee, "Origination Fees");
-          dailyRevenue.add(pool.underlying, borrow.fee, "Origination Fees");
-        };
-      };
+    for (const log of interestLogs) {
+      const underlying = underlyingByPool.get(String(log.address).toLowerCase());
+      if (!underlying) continue;
+      const interest = log.args.interest;
+      const treasuryShare = interest * INTEREST_TREASURY_SHARE / 100n;
+      const lpShare = interest - treasuryShare;
+      dailyFees.add(underlying, interest, METRIC.BORROW_INTEREST);
+      dailyRevenue.add(underlying, treasuryShare, METRIC.BORROW_INTEREST);
+      dailySupplySideRevenue.add(underlying, lpShare, METRIC.BORROW_INTEREST);
+    }
 
-      if (type === "liquidation") {
-        for (const liquidation of logs) {
-          const treasuryShare = liquidation.penalty * LIQUIDATION_PENALTY_TREASURY_SHARE / 100n;
-          const lpShare = liquidation.penalty - treasuryShare;
-          const keeperReward = liquidation.initiationReward + liquidation.terminationReward;
+    for (const log of borrowLogs) {
+      const underlying = underlyingByPool.get(String(log.address).toLowerCase());
+      if (!underlying) continue;
+      dailyFees.add(underlying, log.args.fee, "Origination Fees");
+      dailyRevenue.add(underlying, log.args.fee, "Origination Fees");
+    }
 
-          dailyFees.add(pool.underlying, liquidation.penalty, METRIC.LIQUIDATION_FEES);
-          dailyFees.add(pool.underlying, keeperReward, "Keeper Rewards");
+    for (const log of liquidationLogs) {
+      const underlying = underlyingByPool.get(String(log.address).toLowerCase());
+      if (!underlying) continue;
+      const liquidation = log.args;
+      const treasuryShare = liquidation.penalty * LIQUIDATION_PENALTY_TREASURY_SHARE / 100n;
+      const lpShare = liquidation.penalty - treasuryShare;
+      const keeperReward = liquidation.initiationReward + liquidation.terminationReward;
 
-          dailyRevenue.add(pool.underlying, treasuryShare, METRIC.LIQUIDATION_FEES);
-          dailySupplySideRevenue.add(pool.underlying, lpShare, METRIC.LIQUIDATION_FEES);
-          dailySupplySideRevenue.add(pool.underlying, keeperReward, "Keeper Rewards");
-        };
-      };
-    });
+      dailyFees.add(underlying, liquidation.penalty, METRIC.LIQUIDATION_FEES);
+      dailyFees.add(underlying, keeperReward, "Keeper Rewards");
 
-  if (errors.length > 0) {
-    throw errors[0];
-  };
+      dailyRevenue.add(underlying, treasuryShare, METRIC.LIQUIDATION_FEES);
+      dailySupplySideRevenue.add(underlying, lpShare, METRIC.LIQUIDATION_FEES);
+      dailySupplySideRevenue.add(underlying, keeperReward, "Keeper Rewards");
+    }
+  }
 
 
   if (options.chain === CHAIN.BASE) {

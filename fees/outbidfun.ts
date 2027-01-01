@@ -223,32 +223,9 @@ const fetch = async (options: FetchOptions) => {
     fromBlock: minFromBlock,
     cacheInCloud: true,
   });
-  const coins: string[] = launches.map((launch: any) => launch.memecoin);
-  const shares: string[] = coins.length ? await options.api.multiCall({ abi: "uint16:protocolShareBps", calls: coins }) : [];
-  const shareOf = new Map(coins.map((coin, i) => [coin.toLowerCase(), BigInt(shares[i])]));
-
-  if (coins.length) {
-    const buys = await options.getLogs({ targets: coins, eventAbi: BUY, flatten: false });
-    const sells = await options.getLogs({ targets: coins, eventAbi: SELL, flatten: false });
-    const charges = await options.getLogs({ targets: coins, eventAbi: FEES_CHARGED, flatten: false });
-
-    launches.forEach((launch: any, i: number) => {
-      const reserve = launch.quoteAsset;
-      const shareBps = shareOf.get(launch.memecoin.toLowerCase())!;
-      for (const log of [...buys[i], ...sells[i]]) dailyVolume.add(reserve, log.liquidity);
-      for (const log of charges[i]) {
-        const fee = BigInt(log.fee);
-        const tax = BigInt(log.tax);
-        const toProtocol = (fee * shareBps) / BPS;
-        dailyVolume.add(reserve, fee + tax);
-        dailyFees.add(reserve, fee, LABELS.tradingFees);
-        dailyFees.add(reserve, tax, LABELS.creatorTax);
-        dailyRevenue.add(reserve, toProtocol, LABELS.tradingToProtocol);
-        dailySupplySideRevenue.add(reserve, fee - toProtocol, LABELS.tradingToCreators);
-        dailySupplySideRevenue.add(reserve, tax, LABELS.taxToCreators);
-      }
-    });
-  }
+  const reserveByCoin = new Map<string, string>(
+    launches.map((launch: any) => [String(launch.memecoin).toLowerCase(), launch.quoteAsset])
+  );
 
   // Graduated pools, with the fee tier each was opened at, from both listing managers.
   const opened = await options.getLogs({
@@ -257,9 +234,62 @@ const fetch = async (options: FetchOptions) => {
     fromBlock: minFromBlock,
     cacheInCloud: true,
   });
+
+  const [rawBuys, rawSells, rawCharges] = reserveByCoin.size
+    ? await Promise.all([
+        // allowParseFailure: other contracts' same-topic logs with a different layout must not fail the scan
+        options.getLogs({ noTarget: true, eventAbi: BUY, onlyArgs: false, allowParseFailure: true }),
+        options.getLogs({ noTarget: true, eventAbi: SELL, onlyArgs: false, allowParseFailure: true }),
+        options.getLogs({ noTarget: true, eventAbi: FEES_CHARGED, onlyArgs: false, allowParseFailure: true }),
+      ])
+    : [[], [], []];
+
+  const buys = rawBuys.filter((log: any) => reserveByCoin.has(String(log.address).toLowerCase()));
+  const sells = rawSells.filter((log: any) => reserveByCoin.has(String(log.address).toLowerCase()));
+  const charges = rawCharges.filter((log: any) => reserveByCoin.has(String(log.address).toLowerCase()));
+
+  for (const log of [...buys, ...sells]) {
+    const reserve = reserveByCoin.get(String(log.address).toLowerCase())!;
+    dailyVolume.add(reserve, log.args.liquidity);
+  }
+
+  const swaps = opened.length
+    ? await options.getLogs({ targets: opened.map((log: any) => log.pool), eventAbi: SWAP, onlyArgs: false, flatten: false })
+    : [];
+
+  // Read protocolShareBps only for coins that charged fees or had graduated pool swaps in this window.
+  const coinsNeedingShare = Array.from(new Set<string>([
+    ...charges.map((log: any) => String(log.address).toLowerCase()),
+    ...opened
+      .filter((_: any, i: number) => swaps[i]?.length)
+      .map((pool: any) => String(pool.coin).toLowerCase())
+      .filter((coin: string) => reserveByCoin.has(coin)),
+  ]));
+  const shares: (string | null)[] = coinsNeedingShare.length
+    ? await options.api.multiCall({ abi: "uint16:protocolShareBps", calls: coinsNeedingShare, permitFailure: true })
+    : [];
+  // A coin whose protocolShareBps call failed is left out, so only that coin is skipped below.
+  const shareOf = new Map<string, bigint>();
+  coinsNeedingShare.forEach((coin, i) => { if (shares[i] != null) shareOf.set(coin, BigInt(shares[i] as string)); });
+
+  for (const log of charges) {
+    const coin = String(log.address).toLowerCase();
+    const reserve = reserveByCoin.get(coin)!;
+    const shareBps = shareOf.get(coin);
+    if (shareBps === undefined) continue;
+    const fee = BigInt(log.args.fee);
+    const tax = BigInt(log.args.tax);
+    const toProtocol = (fee * shareBps) / BPS;
+    dailyVolume.add(reserve, fee + tax);
+    dailyFees.add(reserve, fee, LABELS.tradingFees);
+    dailyFees.add(reserve, tax, LABELS.creatorTax);
+    dailyRevenue.add(reserve, toProtocol, LABELS.tradingToProtocol);
+    dailySupplySideRevenue.add(reserve, fee - toProtocol, LABELS.tradingToCreators);
+    dailySupplySideRevenue.add(reserve, tax, LABELS.taxToCreators);
+  }
+
   if (opened.length) {
     const pools = opened.map((log: any) => log.pool);
-    const swaps = await options.getLogs({ targets: pools, eventAbi: SWAP, onlyArgs: false, flatten: false });
     if (swaps.some((logs: any[]) => logs.length)) {
       // Every position's liquidity at each swap, replayed from the pools' whole Mint/Burn history:
       // few events, changing slowly, like a pool list.
@@ -272,12 +302,14 @@ const fetch = async (options: FetchOptions) => {
         return { kind, blockNumber, logIndex, ...log.args };
       };
       opened.forEach((pool: any, i: number) => {
+        // shareOf only holds coins that traded in this window, so a pool with no swaps has nothing to look up.
+        if (!swaps[i]?.length) return;
         const feePips = BigInt(pool.fee);
         const shareBps = shareOf.get(pool.coin.toLowerCase());
         // A coin neither factory launched earns the protocol nothing here, so its pool is skipped
         // rather than failing the whole hour's curve, launch and bid figures with it.
         if (shareBps === undefined) {
-          console.warn(`outbidfun: skipping pool ${pool.pool}: its coin ${pool.coin} was not launched by a configured factory`);
+          console.warn(`outbidfun: skipping pool ${pool.pool}: no protocolShareBps for its coin ${pool.coin} (not launched by a configured factory, or the call failed)`);
           return;
         }
         const quoteIsToken0 = pool.quote.toLowerCase() < pool.coin.toLowerCase();

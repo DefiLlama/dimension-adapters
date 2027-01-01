@@ -51,16 +51,18 @@ const KLAY = '0x19aac5f612f524b754ca7e7c41cbfa2e981a4432' // WKLAY used for pric
 const fetch = async (options: FetchOptions) => {
   const dailyVolume = options.createBalances()
 
-  for (const pool of pools) {
-    const logs = await options.getLogs({ target: pool.address, eventAbi: swapEvent })
-    for (const log of logs) {
-      const boughtId = Number(log.boughtId)
-      const tokensBought = log.tokensBought
-      const fee = log.fee
-      let token = pool.coins[boughtId]
-      if (token.toLowerCase() === ADDRESSES.GAS_TOKEN_2) token = KLAY
-      dailyVolume.add(token, tokensBought)
-    }
+  const poolByAddress = new Map(pools.map((p) => [p.address.toLowerCase(), p]))
+  // allowParseFailure: other contracts' TokenExchange logs with a different layout must not fail the scan
+  const logs = await options.getLogs({ noTarget: true, eventAbi: swapEvent, onlyArgs: false, allowParseFailure: true })
+  for (const raw of logs) {
+    const pool = poolByAddress.get(String(raw.address).toLowerCase())
+    if (!pool) continue
+    const log = raw.args
+    const boughtId = Number(log.boughtId)
+    const tokensBought = log.tokensBought
+    let token = pool.coins[boughtId]
+    if (token.toLowerCase() === ADDRESSES.GAS_TOKEN_2) token = KLAY
+    dailyVolume.add(token, tokensBought)
   }
 
   return { dailyVolume }

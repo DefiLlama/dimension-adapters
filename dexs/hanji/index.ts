@@ -51,6 +51,46 @@ async function fetch({ getLogs, createBalances, chain, fromApi, toApi, api }: Fe
     cacheInCloud: true,
   })
 
+  const v2FactorySet = new Set(clobFactoryV2.map((address: string) => address.toLowerCase()))
+  const createdByLob = new Map<string, { log: any; isV2: boolean }>()
+  let hasV1 = false
+  let hasV2 = false
+  for (const log of lobCreatedLogs) {
+    const isV2 = v2FactorySet.has(log.address.toLowerCase())
+    if (isV2) hasV2 = true
+    else hasV1 = true
+    createdByLob.set(log.args.OnchainCLOB.toLowerCase(), { log, isV2 })
+  }
+
+  const [rawV1Logs, rawV2Logs] = await Promise.all([
+    // allowParseFailure: other contracts' same-topic logs with a different layout must not fail the scan
+    hasV1 ? getLogs({ noTarget: true, eventAbi: placedOrderV1Abi, onlyArgs: false, allowParseFailure: true }) : [],
+    hasV2 ? getLogs({ noTarget: true, eventAbi: placedOrderV2Abi, onlyArgs: false, allowParseFailure: true }) : [],
+  ])
+
+  const allOrderLogs = [
+    ...rawV1Logs.filter((log: any) => {
+      const entry = createdByLob.get(log.address?.toLowerCase())
+      return entry && !entry.isV2
+    }),
+    ...rawV2Logs.filter((log: any) => {
+      const entry = createdByLob.get(log.address?.toLowerCase())
+      return entry && entry.isV2
+    }),
+  ]
+  if (!allOrderLogs.length) {
+    return { dailyVolume, dailyFees, dailyRevenue, dailyProtocolRevenue, dailySupplySideRevenue, dailyUserFees }
+  }
+
+  const activeLobs = Array.from(new Set<string>(allOrderLogs.map((log: any) => log.address.toLowerCase())))
+  const activeCreated = activeLobs.map((addr) => createdByLob.get(addr)!)
+
+  const [lobConfigs, tokenXDecimals, tokenYDecimals] = await Promise.all([
+    api.multiCall({ abi: getConfigAbi, calls: activeLobs, permitFailure: true }),
+    api.multiCall({ abi: 'uint8:decimals', calls: activeCreated.map(({ log }) => log.args.tokenXAddress), permitFailure: true }),
+    api.multiCall({ abi: 'uint8:decimals', calls: activeCreated.map(({ log }) => log.args.tokenYAddress), permitFailure: true }),
+  ])
+
   const lobMap: Record<string, {
     isV2: boolean,
     tokenXAddress: string,
@@ -67,31 +107,17 @@ async function fetch({ getLogs, createBalances, chain, fromApi, toApi, api }: Fe
     marketmakerIsExternal: boolean,
   }> = {}
 
-  const lobConfigs = await api.multiCall({
-    abi: getConfigAbi,
-    calls: lobCreatedLogs.map((i: any) => i.args.OnchainCLOB),
-    permitFailure: true,
-  });
-  const tokenXDecimals = await api.multiCall({
-    abi: 'uint8:decimals',
-    calls: lobCreatedLogs.map((i: any) => i.args.tokenXAddress),
-    permitFailure: true,
-  });
-  const tokenYDecimals = await api.multiCall({
-    abi: 'uint8:decimals',
-    calls: lobCreatedLogs.map((i: any) => i.args.tokenYAddress),
-    permitFailure: true,
-  });
-
-  for (let i = 0; i < lobCreatedLogs.length; i++) {
+  for (let i = 0; i < activeLobs.length; i++) {
     const lobConfig = lobConfigs[i];
+    // a failed call skips only this LOB: its logs are dropped below by the lobMap lookup
+    if (!lobConfig || tokenXDecimals[i] == null || tokenYDecimals[i] == null) continue
     const tokenXDecimal = Number(tokenXDecimals[i])
     const tokenYDecimal = Number(tokenYDecimals[i])
-
-    const { OnchainCLOB, tokenXAddress, scaling_token_x, tokenYAddress, scaling_token_y, administrator, marketmaker } = lobCreatedLogs[i].args
+    const { log, isV2 } = activeCreated[i]
+    const { OnchainCLOB, tokenXAddress, scaling_token_x, tokenYAddress, scaling_token_y, administrator, marketmaker } = log.args
 
     lobMap[OnchainCLOB.toLowerCase()] = {
-      isV2: clobFactoryV2.map((address: string) => address.toLowerCase()).includes(lobCreatedLogs[i].address.toLowerCase()),
+      isV2,
       tokenXAddress,
       tokenXDecimals: Number(tokenXDecimal),
       tokenXScalingFactor: Number(tokenXDecimal) - getScalingFactorExponent(scaling_token_x),
@@ -104,31 +130,6 @@ async function fetch({ getLogs, createBalances, chain, fromApi, toApi, api }: Fe
       marketmakerIsExternal: administrator.toLowerCase() !== marketmaker.toLowerCase(),
     }
   }
-
-  const v1LobAddresses = Object.entries(lobMap)
-    .filter(([_, info]) => !info.isV2)
-    .map(([address]) => address)
-
-  const v2LobAddresses = Object.entries(lobMap)
-    .filter(([_, info]) => info.isV2)
-    .map(([address]) => address)
-
-  const [v1OrderLogs, v2OrderLogs] = await Promise.all([
-    v1LobAddresses.length > 0 ? getLogs({
-      targets: v1LobAddresses,
-      eventAbi: placedOrderV1Abi,
-      onlyArgs: false,
-      flatten: true,
-    }) : [],
-    v2LobAddresses.length > 0 ? getLogs({
-      targets: v2LobAddresses,
-      eventAbi: placedOrderV2Abi,
-      onlyArgs: false,
-      flatten: true,
-    }) : []
-  ])
-
-  const allOrderLogs = [...v1OrderLogs, ...v2OrderLogs]
 
   allOrderLogs.forEach((log: any) => {
     const lobAddress = log.address?.toLowerCase()

@@ -153,28 +153,27 @@ const fetchSubgraph = async (options: FetchOptions): Promise<FetchResultV2> => {
 
 const fetchVolume = async (options: FetchOptions): Promise<sdk.Balances> => {
   const dailyVolume = options.createBalances();
+  const { pools, coves } = configs[options.chain];
 
-  for (const pool of configs[options.chain].pools) {
-    const events = await options.getLogs({
-    target: pool,
-      eventAbi:
-        "event Swapped(address indexed inAsset,address indexed outAsset,address indexed recipient,uint256 inAmount,uint256 outAmount,bytes auxiliaryData)",
-    });
-    for (const event of events) {
-      dailyVolume.add(event.outAsset, event.outAmount)
-    }
-  }
+  const [poolEvents, coveEvents] = await Promise.all([
+    pools.length
+      ? options.getLogs({
+          targets: pools,
+          eventAbi:
+            "event Swapped(address indexed inAsset,address indexed outAsset,address indexed recipient,uint256 inAmount,uint256 outAmount,bytes auxiliaryData)",
+        })
+      : [],
+    coves.length
+      ? options.getLogs({
+          targets: coves,
+          eventAbi:
+            "event CoveSwapped(address indexed inAsset,address indexed outAsset,address indexed recipient,uint256 inAmount,uint256 outAmount,bytes32 auxiliaryData)",
+        })
+      : [],
+  ]);
 
-  for (const pool of configs[options.chain].coves) {
-    const events = await options.getLogs({
-    target: pool,
-      eventAbi:
-        "event CoveSwapped(address indexed inAsset,address indexed outAsset,address indexed recipient,uint256 inAmount,uint256 outAmount,bytes32 auxiliaryData)",
-    });
-    for (const event of events) {
-      dailyVolume.add(event.outAsset, event.outAmount)
-    }
-  }
+  for (const event of poolEvents) dailyVolume.add(event.outAsset, event.outAmount);
+  for (const event of coveEvents) dailyVolume.add(event.outAsset, event.outAmount);
 
   return dailyVolume;
 };

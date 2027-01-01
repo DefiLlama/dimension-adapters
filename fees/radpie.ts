@@ -33,23 +33,18 @@ const fetch = async ({ createBalances, getLogs, api, chain }: FetchOptions) => {
   let array = Array.from({ length: poolLength }, (_, index) => index);
   const pools = await api.multiCall({ abi: 'function poolTokenList(uint256) view returns(address)', calls: array, target: address_reward[chain] })    // (await getLogs({
   const rewardContracts = await api.multiCall({ abi: 'function pools(address) view returns ( address asset,  address rToken,  address vdToken,  address rewarder, address receiptToken ,  uint256 maxCap,  uint256 lastActionHandled,  bool isNative,   bool isActive)', calls: pools, target: address_reward[chain] })    // (await getLogs({
-  for (const i of rewardContracts) {
-    const logs = await getLogs({
-      target: i.rewarder,
-      eventAbi: event_paid_stream,
-    });
-    logs.forEach((e: any) => {
-      dailyFees.add(e._token, e._reward);
-    });
-  }
-
-  (await getLogs({
-    target: address_rdnt_reward[chain],
-    eventAbi: event_paid_rdnt,
-  })).map((e: any) => {
-    dailyFees.add(address_rdnt[chain], e._amount)
-  })
-  return { dailyFees, dailyRevenue: dailyFees, dailyUserFees: dailyFees };
+  const rewarders = rewardContracts.map((i: any) => i.rewarder).filter(Boolean);
+  const [rewardLogs, rdntLogs] = await Promise.all([
+    rewarders.length ? getLogs({ targets: rewarders, eventAbi: event_paid_stream }) : [],
+    getLogs({ target: address_rdnt_reward[chain], eventAbi: event_paid_rdnt }),
+  ]);
+  rewardLogs.forEach((e: any) => {
+    dailyFees.add(e._token, e._reward);
+  });
+  rdntLogs.forEach((e: any) => {
+    dailyFees.add(address_rdnt[chain], e._amount);
+  });
+  return { dailyFees, dailyRevenue: dailyFees.clone(), dailyUserFees: dailyFees.clone() };
 }
 
 const adapter: SimpleAdapter = {

@@ -1,6 +1,7 @@
 import { FetchOptions, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { METRIC } from "../helpers/metrics";
+import { ethers } from "ethers";
 
 // Somnex perps is a GMX v1 fork. Every position change and fee collection is emitted by an EventLogger contract
 const eventLoggers = [
@@ -11,8 +12,9 @@ const eventLoggers = [
 ]
 const toUnixTime = (date: string) => Date.parse(date) / 1000
 
-// SOMNIA_ARCHIVAL_RPC (blockscout eth-rpc) silently truncates getLogs at 1000 logs, so keep each request small
-const maxBlockRange = 10000
+// All Somnia public RPCs reject eth_getLogs ranges over 1000 blocks, and SOMNIA_ARCHIVAL_RPC (blockscout eth-rpc)
+// silently truncates a response at 1000 logs, so do not raise this
+const maxBlockRange = 1000
 
 const increasePositionEvent = 'event IncreasePosition(bytes32 key, address account, address poolToken, address collateralToken, address indexToken, uint256 collateralDeltaUsd, uint256 sizeDelta, bool isLong, uint256 price, uint256 fee)'
 const decreasePositionEvent = 'event DecreasePosition(bytes32 key, address account, address poolToken, address collateralToken, address indexToken, uint256 collateralDelta, uint256 sizeDelta, bool isLong, uint256 price, uint256 fee)'
@@ -26,6 +28,26 @@ const collectSwapFeesEvent = 'event CollectSwapFees(address poolToken, address t
 // referral payouts are funded from the protocol's half of the fees
 const settleReferralRebateEvent = 'event SettleReferralRebate(bytes32 code, address poolToken, address token, uint256 amountUsd, address receiver)'
 const claimReferralDiscountEvent = 'event ClaimReferralDiscount(bytes32 code, address poolToken, address token, uint256 amountUsd, address receiver)'
+
+const eventIface = new ethers.Interface([
+  increasePositionEvent,
+  decreasePositionEvent,
+  liquidatePositionEvent,
+  collectMarginFeesEvent,
+  collectFundingFeesEvent,
+  collectSwapFeesEvent,
+  settleReferralRebateEvent,
+  claimReferralDiscountEvent,
+])
+const TOPIC_INCREASE = eventIface.getEvent('IncreasePosition')!.topicHash.toLowerCase()
+const TOPIC_DECREASE = eventIface.getEvent('DecreasePosition')!.topicHash.toLowerCase()
+const TOPIC_LIQUIDATE = eventIface.getEvent('LiquidatePosition')!.topicHash.toLowerCase()
+const TOPIC_MARGIN_FEE = eventIface.getEvent('CollectMarginFees')!.topicHash.toLowerCase()
+const TOPIC_FUNDING_FEE = eventIface.getEvent('CollectFundingFees')!.topicHash.toLowerCase()
+const TOPIC_SWAP_FEE = eventIface.getEvent('CollectSwapFees')!.topicHash.toLowerCase()
+const TOPIC_REBATE = eventIface.getEvent('SettleReferralRebate')!.topicHash.toLowerCase()
+const TOPIC_DISCOUNT = eventIface.getEvent('ClaimReferralDiscount')!.topicHash.toLowerCase()
+const ALL_TOPICS = [TOPIC_INCREASE, TOPIC_DECREASE, TOPIC_LIQUIDATE, TOPIC_MARGIN_FEE, TOPIC_FUNDING_FEE, TOPIC_SWAP_FEE, TOPIC_REBATE, TOPIC_DISCOUNT]
 
 // half of every fee net of funding is added to the SPLP pool (IncreasePoolAmount in the same tx), the rest stays with the
 // protocol and is claimed by the team wallet 0xD6D8fF3a7eDd53D19Bc2ba4f4EBd5c5A636d0950 (ClaimFeesTeam)
@@ -53,15 +75,28 @@ const fetch = async (options: FetchOptions) => {
   const targets = eventLoggers
     .filter(({ since, until }) => (!since || options.endTimestamp > toUnixTime(since)) && (!until || options.startTimestamp < toUnixTime(until)))
     .map(({ address }) => address)
-  const getLogs = (eventAbi: string) => options.getLogs({ targets, eventAbi, maxBlockRange })
-  const increaseLogs = await getLogs(increasePositionEvent)
-  const decreaseLogs = await getLogs(decreasePositionEvent)
-  const liquidateLogs = await getLogs(liquidatePositionEvent)
-  const marginFeeLogs = await getLogs(collectMarginFeesEvent)
-  const fundingLogs = await getLogs(collectFundingFeesEvent)
-  const swapFeeLogs = await getLogs(collectSwapFeesEvent)
-  const rebateLogs = await getLogs(settleReferralRebateEvent)
-  const discountLogs = await getLogs(claimReferralDiscountEvent)
+  const rawLogs: any[] = await options.getLogs({ targets, topics: [ALL_TOPICS] as any, maxBlockRange, onlyArgs: false })
+  const increaseLogs: any[] = []
+  const decreaseLogs: any[] = []
+  const liquidateLogs: any[] = []
+  const marginFeeLogs: any[] = []
+  const fundingLogs: any[] = []
+  const swapFeeLogs: any[] = []
+  const rebateLogs: any[] = []
+  const discountLogs: any[] = []
+  for (const log of rawLogs) {
+    const topic0 = log.topics?.[0]?.toLowerCase()
+    const parsed = eventIface.parseLog(log)
+    if (!parsed) continue
+    if (topic0 === TOPIC_INCREASE) increaseLogs.push(parsed.args)
+    else if (topic0 === TOPIC_DECREASE) decreaseLogs.push(parsed.args)
+    else if (topic0 === TOPIC_LIQUIDATE) liquidateLogs.push(parsed.args)
+    else if (topic0 === TOPIC_MARGIN_FEE) marginFeeLogs.push(parsed.args)
+    else if (topic0 === TOPIC_FUNDING_FEE) fundingLogs.push(parsed.args)
+    else if (topic0 === TOPIC_SWAP_FEE) swapFeeLogs.push(parsed.args)
+    else if (topic0 === TOPIC_REBATE) rebateLogs.push(parsed.args)
+    else if (topic0 === TOPIC_DISCOUNT) discountLogs.push(parsed.args)
+  }
 
   increaseLogs.forEach((log: any) => dailyVolume.addUSDValue(toUsd(log.sizeDelta)))
   decreaseLogs.forEach((log: any) => dailyVolume.addUSDValue(toUsd(log.sizeDelta)))

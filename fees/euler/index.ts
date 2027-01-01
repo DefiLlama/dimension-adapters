@@ -29,24 +29,35 @@ const fetch = async (options: FetchOptions) => {
   // get vaults list from factories
   const vaults = await options.fromApi.call({ target: EulerChainConfigs[options.chain].eVaultAddress, abi: eulerFactoryABI.getProxyListSlice, params: [0, UINT256_MAX] })
 
-  // get vaults info
-  const vaultAssets = (await options.fromApi.multiCall({ calls: vaults, abi: eulerVaultABI.asset }))
-    .map(asset => asset ? asset : ADDRESSES.null)
-  const vaultSupplies = await options.fromApi.multiCall({ abi: eulerVaultABI.totalSupply, calls: vaults })
-  const vaultInterestFees = await options.fromApi.multiCall({ abi: eulerVaultABI.interestFee, calls: vaults })
-  const vaultProtocolFeeShares = await options.fromApi.multiCall({ abi: eulerVaultABI.protocolFeeShare, calls: vaults })
+  // get vaults info in parallel so multicalls coalesce into minimal RPC calls
+  const [rawVaultAssets, vaultSupplies, vaultInterestFees, vaultProtocolFeeShares] = await Promise.all([
+    options.fromApi.multiCall({ calls: vaults, abi: eulerVaultABI.asset, permitFailure: true }),
+    options.fromApi.multiCall({ abi: eulerVaultABI.totalSupply, calls: vaults, permitFailure: true }),
+    options.fromApi.multiCall({ abi: eulerVaultABI.interestFee, calls: vaults, permitFailure: true }),
+    options.fromApi.multiCall({ abi: eulerVaultABI.protocolFeeShare, calls: vaults, permitFailure: true }),
+  ])
+  const vaultAssets = rawVaultAssets.map(asset => asset ? asset : ADDRESSES.null)
 
   const supplyCalls = vaults.map((vaultAddress: string, i: number) => ({ target: vaultAddress, params: [vaultSupplies[i] ? vaultSupplies[i] : 0] }))
-  const convertToAssetsBefore = await options.fromApi.multiCall({ abi: eulerVaultABI.convertToAssets, calls: supplyCalls })
-  const convertToAssetsAfter = await options.toApi.multiCall({ abi: eulerVaultABI.convertToAssets, calls: supplyCalls })
+  const [convertToAssetsBefore, convertToAssetsAfter, excludedVaults] = await Promise.all([
+    options.fromApi.multiCall({ abi: eulerVaultABI.convertToAssets, calls: supplyCalls, permitFailure: true }),
+    options.toApi.multiCall({ abi: eulerVaultABI.convertToAssets, calls: supplyCalls, permitFailure: true }),
+    getEulerExcludedVaults(options),
+  ])
 
   const blacklistedVaults = new Set([
     ...(EulerChainConfigs[options.chain].blacklistedVaults || []),
-    ...(await getEulerExcludedVaults(options)),
+    ...excludedVaults,
   ])
 
   for (let i = 0; i < vaults.length; i++) {
     if (blacklistedVaults.has(vaults[i].toLowerCase())) {
+      continue
+    }
+    // a vault with any failed read is skipped on its own: a missing asset would otherwise be booked as the gas token
+    // and a missing fee rate as a 0% fee
+    if (!rawVaultAssets[i] || vaultSupplies[i] == null || vaultInterestFees[i] == null || vaultProtocolFeeShares[i] == null
+      || convertToAssetsBefore[i] == null || convertToAssetsAfter[i] == null) {
       continue
     }
     const interestFeeRate = vaultInterestFees[i] ? vaultInterestFees[i] : 0

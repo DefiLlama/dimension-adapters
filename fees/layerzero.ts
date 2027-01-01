@@ -2,6 +2,7 @@ import { Adapter, FetchOptions } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { addTokensReceived } from "../helpers/token";
 import { METRIC } from "../helpers/metrics";
+import { ethers } from "ethers";
 
 // LayerZero Foundation ZRO buyback wallet, https://layerzero.foundation/zro-buybacks
 const ZRO_BUYBACK_WALLET = "0x6ac55e733dff03a54251670df0667774e8f7d28f";
@@ -9,6 +10,10 @@ const ZRO_TOKEN = "0x6985884c4392d348587b19cb9eaaf157f13271cd";
 
 const eventExecutorFeePaid = "event ExecutorFeePaid(address executor, uint256 fee)";
 const eventDVNFeePaid = "event DVNFeePaid(address[] requiredDVNs, address[] optionalDVNs, uint256[] fees)";
+const feeIface = new ethers.Interface([eventExecutorFeePaid, eventDVNFeePaid]);
+const EXECUTOR_FEE_TOPIC = feeIface.getEvent("ExecutorFeePaid")!.topicHash.toLowerCase();
+const DVN_FEE_TOPIC = feeIface.getEvent("DVNFeePaid")!.topicHash.toLowerCase();
+const FEE_TOPICS = [EXECUTOR_FEE_TOPIC, DVN_FEE_TOPIC];
 
 type ChainConfig = {
   // SendUln302 is the LayerZero V2 default send library.
@@ -90,28 +95,27 @@ const fetch = async (options: FetchOptions) => {
 
   const targets = config[chain]?.sendLibs ?? [];
   if (targets.length) {
-    const executorLogs = await options.getLogs({
+    const logs: any[] = await options.getLogs({
       targets,
-      eventAbi: eventExecutorFeePaid,
+      topics: [FEE_TOPICS] as any,
       flatten: true,
+      onlyArgs: false,
     });
-    for (const log of executorLogs) {
-      const fee = log.fee?.toString() ?? "0";
-      dailyFees.addGasToken(fee, 'EXECUTOR_FEES');
-      dailySupplySideRevenue.addGasToken(fee, 'EXECUTOR_FEES');
-    }
-
-    const dvnLogs = await options.getLogs({
-      targets,
-      eventAbi: eventDVNFeePaid,
-      flatten: true,
-    });
-    for (const log of dvnLogs) {
-      const fees: any[] = log.fees ?? [];
-      for (const fee of fees) {
-        const amount = fee?.toString() ?? "0";
-        dailyFees.addGasToken(amount, 'DVN_FEES');
-        dailySupplySideRevenue.addGasToken(amount, 'DVN_FEES');
+    for (const log of logs) {
+      const topic0 = log.topics?.[0]?.toLowerCase();
+      const parsed = feeIface.parseLog(log);
+      if (!parsed) continue;
+      if (topic0 === EXECUTOR_FEE_TOPIC) {
+        const fee = parsed.args.fee?.toString() ?? "0";
+        dailyFees.addGasToken(fee, 'EXECUTOR_FEES');
+        dailySupplySideRevenue.addGasToken(fee, 'EXECUTOR_FEES');
+      } else if (topic0 === DVN_FEE_TOPIC) {
+        const fees: any[] = parsed.args.fees ?? [];
+        for (const fee of fees) {
+          const amount = fee?.toString() ?? "0";
+          dailyFees.addGasToken(amount, 'DVN_FEES');
+          dailySupplySideRevenue.addGasToken(amount, 'DVN_FEES');
+        }
       }
     }
   }

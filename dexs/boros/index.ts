@@ -70,14 +70,22 @@ const fetch = async (options: FetchOptions) => {
         }))
         .filter(market => market.coinGeckoId);
 
-    await Promise.all(markets.map(async (market) => {
-        const marketOrderFilledLogs = await options.getLogs({
-            target: market.address,
-            eventAbi: BOROS_ABIS.MARKET_ORDERS_FILLED_EVENT,
-            onlyArgs: false,
-        });
+    const marketByAddress = new Map<string, BorosMarket>(
+        markets.map((market) => [market.address.toLowerCase(), market])
+    );
+
+    if (marketByAddress.size) {
+        const [marketOrderFilledLogs, otcSwapLogs, paymentSettlementLogs, liquidationLogs] = await Promise.all([
+            // allowParseFailure: other contracts' same-topic logs with a different layout must not fail the scan
+            options.getLogs({ noTarget: true, eventAbi: BOROS_ABIS.MARKET_ORDERS_FILLED_EVENT, onlyArgs: false, allowParseFailure: true }),
+            options.getLogs({ noTarget: true, eventAbi: BOROS_ABIS.OTC_SWAP_EVENT, onlyArgs: false, allowParseFailure: true }),
+            options.getLogs({ noTarget: true, eventAbi: BOROS_ABIS.PAYMENT_FROM_SETTLEMENT_EVENT, onlyArgs: false, allowParseFailure: true }),
+            options.getLogs({ noTarget: true, eventAbi: BOROS_ABIS.LIQUIDATION_EVENT, onlyArgs: false, allowParseFailure: true }),
+        ]);
 
         marketOrderFilledLogs.forEach((item: any) => {
+            const market = marketByAddress.get(String(item.address).toLowerCase());
+            if (!market) return;
             const trade = item.args;
 
             let tradeAmount = trade.totalTrade >> 128n;
@@ -91,50 +99,36 @@ const fetch = async (options: FetchOptions) => {
             dailyRevenue.addCGToken(market.coinGeckoId, Number(trade.totalFees) / 1e18, METRIC.OPEN_CLOSE_FEES);
         });
 
-        const otcSwapLogs = await options.getLogs({
-            target: market.address,
-            eventAbi: BOROS_ABIS.OTC_SWAP_EVENT,
-            onlyArgs: false,
-        });
-
         otcSwapLogs.forEach((item: any) => {
-            if (EXCLUDE_OTC_SWAPS.includes(item.transaction_hash)) {
+            const market = marketByAddress.get(String(item.address).toLowerCase());
+            if (!market) return;
+            if (EXCLUDE_OTC_SWAPS.includes(item.transaction_hash ?? item.transactionHash)) {
                 return;
             }
 
             const swap = item.args;
 
-            // let tradeAmountAfterFee = swap.trade >> 128n;
-            // if (tradeAmountAfterFee > TWO_127)
-            //     tradeAmountAfterFee = TWO_128 - tradeAmountAfterFee;
-
-            // don't add volume from otc swap
-            // dailyVolume.addCGToken(market.coinGeckoId, (Number(tradeAmountAfterFee) + Number(swap.otcFee)) / 1e18);
-
             // add swap fees
             dailyFees.addCGToken(market.coinGeckoId, Number(swap.otcFee) / 1e18, METRIC.SWAP_FEES);
-            dailySupplySideRevenue.addCGToken(market.coinGeckoId, Number(swap.otcFee) / 1e18, METRIC.SWAP_FEES)
-        })
-
-        const paymentSettlementLogs = await options.getLogs({
-            target: market.address,
-            eventAbi: BOROS_ABIS.PAYMENT_FROM_SETTLEMENT_EVENT,
+            dailySupplySideRevenue.addCGToken(market.coinGeckoId, Number(swap.otcFee) / 1e18, METRIC.SWAP_FEES);
         });
-        paymentSettlementLogs.forEach(settlement => {
+
+        paymentSettlementLogs.forEach((item: any) => {
+            const market = marketByAddress.get(String(item.address).toLowerCase());
+            if (!market) return;
+            const settlement = item.args;
             dailyFees.addCGToken(market.coinGeckoId, Number(settlement.fees) / 1e18, METRIC.TRADING_FEES);
             dailyRevenue.addCGToken(market.coinGeckoId, Number(settlement.fees) / 1e18, METRIC.TRADING_FEES);
         });
 
-        const liquidationLogs = await options.getLogs({
-            target:market.address,
-            eventAbi:BOROS_ABIS.LIQUIDATION_EVENT
-        });
-
-        liquidationLogs.forEach((liquidation:any)=>{
-            dailyFees.addCGToken(market.coinGeckoId, Number(liquidation.liqFee)/1e18,METRIC.LIQUIDATION_FEES);
+        liquidationLogs.forEach((item: any) => {
+            const market = marketByAddress.get(String(item.address).toLowerCase());
+            if (!market) return;
+            const liquidation = item.args;
+            dailyFees.addCGToken(market.coinGeckoId, Number(liquidation.liqFee) / 1e18, METRIC.LIQUIDATION_FEES);
             dailyRevenue.addCGToken(market.coinGeckoId, Number(liquidation.liqFee) / 1e18, METRIC.LIQUIDATION_FEES);
         });
-    }));
+    }
 
     return {
         dailyVolume,

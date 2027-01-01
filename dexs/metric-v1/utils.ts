@@ -2,6 +2,7 @@ import { FetchOptions, SimpleAdapter } from "../../adapters/types";
 import { dedupeLogs } from "../../helpers/elyspump";
 import { METRIC } from "../../helpers/metrics";
 import { addOneToken } from "../../helpers/prices";
+import { ethers } from "ethers";
 
 // Shared across every Metric factory version (see dexs/metric-v1). Each version
 // lives in its own adapter folder and only differs by its factories (address,
@@ -130,9 +131,27 @@ const lpFeeBySwap = (swaps: BookedSwap[], binLogs: any[], binLpFee: MetricFees["
 // Books each swap's fee, split into LP, curator and Metric shares, in the token its volume was booked in.
 // The fee split (poolFeeConfig) is read once at the window end.
 const addMetricFees = async (options: FetchOptions, fees: MetricFees, pools: MetricPool[], swapsByPool: BookedSwap[][], balances: FeeBalances) => {
-  const binLogs = await options.getLogs({ targets: pools.map((pool) => pool.address), eventAbi: fees.binSwappedEvent, flatten: false, onlyArgs: false });
-  const active = pools.map((pool, index) => ({ pool, swaps: swapsByPool[index], binLogs: dedupeLogs(binLogs[index]) })).filter(({ swaps }) => swaps.length > 0);
-  if (active.length === 0) return;
+  const activePools = pools.map((pool, index) => ({ pool, swaps: swapsByPool[index] })).filter(({ swaps }) => swaps.length > 0);
+  if (activePools.length === 0) return;
+
+  const activeTargets = activePools.map(({ pool }) => pool.address);
+  let binLogsByActive: any[][];
+  if (activeTargets.length > 10) {
+    const binIface = new ethers.Interface([fees.binSwappedEvent]);
+    const binTopic = binIface.fragments[0] && (binIface.fragments[0] as ethers.EventFragment).topicHash;
+    const rawBinLogs = await options.getLogs({ noTarget: true, topics: [binTopic], entireLog: true, onlyArgs: false });
+    const idxByPool = new Map(activeTargets.map((addr, i) => [addr.toLowerCase(), i]));
+    binLogsByActive = activeTargets.map(() => []);
+    for (const log of rawBinLogs) {
+      const idx = idxByPool.get(String(log.address).toLowerCase());
+      if (idx === undefined) continue;
+      const parsed = binIface.parseLog(log);
+      if (parsed) binLogsByActive[idx].push({ ...log, args: parsed.args });
+    }
+  } else {
+    binLogsByActive = await options.getLogs({ targets: activeTargets, eventAbi: fees.binSwappedEvent, flatten: false, onlyArgs: false });
+  }
+  const active = activePools.map((item, index) => ({ ...item, binLogs: dedupeLogs(binLogsByActive[index]) }));
 
   const immutables = await options.api.multiCall({ abi: fees.immutablesAbi, calls: active.map(({ pool }) => pool.address) });
   const configs = await options.api.multiCall({
@@ -229,12 +248,33 @@ export const getMetricFactoriesAdapter = (chainConfig: MetricFactoriesChainConfi
       }
 
       for (const { events, pools } of poolsBySwap.values()) {
-        const swapLogs = await options.getLogs({
-          targets: pools.map((pool) => pool.address),
-          eventAbi: events.swapEvent,
-          flatten: false,
-          onlyArgs: false,
-        });
+        const poolTargets = pools.map((pool) => pool.address);
+        let swapLogs: any[][];
+        if (poolTargets.length > 10) {
+          const swapIface = new ethers.Interface([events.swapEvent]);
+          const swapTopic = (swapIface.fragments[0] as ethers.EventFragment).topicHash;
+          const rawSwapLogs = await options.getLogs({
+            noTarget: true,
+            topics: [swapTopic],
+            entireLog: true,
+            onlyArgs: false,
+          });
+          const idxByPool = new Map(poolTargets.map((addr, i) => [addr.toLowerCase(), i]));
+          swapLogs = poolTargets.map(() => []);
+          for (const log of rawSwapLogs) {
+            const idx = idxByPool.get(String(log.address).toLowerCase());
+            if (idx === undefined) continue;
+            const parsed = swapIface.parseLog(log);
+            if (parsed) swapLogs[idx].push({ ...log, args: parsed.args });
+          }
+        } else {
+          swapLogs = await options.getLogs({
+            targets: poolTargets,
+            eventAbi: events.swapEvent,
+            flatten: false,
+            onlyArgs: false,
+          });
+        }
 
         const swapsByPool: BookedSwap[][] = swapLogs.map((logs: any[], index: number) => {
           const pool = pools[index];

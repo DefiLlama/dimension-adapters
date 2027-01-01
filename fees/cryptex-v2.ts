@@ -27,50 +27,49 @@ type IPrice = {
 const fetch = async ({ getLogs, api, createBalances }: FetchOptions) => {
   const dailyFees = createBalances();
 
-  for (const product of products) {
-    const make_closed_topic0_logs = await getLogs({ target: product, eventAbi: make_closed_event })
-    const make_opened_topic0_logs = await getLogs({ target: product, eventAbi: make_opened_event })
-    const take_closed_topic0_logs = await getLogs({ target: product, eventAbi: take_closed_event })
-    const take_opened_topic0_logs = await getLogs({ target: product, eventAbi: take_opened_event })
+  const [makeClosed, makeOpened, takeClosed, takeOpened, makerFees, takerFees] = await Promise.all([
+    getLogs({ targets: products, eventAbi: make_closed_event, flatten: false }),
+    getLogs({ targets: products, eventAbi: make_opened_event, flatten: false }),
+    getLogs({ targets: products, eventAbi: take_closed_event, flatten: false }),
+    getLogs({ targets: products, eventAbi: take_opened_event, flatten: false }),
+    api.multiCall({ abi: abis.makerFee, calls: products, permitFailure: true }),
+    api.multiCall({ abi: abis.takerFee, calls: products, permitFailure: true }),
+  ]);
 
-    const [makerFees, takerFees] = await Promise.all(
-      ['makerFee', 'takerFee'].map((method: string) => api.multiCall({ abi: abis[method], calls: [product], }))
-    );
+  const allLogs = [...makeClosed.flat(), ...makeOpened.flat(), ...takeClosed.flat(), ...takeOpened.flat()];
+  if (!allLogs.length) return { dailyFees, dailyRevenue: dailyFees.clone() };
 
-    const all = [make_closed_topic0_logs, make_opened_topic0_logs, take_closed_topic0_logs, take_opened_topic0_logs].flat()
-    const versions = [...new Set(all.map(e => Number(e.version)))];
-    const price_ = (await api.multiCall({ abi: abis.atVersion, target: products[0], calls: versions, }))
-    const _prices: IPrice = {}
-    price_.forEach((e: any) => {
-      const raw_price: string = e.price;
-      const version: string = e.version;
-      const price = Number(raw_price.toString().replace('-', '')) / 10 ** 18;
-      _prices[version] = price;
-    });
+  const versions = [...new Set(allLogs.map((e: any) => Number(e.version)))];
+  const price_ = await api.multiCall({ abi: abis.atVersion, target: products[0], calls: versions, permitFailure: true });
+  const _prices: IPrice = {};
+  price_.forEach((e: any, i: number) => {
+    // a failed read leaves that version unpriced, so only its logs are skipped below
+    if (!e) return;
+    _prices[String(versions[i])] = Number(e.price.toString().replace('-', '')) / 10 ** 18;
+  });
 
-    const maker_logs = [
-      ...make_closed_topic0_logs,
-      ...make_opened_topic0_logs,
-    ]
-    const taker_logs = [
-      ...take_closed_topic0_logs,
-      ...take_opened_topic0_logs
-    ]
+  products.forEach((_, idx) => {
+    // a failed fee read skips only this product
+    if (makerFees[idx] == null || takerFees[idx] == null) return;
+    const maker_logs = [...makeClosed[idx], ...makeOpened[idx]];
+    const taker_logs = [...takeClosed[idx], ...takeOpened[idx]];
+    const makerFee = makerFees[idx].toString();
+    const takerFee = takerFees[idx].toString();
 
     maker_logs.forEach((value: any) => {
-      const price = _prices[value!.version]
-      const fees = makerFees[0].toString()
-      dailyFees.addUSDValue(value.amount.toString() * price * fees / 1e36, METRIC.TRADING_FEES)
-    })
+      const price = _prices[String(value!.version)];
+      if (price === undefined) return;
+      dailyFees.addUSDValue(value.amount.toString() * price * makerFee / 1e36, METRIC.TRADING_FEES);
+    });
 
     taker_logs.forEach((value: any) => {
-      const price = _prices[value!.version]
-      const fees = takerFees[0].toString()
-      dailyFees.addUSDValue(value.amount.toString() * price * fees / 1e36, METRIC.TRADING_FEES)
-    })
-  }
+      const price = _prices[String(value!.version)];
+      if (price === undefined) return;
+      dailyFees.addUSDValue(value.amount.toString() * price * takerFee / 1e36, METRIC.TRADING_FEES);
+    });
+  });
 
-  return { dailyFees, dailyRevenue: dailyFees, }
+  return { dailyFees, dailyRevenue: dailyFees.clone() };
 }
 
 const adapter: Adapter = {

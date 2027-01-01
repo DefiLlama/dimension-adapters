@@ -70,7 +70,7 @@ async function fetchCurve(options: FetchOptions) {
   // Arc is not on our indexer, so `targets` would cost one eth_getLogs per curve
   const trades = await options.getLogs({ noTarget: true, eventAbi: TRADE_EVENT, onlyArgs: false, allowParseFailure: true });
   for (const log of trades) {
-    if (!curves.has(String(log.address).toLowerCase())) continue;
+    if (!curves.has(String(log.address).toLowerCase()) || !log.args) continue;
     const gross = BigInt(log.args.usdcGross);
     const totalFee = (gross * CURVE_FEE_BPS) / BPS;
     const creatorFee = totalFee / 2n;
@@ -104,7 +104,7 @@ async function fetchGraduatedPool(options: FetchOptions) {
   const swapLogs = await options.getLogs({ noTarget: true, eventAbi: SWAP_EVENT, onlyArgs: false, allowParseFailure: true });
   for (const log of swapLogs) {
     const tokens = pairTokens.get(String(log.address).toLowerCase());
-    if (!tokens) continue;
+    if (!tokens || !log.args) continue;
     const [token0, token1] = tokens;
     const amount0In = BigInt(log.args.amount0In);
     const amount1In = BigInt(log.args.amount1In);

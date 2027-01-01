@@ -10,4 +10,5 @@ export default createEvmChainFeesAdapter({
   rpcTimeoutMs: 30_000,
   revenueShare: 0,
   supplySideRevenueShare: 1,
+  feeHistoryScreenSize: 100,
 });

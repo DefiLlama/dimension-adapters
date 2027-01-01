@@ -104,27 +104,28 @@ const fetch = async (options: FetchOptions) => {
     yieldFoliosList.push(rToken.rToken);
     stRsrList.push(rToken.stRSR);
   });
-  const allProtocolFeeLogs = await options.getLogs({
-    targets: indexFoliosList,
-    eventAbi: ABI.protocolFee,
-    flatten: false,
-  });
-  const protocolFeeResults = allProtocolFeeLogs.map((logs: any, i: number) => ({
-    folio: indexFoliosList[i],
-    protocolFeeLogs: logs
-  }));
+  const indexFolioByAddr = new Map<string, string>(
+    indexFoliosList.map((folio: string) => [folio.toLowerCase(), folio])
+  );
+  const yieldFolioByAddr = new Map<string, string>(
+    yieldFoliosList.map((folio: string) => [folio.toLowerCase(), folio])
+  );
 
-  const allFolioFeeLogs = await options.getLogs({
-    targets: indexFoliosList,
-    eventAbi: ABI.folioFee,
-    flatten: false,
-  });
-  const folioFeeResults = allFolioFeeLogs.map((logs: any, i: number) => ({
-    folio: indexFoliosList[i],
-    folioFeeLogs: logs
-  }));
+  const [rawProtocolFeeLogs, rawFolioFeeLogs, rawMeltedLogs] = await Promise.all([
+    // allowParseFailure: other contracts' same-topic logs with a different layout must not fail the scan
+    indexFolioByAddr.size ? options.getLogs({ noTarget: true, eventAbi: ABI.protocolFee, onlyArgs: false, allowParseFailure: true }) : [],
+    indexFolioByAddr.size ? options.getLogs({ noTarget: true, eventAbi: ABI.folioFee, onlyArgs: false, allowParseFailure: true }) : [],
+    yieldFolioByAddr.size ? options.getLogs({ noTarget: true, eventAbi: ABI.melted, onlyArgs: false, allowParseFailure: true }) : [],
+  ]);
 
-  const feeFolios = indexFoliosList.filter((_, i) => allProtocolFeeLogs[i].length || allFolioFeeLogs[i].length);
+  const protocolFeeLogs = rawProtocolFeeLogs.filter((log: any) => indexFolioByAddr.has(String(log.address).toLowerCase()));
+  const folioFeeLogs = rawFolioFeeLogs.filter((log: any) => indexFolioByAddr.has(String(log.address).toLowerCase()));
+  const meltedLogs = rawMeltedLogs.filter((log: any) => yieldFolioByAddr.has(String(log.address).toLowerCase()));
+
+  const feeFolios = Array.from(new Set<string>([
+    ...protocolFeeLogs.map((log: any) => indexFolioByAddr.get(String(log.address).toLowerCase())!),
+    ...folioFeeLogs.map((log: any) => indexFolioByAddr.get(String(log.address).toLowerCase())!),
+  ]));
   const prices = await Promise.all(feeFolios.map((folio) => fetchURL(`${RESERVE_ENDPOINT}address=${folio}&chainId=${chainId}`)));
 
   const folioPriceMap = new Map();
@@ -133,40 +134,25 @@ const fetch = async (options: FetchOptions) => {
     folioPriceMap.set(folio, prices[i].price);
   });
 
-  protocolFeeResults.forEach((result: any) => {
-    const { folio, protocolFeeLogs } = result;
-    protocolFeeLogs.forEach((protocolFee: any) => {
-      dailyHoldersRevenue.addUSDValue(folioPriceMap.get(folio) * Number(protocolFee.amount) / 1e18, METRIC.TOKEN_BUY_BACK);
-      dailyFees.addUSDValue(folioPriceMap.get(folio) * Number(protocolFee.amount) / 1e18, METRIC.TOKEN_BUY_BACK);
-    });
-  });
+  for (const log of protocolFeeLogs) {
+    const folio = indexFolioByAddr.get(String(log.address).toLowerCase())!;
+    const usd = folioPriceMap.get(folio) * Number(log.args.amount) / 1e18;
+    dailyHoldersRevenue.addUSDValue(usd, METRIC.TOKEN_BUY_BACK);
+    dailyFees.addUSDValue(usd, METRIC.TOKEN_BUY_BACK);
+  }
 
-  folioFeeResults.forEach((result: any) => {
-    const { folio, folioFeeLogs } = result;
-    folioFeeLogs.forEach((folioFee: any) => {
-      dailyFees.addUSDValue(folioPriceMap.get(folio) * Number(folioFee.amount) / 1e18, METRIC.MANAGEMENT_FEES);
-      dailySupplySideRevenue.addUSDValue(folioPriceMap.get(folio) * Number(folioFee.amount) / 1e18, METRIC.MANAGEMENT_FEES);
-    });
-  });
+  for (const log of folioFeeLogs) {
+    const folio = indexFolioByAddr.get(String(log.address).toLowerCase())!;
+    const usd = folioPriceMap.get(folio) * Number(log.args.amount) / 1e18;
+    dailyFees.addUSDValue(usd, METRIC.MANAGEMENT_FEES);
+    dailySupplySideRevenue.addUSDValue(usd, METRIC.MANAGEMENT_FEES);
+  }
 
-  const yieldFolioMeltedLogs: any[] = yieldFoliosList.length ?  await options.getLogs({
-    targets: yieldFoliosList,
-    eventAbi: ABI.melted,
-    flatten: false,
-  }) : [];
-
-  const yieldFolioMeltedResults = yieldFoliosList.map((folio: any, i: number) => ({
-    folio,
-    meltedLogs: yieldFolioMeltedLogs[i]
-  }));
-
-  yieldFolioMeltedResults.forEach((result: any) => {
-    const { folio, meltedLogs } = result;
-    meltedLogs.forEach((melt: any) => {
-      dailySupplySideRevenue.add(folio, melt.amount, METRIC.ASSETS_YIELDS);
-      dailyFees.add(folio, melt.amount, METRIC.ASSETS_YIELDS);
-    });
-  });
+  for (const log of meltedLogs) {
+    const folio = yieldFolioByAddr.get(String(log.address).toLowerCase())!;
+    dailySupplySideRevenue.add(folio, log.args.amount, METRIC.ASSETS_YIELDS);
+    dailyFees.add(folio, log.args.amount, METRIC.ASSETS_YIELDS);
+  }
 
   const stRsrExchangeRateBefore = await options.fromApi.multiCall({
     calls: stRsrList,
