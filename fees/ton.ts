@@ -2,15 +2,20 @@ import { FetchOptions, ProtocolType, SimpleAdapter } from "../adapters/types";
 import { CHAIN } from "../helpers/chains";
 import { METRIC } from "../helpers/metrics";
 import { getDateString } from "../helpers/utils";
-import { httpGet } from "../utils/fetchURL";
+import { DAY } from "../utils/date";
+import { fetchURLAutoHandleRateLimit } from "../utils/fetchURL";
 
 const BURNED = "Burned Transaction Fees";
 const VALIDATORS = "Transaction Fees To Validators";
 
 const fetch = async (options: FetchOptions) => {
-  const { dateString, startOfDay } = options;
-  const to = getDateString(startOfDay + 86400);
-  const { network, chain } = await httpGet(`https://stats.ton.org/api/v1/chain?from=${dateString}&to=${to}`);
+  const { dateString, startOfDay, startTimestamp, endTimestamp } = options;
+  if (startTimestamp !== startOfDay || endTimestamp !== startOfDay + DAY) {
+    throw new Error("TON Stats only supports one full UTC day, from midnight to midnight");
+  }
+
+  const to = getDateString(endTimestamp);
+  const { network, chain } = await fetchURLAutoHandleRateLimit(`https://stats.ton.org/api/v1/chain?from=${dateString}&to=${to}`);
   const day = chain?.[0];
   if (network !== "mainnet" || chain?.length !== 1 || day?.day !== dateString || day.is_partial !== 0) {
     throw new Error(`Missing or incomplete TON data for ${dateString}`);
