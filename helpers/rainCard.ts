@@ -37,8 +37,12 @@ export const RainCoordinatorContracts: Record<string, { address: string; start: 
   ],
   // https://repo.sourcify.dev/10/0x0bbB2e4C8F159406ADD28506F33D20Fbec4E57F4
   [CHAIN.OPTIMISM]: [{ address: "0x0bbB2e4C8F159406ADD28506F33D20Fbec4E57F4", start: 1793750400 }],
-  // https://repo.sourcify.dev/43114/0x0bbB2e4C8F159406ADD28506F33D20Fbec4E57F4
-  [CHAIN.AVAX]: [{ address: "0x0bbB2e4C8F159406ADD28506F33D20Fbec4E57F4", start: 1793750400 }],
+  [CHAIN.AVAX]: [
+    // https://repo.sourcify.dev/43114/0x0bbB2e4C8F159406ADD28506F33D20Fbec4E57F4
+    { address: "0x0bbB2e4C8F159406ADD28506F33D20Fbec4E57F4", start: 1793750400, end: 1798416000 },
+    // rotated 2026-12-28; last old-coordinator settlement 2026-12-27 14:35 UTC (block 104220555), first new-coordinator settlement 2026-12-28 14:35 UTC (block 104302394)
+    { address: "0x19fe214cdfbbf1579bb98cc6059f732d1a3bb987", start: 1798416000 },
+  ],
   // same address and bytecode as Optimism; first Liquidation in block 96786407 (2026-11-05)
   [CHAIN.POLYGON]: [{ address: "0x0bbB2e4C8F159406ADD28506F33D20Fbec4E57F4", start: 1793750400 }],
 };
