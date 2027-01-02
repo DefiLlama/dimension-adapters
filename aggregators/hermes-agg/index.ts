@@ -5,6 +5,14 @@ import { queryDuneSql } from "../../helpers/dune";
 
 // Read-only account Hermes adds to the Jito tip of every swap it builds: https://www.hermesagg.xyz/docs/privacy#public
 const HERMES_SWAP_MARK = "jitodontfront1111111111Hermes11111111111111";
+// Hermes's own mark, on a swap that goes without a Jito tip (too large for it, or the wallet short of SOL; the mark rides
+// on its own instruction or on one the transaction already has). Counted only with a router Hermes swaps through in the
+// same transaction, so a deposit straight into a protocol is not counted as swap volume.
+const HERMES_MARK = "HermesAgg11111111111111111111111111111111111";
+const ROUTERS = [
+  "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4", // Jupiter
+  "DF1ow4tspfHX9JwWJsAb9epbkA8hmpSEAtxXy1V27QBH", // DFlow
+];
 // Jito's tip accounts (getTipAccounts on Jito's block engine); the tip is a cost, not volume
 const JITO_TIP_ACCOUNTS = [
   "96gYZGLnJYVFmbjzopPSU6QiEV5fGqZNyN9nmNhvrZU5",
@@ -30,7 +38,7 @@ const fetch = async (options: FetchOptions) => {
       FROM solana.transactions
       WHERE TIME_RANGE
         AND success
-        AND contains(account_keys, '${HERMES_SWAP_MARK}')
+        AND (contains(account_keys, '${HERMES_SWAP_MARK}') OR (contains(account_keys, '${HERMES_MARK}') AND cardinality(filter(account_keys, (k) -> k IN (${ROUTERS.map((r) => `'${r}'`).join(", ")}))) > 0))
     ),
     activity AS (
       SELECT
