@@ -27,18 +27,21 @@ interface IVolumeall {
   timestamp: string;
 }
 
-// The 1D endpoints return 30-minute buckets, but each datapoint is emitted twice —
-// once at :30 and again at the following :00 with the identical value — so summing
-// every bucket counts each hour of activity twice.
+// The 1D endpoints return 30-minute buckets, but each datapoint is emitted twice:
+// once at :30 and again at the following :00, with the same value up to the last
+// float digit, so summing every bucket counts each hour of activity twice.
 const sumBuckets = (points: IVolumeall[]) => {
   const sorted = [...points].sort((a, b) => Number(a.timestamp) - Number(b.timestamp));
   return sorted.reduce((total: number, point: IVolumeall, i: number) => {
     const previous = sorted[i - 1];
+    const value = Number(point.value);
+    const onTheHour = Number(point.timestamp) % 3600 === 0;
     const isRepeat =
-      previous !== undefined &&
-      Number(point.timestamp) - Number(previous.timestamp) === 1800 &&
-      Number(point.value) === Number(previous.value);
-    return isRepeat ? total : total + Number(point.value);
+      onTheHour &&
+      (previous === undefined ||
+        (Number(point.timestamp) - Number(previous.timestamp) === 1800 &&
+          Math.abs(value - Number(previous.value)) <= 1e-6 * Math.max(Math.abs(value), 1)));
+    return isRepeat ? total : total + value;
   }, 0);
 };
 
