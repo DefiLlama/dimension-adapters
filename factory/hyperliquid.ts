@@ -1394,6 +1394,23 @@ const builderConfigs: Record<string, BuilderConfig> = {
     },
     breakdownFees: true,
   },
+  "entropy-interface": {
+    // Entropy (https://entropy.io, https://pro.entropy.io) frontend builder code, separate from Entropy's HIP-3
+    // deployer markets (`io`, tracked under "entropy"). Verifiable: DEFAULT_BUILDER_ADDRESS in the live entropy.io
+    // and pro.entropy.io frontend bundles and Hyperliquid `referral` state (`builderRewards`).
+    addresses: ["0xcd254d2a328f7f67c7c6fef930a4757516f7b601"],
+    // First day with a file at https://stats-data.hyperliquid.xyz/Mainnet/builder_fills/<address>/<YYYYMMDD>.csv.lz4
+    // (2026-08-18 returns 403; broad frontend builder fees activated on 2026-11-24 after sporadic nominal fills).
+    start: "2026-08-19",
+    methodology: {
+      Volume: "Notional volume of Hyperliquid perpetual trades (including HIP-3 markets) routed through the Entropy frontend with its builder code.",
+      Fees: "Builder code frontend fees paid by users on Hyperliquid perpetual trades routed through the Entropy frontend (up to 0.05% base rate, discounted by frontend volume tiers; excludes Hyperliquid and HIP-3 exchange fees).",
+    },
+    // Entropy distributes frontend referral shares (15%–17.5% first-degree and 5%–6% second-degree of referred
+    // traders' frontend fees) plus volume-based Trading Rewards; the public builder data only reports gross fees.
+    extraReturnFields: { dailyRevenue: undefined, dailyProtocolRevenue: undefined },
+    note: "Revenue is not reported because Entropy shares frontend fees with referrers (15%–17.5% 1st-degree, 5%–6% 2nd-degree) and funds Trading Rewards, which are not broken out in the builder-fills data.",
+  },
   "inolah-perps": {
     addresses: ["0x5c351ec169f98beed8fb2913cf4cca110d332383"],
     start: "2026-12-15",
