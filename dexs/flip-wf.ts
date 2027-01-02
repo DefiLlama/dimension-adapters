@@ -4,6 +4,7 @@ import { queryAllium } from "../helpers/allium";
 import { assertComplete, programEventsSql, u64, u8 } from "../helpers/alliumSolanaEvents";
 import { CHAIN } from "../helpers/chains";
 import { METRIC } from "../helpers/metrics";
+import { nullAddress } from "../helpers/token";
 
 // Contracts: https://github.com/flipwf/flip-contracts
 const LAUNCHPADS = [
@@ -21,6 +22,8 @@ const BUYBACK_START = 1797724800; // 2026-12-20
 // Fixed at deployment, see params() on each launchpad
 const PROTOCOL_FEE_BPS = 80n;
 const GRADUATION_FEE_BPS = 150n;
+// Share of the protocol fee paid to a referrer the owner has approved, the same on Solana
+const REFERRER_SHARE_BPS = 2500n;
 const BPS = 10_000n;
 
 const SOLANA_PROGRAM = "AximFrb6ih1k7DjJWC3fj5yz3gosXqze7mAw1VmH1agV";
@@ -46,6 +49,7 @@ const LABELS = {
   POOL_TRADE_FEES: "Pool Trade Fees",
   TOKEN_TAX: "Token Tax",
   TREASURY: "Fees To Treasury",
+  REFERRERS: "Referrer Fees",
   RESERVE: "Opening Tax To Token Reserve",
 };
 
@@ -66,18 +70,35 @@ const fetchEthereum = async (options: FetchOptions) => {
     dailyProtocolRevenue.addGasToken(amount - toBuybacks, LABELS.TREASURY);
   };
 
-  const trades = await options.getLogs({ targets: LAUNCHPADS, eventAbi: TRADE_EVENT });
-  trades.forEach((log: any) => {
+  const tradesByLaunchpad = await options.getLogs({ targets: LAUNCHPADS, eventAbi: TRADE_EVENT, flatten: false });
+  const trades = tradesByLaunchpad.flatMap((logs: any[], i: number) =>
+    logs.map((log: any) => ({ log, launchpad: LAUNCHPADS[i], referrer: log.referrer.toLowerCase() })));
+
+  // Trade logs whatever referrer the trader passed, only approved ones are paid
+  const referralKey = (launchpad: string, referrer: string) => `${launchpad}-${referrer}`;
+  const referrals = [...new Map(trades
+    .filter((t: any) => t.referrer !== nullAddress)
+    .map((t: any) => [referralKey(t.launchpad, t.referrer), t])).values()] as any[];
+  const approvals = await options.api.multiCall({
+    abi: "function referrerApproved(address) view returns (bool)",
+    calls: referrals.map((t) => ({ target: t.launchpad, params: [t.referrer] })),
+  });
+  const approved = new Set(referrals.filter((_, i) => approvals[i]).map((t) => referralKey(t.launchpad, t.referrer)));
+
+  trades.forEach(({ log, launchpad, referrer }: any) => {
     const fee = BigInt(log.feePaid);
     const openingTax = BigInt(log.snipeTaxPaid);
     // quoteAmount is net of fee and tax on buys, gross on sells
     const tradeSize = BigInt(log.quoteAmount) + (log.isBuy ? fee + openingTax : 0n);
     const protocolFee = (tradeSize * PROTOCOL_FEE_BPS) / BPS;
+    const isReferred = referrer !== log.trader.toLowerCase() && approved.has(referralKey(launchpad, referrer));
+    const referrerFee = isReferred ? (protocolFee * REFERRER_SHARE_BPS) / BPS : 0n;
 
     dailyVolume.addGasToken(tradeSize);
     dailyFees.addGasToken(fee, LABELS.CURVE_FEES);
     dailyFees.addGasToken(openingTax, LABELS.OPENING_TAX);
-    addVaultRevenue(protocolFee);
+    addVaultRevenue(protocolFee - referrerFee);
+    dailySupplySideRevenue.addGasToken(referrerFee, LABELS.REFERRERS);
     dailySupplySideRevenue.addGasToken(fee - protocolFee, METRIC.CREATOR_FEES);
     dailySupplySideRevenue.addGasToken(openingTax, LABELS.RESERVE);
   });
@@ -140,7 +161,9 @@ const fetchSolana = async (options: FetchOptions) => {
   raw_trades AS (
     -- Trade: mint @8 | trader @40 | referrer Option<Pubkey> @72, one tag byte and 32 more bytes when it is set |
     -- is_buy u8 | quote_amount u64 | base_amount u64 | fee_paid u64 | snipe_tax_paid u64
-    SELECT SUBSTR(data, IFF(${u8("data", 72)} = '01', 211, 147)) AS body
+    -- the program sets referrer only when it is approved and paid
+    SELECT ${u8("data", 72)} = '01' AS has_referrer,
+      SUBSTR(data, IFF(has_referrer, 211, 147)) AS body
     FROM program_events
     WHERE STARTSWITH(data, '${SOLANA_TRADE}')
   ),
@@ -149,14 +172,16 @@ const fetchSolana = async (options: FetchOptions) => {
     SELECT ${u64("body", 1)} + IFF(${u8("body", 0)} = '01', ${u64("body", 17)} + ${u64("body", 25)}, 0) AS trade_size,
       ${u64("body", 17)} AS fee,
       ${u64("body", 25)} AS opening_tax,
-      LEAST(FLOOR(trade_size * ${SOLANA_PROTOCOL_FEE_BPS} / 10000), fee) AS protocol_fee
+      LEAST(FLOOR(trade_size * ${SOLANA_PROTOCOL_FEE_BPS} / 10000), fee) AS protocol_part,
+      IFF(has_referrer, FLOOR(protocol_part * ${REFERRER_SHARE_BPS} / 10000), 0) AS referrer_fee
     FROM raw_trades
   )
   SELECT checks.*,
     (SELECT COALESCE(SUM(trade_size), 0) FROM trades)::VARCHAR AS volume,
     (SELECT COALESCE(SUM(fee), 0) FROM trades)::VARCHAR AS curve_fees,
-    (SELECT COALESCE(SUM(protocol_fee), 0) FROM trades)::VARCHAR AS protocol_fees,
-    (SELECT COALESCE(SUM(fee - protocol_fee), 0) FROM trades)::VARCHAR AS creator_fees,
+    (SELECT COALESCE(SUM(protocol_part - referrer_fee), 0) FROM trades)::VARCHAR AS protocol_fees,
+    (SELECT COALESCE(SUM(referrer_fee), 0) FROM trades)::VARCHAR AS referrer_fees,
+    (SELECT COALESCE(SUM(fee - protocol_part), 0) FROM trades)::VARCHAR AS creator_fees,
     (SELECT COALESCE(SUM(opening_tax), 0) FROM trades)::VARCHAR AS opening_tax,
     -- LaunchFeePaid: mint @8 | creator @40 | amount u64 @72
     (SELECT COALESCE(SUM(${u64("data", 72)}), 0) FROM program_events WHERE STARTSWITH(data, '${SOLANA_LAUNCH_FEE_PAID}'))::VARCHAR AS launch_fees,
@@ -180,6 +205,7 @@ const fetchSolana = async (options: FetchOptions) => {
   dailyRevenue.add(SOL, row.launch_fees, LABELS.TREASURY);
   dailyRevenue.add(SOL, row.graduation_fees, LABELS.TREASURY);
   dailySupplySideRevenue.add(SOL, row.creator_fees, METRIC.CREATOR_FEES);
+  dailySupplySideRevenue.add(SOL, row.referrer_fees, LABELS.REFERRERS);
   dailySupplySideRevenue.add(SOL, row.opening_tax, LABELS.RESERVE);
 
   // Solana fees go to the treasury, FLP buybacks are funded on Ethereum only
@@ -198,10 +224,10 @@ const methodology = {
   Volume: "Buys and sells on FLIP.WF bonding curves. Excludes trades in Uniswap V2 and Raydium pools, which those exchanges already report.",
   Fees: "Fees paid by traders and token creators: the bonding curve trading fee, the opening tax on early buys, launch fees, the graduation fee (1.5% on Ethereum, 1.25% on Solana), the site fee on Uniswap V2 trades made through FLIP.WF, and the trading tax on tokens launched with one. The site fee on Raydium trades made through FLIP.WF is not counted yet, so Solana fees are understated.",
   UserFees: "Fees paid by traders and token creators: the bonding curve trading fee, the opening tax on early buys, launch fees, the graduation fee (1.5% on Ethereum, 1.25% on Solana), the site fee on Uniswap V2 trades made through FLIP.WF, and the trading tax on tokens launched with one. The site fee on Raydium trades made through FLIP.WF is not counted yet, so Solana fees are understated.",
-  Revenue: "The protocol's part of each bonding curve trade (0.8% on Ethereum, 0.75% on Solana), launch and graduation fees, and its share of site fees and token taxes. Site fees on Raydium trades are not counted yet.",
+  Revenue: "The protocol's part of each bonding curve trade (0.8% on Ethereum, 0.75% on Solana) after approved referrers are paid, launch and graduation fees, and its share of site fees and token taxes. Site fees on Raydium trades are not counted yet.",
   ProtocolRevenue: "Revenue sent to the treasury, after the share set aside for FLP buybacks.",
   HoldersRevenue: "Share of Ethereum launchpad and pool launcher revenue (25% as of December 2026) set aside to buy back FLP, which is burned or added to burned liquidity.",
-  SupplySideRevenue: "Trading fees and token taxes paid to token creators, and the opening tax, which stays in the token's own reserve.",
+  SupplySideRevenue: "Trading fees and token taxes paid to token creators, the share of the trading fee paid to approved referrers, and the opening tax, which stays in the token's own reserve.",
 };
 
 const feesBreakdown = {
@@ -213,7 +239,7 @@ const feesBreakdown = {
   [LABELS.TOKEN_TAX]: "Tax on buys and sells of tokens launched straight into a pool with a tax set.",
 };
 
-const treasuryBreakdown = "Curve, launch, graduation and site fees and token taxes kept by the protocol, after creators are paid and the buyback share is set aside.";
+const treasuryBreakdown = "Curve, launch, graduation and site fees and token taxes kept by the protocol, after creators and referrers are paid and the buyback share is set aside.";
 const buybackBreakdown = "Share of launchpad and pool launcher revenue set aside to buy back FLP.";
 
 const breakdownMethodology = {
@@ -231,6 +257,7 @@ const breakdownMethodology = {
   },
   SupplySideRevenue: {
     [METRIC.CREATOR_FEES]: "Token creators' share of bonding curve fees, site fees and token taxes.",
+    [LABELS.REFERRERS]: "25% of the protocol's part of the curve fee, on trades brought in by an approved referrer.",
     [LABELS.RESERVE]: "Opening tax kept in the token's own reserve, which ends up in its burned liquidity.",
   },
 };
