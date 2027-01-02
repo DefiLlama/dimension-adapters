@@ -196,9 +196,9 @@ const fetchSolana = async (options: FetchOptions) => {
 
 const methodology = {
   Volume: "Buys and sells on FLIP.WF bonding curves. Excludes trades in Uniswap V2 and Raydium pools, which those exchanges already report.",
-  Fees: "Fees paid by traders and token creators: the bonding curve trading fee, the opening tax on early buys, launch fees, the graduation fee (1.5% on Ethereum, 1.25% on Solana), the site fee on Uniswap V2 trades made through FLIP.WF, and the trading tax on tokens launched with one.",
-  UserFees: "Fees paid by traders and token creators: the bonding curve trading fee, the opening tax on early buys, launch fees, the graduation fee (1.5% on Ethereum, 1.25% on Solana), the site fee on Uniswap V2 trades made through FLIP.WF, and the trading tax on tokens launched with one.",
-  Revenue: "The protocol's part of each bonding curve trade (0.8% on Ethereum, 0.75% on Solana), launch and graduation fees, and its share of site fees and token taxes.",
+  Fees: "Fees paid by traders and token creators: the bonding curve trading fee, the opening tax on early buys, launch fees, the graduation fee (1.5% on Ethereum, 1.25% on Solana), the site fee on Uniswap V2 trades made through FLIP.WF, and the trading tax on tokens launched with one. The site fee on Raydium trades made through FLIP.WF is not counted yet, so Solana fees are understated.",
+  UserFees: "Fees paid by traders and token creators: the bonding curve trading fee, the opening tax on early buys, launch fees, the graduation fee (1.5% on Ethereum, 1.25% on Solana), the site fee on Uniswap V2 trades made through FLIP.WF, and the trading tax on tokens launched with one. The site fee on Raydium trades made through FLIP.WF is not counted yet, so Solana fees are understated.",
+  Revenue: "The protocol's part of each bonding curve trade (0.8% on Ethereum, 0.75% on Solana), launch and graduation fees, and its share of site fees and token taxes. Site fees on Raydium trades are not counted yet.",
   ProtocolRevenue: "Revenue sent to the treasury, after the share set aside for FLP buybacks.",
   HoldersRevenue: "Share of Ethereum launchpad and pool launcher revenue (25% as of December 2026) set aside to buy back FLP, which is burned or added to burned liquidity.",
   SupplySideRevenue: "Trading fees and token taxes paid to token creators, and the opening tax, which stays in the token's own reserve.",
@@ -209,7 +209,7 @@ const feesBreakdown = {
   [LABELS.OPENING_TAX]: "Extra tax on buys in the first minutes after a launch, starting at 10% and falling to zero.",
   [LABELS.LAUNCH_FEES]: "Flat fee paid by creators to launch a token on a bonding curve, when one is set.",
   [LABELS.GRADUATION_FEES]: "Share of the raise (1.5% on Ethereum, 1.25% on Solana), charged when a bonding curve completes and moves to Uniswap V2 or Raydium.",
-  [LABELS.POOL_TRADE_FEES]: "Site fee (0.5% as of December 2026) on Uniswap V2 trades made through FLIP.WF.",
+  [LABELS.POOL_TRADE_FEES]: "Site fee (0.5% as of December 2026) on Uniswap V2 trades made through FLIP.WF. Ethereum only, the site fee on Raydium trades is not counted yet.",
   [LABELS.TOKEN_TAX]: "Tax on buys and sells of tokens launched straight into a pool with a tax set.",
 };
 
