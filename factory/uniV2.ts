@@ -50,6 +50,10 @@ const gt3CustomLogic = async ({ dailyVolume, filteredPairs, fetchOptions }: any)
 }
 
 const configs: Record<string, Record<string, any>> = {
+  "qomswap": {
+    // 1/6 protocol share: _mintFee in https://scan.qomx.io/address/0x35e759b084d97919138Ac8CbC8182fE68dcf69c3, feeTo set since launch. QOMX has no price before start
+    [CHAIN.QOM_CHAIN]: { factory: '0x35e759b084d97919138Ac8CbC8182fE68dcf69c3', start: '2026-12-24', fees: 0.003, userFeesRatio: 1, revenueRatio: 1 / 6, protocolRevenueRatio: 1 / 6, holdersRevenueRatio: 0, allowReadPairs: true, noStablePairs: true },
+  },
   "blotswap-v2": {
     // Factory: https://blot.wtf/docs/contracts, fee split: https://blot.wtf/docs/fees
     [CHAIN.INK]: { factory: '0x3644DeFa41A60a8DC4DeE8e317138E2446A54cCd', start: '2026-02-18', fees: 0.003, userFeesRatio: 1, revenueRatio: 1 / 6, protocolRevenueRatio: 1 / 6, holdersRevenueRatio: 0, allowReadPairs: true, noStablePairs: true },
@@ -1435,6 +1439,15 @@ const optionsMap: Record<string, any> = {
 }
 
 const methodologyMap: Record<string, any> = {
+  "qomswap": {
+    Volume: "Swap volume on QomSwap pairs on QOM Chain.",
+    Fees: "Traders pay a 0.3% fee on every swap.",
+    UserFees: "Traders pay a 0.3% fee on every swap.",
+    Revenue: "One sixth of the 0.3% swap fee (0.05% of volume), minted as LP tokens to the QomSwap feeTo address.",
+    ProtocolRevenue: "One sixth of the 0.3% swap fee (0.05% of volume), minted as LP tokens to the QomSwap feeTo address.",
+    SupplySideRevenue: "Five sixths of the 0.3% swap fee (0.25% of volume), kept by liquidity providers.",
+    HoldersRevenue: "No share of the swap fee goes to token holders.",
+  },
   "blotswap-v2": {
     Volume: "Swap volume on BlotSwap V2 pairs on Ink.",
     Fees: "Traders pay a 0.3% fee on every swap.",
@@ -2879,6 +2892,16 @@ protocols['blotswap-v2'].breakdownMethodology = {
   HoldersRevenue: { 'Tokenholder fees': methodologyMap['blotswap-v2'].HoldersRevenue },
 }
 protocols['blotswap-v2'].skipBreakdownValidation = false
+
+protocols['qomswap'].breakdownMethodology = {
+  Fees: { 'Token Swap Fees': methodologyMap['qomswap'].Fees },
+  UserFees: { 'Trading fees': methodologyMap['qomswap'].UserFees },
+  Revenue: { 'Protocol fees': methodologyMap['qomswap'].Revenue },
+  ProtocolRevenue: { 'Protocol fees': methodologyMap['qomswap'].ProtocolRevenue },
+  SupplySideRevenue: { 'LP fees': methodologyMap['qomswap'].SupplySideRevenue },
+  HoldersRevenue: { 'Tokenholder fees': methodologyMap['qomswap'].HoldersRevenue },
+}
+protocols['qomswap'].skipBreakdownValidation = false
 
 export const { protocolList, getAdapter } = createFactoryExports(protocols)
 export const fees = createFactoryExports(feesProtocols)
