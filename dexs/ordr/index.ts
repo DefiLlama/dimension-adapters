@@ -11,6 +11,9 @@ const MATCH_TAKER_ORDER = "0x07";
 const fetch = async (options: FetchOptions) => {
   assertDuneSolanaIndexed(options);
 
+  // match_taker_order data: byte 19 (1-based) is market_count, the number of markets passed in
+  // match_taker_order accounts: 7 fixed, then 5 per market (market, order book, vault, vault base account, vault quote account)
+  // each market that fills makes two token transfers, taker to vault then vault to taker, so a swap has at most 2 * market_count
   const query = `
     with ordr_instructions as (
       select
