@@ -78,14 +78,17 @@ const fetch = async (options: FetchOptions) => {
 
 const FEE_SOURCE = "Protocol fee on each recurring buy, set per strategy at creation (0.15% in the app).";
 const FEE_DESTINATION = "All of the protocol fee, claimable only by the protocol's fee recipient.";
-const MARGIN_SOURCE = "Sell token left with the team-run keeper after it swaps for a buy, before gas. Margins of other keepers are not included.";
+const MARGIN_SOURCE = "Part of the user's payment that the team-run keeper keeps after making the swap, before gas costs. Margins of other keepers are not included.";
 
 const adapter: SimpleAdapter = {
   version: 2,
   pullHourly: true,
   fetch,
-  chains: [CHAIN.ETHEREUM],
-  start: "2026-12-08",
+  adapter: {
+    [CHAIN.ETHEREUM]: { start: "2026-12-08" },
+    [CHAIN.BASE]: { start: "2026-12-28" },
+    [CHAIN.ARBITRUM]: { start: "2026-12-31" },
+  },
   methodology: {
     Volume: "Sell-token amount of every executed recurring buy, protocol fee included.",
     Fees: `${FEE_SOURCE} Plus the keeper margin: ${MARGIN_SOURCE}`,
