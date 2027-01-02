@@ -10,9 +10,8 @@ const comptrollerABI = {
     getAllMarkets: "address[]:getAllMarkets",
     liquidationIncentiveMantissa: "uint256:liquidationIncentiveMantissa",
     accrueInterest: "event AccrueInterest(uint256 cashPrior,uint256 interestAccumulated,uint256 borrowIndex,uint256 totalBorrows)",
-    newReserveFactor: "event NewReserveFactor(uint256 oldReserveFactorMantissa,uint256 newReserveFactorMantissa)",
     reservesAdded: "event ReservesAdded(address benefactor,uint256 addAmount,uint256 newTotalReserves)",
-    newLiquidationIncentive: "event NewLiquidationIncentive(uint256 oldLiquidationIncentiveMantissa,uint256 newLiquidationIncentiveMantissa)",
+    newReserveFactor: "event NewReserveFactor(uint256 oldReserveFactorMantissa,uint256 newReserveFactorMantissa)",
     liquidateBorrow: "event LiquidateBorrow (address liquidator, address borrower, uint256 repayAmount, address mTokenCollateral, uint256 seizeTokens)",
     reserveFactor: "uint256:reserveFactorMantissa",
     borrowBalanceStored: "function borrowBalanceStored(address account) view returns (uint256)",
@@ -78,6 +77,12 @@ async function getFees(market: string, { createBalances, api, getLogs, fromApi, 
     const changes = await marketLogs(comptrollerABI.newReserveFactor)
     const byPosition = (a: PositionedLogArgs, b: PositionedLogArgs) => a.blockNumber - b.blockNumber || a.logIndex - b.logIndex
 
+    const reservesAddedLogs = await getLogs({ targets: markets, eventAbi: comptrollerABI.reservesAdded, onlyArgs: false })
+    const reservesAddedByPosition: Record<string, number> = {}
+    reservesAddedLogs.map(toPositionedLogArgs).forEach(({ blockNumber, logIndex, addAmount }) => {
+        reservesAddedByPosition[`${blockNumber}-${logIndex}`] = Number(addAmount)
+    })
+
     // NewReserveFactor carries the rate used up to that log, including the accrual in the same transaction.
     // https://github.com/moonwell-fi/moonwell-contracts-v2/blob/a1678882e027ce3e78ce0dcfa9f905a6856a512b/src/MToken.sol#L1817-L1879
     const periods = changes.map((updates, i) => {
@@ -89,8 +94,6 @@ async function getFees(market: string, { createBalances, api, getLogs, fromApi, 
         return rates
     })
 
-    // The collateral market credits its reserves immediately before LiquidateBorrow.
-    const reserveKey = (tx: string, collateral: string, index: number) => `${tx.toLowerCase()}:${collateral.toLowerCase()}:${index}`
     const excluded = excludedLiquidations[chain] ?? []
     const liquidateBorrowLogs: any[] = (await getLogs({
         targets: markets,
@@ -102,8 +105,8 @@ async function getFees(market: string, { createBalances, api, getLogs, fromApi, 
             && Number(l.blockNumber) >= e.fromBlock && Number(l.blockNumber) <= e.toBlock))
             .map((l: any) => ({
                 ...toPositionedLogArgs(l),
-                transactionHash: l.transactionHash,
-                marketIndex: markets.findIndex((m: string) => m.toLowerCase() === l.args.mTokenCollateral.toLowerCase()),
+                seizeTokens: Number(l.args.seizeTokens),
+                marketIndex: markets.indexOf(l.args.mTokenCollateral),
             }));
     }).flat()
 
@@ -123,61 +126,41 @@ async function getFees(market: string, { createBalances, api, getLogs, fromApi, 
     for (const { account, start } of excludedBorrowers[chain] ?? []) {
         if (startTimestamp < Date.parse(`${start}T00:00:00Z`) / 1000) continue
         const listed: string[] = await fromApi.call({ target: market, abi: comptrollerABI.getAllMarkets })
-        const debtAt = (reader: FetchOptions["api"], targets: string[], block?: number) => reader.multiCall({
-            calls: targets.map(target => ({ target, params: [account] })), abi: comptrollerABI.borrowBalanceStored, block,
+        const debtAt = (reader: FetchOptions["api"], targets: string[]) => reader.multiCall({
+            calls: targets.map(target => ({ target, params: [account] })), abi: comptrollerABI.borrowBalanceStored,
         })
         const debtFrom = await debtAt(fromApi, listed)
         const debtMarkets = listed.filter((m, i) => markets.includes(m) && BigInt(debtFrom[i]) > 0n)
         if (!debtMarkets.length) continue
+        const debtTo = await debtAt(toApi, debtMarkets)
         const repayments = await marketLogs(comptrollerABI.repayBorrow, debtMarkets)
-        const snapshots = new Map<number, string[]>([[Infinity, await debtAt(toApi, debtMarkets)]])
-        for (const [j, target] of debtMarkets.entries()) {
+        debtMarkets.forEach((target, j) => {
             const i = markets.indexOf(target)
-            const repaid = repayments[j].filter(log => log.borrower.toLowerCase() === account)
-            let debt = BigInt(debtFrom[listed.indexOf(target)]), previousBlock = -1
-            // One accrual per block. Match each block-end balance with repayments through that block.
-            for (const { blockNumber: block, factor } of periods[i]) {
-                if (!snapshots.has(block)) snapshots.set(block, await debtAt(api, debtMarkets, block))
-                const balance = BigInt(snapshots.get(block)![j])
-                let interest = balance - debt
-                for (const log of repaid) {
-                    if (log.blockNumber > previousBlock && log.blockNumber <= block) interest += BigInt(log.repayAmount)
-                }
-                debt = balance
-                previousBlock = block
-                if (interest <= 0n) continue
-                const reserveShare = interest * factor / 10n ** 18n
-                dailyFees.add(underlyings[i], -interest, METRIC.BORROW_INTEREST)
-                dailyRevenue.add(underlyings[i], -reserveShare, METRIC.BORROW_INTEREST)
-                dailySupplySideRevenue.add(underlyings[i], reserveShare - interest, METRIC.BORROW_INTEREST)
-            }
-        }
+            const repaid = repayments[j]
+                .filter(log => log.borrower.toLowerCase() === account)
+                .reduce((sum, log) => sum + BigInt(log.repayAmount), 0n)
+            const interest = BigInt(debtTo[j]) - BigInt(debtFrom[listed.indexOf(target)]) + repaid
+            if (interest <= 0n) return
+            const reserveShare = interest * periods[i][0].factor / 10n ** 18n
+            dailyFees.add(underlyings[i], -interest, METRIC.BORROW_INTEREST)
+            dailyRevenue.add(underlyings[i], -reserveShare, METRIC.BORROW_INTEREST)
+            dailySupplySideRevenue.add(underlyings[i], reserveShare - interest, METRIC.BORROW_INTEREST)
+        })
     }
 
-    if (!liquidateBorrowLogs.length) return { dailyFees, dailyRevenue, dailySupplySideRevenue }
-    const credits = new Map<string, bigint>()
-    const targets = [...new Set<string>(liquidateBorrowLogs.map(l => l.mTokenCollateral))]
-    for (const l of await getLogs({ targets, eventAbi: comptrollerABI.reservesAdded, onlyArgs: false })) {
-        if (l.args.benefactor.toLowerCase() !== l.address.toLowerCase()) continue
-        credits.set(reserveKey(l.transactionHash, l.address, toPositionedLogArgs(l).logIndex + 1), BigInt(l.args.addAmount))
-    }
-
-    const [incentives] = await marketLogs(comptrollerABI.newLiquidationIncentive, [market])
-    incentives.sort(byPosition)
-    const scale = 10n ** 18n
     liquidateBorrowLogs.forEach((log: any) => {
         const marketIndex = log.marketIndex;
         const underlying = underlyings[marketIndex]
-        const credit = credits.get(reserveKey(log.transactionHash, log.mTokenCollateral, log.logIndex))
-        if (credit === undefined) throw new Error(`Missing Moonwell reserve credit for ${log.transactionHash}:${log.logIndex}`)
-        const next = incentives.find(c => byPosition(c, log) > 0)
-        const incentive = BigInt(next?.oldLiquidationIncentiveMantissa ?? liquidationIncentiveMantissa)
-        const rate = BigInt(exchangeRatesCurrent[marketIndex] ?? 0)
-        if (!rate) throw new Error(`Invalid Moonwell collateral rate for ${log.mTokenCollateral}`)
-        const liquidationIncentive = BigInt(log.seizeTokens) * rate * (incentive - scale) / (scale * incentive)
-        dailyFees!.add(underlying, liquidationIncentive, METRIC.LIQUIDATION_FEES);
-        dailyRevenue.add(underlying, credit, METRIC.LIQUIDATION_FEES);
-        dailySupplySideRevenue.add(underlying, liquidationIncentive - credit, METRIC.LIQUIDATION_FEES);
+        // seizeTokens = debt repaid x liquidation incentive, so the bonus is only the part above the repaid debt
+        // https://github.com/moonwell-fi/moonwell-contracts-v2/blob/a1678882e027ce3e78ce0dcfa9f905a6856a512b/src/Comptroller.sol#L824-L849
+        const seizedAmount = log.seizeTokens * exchangeRatesCurrent[marketIndex] / 1e18
+        const liquidationBonus = seizedAmount * (1 - 1e18 / liquidationIncentiveMantissa)
+        // the collateral market emits ReservesAdded for the protocol's cut right before LiquidateBorrow
+        const protocolShare = reservesAddedByPosition[`${log.blockNumber}-${log.logIndex - 1}`]
+        if (protocolShare === undefined) throw new Error(`Moonwell: no ReservesAdded log before the liquidation at block ${log.blockNumber}, log ${log.logIndex}`)
+        dailyFees!.add(underlying, liquidationBonus, METRIC.LIQUIDATION_FEES);
+        dailyRevenue.add(underlying, protocolShare, METRIC.LIQUIDATION_FEES);
+        dailySupplySideRevenue.add(underlying, liquidationBonus - protocolShare, METRIC.LIQUIDATION_FEES);
     })
 
     return { dailyFees, dailyRevenue, dailySupplySideRevenue }
@@ -211,15 +194,15 @@ function moonwellExport(config: IJSON<string>) {
         breakdownMethodology: {
             Fees: {
                 [METRIC.BORROW_INTEREST]: "Interest accrued daily by borrowers across all lending markets",
-                [METRIC.LIQUIDATION_FEES]: "Estimated bonus above the debt repaid, calculated from seized collateral",
+                [METRIC.LIQUIDATION_FEES]: "Liquidation bonus: value of the seized collateral above the debt repaid (10% of the repaid debt)",
             },
             Revenue: {
                 [METRIC.BORROW_INTEREST]: "Borrow interest allocated to reserves at the market's reserve factor when the interest accrued",
-                [METRIC.LIQUIDATION_FEES]: "Amount credited to collateral market reserves during liquidation",
+                [METRIC.LIQUIDATION_FEES]: "Protocol's cut of the seized collateral (3%), added to the collateral market's reserves",
             },
             SupplySideRevenue: {
                 [METRIC.BORROW_INTEREST]: "Share of borrow interest distributed to lenders who supply assets to the lending pools",
-                [METRIC.LIQUIDATION_FEES]: "Liquidation bonus remaining after the protocol reserve credit",
+                [METRIC.LIQUIDATION_FEES]: "Rest of the liquidation bonus, kept by the liquidator",
             },
         },
     } as SimpleAdapter
