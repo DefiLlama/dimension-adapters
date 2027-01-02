@@ -2,21 +2,14 @@ import { ethers } from "ethers";
 import { evmToTronAddress } from "@defillama/sdk/build/generalUtil";
 import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
 import { queryAllium } from "../helpers/allium";
-import { timeFilter } from "../helpers/alliumSolanaEvents";
+import { timeFilter, u64 } from "../helpers/alliumSolanaEvents";
 import { CHAIN } from "../helpers/chains";
 import ADDRESSES from "../helpers/coreAssets.json";
 import { getWindowTransactions } from "../helpers/getTxReceipts";
 
-// rhino.fi pays users out of one liquidity-holding bridge contract per chain, so a transfer is a deposit into the source
-// chain's contract and a payout from the destination chain's contract.
-// Contract list: https://api.rhino.fi/bridge/configs, source: https://github.com/rhinofi/contracts_public
-//
-// Funds enter the bridge in two ways:
-//  1. depositWithId and its variants, which emit BridgedDepositWithId.
-//  2. Smart Deposit Addresses (https://docs.rhino.fi/get-started/sda): the user sends tokens to their own address and rhino.fi
-//     sweeps it into the bridge. A sweep is a plain token transfer and the bridge emits nothing, e.g. on Base
-//     0x7a177637822bd939ddb98acf864a30eed2c0d1fc8815cbb973612ae19a5fefdc. Sweeps are identified by the wallet that sends them,
-//     so treasury top-ups (CCTP, exchanges, other bridges), which also arrive as plain transfers, are not counted.
+// One liquidity-holding bridge contract per chain: https://api.rhino.fi/bridge/configs, source: https://github.com/rhinofi/contracts_public
+// Smart Deposit Address sweeps (https://docs.rhino.fi/get-started/sda) are plain token transfers into the bridge, told apart
+// from treasury top-ups by the wallet that sends them.
 const DEPOSIT = "event BridgedDepositWithId(address sender, address origin, address token, uint256 amount, uint256 commitmentId)";
 const WITHDRAWAL = "event BridgedWithdrawal(address user, address token, uint256 amount, string withdrawalId)";
 const WITHDRAWAL_WITH_NATIVE = "event BridgedWithdrawalWithNative(address user, address token, uint256 amountToken, uint256 amountNative)";
@@ -26,8 +19,7 @@ const TRANSFER_TOPIC = ethers.id("Transfer(address,address,uint256)");
 
 // sends every Smart Deposit Address sweep, same address on all EVM chains
 const EVM_SWEEPER = "0x90502666e33d71483302f81c8349a6185572db42";
-// Collateral management signers. They move liquidity between chains with withdrawWithData, which emits the same event as a
-// payout, e.g. 58,972 USDe sent through Ethena's OFT in 0xa4cf88341856acabb7362bb95a53dec4d1668ee91dd411b6a5d36dbc1c9a2184
+// liquidity management signers, their withdrawWithData calls emit the same event as a payout
 const EVM_TREASURY = [
   "0x51497124089abdec0d3749d6db082f66ca03750a", // since 2026-08
   "0x05d9f7a3d68f70ac571bafd3665ceda76a492f26", // until 2026-08
@@ -51,14 +43,13 @@ type ChainConfig = {
 };
 
 const USDE_OFT = "0x5d3a1Ff2b6BAb83b63cd9AD0787074081a52ef34"; // same address on every chain but ethereum
-const WBTC_OFT = "0x0555E30da8f98308EdB960aa94C0Db47230d2B9c";
 const ZCHF_CCIP = "0xD4dD9e2F021BB459D5A5f6c24C12fE09c5D45553";
 
 const chainConfig: Record<string, ChainConfig> = {
   [CHAIN.ETHEREUM]: {
     bridge: "0xbca3039a18c0d2f2f84ba8a028c67290bc045afa", start: "2025-01-26",
     sdaTokens: [
-      ADDRESSES.ethereum.USDC, ADDRESSES.ethereum.USDT, ADDRESSES.ethereum.WBTC,
+      ADDRESSES.ethereum.USDC, ADDRESSES.ethereum.USDT, ADDRESSES.ethereum.WBTC, ADDRESSES.ethereum.USDG, ADDRESSES.ethereum.USDS, ADDRESSES.ethereum.USDe,
       "0x57e114b691db790c35207b2e685d4a43181e6061", // ENA
       "0x1abaea1f7c830bd89acc67ec4af516284b1bc33c", // EURC
       "0x5f7827fdeb7c20b443265fc2f40845b715385ff2", // EURCV
@@ -66,9 +57,6 @@ const chainConfig: Record<string, ChainConfig> = {
       "0x6c3ea9036406852006290770bedfcaba0e23a0e8", // PYUSD
       "0x07041776f5007aca2a54844f50503a18a72a8b68", // USAT
       "0x8d0d000ee44948fc98c9b98a4fa4921476f08b0d", // USD1
-      "0xe343167631d89b6ffc58b88d6b7fb0228795491d", // USDG
-      "0xdc035d45d973e3ec169d2276ddab16f1e407384f", // USDS
-      "0x4c9edd5852cd905f086c759e8383e09bff1e68b3", // USDe
       "0xb58e61c3098d85632df34eecfb899a1ed80921cb", // ZCHF
       "0x72dfb2e44f59c5ad2bafe84314e5b99a7cd5075e", // cirBTC
     ],
@@ -84,10 +72,7 @@ const chainConfig: Record<string, ChainConfig> = {
   },
   [CHAIN.BSC]: {
     bridge: "0xb80a582fa430645a043bb4f6135321ee01005fef", start: "2023-09-18",
-    sdaTokens: [
-      ADDRESSES.bsc.USDC, ADDRESSES.bsc.USDT, ADDRESSES.bsc.ETH, USDE_OFT, WBTC_OFT,
-      "0x8d0d000ee44948fc98c9b98a4fa4921476f08b0d", // USD1
-    ],
+    sdaTokens: [ADDRESSES.bsc.USDC, ADDRESSES.bsc.USDT, ADDRESSES.bsc.ETH, ADDRESSES.bsc.WBTC, ADDRESSES.bsc.USD1, USDE_OFT],
   },
   [CHAIN.POLYGON]: {
     bridge: "0xBA4EEE20F434bC3908A0B18DA496348657133A7E", start: "2023-09-18",
@@ -99,16 +84,15 @@ const chainConfig: Record<string, ChainConfig> = {
   [CHAIN.OPTIMISM]: {
     bridge: "0x0bca65bf4b4c8803d2f0b49353ed57caaf3d66dc", start: "2023-09-18",
     sdaTokens: [
-      ADDRESSES.optimism.USDC_CIRCLE, ADDRESSES.optimism.USDT, USDE_OFT, ZCHF_CCIP,
+      ADDRESSES.optimism.USDC_CIRCLE, ADDRESSES.optimism.USDT, ADDRESSES.optimism.WETH_1, USDE_OFT, ZCHF_CCIP,
       "0x01bff41798a0bcf287b996046ca68b395dbc1071", // USDT0
       "0xdcb612005417dc906ff72c87df732e5a90d49e11", // EURC
-      "0x4200000000000000000000000000000000000006", // WETH
     ],
   },
   [CHAIN.BASE]: {
     bridge: "0x2f59e9086ec8130e21bd052065a9e6b2497bb102", start: "2023-09-18",
     sdaTokens: [
-      ADDRESSES.base.USDC, ADDRESSES.base.USDT, USDE_OFT, WBTC_OFT, ZCHF_CCIP,
+      ADDRESSES.base.USDC, ADDRESSES.base.USDT, ADDRESSES.base.WBTC, USDE_OFT, ZCHF_CCIP,
       "0x60a3e35cc302bfa44cb288bc5a4f316fdb1adb42", // EURC
       "0xb2000000000000000000002feb517dfec7415344", // OUSD
       "0x820c137fa70c8691f0e44dc420a5e53c168921dc", // USDS
@@ -117,26 +101,17 @@ const chainConfig: Record<string, ChainConfig> = {
   [CHAIN.MANTLE]: {
     bridge: "0x5e023c31e1d3dcd08a1b3e8c96f6ef8aa8fcacd1", start: "2024-06-20",
     sdaTokens: [
-      ADDRESSES.mantle.USDC, USDE_OFT,
-      "0xdeaddeaddeaddeaddeaddeaddeaddeaddead1111", // WETH
+      ADDRESSES.mantle.USDC, ADDRESSES.mantle.WETH, USDE_OFT,
       "0x779ded0c9e1022225f8e0630b35a9b54be713736", // USDT0
     ],
   },
   [CHAIN.ARC]: {
     bridge: "0x5e023c31e1d3dcd08a1b3e8c96f6ef8aa8fcacd1", start: "2026-09-20",
-    sdaTokens: [
-      "0x3600000000000000000000000000000000000000", // USDC
-      "0xbef5f6d51cb62b58e6a8f77868681825c6fe21c1", // EURC
-      "0x128cc466b61f542da60c70e3aa11c10e19b84edb", // WETH.e
-      "0x171a4217b86a807a64eb94757db6849fb4bdbaa0", // cirBTC
-    ],
+    sdaTokens: [ADDRESSES.arc.USDC, ADDRESSES.arc.EURC, ADDRESSES.arc.WETH, ADDRESSES.arc.cirBTC],
   },
   [CHAIN.CELO]: {
     bridge: "0x5e023c31e1d3dcd08a1b3e8c96f6ef8aa8fcacd1", start: "2025-03-26",
-    sdaTokens: [
-      "0xceba9300f2b948710d2653dd7b07f33a8b32118c", // USDC
-      "0x48065fbbe25f71c9282ddf5e1cd6d6a887483d5e", // USDT
-    ],
+    sdaTokens: [ADDRESSES.celo.USDC, ADDRESSES.celo.USDT_1],
   },
   [CHAIN.XDAI]: {
     bridge: "0x5e023c31e1d3dcd08a1b3e8c96f6ef8aa8fcacd1",
@@ -148,25 +123,23 @@ const chainConfig: Record<string, ChainConfig> = {
   },
   [CHAIN.KLAYTN]: {
     bridge: "0x92650ddc467ed628868bdba23cf81eafaab60175",
-    sdaTokens: ["0xd077a400968890eacc75cdc901f0356c943e4fdb"], // USDT
+    sdaTokens: [ADDRESSES.klaytn.USDT_1],
   },
   [CHAIN.PLASMA]: {
     bridge: "0x5e023c31e1d3dcd08a1b3e8c96f6ef8aa8fcacd1", start: "2025-09-25",
     sdaTokens: [
-      USDE_OFT,
+      ADDRESSES.plasma.USDT0, USDE_OFT,
       "0x2d661c89d812261039af9764eceaaee884f5f67f", // USDC
-      "0xb8ce59fc3717ada4c02eadf9682a9e934f625ebb", // USDT0
     ],
   },
   [CHAIN.ROBINHOOD]: {
     bridge: "0x5e023c31e1d3dcd08a1b3e8c96f6ef8aa8fcacd1",
-    sdaTokens: [USDE_OFT, "0x5fc5360d0400a0fd4f2af552add042d716f1d168"], // USDG
+    sdaTokens: [ADDRESSES.robinhood.USDG, USDE_OFT],
   },
   [CHAIN.TEMPO]: {
     bridge: "0x5e023c31e1d3dcd08a1b3e8c96f6ef8aa8fcacd1",
     sdaTokens: [
-      "0x20c000000000000000000000b9537d11c60e8b50", // USDC.e
-      "0x20c00000000000000000000014f22ca97301eb73", // USDT0
+      ADDRESSES.tempo.USDC_E, ADDRESSES.tempo.USDT0,
       "0x20c0000000000000000000006a37da5c996874be", // OUSD
     ],
   },
@@ -200,12 +173,12 @@ const chainConfig: Record<string, ChainConfig> = {
     // PDA of [bridge, mint, "authority"] for each supported mint, bridge being the PDA of ["rhino_bridge"]
     poolAuthorities: {
       "HzwqbKZw8HxMN6bF2yFZNrht3c2iXXzpKcFu7uBEDKtr": "CVcsSs5KizRbLWAGwpDBVsXwGF5PBASa4VT3L5VESxBk", // EURC
-      "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo": "4tqcXWrksQzJG2jYNgyGTWKKvDz77gbry12A2a2yPaHk", // PYUSD
-      "USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB": "5t7FAn6b39PkArfKf6fawMNoViPK33PZvz88x9SgCBs8", // USD1
-      "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v": "5syTZbCnfXPbAAFFSjUJ7HRn7nLfyitfscgaARxMhAsi", // USDC
+      [ADDRESSES.solana.PYUSD]: "4tqcXWrksQzJG2jYNgyGTWKKvDz77gbry12A2a2yPaHk", // PYUSD
+      [ADDRESSES.solana.USD1]: "5t7FAn6b39PkArfKf6fawMNoViPK33PZvz88x9SgCBs8", // USD1
+      [ADDRESSES.solana.USDC]: "5syTZbCnfXPbAAFFSjUJ7HRn7nLfyitfscgaARxMhAsi", // USDC
       "2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH": "GQeLLaeUSm9Mw2xYDXSkxsqjUc1ZpvX3eEB2k7ugw5St", // USDG
       "USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA": "AcARaLpKbTap33vF9FB82f3gQbb8PnzrW9whTjRvVu6t", // USDS
-      "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB": "8VjFPbQQ2R1WdFDPv8wjQ9W9j9JZknEKpN4yDDRyXt28", // USDT
+      [ADDRESSES.solana.USDT]: "8VjFPbQQ2R1WdFDPv8wjQ9W9j9JZknEKpN4yDDRyXt28", // USDT
       "DEkqHyPN7GMRJ5cArtQFAWefqbZb33Hyf6s5iCwjEonT": "EqAbGk4SNzBPggvm7uwGKzQAm5S5TR87aUNNE2Md8BUh", // USDe
     },
   },
@@ -219,17 +192,21 @@ const WITHDRAW = "b712469c946da122"; // accounts: bridge, pool, pool authority, 
 
 const pad = (address: string) => ethers.zeroPadValue(address.toLowerCase(), 32);
 
+// some public nodes (arc) answer null for transactions they don't keep, so the missing ones are asked for again
+const LOOKUP_ROUNDS = 3;
+
 // tx hash -> sender, both lowercase
 async function getSenders(options: FetchOptions, logs: any[]): Promise<Map<string, string>> {
-  const hashes = [...new Set(logs.map((log) => log.transactionHash.toLowerCase()))];
   const senders = new Map<string, string>();
-  if (!hashes.length) return senders;
-  for (const tx of await getWindowTransactions(options, hashes)) {
-    const hash = tx?.hash ?? tx?.transaction_hash;
-    const from = tx?.from ?? tx?.from_address;
-    if (hash && from) senders.set(hash.toLowerCase(), from.toLowerCase());
+  let missing: string[] = [...new Set(logs.map((log) => log.transactionHash.toLowerCase()))];
+  for (let round = 0; round < LOOKUP_ROUNDS && missing.length; round++) {
+    for (const tx of await getWindowTransactions(options, missing)) {
+      const hash = tx?.hash ?? tx?.transaction_hash;
+      const from = tx?.from ?? tx?.from_address;
+      if (hash && from) senders.set(hash.toLowerCase(), from.toLowerCase());
+    }
+    missing = missing.filter((hash) => !senders.has(hash));
   }
-  const missing = hashes.filter((hash) => !senders.has(hash));
   if (missing.length) throw new Error(`rhino-fi: no sender for ${missing.length} ${options.chain} txs, e.g. ${missing[0]}`);
   return senders;
 }
@@ -243,27 +220,31 @@ const fetchEvm = async (options: FetchOptions) => {
   const addOutgoing = (token: string, amount: any) => { dailyOutgoingVolume.add(token, amount); dailyOutgoingTxCount++; };
   const addIncoming = (token: string, amount: any) => { dailyIncomingVolume.add(token, amount); dailyIncomingTxCount++; };
 
-  for (const log of await options.getLogs({ target: bridge, eventAbi: DEPOSIT })) addOutgoing(log.token, log.amount);
-  for (const log of await options.getLogs({ target: bridge, eventAbi: WITHDRAWAL })) addIncoming(log.token, log.amount);
-  // the native gas drop on top of the token is not bridged value, only amountToken counts
-  for (const log of await options.getLogs({ target: bridge, eventAbi: WITHDRAWAL_WITH_NATIVE })) addIncoming(log.token, log.amountToken);
+  const getBridgeLogs = (eventAbi: string): Promise<any[]> => options.getLogs({ target: bridge, eventAbi, onlyArgs: false });
+  const deposits = await getBridgeLogs(DEPOSIT);
+  const withdrawals = await getBridgeLogs(WITHDRAWAL);
+  const withdrawalsWithNative = await getBridgeLogs(WITHDRAWAL_WITH_NATIVE);
+  const withdrawalsWithData = await getBridgeLogs(WITHDRAWAL_WITH_DATA);
 
-  // payouts that swap or call another contract on arrival
-  const withData: any[] = await options.getLogs({ target: bridge, eventAbi: WITHDRAWAL_WITH_DATA, onlyArgs: false });
-  const withDataSenders = await getSenders(options, withData);
-  for (const log of withData) {
-    if (EVM_TREASURY.includes(withDataSenders.get(log.transactionHash.toLowerCase())!)) continue;
-    const { token, amountToken, amountNative } = log.args;
-    addIncoming(token, token === ADDRESSES.null ? amountNative : amountToken);
+  for (const { args } of deposits) addOutgoing(args.token, args.amount);
+  for (const { args } of withdrawals) addIncoming(args.token, args.amount);
+  // the native gas drop on top of the token is not bridged value, only amountToken counts
+  for (const { args } of withdrawalsWithNative) addIncoming(args.token, args.amountToken);
+
+  const payoutSenders = await getSenders(options, withdrawalsWithData);
+  for (const { args, transactionHash } of withdrawalsWithData) {
+    if (EVM_TREASURY.includes(payoutSenders.get(transactionHash.toLowerCase())!)) continue;
+    addIncoming(args.token, args.token === ADDRESSES.null ? args.amountNative : args.amountToken);
   }
 
-  // Smart Deposit Address sweeps. One transaction empties many addresses, each transfer is one deposit
+  // one sweep transaction empties many Smart Deposit Addresses, each transfer is one deposit
   if (sdaTokens) {
+    const bridgeTxs = new Set([deposits, withdrawals, withdrawalsWithNative, withdrawalsWithData].flat().map((log) => log.transactionHash.toLowerCase()));
     const transfers: any[] = await options.getLogs({ targets: sdaTokens, eventAbi: TRANSFER, topics: [TRANSFER_TOPIC, null as any, pad(bridge)], onlyArgs: false });
-    const senders = await getSenders(options, transfers);
-    for (const log of transfers) {
-      if (senders.get(log.transactionHash.toLowerCase()) !== EVM_SWEEPER) continue;
-      addOutgoing(log.address, log.args.value);
+    const plainTransfers = transfers.filter((log) => !bridgeTxs.has(log.transactionHash.toLowerCase()));
+    const senders = await getSenders(options, plainTransfers);
+    for (const log of plainTransfers) {
+      if (senders.get(log.transactionHash.toLowerCase()) === EVM_SWEEPER) addOutgoing(log.address, log.args.value);
     }
   }
 
@@ -333,8 +314,6 @@ const fetchTron = async (options: FetchOptions) => {
   return { dailyOutgoingVolume, dailyIncomingVolume, dailyOutgoingTxCount, dailyIncomingTxCount };
 };
 
-// little-endian u64 right after the 8-byte discriminator
-const AMOUNT = `TO_NUMBER(${[15, 14, 13, 12, 11, 10, 9, 8].map((byte) => `SUBSTR(data_hex, ${2 * byte + 1}, 2)`).join(" || ")}, 'XXXXXXXXXXXXXXXX')`;
 const toList = (values: string[]) => values.map((value) => `'${value}'`).join(", ");
 
 const fetchSolana = async (options: FetchOptions) => {
@@ -347,7 +326,7 @@ const fetchSolana = async (options: FetchOptions) => {
 
   // deposits can be made through a smart wallet, so the program is called at the top level or by another program
   const calls = ["solana.raw.instructions", "solana.raw.inner_instructions"].map((table) => `
-      SELECT data_hex_first16 AS kind, accounts[4]::STRING AS deposit_mint, accounts[5]::STRING AS operator, accounts[6]::STRING AS withdraw_mint, ${AMOUNT} AS amount
+      SELECT data_hex_first16 AS kind, accounts[4]::STRING AS deposit_mint, accounts[5]::STRING AS operator, accounts[6]::STRING AS withdraw_mint, ${u64("data_hex", 8)} AS amount
       FROM ${table}
       WHERE ${timeFilter(options)}
         AND program_id = '${bridge}'
@@ -390,8 +369,7 @@ const fetch = async (options: FetchOptions) => {
 };
 
 const adapter: SimpleAdapter = {
-  version: 2,
-  pullHourly: true,
+  version: 1, // Allium's Tron and Solana tables trail the chain by up to an hour, so an hourly run would fail nearly every time
   fetch,
   adapter: chainConfig,
   dependencies: [Dependencies.ALLIUM],
