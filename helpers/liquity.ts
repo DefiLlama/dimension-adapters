@@ -21,6 +21,7 @@ export const getLiquityV2LogAdapter: any = ({
   stabilityPoolRatio,
   revenueRatio,
   exploitBlockRanges,
+  pricePerWholeCollateral,
 }: LiquityV2Config): FetchV2 => {
   const fetch: FetchV2 = async (fetchOptions) => {
     const { createBalances, getLogs, api } = fetchOptions
@@ -107,16 +108,28 @@ export const getLiquityV2LogAdapter: any = ({
       })
     })
 
+    const priceDecimals = pricePerWholeCollateral ? await api.multiCall({ abi: 'erc20:decimals', calls: tokens }) : tokens.map(() => 18)
     liquidationLogs.forEach((logs, i) => {
       const collateralToken = tokens[i]
       argsOutsideExploitTxs(logs).forEach((log: any) => {
         dailyFees.add(collateralToken, log._collGasCompensation, METRICS.GasCompensation)
-        dailyFees.add(stableCoin, log._boldGasCompensation, METRICS.GasCompensation)
         dailySupplySideRevenue.add(collateralToken, log._collGasCompensation, METRICS.GasCompensation)
-        dailySupplySideRevenue.add(stableCoin, log._boldGasCompensation, METRICS.GasCompensation)
+        // despite its name, _boldGasCompensation is the wrapped gas token deposit of the liquidated trove
+        dailyFees.addGasToken(log._boldGasCompensation, METRICS.GasCompensation)
+        dailySupplySideRevenue.addGasToken(log._boldGasCompensation, METRICS.GasCompensation)
+
+        // collateral taken by the stability pool and by the other troves, minus the debt it cleared; like the contract, this uses the event's oracle price and counts the debt at $1
+        const collateralValue = (BigInt(log._collSentToSP) + BigInt(log._collRedistributed)) * BigInt(log._price) / 10n ** BigInt(priceDecimals[i])
+        const debtCleared = BigInt(log._debtOffsetBySP) + BigInt(log._debtRedistributed)
+        // a wrong price scale is off by 1e10 or more, and would otherwise read as a loss and be skipped
+        if (collateralValue * 10n ** 9n < debtCleared) throw new Error(`wrong price scale for collateral ${collateralToken}`)
+        const liquidationProfitUsd = Number(collateralValue - debtCleared) / 1e18
+        if (liquidationProfitUsd > 0) {
+          dailyFees.addUSDValue(liquidationProfitUsd, METRICS.LiquidationProfit)
+          dailySupplySideRevenue.addUSDValue(liquidationProfitUsd, METRICS.LiquidationProfit)
+        }
       })
     })
-
 
     return { dailyFees, dailyRevenue, dailySupplySideRevenue }
   }
@@ -132,6 +145,7 @@ type LiquityV2Config = {
   revenueRatio?: number;
   start?: string;
   exploitBlockRanges?: [number, number][]; // inclusive, one per known exploit; flash-trove txs in them are excluded
+  pricePerWholeCollateral?: boolean; // oracle price is per whole collateral token; by default it is scaled so that amount * price / 1e18 has 18 decimals
 }
 
 const TroveOperationEvent = 'event TroveOperation(uint256 indexed _troveId, uint8 _operation, uint256 _annualInterestRate, uint256 _debtIncreaseFromRedist, uint256 _debtIncreaseFromUpfrontFee, int256 _debtChangeFromOperation, uint256 _collIncreaseFromRedist, int256 _collChangeFromOperation)'
@@ -141,9 +155,9 @@ const TROVE_OP_CLOSE = 1
 
 
 export const defaultV2methodology = {
-  Fees: 'Total interest, redemption fees paid by borrowers and liquidation profit',
+  Fees: 'Total interest, redemption fees paid by borrowers, liquidation gas compensations and liquidation profit',
   Revenue: 'Share of borrow interest to protocol if any',
-  SupplySideRevenue: 'Share of interest to stability pools takers, redemption fees paid by borrowers and liquidation profit',
+  SupplySideRevenue: 'Share of interest to stability pools takers, redemption fees paid by borrowers, liquidation gas compensations to liquidators, and liquidation profit to stability pool depositors and to the borrowers any remainder is redistributed to',
 }
 
 export const defaultV2BreakdownMethodology = {
@@ -151,14 +165,16 @@ export const defaultV2BreakdownMethodology = {
     [METRIC.BORROW_INTEREST]: 'Borrow interests paid by borrowers.',
     [METRICS.RedemptionFee]: 'Redemption fees paid by borrowers.',
     [METRICS.GasCompensation]: 'Gas compensations paid to liquidator when trigger liquidations.',
+    [METRICS.LiquidationProfit]: 'Collateral seized from liquidated troves less the debt it cleared, at the oracle price used by the liquidation and with the debt at $1. A liquidation worth less than its debt counts as 0.',
   },
   Revenue: {
-    [METRIC.BORROW_INTEREST]: 'Share of borrow interests paid by borrowers.',
+    [METRICS.ProtocolIncentivizedLiquidity]: 'Share of borrow interests paid by borrowers.',
   },
   SupplySideRevenue: {
     [METRICS.BorrowInterestToStabilityPools]: 'Share of borrow interest to stability pools stakers.',
     [METRICS.RedemptionFeeToBorrowers]: 'All redemtion fees are distributed to borrowers.',
     [METRICS.GasCompensation]: 'Gas compensations paid to liquidator when trigger liquidations.',
+    [METRICS.LiquidationProfit]: 'Collateral seized from liquidated troves less the debt it cleared, going to stability pool depositors and to the borrowers any remainder is redistributed to.',
   },
 }
 
@@ -377,7 +393,7 @@ const v2ExportsConfig = {
     [CHAIN.PLASMA]: { collateralRegistry: '0x602096a2f43b43d11dcb3713702dda963c45adc6', stabilityPoolRatio: 0.25, revenueRatio: 0.75, start: '2025-10-15' },
   },
   "enosys-loans": {
-    [CHAIN.FLARE]: { collateralRegistry: '0x9474206bc035D03d142264fd9913d1D51246d3AC', stabilityPoolRatio: 1, start: '2025-12-09' }
+    [CHAIN.FLARE]: { collateralRegistry: '0x9474206bc035D03d142264fd9913d1D51246d3AC', stabilityPoolRatio: 1, start: '2025-12-09', pricePerWholeCollateral: true }
   },
   "base-dollar": {
     [CHAIN.BASE]: { collateralRegistry: '0x7551ebfc8340b7f91874942be9c653733d4fb04f', stabilityPoolRatio: 0.25, revenueRatio: 0.75, start: '2026-08-01' }
