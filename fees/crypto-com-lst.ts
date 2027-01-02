@@ -9,6 +9,13 @@ const STAKE_POOL_WITHDRAW_AUTHORITY = "GiqwVAud4dH939qajy4F33Cht84kzutxJnGHez4ur
 const LST_FEE_TOKEN_ACCOUNT = "EJFWuuqatTzwmL4oh4XrwtFHL4twbnAqSfdQRzkLxArT";
 const LST_MINT = 'CDCSoLckzozyktpAp9FWT3w92KFJVEUxAU7cNu2Jn3aX';
 
+const CDCETH_FEE_RATE = 0.15; // ETH staking fee: https://help.crypto.com/en/articles/7886980-staking-crypto-on-crypto-com-app
+
+const LABELS = {
+  CRYPTO_COM: 'Staking Rewards To Crypto.com',
+  STAKERS: 'Staking Rewards To Stakers',
+};
+
 const chainConfig = {
   [CHAIN.SOLANA]: { start: '2025-03-31' },
   [CHAIN.CRONOS]: { start: '2024-02-01' },
@@ -49,31 +56,47 @@ const fetch = async (options: FetchOptions) => {
     const totalSupply = await options.fromApi.call({ target: token, abi: "uint256:totalSupply" });
     const exchangeRateBefore = await options.fromApi.call({ target: token, abi: "uint256:exchangeRate" });
     const exchangeRateAfter = await options.toApi.call({ target: token, abi: "uint256:exchangeRate" });
-    const df = (totalSupply * (exchangeRateAfter - exchangeRateBefore)) / 1e18 // 15% is the commission for staked ETH
-    // exchangeRate is ETH per CDCETH, so the rewards are ETH amounts
-    dailyFees.addTokenVannila(`${CHAIN.ETHEREUM}:${ADDRESSES.null}`, Number(df), METRIC.STAKING_REWARDS)
-    dailyRevenue.addTokenVannila(`${CHAIN.ETHEREUM}:${ADDRESSES.null}`, Number(df) * 0.15)
+    // exchangeRate is ETH per CDCETH and already net of the commission: https://crypto.com/document/cdceth_whitepaper
+    const stakersRewards = (totalSupply * (exchangeRateAfter - exchangeRateBefore)) / 1e18
+    const totalRewards = stakersRewards / (1 - CDCETH_FEE_RATE)
+    const eth = `${CHAIN.ETHEREUM}:${ADDRESSES.null}`
+    dailyFees.addTokenVannila(eth, totalRewards, METRIC.STAKING_REWARDS)
+    dailyRevenue.addTokenVannila(eth, totalRewards * CDCETH_FEE_RATE, LABELS.CRYPTO_COM)
   } else {
     throw new Error(`Chain ${options.chain} not supported`);
   }
 
+  const dailySupplySideRevenue = dailyFees.clone(1, LABELS.STAKERS);
+  dailySupplySideRevenue.subtract(dailyRevenue, LABELS.STAKERS);
+
   return {
     dailyFees,
     dailyRevenue,
-    dailyProtocolRevenue: dailyRevenue
+    dailyProtocolRevenue: dailyRevenue,
+    dailySupplySideRevenue,
   };
 };
 
 const methodology = {
   Fees: 'Staking rewards from staked ETH and SOL on Crypto.com EARN Product, including Jito MEV tips claimed by the SOL pool',
-  Revenue: 'Includes withdrawal fees and management fees collected by fee collector',
+  Revenue: "15% commission on ETH staking rewards, plus the SOL pool's fee on staking rewards and its withdrawal fees",
   ProtocolRevenue: 'Revenue going to treasury/team',
+  SupplySideRevenue: "Staking rewards left to CDCETH and CDCSOL holders after Crypto.com's fees",
 }
 
 const breakdownMethodology = {
   Fees: {
     [METRIC.STAKING_REWARDS]: 'Staking rewards from staked ETH and SOL on Crypto.com EARN Product',
     [METRIC.MEV_REWARDS]: "Jito MEV tips claimed by the SOL pool's stake accounts",
+  },
+  Revenue: {
+    [LABELS.CRYPTO_COM]: '15% commission on ETH staking rewards.',
+  },
+  ProtocolRevenue: {
+    [LABELS.CRYPTO_COM]: '15% commission on ETH staking rewards.',
+  },
+  SupplySideRevenue: {
+    [LABELS.STAKERS]: "Staking rewards and Jito MEV tips left to CDCETH and CDCSOL holders after Crypto.com's fees.",
   },
 }
 
@@ -85,4 +108,5 @@ export default {
   dependencies: [Dependencies.DUNE],
   methodology,
   breakdownMethodology,
+  allowNegativeValue: true, // the SOL pool can collect fees on days without staking rewards, so supply side can be negative
 };
