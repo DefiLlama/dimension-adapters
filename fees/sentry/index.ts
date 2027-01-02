@@ -3,6 +3,7 @@ import request from 'graphql-request';
 import ADDRESSES from '../../helpers/coreAssets.json';
 import { collections } from './collections';
 import { nativeRouterFees } from './nativeRouter';
+import { addInkV5 } from './inkV5';
 
 // https://sentry.trading/sentry-guide.md. protocolDayData.feesWETH mixes
 // WETH and stocks; even per-token totals mix currencies on Ink stock routes.
@@ -43,7 +44,7 @@ const config: Record<string, { start: string; endpoint: string; weth: string; va
     bundleCollector: '0x45ab85ba218a6aa2e9dc488b71f46766297d59da',
   },
   ink: {
-    start: '2026-03-13', endpoint: prefix + 'sentry-ink/1.6.0/gn', weth: ADDRESSES.ink.WETH,
+    start: '2026-03-13', endpoint: prefix + 'sentry-ink/1.8.0/gn', weth: ADDRESSES.ink.WETH,
     vault: '0x86585D4474C78c1C0fA1f8771682E9aD020787eC',
     factories: [
       { address: '0xDc37e11B68052d1539fa23386eE58Ac444bf5BE1', block: 39943151, version: 3 },
@@ -56,11 +57,23 @@ const config: Record<string, { start: string; endpoint: string; weth: string; va
       '0x18195c33D8150B2e7f5166FC79e29a6C2B1fB0CC',
       '0x18d155d3A8D65Ab32793926392a11671C78038cc',
     ],
-    routers: ['0x29fc1953A12185c10B6eE8697419f13c5cb93afa'],
+    // https://www.sentry.trading/guide#router-integration (V3, V4, IKA)
+    routers: [
+      '0x29fc1953A12185c10B6eE8697419f13c5cb93afa',
+      '0x1Ae3c6cCe98d485be7825E03bf09aA40d597DD31',
+      '0x1bDC95a67c190ca9700e1485c23A10505642eD45',
+      '0x33948a8ceeE623Fa0075D275A7441DD08e735171',
+    ],
     stockRouter: '0x1b4D919149912c9781b086C8242729EE317631C8',
     bundleCollector: '0xfc8e152892a600b1285381f4dbeef17b8195080f',
   },
 };
+// Sentry's dedicated Tsunami, Calamari and Hookit routers emit the short referral ABI.
+const inkVenueRouters = [
+  '0xe5D21564858b71dc9192e48b7C7B4A0c5831e648', '0x4f8559922c7F54BC6E6600488bb9d21788bf7055',
+  '0x5df8002518b48C76F07C52E40667826bD308dF4B', '0xD242FABb4cF8EB16Ee2A75B758a71d5e48300539',
+  '0x72F6Fbc27aFABD0d47e7d70636961C3C95488AE1',
+];
 const events = {
   app: 'event AppFeePaid(address indexed token,address indexed recipient,bool isBuy,uint256 creatorAmount,uint256 treasuryAmount)',
   reflection: 'event ReflectionPaid(address indexed token,address indexed base,uint256 amount)',
@@ -71,9 +84,12 @@ const events = {
   stockRouter: 'event AppFeePaid(address indexed token,address indexed asset,address referrer,uint256 referralCut,uint256 treasuryCut)',
   router: 'event SwapExecuted(address indexed sender,address indexed token,bool indexed isBuy,uint256 amountIn,uint256 amountOut,uint256 feeAmount)',
   referral: 'event ReferralPaid(address indexed referrer,address indexed swapper,address indexed token,bool isBuy,uint256 amount)',
+  venueReferral: 'event ReferralPaid(address indexed sender,address indexed referrer,uint256 amount)',
+  exit: 'event StockSold(address indexed sender,address indexed stock,address indexed recipient,uint8 venue,uint256 amountIn,uint256 ethOut,uint256 ethFee)',
   bundle: 'event BundleFeePaid(address indexed payer,uint256 amount,uint256 timestamp)',
 };
 const lower = (x: string) => x.toLowerCase();
+const launchAbi = 'function launches(address) view returns (address baseToken,address creator,address hook,int24 tickLower,int24 tickUpper)';
 async function graph(endpoint: string, query: string): Promise<any> {
   for (let attempt = 0; ; attempt++) {
     try { return await request(endpoint, query); }
@@ -130,18 +146,40 @@ const fetch = async (options: FetchOptions) => {
     const data: any = await graph(c.endpoint, `{ pools(first:1000,where:{id_in:${JSON.stringify(poolIds.slice(i, i + 100))}},block:{number:${toBlock}}) { id token { id baseToken } } }`);
     data.pools.forEach((p: any) => compoundPools.set(p.id, p.token));
   }
-  const tokens: string[] = [...new Set<string>([...apps, ...reflections, ...stocks, ...weths].map(a => lower(a.token)).concat([...compoundPools.values()].map(p => p.id)))];
+  // Ink's discovery catalog excludes some launches. Their historical fees
+  // still count. PoolManager Initialize records retain both currencies.
+  const missing = options.chain === 'ink' ? poolIds.filter(id => !compoundPools.has(id)) : [];
+  const candidates = new Map<string, { id: string; baseToken: string; hook: string }[]>();
+  for (let i = 0; i < missing.length; i += 100) {
+    const data = await graph(c.endpoint, `{ poolInfos(first:100,where:{id_in:${JSON.stringify(missing.slice(i, i + 100))}},block:{number:${toBlock}}) { id currency0 currency1 hooks } }`);
+    for (const p of data.poolInfos) {
+      for (const [token, base] of [[p.currency0, p.currency1], [p.currency1, p.currency0]]) {
+        const rows = candidates.get(lower(token)) ?? [];
+        rows.push({ id: p.id, baseToken: lower(base), hook: lower(p.hooks) });
+        candidates.set(lower(token), rows);
+      }
+    }
+  }
+  const tokens = [...new Set<string>([
+    ...[...apps, ...reflections, ...stocks, ...weths].map(a => lower(a.token)),
+    ...[...compoundPools.values()].map(p => p.id), ...candidates.keys(),
+  ])];
   const launched = new Set<string>();
   const liveFactories = c.factories.filter(f => f.version === 4 && f.block <= toBlock);
   for (const f of liveFactories) {
     const info = await options.api.multiCall({
       target: f.address,
-      abi: 'function launches(address) view returns (address baseToken,address creator,address hook,int24 tickLower,int24 tickUpper)',
+      abi: launchAbi,
       calls: tokens.map(token => ({ params: [token] })),
     });
     info.forEach((p: any, i: number) => {
       if (p.creator === ADDRESSES.null) return;
+      if (options.chain === 'ink' && !tokenBase.has(tokens[i])) tokenBase.set(tokens[i], lower(p.baseToken));
       if (lower(p.baseToken) !== baseOf(tokens[i])) throw new Error('Indexed base asset differs from factory registry');
+      for (const pool of candidates.get(tokens[i]) ?? []) {
+        if (lower(p.hook) === pool.hook && lower(p.baseToken) === pool.baseToken)
+          compoundPools.set(pool.id, { id: tokens[i], baseToken: pool.baseToken });
+      }
       launched.add(tokens[i]);
     });
   }
@@ -160,6 +198,11 @@ const fetch = async (options: FetchOptions) => {
   }
   // Router fees are additional charges; router volume is never added to pool volume.
   const { router: routerFees, referral: referrals } = await groupedLogs(c.routers, ['router', 'referral']);
+  if (options.chain === 'ink' && toBlock >= 55911377) {
+    const venues = await groupedLogs(inkVenueRouters, ['router', 'venueReferral']);
+    routerFees.push(...venues.router);
+    referrals.push(...venues.venueReferral);
+  }
   const routerTotal = routerFees.reduce((s, a) => s + BigInt(a.feeAmount), 0n);
   const referralTotal = referrals.reduce((s, a) => s + BigInt(a.amount), 0n);
   if (referralTotal > routerTotal) throw new Error('Router referrals exceed fees');
@@ -170,8 +213,13 @@ const fetch = async (options: FetchOptions) => {
     const nativeFees = await nativeRouterFees(options, '0x5275de614E06DbA10546171c1e6d2a30A87844b7', c.weth);
     dailyFees.add(c.weth, nativeFees, 'Router Fees');
     dailyRevenue.add(c.weth, nativeFees, 'Router Fees To Treasury');
-    for (const a of await logs([c.stockRouter], events.inkRouter))
+    // SentryStockRouterInk (both generations) and SentryXStockExitRouterInk.
+    for (const a of await logs([c.stockRouter, '0xFB167205774F627D9f4ad2a1c9c029396579f8Bc'], events.inkRouter))
       allocate(c.weth, BigInt(a.creatorCut), 0n, BigInt(a.potCut) + BigInt(a.sinkCut), 0n, 'Router Fees');
+    for (const a of await logs(['0xAa2fd890Df0AAe46009B2850A822c601E84bC65a'], events.exit)) {
+      dailyFees.add(c.weth, a.ethFee, 'Router Fees');
+      dailyRevenue.add(c.weth, a.ethFee, 'Router Fees To Treasury');
+    }
   } else {
     for (const a of await logs([c.stockRouter], events.stockRouter)) {
       const referral = BigInt(a.referralCut), treasury = BigInt(a.treasuryCut);
@@ -180,31 +228,71 @@ const fetch = async (options: FetchOptions) => {
       dailySupplySideRevenue.add(a.asset, referral, 'Referral Fees');
     }
   }
-  for (const row of await collections(options, c.factories, c.vault, baseOf))
+  // A collection can occur hours after the last swap, with no hook event
+  // in this window. Resolve its currency from the same Ink factory.
+  const collectionBase = async (token: string) => {
+    if (options.chain === 'ink' && !tokenBase.has(lower(token))) {
+      for (const factory of liveFactories) {
+        const launch = await options.api.call({ target: factory.address, abi: launchAbi, params: [token] });
+        if (launch.creator !== ADDRESSES.null) tokenBase.set(lower(token), lower(launch.baseToken));
+      }
+    }
+    return baseOf(token);
+  };
+  for (const row of await collections(options, c.factories, c.vault, collectionBase))
     allocate(row.asset, row.creator, row.gross - row.creator, 0n, 0n, 'Collected LP Fees');
   // BundleFeeCollector forwards the full native payment to the treasury.
   for (const a of await logs([c.bundleCollector], events.bundle)) {
     dailyFees.add(c.weth, a.amount, 'Bundle Fees');
     dailyRevenue.add(c.weth, a.amount, 'Bundle Fees To Treasury');
   }
-  return { dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue, dailySupplySideRevenue };
+  const metrics = { dailyFees, dailyRevenue, dailyProtocolRevenue: dailyRevenue.clone(), dailySupplySideRevenue };
+  if (options.chain !== 'ink') return metrics;
+  const ink = { ...metrics, dailyHoldersRevenue: options.createBalances() };
+  await addInkV5(getLogs, toBlock, ink);
+  return ink;
 };
 
-const revenue = { 'Fees To Treasury': 'Explicit hook treasury allocations and actual collected LP fees less emitted creator payouts.', 'Router Fees To Treasury': 'Router fees less referrals, in the emitted fee asset.', 'Bundle Fees To Treasury': 'Full native payment emitted by BundleFeeCollector and forwarded to treasury.' };
+const treasury = {
+  'Fees To Treasury': 'Explicit hook treasury allocations and actual collected LP fees less emitted creator payouts.',
+  'Router Fees To Treasury': 'Router fees less referrals, including the emitted stock exit charge.',
+  'Bundle Fees To Treasury': 'Full native payment emitted by BundleFeeCollector and forwarded to treasury.',
+  'SENTRY Treasury Fees': 'HookFeePaid treasury allocation from SENTRY trades, including internal buys.',
+  'GM/SENTRY Treasury Fees': 'Half the accrued GM fee is earmarked for the treasury before conversion costs.',
+  'Ink Ecosystem Fund Allocation': 'Protocol revenue earmarked for the Ink Ecosystem Fund by PlatformFeeSplit since December 21, 2026 and HookFeePaid since December 23, 2026, counted once at allocation.',
+};
+const stakers = { 'SENTRY Staker Rewards': 'ETH allocated to SENTRY stakers by the SENTRY hook and half of accrued GM fees before conversion costs.' };
 const adapter: SimpleAdapter = {
   version: 2, pullHourly: true, fetch,
   adapter: Object.fromEntries(Object.entries(config).map(([chain, c]) => [chain, { start: c.start }])),
   doublecounted: true,
   methodology: {
-    Fees: 'Fees allocated by Sentry launch hooks and fee routers in their actual payment assets, plus actual legacy LP fee collections in both pool currencies and bundle-buy service payments. Deferred skims are recognized when FeePaid is emitted on delivery. Legacy LP fees are recognized on collection because the factory events do not expose per-swap position accrual; uncollected balances are not estimated. Later dividend distribution and compounding are not counted again. Pool fees cover factory-deployed launches only; router app fees also cover third-party tokens traded through Sentry. Downstream treasury reallocations, independent non-launch hooks, direct custodial-wallet skims and third-party domain referrals are outside this contract-event scope.',
-    Revenue: 'Explicit hook/router treasury amounts plus collected LP fees less emitted creator payouts. Community pots and growth-sink allocations are supply-side rewards, not Sentry treasury revenue.',
-    ProtocolRevenue: 'Explicit hook/router treasury amounts plus collected LP fees less emitted creator payouts. Community pots and growth-sink allocations are supply-side rewards, not Sentry treasury revenue.',
-    SupplySideRevenue: 'Creator allocations, launch-token dividends, community reward/growth allocations, liquidity reinvestment and router referrals. Legacy creator LP fees are actual payouts on the collection date; they may have accrued over earlier days. Assets without a DefiLlama price remain native-token balances, not invented USD values.',
+    Fees: 'Fees from Sentry launches, SENTRY and GM/SENTRY swaps, dedicated trading routes, collected legacy liquidity fees and bundle buys, excluding internal buybacks, later settlements and unattributed aggregator charges.',
+    Revenue: 'The share of fees allocated to the treasury, the Ink Ecosystem Fund, SENTRY stakers and SENTRY buybacks, excluding creator and referral payments.',
+    ProtocolRevenue: 'Treasury fees plus the separately reported Ink Ecosystem Fund allocation, excluding SENTRY staking rewards and buyback reserves.',
+    HoldersRevenue: 'SENTRY staking allocations and executed SENTRY buybacks net of internal swap fees, which can settle after the original fee accrues.',
+    SupplySideRevenue: 'Fees paid to creators, optional recipients and referrers or allocated to launch-token rewards and liquidity reinvestment.',
   },
   breakdownMethodology: {
-    Fees: { 'Hook Fees': 'AppFeePaid, ReflectionPaid, LpFeeAccrued and FeePaid allocations from launch hooks.', 'Router Fees': 'Emitted router fees plus the immutable Ink WETH router fee derived from actual buy payments/WETH withdrawals. Nested buys require verified call traces.', 'Collected LP Fees': 'Factory/vault FeesCollected events, excluding migration principal, in both actual currencies. Recognized on collection; accrued but uncollected fees are excluded.', 'Bundle Fees': 'Flat bundle-buy service payments, measured by BundleFeePaid rather than an assumed dollar price.' },
-    Revenue: revenue, ProtocolRevenue: revenue,
-    SupplySideRevenue: { 'Creator Fees': 'Exact hook/router creator allocations and emitted factory/vault creator payouts. No fixed or current split is applied to historical events.', 'Launch Token Rewards': 'Dividends and community pot/growth-sink allocations for launched-token ecosystems.', 'Liquidity Reinvestment': 'Hook fees earmarked for permanent launch-pool liquidity.', 'Referral Fees': 'Referral payments from router fees.' },
+    Fees: {
+      'V5 Launch Fees': 'Credited and StockReserved amounts including any launch premium or optional fees, counted once.',
+      'SENTRY Swap Fees': 'HookFeePaid on public SENTRY trades excluding fees recycled through ledger buybacks.',
+      'GM/SENTRY Swap Fees': 'GM charged in both directions since December 26, 2026, counted at accrual without counting later ETH distributions.',
+      'Hook Fees': 'AppFeePaid, ReflectionPaid, LpFeeAccrued and FeePaid allocations from launch hooks.',
+      'Router Fees': 'Emitted router fees plus the immutable Ink WETH router fee derived from actual buy payments/WETH withdrawals. Nested buys require verified call traces.',
+      'Collected LP Fees': 'Factory/vault FeesCollected events, excluding migration principal, in both actual currencies. Recognized on collection; accrued but uncollected fees are excluded.',
+      'Bundle Fees': 'Flat bundle-buy service payments, measured by BundleFeePaid rather than an assumed dollar price.',
+    },
+    Revenue: { ...treasury, ...stakers, 'V5 Platform Fees': 'Direct platform credits and buyback reserves after separating the fund allocation and internal swap fees.' },
+    ProtocolRevenue: { ...treasury, 'V5 Platform Fees': 'Direct treasury credits in ETH or SENTRY after separating fund and buyback allocations.' },
+    HoldersRevenue: { ...stakers, 'SENTRY Buybacks': 'ETH spent on BuybackFilled, less the matching internal hook fee already attributed to its recipients.' },
+    SupplySideRevenue: {
+      'Creator Fees': 'Exact legacy hook/router creator allocations and emitted factory/vault creator payouts.',
+      'Launch Token Rewards': 'Dividends and community pot/growth-sink allocations for launched-token ecosystems.',
+      'Liquidity Reinvestment': 'Hook fees earmarked for permanent launch-pool liquidity.',
+      'Referral Fees': 'Referral payments from router fees.',
+      'V5 Recipient Fees': 'Creator and optional credits in their emitted currency plus stock conversion allocations.',
+    },
   },
 };
 export default adapter;
