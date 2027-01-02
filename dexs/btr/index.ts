@@ -246,6 +246,7 @@ const methodology = {
   UserFees: "All swap and conversion fees are paid by the user.",
   Revenue: "Protocol share (protoFee) of swap fees and liability-conversion route fees.",
   ProtocolRevenue: "Protocol share (protoFee) of swap and conversion fees, sent to the BTR treasury.",
+  HoldersRevenue: "Not applicable; no holder revenue is reported since BTR has not issued a token.",
   SupplySideRevenue: "LP share (lpFee) of swap and conversion fees, accrued to liquidity providers of the output leg.",
 };
 
