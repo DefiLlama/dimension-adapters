@@ -22,7 +22,7 @@ const adapter: SimpleAdapter = {
   pullHourly: false, // The API only serves current open interest.
   runAtCurrTime: true,
   fetch,
-  chains: [CHAIN.TRAVIX],
+  chains: [CHAIN.MONAD],
   methodology: {
     OpenInterest: "Current USD open interest across all Travix perpetual markets, counting each matched position once.",
   },
