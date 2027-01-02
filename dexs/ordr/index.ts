@@ -1,0 +1,63 @@
+import { Dependencies, FetchOptions, SimpleAdapter } from "../../adapters/types";
+import { CHAIN } from "../../helpers/chains";
+import { queryDuneSql } from "../../helpers/dune";
+import { assertDuneSolanaIndexed } from "../../helpers/duneSolanaDex";
+
+const PROGRAM_ID = "ordrP2Uu1aSDkUYY3gkukTcVRWSth7YaK5nXsdzRNm4";
+const MATCH_TAKER_ORDER = "0x07";
+
+const fetch = async (options: FetchOptions) => {
+  assertDuneSolanaIndexed(options);
+
+  const query = `
+    with swaps as (
+      select
+        tx_id
+        , outer_instruction_index
+        , coalesce(inner_instruction_index, 0) as swap_index
+        , bytearray_to_bigint(bytearray_substring(data, 19, 1)) as market_count
+        , slice(account_arguments, 8, cardinality(account_arguments)) as market_accounts
+      from solana.instruction_calls
+      where executing_account = '${PROGRAM_ID}'
+        and bytearray_substring(data, 1, 1) = ${MATCH_TAKER_ORDER}
+        and tx_success = true
+        and TIME_RANGE
+    ),
+    fills as (
+      select
+        coalesce(
+          sum(t.amount_usd) filter (where contains(s.market_accounts, t.to_token_account))
+          , sum(t.amount_usd) filter (where contains(s.market_accounts, t.from_token_account))
+        ) as volume_usd
+      from tokens_solana.transfers t
+        inner join swaps s on t.tx_id = s.tx_id
+        and t.outer_instruction_index = s.outer_instruction_index
+        and t.inner_instruction_index > s.swap_index
+        and t.inner_instruction_index <= s.swap_index + 2 * s.market_count
+      where TIME_RANGE
+      group by s.tx_id, s.outer_instruction_index, s.swap_index
+    )
+    select coalesce(sum(volume_usd), 0) as daily_volume
+    from fills
+  `;
+  const data = await queryDuneSql(options, query);
+  const dailyVolume = data[0]?.daily_volume;
+  if (typeof dailyVolume !== "number") throw new Error("ordr: no volume returned by Dune");
+
+  return { dailyVolume };
+};
+
+const adapter: SimpleAdapter = {
+  version: 1,
+  fetch,
+  chains: [CHAIN.SOLANA],
+  start: "2026-11-21",
+  dependencies: [Dependencies.DUNE],
+  isExpensiveAdapter: true,
+  methodology: {
+    Volume:
+      "Value of the tokens takers pay into ordr market vaults in each swap, whether sent directly or through a router. When the token paid has no price, the token received is used.",
+  },
+};
+
+export default adapter;
