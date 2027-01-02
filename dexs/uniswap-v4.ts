@@ -73,6 +73,7 @@ interface IUniswapConfig {
   source: 'LOGS';
   start: string;
   blacklistPoolIds?: Array<string>;
+  blacklistSenders?: Array<string>;
   blacklistSenderDeployers?: Array<string>;
   blacklistPoolDeployers?: Array<string>;
   blacklistTxTo?: Array<string>;
@@ -147,6 +148,8 @@ const Configs: Record<string, IUniswapConfig> = {
     positionManager: '0xd88f38f930b7952f2db2432cb002e7abbf3dd869',
     source: 'LOGS',
     start: '2025-01-24',
+    // USDai/USDC: one wallet (0x8fcc4875..) buys and sells ~$1,000 in turn up to 3,700 times a day and ends flat, $345M since 2026-06-26
+    blacklistPoolIds: ['0xf4873a85b1a6824cb2364d87cebb96fe7ded5fc975b93faaf53e91eb835ef11f'],
   },
   [CHAIN.POLYGON]: {
     poolManager: '0x67366782805870060151383f4bbff9dab53e5cd6',
@@ -210,7 +213,10 @@ const Configs: Record<string, IUniswapConfig> = {
       '0x5801e808c1a6febd2b697e7217c011e26703c332',
       '0x5a8b4ce875d389430d88e718b5107b311bf3aec9',
       '0xfa9d84063cf66cb4c22ccbfeb46bc501aba93347',
+      '0xea2d91528dce13616152b893c570f28cb1d09c13', // since 2026-12-25
     ],
+    // Same round trips since 2026-12-29. Its deployer also runs ordinary small contracts, so only this one is skipped.
+    blacklistSenders: ['0xd57e1507254668fcf0f0fc63f0efa6a82588d13d'],
   },
   [CHAIN.MONAD]: {
     poolManager: '0x188d586ddcf52439676ca21a244753fa19f9ea8e',
@@ -522,7 +528,7 @@ const prefetch: any = async (options: FetchOptions) => {
 // Sums the swaps per pool about an hour of blocks at a time, a busy chain's full day of logs does not fit in memory.
 // A tx never spans two block ranges, so the per-tx phantom check still sees all of its swaps.
 async function getSwapTotals(options: FetchOptions, config: IUniswapConfig): Promise<Record<string, ISwapTotals>> {
-  const skipSenders: Set<string> | undefined = options.preFetchedResults?.skipSenders?.[options.chain];
+  const skipSenders = new Set<string>([...(options.preFetchedResults?.skipSenders?.[options.chain] ?? []), ...(config.blacklistSenders ?? [])]);
   const skipPools = new Set((config.blacklistPoolIds ?? []).map(i => i.toLowerCase()));
   const totals: Record<string, ISwapTotals> = {};
   const lastBlock = Number(options.toApi.block);
@@ -548,7 +554,7 @@ async function getSwapTotals(options: FetchOptions, config: IUniswapConfig): Pro
 
     for (const log of swapLogs) {
       const { id, sender, amount0, amount1, fee } = log.args;
-      if (skipPools.has(String(id).toLowerCase()) || skipSenders?.has(String(sender).toLowerCase()) || phantom.has(phantomSwapKey(log))) continue;
+      if (skipPools.has(String(id).toLowerCase()) || skipSenders.has(String(sender).toLowerCase()) || phantom.has(phantomSwapKey(log))) continue;
       const pool = totals[id] ??= { amount0: 0, amount1: 0, fee0: 0, fee1: 0 };
       const abs0 = Math.abs(Number(amount0)), abs1 = Math.abs(Number(amount1)), feeRate = Number(fee) / 1e6;
       pool.amount0 += abs0;
