@@ -24,7 +24,7 @@ const POOL_FEES_TO_CREATORS = "Graduated Pool Trading Fees To Creators";
 const FEES_TO_OPERATIONS = "Protocol Fees To Operations";
 const FEES_TO_BUYBACK = "Protocol Fees Released To ALPHA Buyback And Burn";
 
-// Every chain except Ink, HyperEVM, Elysium and X Layer was redeployed on 2026-12-17 or 2026-12-18. The older deployments are kept because their markets still exist.
+// Every chain except Ink, HyperEVM, Elysium and X Layer was redeployed on 2026-12-17 or 2026-12-18, X Layer on 2026-12-31. The older deployments are kept because their markets still exist.
 // Entries are listed oldest first, the last entry is the current deployment.
 // factory: LaunchFactory, block: a block at or before the factory's first launch, hook: LaunchTradingHookV1,
 // splitter: ProtocolRevenueSplitter. Addresses: ALPHA mainnet release records (indexer manifests).
@@ -35,6 +35,7 @@ const chainConfig: Record<string, { deployments: Deployment[]; start: string }> 
       // retired: first launch (SEEN, 0x4879a202A95D7b61ab661f5c319A4E1765F33C45) at block 100409410
       { factory: "0xDD09b37A5293E8cc3e90F40aF694209DEFC188B1", block: 100409410, hook: "0x5A171D4b748b75172fbC562C547Ee2201eF220Cc", splitter: "0xC09aD9537c0bd0E0A9831659332a3dA59Cce8055" },
       { factory: "0xD45D538AA6Ab9261A638b9Df83312f823BB368fC", block: 103445727, hook: "0x869642f4237fC027D141055eC683F37bacA0A0cC", splitter: "0x99BEC52EEbeB864E02E5BFc886423d041b820B87" },
+      { factory: "0xDe76cF5B4495cE3EeAC9389cF69848735D3FFa88", block: 135935604, hook: "0xC2Aa9a70638903443beeB89F336c27E9c02d20Cc", splitter: "0x478f5C73AfEbD13931E37449e991d4EB3bBEBaEA" },
       { factory: "0xAc2685606d02d7A38FBE175aBF4aD4A55Bd04092", block: 141053209, hook: "0x821E2BeD90CE5737826d558b809f09D6c18b60cc", splitter: "0xd0A8076B3a43E0F995f3e58f1719f308421a4Ed2" },
     ],
     start: "2026-10-28",
@@ -75,7 +76,7 @@ const chainConfig: Record<string, { deployments: Deployment[]; start: string }> 
     ],
     start: "2026-10-28",
   },
-  // Monad, Avalanche and Arbitrum One have one deployment each (2026-11-11), with the same factory and splitter address on all three.
+  // Monad, Avalanche and Arbitrum One: the first deployment (2026-11-11) has the same factory and splitter address on all three.
   [CHAIN.MONAD]: {
     deployments: [
       { factory: "0xB2Aa70bF167AEc63DBC49f14F12d4301E5a3c2A8", block: 121283239, hook: "0x41f8B93F7193D08F66a1c4CB2056c858F02860cc", splitter: "0x48E9f6E30E83037643Ff0614D2b5d79b1FFbcE45" },
@@ -97,7 +98,7 @@ const chainConfig: Record<string, { deployments: Deployment[]; start: string }> 
     ],
     start: "2026-11-11",
   },
-  // Polygon PoS has one deployment (2026-11-13), with the same factory and splitter address as Monad, Avalanche and Arbitrum One.
+  // Polygon PoS: the first deployment (2026-11-13) has the same factory and splitter address as Monad, Avalanche and Arbitrum One.
   [CHAIN.POLYGON]: {
     deployments: [
       { factory: "0xB2Aa70bF167AEc63DBC49f14F12d4301E5a3c2A8", block: 97230966, hook: "0xE161860d4387CD72d183E8d544aCF09d92B820CC", splitter: "0x48E9f6E30E83037643Ff0614D2b5d79b1FFbcE45" },
@@ -121,7 +122,7 @@ const chainConfig: Record<string, { deployments: Deployment[]; start: string }> 
     ],
     start: "2026-11-14",
   },
-  // Ink, HyperEVM (DefiLlama chain "hyperliquid"), Elysium and X Layer have one deployment each (2026-12-18 for Ink, HyperEVM and Elysium, 2026-12-20 for X Layer).
+  // Ink, HyperEVM (DefiLlama chain "hyperliquid") and Elysium have one deployment each (2026-12-18). X Layer has two (2026-12-20 and 2026-12-31).
   [CHAIN.INK]: {
     deployments: [
       { factory: "0x486dF81e026826455fD783C56AaAceD86CD4CC50", block: 64101293, hook: "0xA00298AcfBEe86eCE5AA0cA97eaEe0A24b00a0Cc", splitter: "0xA0A27D172Be28F792f54D1be87B6B710cD071d8d" },
@@ -143,6 +144,7 @@ const chainConfig: Record<string, { deployments: Deployment[]; start: string }> 
   [CHAIN.XLAYER]: {
     deployments: [
       { factory: "0xB2Aa70bF167AEc63DBC49f14F12d4301E5a3c2A8", block: 78987991, hook: "0x07C5151D69806477A50D71F1cd81494A9e1D20CC", splitter: "0x48E9f6E30E83037643Ff0614D2b5d79b1FFbcE45" },
+      { factory: "0x3482Cf3fB6Aa55ae4010Ce2B9F026f87eC1A85a5", block: 79933676, hook: "0x7e30C99269Dd5b66D62D02d96609e7B69D6320Cc", splitter: "0x1de3591F32b5EDC4F677193A8B54922690eA06f2" },
     ],
     start: "2026-12-20",
   },
