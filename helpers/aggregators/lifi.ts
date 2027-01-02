@@ -43,6 +43,7 @@ export interface LifiTransfer {
     timestamp: number;
   };
   receiving: {
+    txHash?: string;
     chainId: number;
     token?: {
       address: string;
@@ -814,8 +815,9 @@ export const fetchVolumeFromLIFIAPI = async (chain: Chain, start: number, endTim
   return totalValue;
 };
 
-// DONE transfers sent in [start, endTime) by `integrators` (empty = all), from `chain` or all chains
-export const fetchTransfersFromLIFIAPI = async (start: number, endTime: number, integrators: string[], chain?: Chain): Promise<LifiTransfer[]> => {
+// DONE transfers sent in [start, endTime) by `integrators` (empty = all), from `chain` or all chains, and optionally
+// only those sent or received by `wallet`
+export const fetchTransfersFromLIFIAPI = async (start: number, endTime: number, integrators: string[], chain?: Chain, wallet?: string): Promise<LifiTransfer[]> => {
   if (chain && LIFI_UNSUPPORTED_CHAINS.includes(chain)) return [];
 
   const transfers: LifiTransfer[] = [];
@@ -830,6 +832,7 @@ export const fetchTransfersFromLIFIAPI = async (start: number, endTime: number, 
     });
     if (integrators.length) params.append('integrator', integrators.join(','));
     if (chain) params.append('fromChain', LifiDiamonds[chain].chainId ?? LifiDiamonds[chain].id);
+    if (wallet) params.append('wallet', wallet);
     if (nextCursor) params.append('next', nextCursor);
 
     const response = await queuedFetch(`https://li.quest/v2/analytics/transfers?${params}`) as LifiResponse;
