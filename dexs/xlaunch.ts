@@ -21,6 +21,8 @@ const DIVIDEND_FACTORIES = [
 ];
 const FROM_BLOCK = 67377408; // first XLaunch contracts, 8 August 2026
 
+const XLAUNCH = "0xbe3e9b9718d9a82dc557e6a34371d0e93791c0de"; // the protocol's own token, launched in one of its pools
+
 const POOL_FEE = 10000; // every launch pool is on Uniswap's 1% tier
 const BPS = 10000n;
 
@@ -30,7 +32,6 @@ const ABI = {
   positionMeta: "function positionMeta(uint256) view returns (address creator, address meme, address pairToken, uint16 creatorShareBps)",
   getPool: "function getPool(address, address, uint24) view returns (address)",
   slot0: "function slot0() view returns (uint160 sqrtPriceX96, int24 tick, uint16 observationIndex, uint16 observationCardinality, uint16 observationCardinalityNext, uint8 feeProtocol, bool unlocked)",
-  protocolBps: "function protocolBps() view returns (uint16)",
 };
 
 const EVENTS = {
@@ -49,6 +50,7 @@ const LABELS = {
   SWAP_FEES_TO_PROTOCOL: "Token Swap Fees To Protocol",
   CURVE_FEES_TO_PROTOCOL: "Bonding Curve Fees To Protocol",
   TAXES_TO_PROTOCOL: "Dividend Token Taxes To Protocol",
+  SWAP_FEES_TO_XLAUNCH_BURN: "Token Swap Fees To XLAUNCH Burn",
   SWAP_FEES_TO_CREATORS: "Token Swap Fees To Creators",
   SWAP_FEES_BURNED: "Token Swap Fees Burned In Launched Tokens",
   SWAP_FEES_TO_UNISWAP: "Token Swap Fees To Uniswap",
@@ -56,7 +58,7 @@ const LABELS = {
   TAXES_TO_HOLDERS: "Dividend Token Taxes To Launched Token Holders",
 };
 
-type Pool = { pool: string; pairToken: string; pairIsToken0: boolean; creatorShare: bigint; feeProtocol: number };
+type Pool = { pool: string; pairToken: string; pairIsToken0: boolean; isXlaunch: boolean; creatorShare: bigint; feeProtocol: number };
 
 // The lockers hold one position per launch and never let go of it, so they are the list of pools
 async function getPools({ api }: FetchOptions): Promise<Pool[]> {
@@ -74,6 +76,7 @@ async function getPools({ api }: FetchOptions): Promise<Pool[]> {
     pool: pools[i],
     pairToken: pairToken.toLowerCase(),
     pairIsToken0: pairToken.toLowerCase() < meme.toLowerCase(),
+    isXlaunch: meme.toLowerCase() === XLAUNCH,
     creatorShare: BigInt(creatorShareBps),
     feeProtocol: Number(slots[i].feeProtocol),
   }));
@@ -82,14 +85,15 @@ async function getPools({ api }: FetchOptions): Promise<Pool[]> {
 const fetch = async (options: FetchOptions) => {
   const dailyVolume = options.createBalances();
   const dailyFees = options.createBalances();
-  const dailyRevenue = options.createBalances();
+  const dailyProtocolRevenue = options.createBalances();
+  const dailyHoldersRevenue = options.createBalances();
   const dailySupplySideRevenue = options.createBalances();
 
   const pools = await getPools(options);
   if (pools.length) {
     const swaps = await options.getLogs({ targets: pools.map(({ pool }) => pool), eventAbi: EVENTS.swap, flatten: false });
     swaps.forEach((logs: any[], i: number) => {
-      const { pairToken, pairIsToken0, creatorShare, feeProtocol } = pools[i];
+      const { pairToken, pairIsToken0, isXlaunch, creatorShare, feeProtocol } = pools[i];
       logs.forEach(({ amount0, amount1 }) => {
         const pairAmount = BigInt(pairIsToken0 ? amount0 : amount1);
         const isBuy = pairAmount > 0n;
@@ -107,9 +111,11 @@ const fetch = async (options: FetchOptions) => {
 
         // Fees only: the volume of these pools belongs to Uniswap V3
         dailyFees.add(pairToken, fee, LABELS.SWAP_FEES);
-        dailyRevenue.add(pairToken, fee - toUniswap - creatorPart, LABELS.SWAP_FEES_TO_PROTOCOL);
-        dailySupplySideRevenue.add(pairToken, creatorPart, isBuy ? LABELS.SWAP_FEES_TO_CREATORS : LABELS.SWAP_FEES_BURNED);
+        dailyProtocolRevenue.add(pairToken, fee - toUniswap - creatorPart, LABELS.SWAP_FEES_TO_PROTOCOL);
         dailySupplySideRevenue.add(pairToken, toUniswap, LABELS.SWAP_FEES_TO_UNISWAP);
+        if (isBuy) dailySupplySideRevenue.add(pairToken, creatorPart, LABELS.SWAP_FEES_TO_CREATORS);
+        else if (isXlaunch) dailyHoldersRevenue.add(pairToken, creatorPart, LABELS.SWAP_FEES_TO_XLAUNCH_BURN);
+        else dailySupplySideRevenue.add(pairToken, creatorPart, LABELS.SWAP_FEES_BURNED);
       });
     });
   }
@@ -121,42 +127,36 @@ const fetch = async (options: FetchOptions) => {
     const sales = await options.getLogs({ targets: curves, eventAbi: EVENTS.sold, flatten: false });
     const splits = await options.getLogs({ targets: launches.map(({ token }: any) => token), eventAbi: EVENTS.fundsSplit, flatten: false });
 
-    // XLaunch's part of the tax, set for good when the token is launched
-    const active = launches.map((_: any, i: number) => i).filter((i: number) => splits[i].length);
-    const protocolBps: Record<number, bigint> = {};
-    const shares = await options.api.multiCall({ abi: ABI.protocolBps, calls: active.map((i: number) => launches[i].token) });
-    active.forEach((launch: number, i: number) => { protocolBps[launch] = BigInt(shares[i]); });
-
     launches.forEach((launch: any, i: number) => {
       const pairToken = launch.pairToken.toLowerCase();
       const addTrade = (volume: bigint, fee: bigint) => {
         dailyVolume.add(pairToken, volume);
         dailyFees.add(pairToken, fee, LABELS.CURVE_FEES);
-        dailyRevenue.add(pairToken, fee, LABELS.CURVE_FEES_TO_PROTOCOL);
+        dailyProtocolRevenue.add(pairToken, fee, LABELS.CURVE_FEES_TO_PROTOCOL);
       };
       buys[i].forEach(({ quoteIn, fee }: any) => addTrade(quoteIn, fee));
       // quoteOut is what the seller got, after the fee and the tax
       sales[i].forEach(({ quoteOut, fee, tax }: any) => addTrade(quoteOut + fee + tax, fee));
 
       splits[i].forEach(({ toDividends, toCreator, toProtocol }: any) => {
-        // While no wallet holds enough of the token to earn dividends, the holders' part goes to the XLaunch treasury
-        // too, and the event leaves it out: it is the rest of the tax that toProtocol is a fixed share of
-        const unclaimed = toDividends === 0n && protocolBps[i] ? (toProtocol * BPS) / protocolBps[i] - toProtocol - toCreator : 0n;
-
-        dailyFees.add(pairToken, toDividends + toCreator + toProtocol + unclaimed, LABELS.TAXES);
-        dailyRevenue.add(pairToken, toProtocol + unclaimed, LABELS.TAXES_TO_PROTOCOL);
+        dailyFees.add(pairToken, toDividends + toCreator + toProtocol, LABELS.TAXES);
+        dailyProtocolRevenue.add(pairToken, toProtocol, LABELS.TAXES_TO_PROTOCOL);
         dailySupplySideRevenue.add(pairToken, toCreator, LABELS.TAXES_TO_CREATORS);
         dailySupplySideRevenue.add(pairToken, toDividends, LABELS.TAXES_TO_HOLDERS);
       });
     });
   }
 
+  const dailyRevenue = dailyProtocolRevenue.clone();
+  dailyRevenue.addBalances(dailyHoldersRevenue);
+
   return {
     dailyVolume,
     dailyFees,
     dailyUserFees: dailyFees.clone(),
     dailyRevenue,
-    dailyProtocolRevenue: dailyRevenue.clone(),
+    dailyProtocolRevenue,
+    dailyHoldersRevenue,
     dailySupplySideRevenue,
   };
 };
@@ -165,9 +165,10 @@ const methodology = {
   Volume: "Trades on the bonding curves of dividend tokens, before graduation. Trades on Uniswap are not included, neither in the V3 pools XLaunch opens for instant launches nor on V2 after graduation.",
   Fees: "The 1% fee on every trade in a launch pool, the 1.5% fee on every bonding curve trade, and the buy and sell taxes of dividend tokens. The part of a tax that is burned in the token itself is not included.",
   UserFees: "All trading fees and token taxes, paid by the people who trade launched tokens.",
-  Revenue: "XLaunch's part of the launch pool fees (30%, or 40% for tokens launched before 27 December 2026, after Uniswap's cut), all bonding curve fees, and 20% of the dividend token taxes (plus the holders' part while a token has no holder who can earn dividends).",
-  ProtocolRevenue: "XLaunch's part of the launch pool fees, all bonding curve fees and 20% of the dividend token taxes (plus the holders' part while a token has no holder who can earn dividends), all sent to the XLaunch treasury.",
-  SupplySideRevenue: "Launch pool fees paid to token creators, burned, or taken by Uniswap, and the dividend token taxes paid to token holders and creators.",
+  Revenue: "XLaunch's part of the launch pool fees (30%, or 40% for tokens launched before 27 December 2026, after Uniswap's cut), all bonding curve fees, 20% of the dividend token taxes, and the XLAUNCH burned from fees on XLAUNCH sales.",
+  ProtocolRevenue: "XLaunch's part of the launch pool fees, all bonding curve fees and 20% of the dividend token taxes, all sent to the XLaunch treasury.",
+  HoldersRevenue: "XLAUNCH burned from the launch pool fees on XLAUNCH sales.",
+  SupplySideRevenue: "Launch pool fees paid to token creators, burned in launched tokens other than XLAUNCH, or taken by Uniswap, and the dividend token taxes paid to token holders and creators.",
 };
 
 const feesBreakdown = {
@@ -176,20 +177,25 @@ const feesBreakdown = {
   [LABELS.TAXES]: "Buy and sell taxes of dividend tokens (1% to 5%, set at launch), counted when they are paid out in the pair token.",
 };
 
-const revenueBreakdown = {
+const protocolRevenueBreakdown = {
   [LABELS.SWAP_FEES_TO_PROTOCOL]: "30% of the launch pool fees left after Uniswap's cut, or 40% for tokens launched before 27 December 2026.",
   [LABELS.CURVE_FEES_TO_PROTOCOL]: "All bonding curve fees.",
-  [LABELS.TAXES_TO_PROTOCOL]: "20% of the dividend token taxes, plus the holders' part while a token has no holder who can earn dividends.",
+  [LABELS.TAXES_TO_PROTOCOL]: "20% of the dividend token taxes.",
+};
+
+const holdersRevenueBreakdown = {
+  [LABELS.SWAP_FEES_TO_XLAUNCH_BURN]: "60% of the launch pool fees on XLAUNCH sales left after Uniswap's cut, collected in XLAUNCH and burned.",
 };
 
 const breakdownMethodology = {
   Fees: feesBreakdown,
   UserFees: feesBreakdown,
-  Revenue: revenueBreakdown,
-  ProtocolRevenue: revenueBreakdown,
+  Revenue: { ...protocolRevenueBreakdown, ...holdersRevenueBreakdown },
+  ProtocolRevenue: protocolRevenueBreakdown,
+  HoldersRevenue: holdersRevenueBreakdown,
   SupplySideRevenue: {
     [LABELS.SWAP_FEES_TO_CREATORS]: "The creator's 70% of the launch pool fees paid on buys (60% for tokens launched before 27 December 2026).",
-    [LABELS.SWAP_FEES_BURNED]: "The same share of the fees paid on sales, which are collected in the launched token and burned.",
+    [LABELS.SWAP_FEES_BURNED]: "The same share of the fees paid on sales of tokens other than XLAUNCH, collected in the launched token and burned.",
     [LABELS.SWAP_FEES_TO_UNISWAP]: "The part of the launch pool fees Uniswap's fee switch takes (1/6).",
     [LABELS.TAXES_TO_CREATORS]: "The part of the dividend token taxes that goes to the token's creator.",
     [LABELS.TAXES_TO_HOLDERS]: "The part of the dividend token taxes paid out to the token's holders as dividends.",
@@ -202,7 +208,6 @@ const adapter: SimpleAdapter = {
   fetch,
   chains: [CHAIN.XLAYER],
   start: "2026-08-08",
-  doublecounted: true, // the launch pools are Uniswap V3 pools, so Uniswap reports their fees too
   methodology,
   breakdownMethodology,
 };
