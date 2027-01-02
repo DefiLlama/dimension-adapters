@@ -1,6 +1,7 @@
 import ADDRESSES from '../../helpers/coreAssets.json'
 import { BaseAdapter, FetchOptions, IJSON, SimpleAdapter } from "../../adapters/types";
 import * as sdk from "@defillama/sdk";
+import { PositionedLogArgs, toPositionedLogArgs } from "../../helpers/logs";
 import { METRIC } from "../../helpers/metrics";
 
 const comptrollerABI = {
@@ -9,7 +10,7 @@ const comptrollerABI = {
     getAllMarkets: "address[]:getAllMarkets",
     liquidationIncentiveMantissa: "uint256:liquidationIncentiveMantissa",
     accrueInterest: "event AccrueInterest(uint256 cashPrior,uint256 interestAccumulated,uint256 borrowIndex,uint256 totalBorrows)",
-    reservesAdded: "event ReservesAdded(address benefactor,uint256 addAmount,uint256 newTotalReserves)",
+    newReserveFactor: "event NewReserveFactor(uint256 oldReserveFactorMantissa,uint256 newReserveFactorMantissa)",
     liquidateBorrow: "event LiquidateBorrow (address liquidator, address borrower, uint256 repayAmount, address mTokenCollateral, uint256 seizeTokens)",
     reserveFactor: "uint256:reserveFactorMantissa",
     borrowBalanceStored: "function borrowBalanceStored(address account) view returns (uint256)",
@@ -53,7 +54,7 @@ async function getFees(market: string, { createBalances, api, getLogs, fromApi, 
     if (!dailyFees) dailyFees = createBalances()
     if (!dailyRevenue) dailyRevenue = createBalances()
     if (!dailySupplySideRevenue) dailySupplySideRevenue = createBalances()
-    let markets
+    let markets: string[]
     try {
         markets = await api.call({ target: market, abi: comptrollerABI.getAllMarkets, })
     } catch (error) {
@@ -66,29 +67,25 @@ async function getFees(market: string, { createBalances, api, getLogs, fromApi, 
         if (!underlying) underlyings[index] = ADDRESSES.null
     })
     const reserveFactors = await api.multiCall({ calls: markets, abi: abis.reserveFactor ?? comptrollerABI.reserveFactor, });
-    const logs: any[] = (await getLogs({
-        targets: markets,
-        flatten: false,
-        eventAbi: comptrollerABI.accrueInterest,
-    })).map((log: any, index: number) => {
-        return log.map((i: any) => ({
-            ...i,
-            interestAccumulated: Number(i.interestAccumulated),
-            marketIndex: index,
-        }));
-    }).flat()
+    const marketLogs = async (eventAbi: string, targets = markets): Promise<PositionedLogArgs[][]> => {
+        const logs = await getLogs({ targets, eventAbi, flatten: false, onlyArgs: false })
+        return logs.map(group => group.map(toPositionedLogArgs))
+    }
+    const logs = (await marketLogs(comptrollerABI.accrueInterest)).flatMap((group, marketIndex) =>
+        group.map(log => ({ ...log, marketIndex, interestAccumulated: BigInt(log.interestAccumulated) })))
+    const changes = await marketLogs(comptrollerABI.newReserveFactor)
+    const byPosition = (a: PositionedLogArgs, b: PositionedLogArgs) => a.blockNumber - b.blockNumber || a.logIndex - b.logIndex
 
-    const reservesAddedLogs: any[] = (await getLogs({
-        targets: markets,
-        flatten: false,
-        eventAbi: comptrollerABI.reservesAdded,
-    })).map((log: any, index: number) => {
-        return log.map((i: any) => ({
-            ...i,
-            addAmount: Number(i.addAmount),
-            marketIndex: index,
-        }));
-    }).flat()
+    // NewReserveFactor carries the rate used up to that log, including the accrual in the same transaction.
+    // https://github.com/moonwell-fi/moonwell-contracts-v2/blob/a1678882e027ce3e78ce0dcfa9f905a6856a512b/src/MToken.sol#L1817-L1879
+    const periods = changes.map((updates, i) => {
+        const rates = updates.sort(byPosition).map(log => ({ ...log, factor: BigInt(log.oldReserveFactorMantissa) }))
+        rates.push({ blockNumber: Infinity, logIndex: 0, factor: BigInt(reserveFactors[i]) })
+        for (const [j, log] of updates.entries()) {
+            if (BigInt(log.newReserveFactorMantissa) !== rates[j + 1].factor) throw new Error(`Inconsistent reserve factor for ${markets[i]}`)
+        }
+        return rates
+    })
 
     const excluded = excludedLiquidations[chain] ?? []
     const liquidateBorrowLogs: any[] = (await getLogs({
@@ -106,10 +103,11 @@ async function getFees(market: string, { createBalances, api, getLogs, fromApi, 
             }));
     }).flat()
 
-    logs.forEach((log: any) => {
+    logs.forEach(log => {
         const marketIndex = log.marketIndex;
         const underlying = underlyings[marketIndex]
-        const reserveShare = log.interestAccumulated * Number(reserveFactors[marketIndex]) / 1e18;
+        const { factor } = periods[marketIndex].find(end => byPosition(end, log) > 0)!
+        const reserveShare = log.interestAccumulated * factor / 10n ** 18n;
         const lenderShare = log.interestAccumulated - reserveShare;
         dailyFees!.add(underlying, log.interestAccumulated, METRIC.BORROW_INTEREST);
         dailyRevenue!.add(underlying, reserveShare, METRIC.BORROW_INTEREST);
@@ -120,28 +118,36 @@ async function getFees(market: string, { createBalances, api, getLogs, fromApi, 
     // plus anything repaid on their behalf during it
     for (const { account, start } of excludedBorrowers[chain] ?? []) {
         if (startTimestamp < Date.parse(`${start}T00:00:00Z`) / 1000) continue
-        const calls = markets.map((m: string) => ({ target: m, params: [account] }))
-        const [debtFrom, debtTo] = await Promise.all([
-            fromApi.multiCall({ calls, abi: comptrollerABI.borrowBalanceStored, permitFailure: true }),
-            toApi.multiCall({ calls, abi: comptrollerABI.borrowBalanceStored, permitFailure: true }),
-        ])
-        const debtMarkets = markets.filter((_: string, i: number) => Number(debtFrom[i] ?? 0) > 0)
-        const repaid: Record<string, number> = {}
-        if (debtMarkets.length) {
-            const repayLogs: any[] = await getLogs({ targets: debtMarkets, eventAbi: comptrollerABI.repayBorrow, flatten: false })
-            repayLogs.forEach((logs: any[], i: number) => {
-                for (const l of logs) if (l.borrower.toLowerCase() === account) repaid[debtMarkets[i].toLowerCase()] = (repaid[debtMarkets[i].toLowerCase()] ?? 0) + Number(l.repayAmount)
-            })
-        }
-        markets.forEach((m: string, i: number) => {
-            if (debtFrom[i] == null || debtTo[i] == null) return
-            const interest = Number(debtTo[i]) - Number(debtFrom[i]) + (repaid[m.toLowerCase()] ?? 0)
-            if (interest <= 0) return
-            const reserveShare = interest * Number(reserveFactors[i]) / 1e18
-            dailyFees!.add(underlyings[i], -interest, METRIC.BORROW_INTEREST)
-            dailyRevenue!.add(underlyings[i], -reserveShare, METRIC.BORROW_INTEREST)
-            dailySupplySideRevenue!.add(underlyings[i], -(interest - reserveShare), METRIC.BORROW_INTEREST)
+        const listed: string[] = await fromApi.call({ target: market, abi: comptrollerABI.getAllMarkets })
+        const debtAt = (reader: FetchOptions["api"], targets: string[], block?: number) => reader.multiCall({
+            calls: targets.map(target => ({ target, params: [account] })), abi: comptrollerABI.borrowBalanceStored, block,
         })
+        const debtFrom = await debtAt(fromApi, listed)
+        const debtMarkets = listed.filter((m, i) => markets.includes(m) && BigInt(debtFrom[i]) > 0n)
+        if (!debtMarkets.length) continue
+        const repayments = await marketLogs(comptrollerABI.repayBorrow, debtMarkets)
+        const snapshots = new Map<number, string[]>([[Infinity, await debtAt(toApi, debtMarkets)]])
+        for (const [j, target] of debtMarkets.entries()) {
+            const i = markets.indexOf(target)
+            const repaid = repayments[j].filter(log => log.borrower.toLowerCase() === account)
+            let debt = BigInt(debtFrom[listed.indexOf(target)]), previousBlock = -1
+            // One accrual per block. Match each block-end balance with repayments through that block.
+            for (const { blockNumber: block, factor } of periods[i]) {
+                if (!snapshots.has(block)) snapshots.set(block, await debtAt(api, debtMarkets, block))
+                const balance = BigInt(snapshots.get(block)![j])
+                let interest = balance - debt
+                for (const log of repaid) {
+                    if (log.blockNumber > previousBlock && log.blockNumber <= block) interest += BigInt(log.repayAmount)
+                }
+                debt = balance
+                previousBlock = block
+                if (interest <= 0n) continue
+                const reserveShare = interest * factor / 10n ** 18n
+                dailyFees.add(underlyings[i], -interest, METRIC.BORROW_INTEREST)
+                dailyRevenue.add(underlyings[i], -reserveShare, METRIC.BORROW_INTEREST)
+                dailySupplySideRevenue.add(underlyings[i], reserveShare - interest, METRIC.BORROW_INTEREST)
+            }
+        }
     }
 
     liquidateBorrowLogs.forEach((log: any) => {
@@ -187,7 +193,7 @@ function moonwellExport(config: IJSON<string>) {
                 [METRIC.LIQUIDATION_FEES]: "The Liquidation Incentive is equivalent to 10% of the outstanding borrow amount",
             },
             Revenue: {
-                [METRIC.BORROW_INTEREST]: "Portion of borrow interest directed to protocol reserves, determined by each market's reserve factor",
+                [METRIC.BORROW_INTEREST]: "Borrow interest allocated to reserves at the market's reserve factor when the interest accrued",
                 [METRIC.LIQUIDATION_FEES]: "3% of the liquidation incentive goes to the protocol reserves of the liquidated collateral",
             },
             SupplySideRevenue: {
