@@ -196,19 +196,6 @@ export const crossCurveBridge = (start?: string): BridgeChainConfig => {
 };
 
 // ---------------------------------------------------------------------------------------------------
-// rhino.fi bridge contract, one per chain. https://docs.rhino.fi
-// ---------------------------------------------------------------------------------------------------
-export const rhinoBridge = (bridge: string, start?: string): BridgeChainConfig => ({
-  start,
-  events: [
-    { eventAbi: "event BridgedDepositWithId(address sender, address origin, address token, uint256 amount, uint256 commitmentId)", targets: [bridge], direction: "outgoing", tokenArg: "token", amountArg: "amount" },
-    { eventAbi: "event BridgedWithdrawal(address user, address token, uint256 amount, string withdrawalId)", targets: [bridge], direction: "incoming", tokenArg: "token", amountArg: "amount" },
-    // the native gas drop on top of the token is not bridged value, only amountToken counts
-    { eventAbi: "event BridgedWithdrawalWithNative(address user, address token, uint256 amountToken, uint256 amountNative)", targets: [bridge], direction: "incoming", tokenArg: "token", amountArg: "amountToken" },
-  ],
-});
-
-// ---------------------------------------------------------------------------------------------------
 // Wrap/unwrap token bridges (Fuse, Shimmer). On the wrapped side, UnwrapToken burns the wrapped token
 // to leave the chain and WrapToken mints it on arrival.
 // ---------------------------------------------------------------------------------------------------
