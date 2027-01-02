@@ -3,6 +3,7 @@ import { Dependencies, FetchOptions, SimpleAdapter } from "../adapters/types";
 import { addTokensReceived, getETHReceived } from "../helpers/token";
 import { getDefaultDexTokensBlacklisted } from "../helpers/lists";
 import { ethers } from "ethers";
+import ADDRESSES from "../helpers/coreAssets.json";
 
 const chainConfig: Record<string, { id: number, start: string }> = {
   [CHAIN.ETHEREUM]: { id: 1, start: '2021-06-01' },
@@ -30,6 +31,7 @@ const chainConfig: Record<string, { id: number, start: string }> = {
   // [CHAIN.POLYGON_ZKEVM]: { id: 1101, start: '2023-03-27' },
   // [CHAIN.BITTORRENT]: {id: 199, start: '2021-06-01'},
   [CHAIN.ROBINHOOD]: { id: 4663, start: '2026-07-09' },
+  [CHAIN.ARC]: { id: 5042, start: '2026-09-14' },
 };
 
 // Chains where the helper's Allium native-trace fallback is wired (ALLIUM_CHAIN_MAP).
@@ -66,6 +68,10 @@ const feeCollectors = ["0x4f82e73edb06d29ff62c91ec8f5ff06571bdeb29", "0x1111110f
 
 const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 
+// Arc logs every USDC move from this precompile (18 decimals); a USDC facade transfer adds a duplicate 6-decimal log
+const ARC_NATIVE_USDC = "0xfffffffffffffffffffffffffffffffffffffffe"
+const ARC_USDC = ADDRESSES.arc.USDC.toLowerCase()
+
 // a collector swapping its own balance sends tokens out; what it gets back in that tx is not a fee
 async function getCollectorOutflowTxs(options: FetchOptions) {
   const logs = await options.getLogs({
@@ -84,7 +90,9 @@ async function fetch(options: FetchOptions) {
   const dailyFees = await addTokensReceived({
     targets: feeCollectors,
     options,
-    logFilter: (log: any) => !collectorOutflowTxs.has(String(log.transactionHash).toLowerCase()),
+    logFilter: (log: any) => !collectorOutflowTxs.has(String(log.transactionHash).toLowerCase())
+      && !(options.chain === CHAIN.ARC && log.token === ARC_USDC),
+    tokenTransform: (token) => token.toLowerCase() === ARC_NATIVE_USDC ? ADDRESSES.null : token,
   })
 
   // Native gas-token fees: the same router forwards native ETH / BNB / etc. via an
