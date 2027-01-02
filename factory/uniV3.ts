@@ -577,6 +577,7 @@ const configs: Record<string, Record<string, any>> = {
   "sonevibe-v3": {
     [CHAIN.BSC]: { factory: '0xE8F28c9702526A309EF7B74c3B9d7579861b5fe0', start: '2026-12-03', userFeesRatio: 1, protocolRevenueRatio: 0, dynamicProtocolFees: true, getRevenueRatio: slot0AverageRevenueRatio },
     [CHAIN.BASE]: { factory: '0xCe4a761e8673928E40F9C573777590b7d7e2212D', start: '2026-12-09', userFeesRatio: 1, protocolRevenueRatio: 0, dynamicProtocolFees: true, getRevenueRatio: slot0AverageRevenueRatio },
+    [CHAIN.ETHEREUM]: { factory: '0x9873067f133cA54a93D6627a09F26c5BF1702093', start: '2026-12-27', userFeesRatio: 1, protocolRevenueRatio: 0, dynamicProtocolFees: true, getRevenueRatio: slot0AverageRevenueRatio },
   },
   "superswap-v3": {
     [CHAIN.OPTIMISM]: { factory: '0xe52a36Bb76e8f40e1117db5Ff14Bd1f7b058B720', userFeesRatio: 1, revenueRatio: 0.8, protocolRevenueRatio: 0.8 },
@@ -946,7 +947,7 @@ const methodologyMap: Record<string, any> = {
     SupplySideRevenue: "The swap fees of OwlSwap V3 pools earned by liquidity providers.",
   },
   "sonevibe-v3": {
-    Volume: "Swap volume of the SoneVibe V3 pools (Uniswap V3 pools created by the SoneVibe V3 factories on BSC and Base), from their Swap events, counted on one side of each swap. Excludes the SoneVibe V2 (VibeSwap) pairs, listed separately.",
+    Volume: "Swap volume of the SoneVibe V3 pools (Uniswap V3 pools created by the SoneVibe V3 factories on BSC, Base and Ethereum), from their Swap events, counted on one side of each swap. Excludes the SoneVibe V2 (VibeSwap) pairs, listed separately.",
     Fees: "Swap fees paid by traders in SoneVibe V3 pools, at the pool fee tier.",
     UserFees: "Swap fees paid by traders in SoneVibe V3 pools, at the pool fee tier.",
     Revenue: "The protocol share of SoneVibe V3 pool swap fees, set per pool by slot0().feeProtocol (0 until the factory owner turns it on).",
