@@ -28,27 +28,27 @@ const POLYGON_MULTISENDER = "0x23991edcDb96F1cD9507e438f98E056640A78589";
 const EVM_TREASURY = "0x97b8879BF91CBADF3021CE9357a6d33B18593c5F";
 const SOLANA_TREASURY = "3qD6LJTChoQPaGDkwS6jSfjv6Wt3b6TgXhVAEJkLGMpU";
 const SUI_TREASURY = "0xd28e670f7ed749b99b98a7c26ca8093160c7972c112cd4f10fcf1b48a3a3be60";
-// Team wallets, confirmed by the Slingzero team: they moved funds both ways with the treasury or funded it, and they test the product.
-// Nothing they pay is counted as a fee.
+// Team wallets and the wallets they funded, nothing they pay is counted as a fee
 const EVM_TEAM_WALLETS = [
   "0x915854ac1e00400985dcea5234d90151e39929a4",
   "0x04BA552F4285D45F9fAC68dCF4975d83B35293ac", // deployer
+  "0xcaa8a361cff4254fe4cbad30240bcd8531347d3d", // funded by 0x915854ac
 ];
 const SOLANA_TEAM_WALLETS = [
   "8sZ9peMqBJvQVGoritjqZDpL3b5VuXpAi1mafZNVHPXF",
   "E7rpr3SZw5RnjXV8m2A9W425qPCHdb6Rokwn5CnLjiMk",
+  "3m5Bzs2V4gp8v95UXP3JoCYFgRPYNjepvM9bxQbyzdWp", // funded by 8sZ9peMq
 ];
 const SUI_TEAM_WALLET = "0x9e8aee3435204d39919dce3dae84054b918d4783cbf7ab519a387c945f563650";
 
-// start: day of the first service fee paid on each chain, team wallets included.
-// Sui is tracked from 2026-12-01.
+// start: day of the first service fee paid on each chain by a wallet outside the team.
 const chainConfig: Record<string, { treasury: string; multisender?: string; start: string }> = {
-  [CHAIN.SOLANA]: { treasury: SOLANA_TREASURY, start: "2025-12-08" },
+  [CHAIN.SOLANA]: { treasury: SOLANA_TREASURY, start: "2026-02-07" },
   [CHAIN.ETHEREUM]: { treasury: EVM_TREASURY, multisender: MULTISENDER, start: "2026-09-01" },
-  [CHAIN.BSC]: { treasury: EVM_TREASURY, multisender: MULTISENDER, start: "2025-12-11" },
-  [CHAIN.POLYGON]: { treasury: EVM_TREASURY, multisender: POLYGON_MULTISENDER, start: "2026-09-22" },
-  [CHAIN.ARBITRUM]: { treasury: EVM_TREASURY, multisender: MULTISENDER, start: "2026-10-05" },
-  [CHAIN.SUI]: { treasury: SUI_TREASURY, start: "2026-12-01" },
+  [CHAIN.BSC]: { treasury: EVM_TREASURY, multisender: MULTISENDER, start: "2026-06-13" },
+  [CHAIN.POLYGON]: { treasury: EVM_TREASURY, multisender: POLYGON_MULTISENDER, start: "2026-10-27" },
+  [CHAIN.ARBITRUM]: { treasury: EVM_TREASURY, multisender: MULTISENDER, start: "2026-10-31" },
+  [CHAIN.SUI]: { treasury: SUI_TREASURY, start: "2026-09-20" },
 };
 
 // Creation fees are paid inside the publish transaction, tool fees inside the tool's own transaction.
@@ -58,14 +58,14 @@ const getSuiReceived = async (options: FetchOptions, treasury: string) => {
   const [row] = await queryAllium(`
     SELECT SUM(amount::DOUBLE) AS amount
     FROM sui.raw.balance_changes
-    WHERE owner = '${treasury}'
+    WHERE owner:AddressOwner::STRING = '${treasury}'
       AND coin_type = '${ADDRESSES.sui.SUI}'
       AND amount > 0
       AND ${window}
       AND transaction_block_digest NOT IN (
         SELECT transaction_block_digest
         FROM sui.raw.balance_changes
-        WHERE owner = '${SUI_TEAM_WALLET}'
+        WHERE owner:AddressOwner::STRING = '${SUI_TEAM_WALLET}'
           AND amount < 0
           AND transaction_block_digest IS NOT NULL
           AND ${window}
