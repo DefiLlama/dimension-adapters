@@ -49,28 +49,10 @@ const gt3CustomLogic = async ({ dailyVolume, filteredPairs, fetchOptions }: any)
   return { dailyVolume, dailyProtocolRevenue, dailyHoldersRevenue, dailyRevenue, dailyFees: dailyRevenue }
 }
 
-const QOMSWAP_FACTORY = '0x35e759b084d97919138Ac8CbC8182fE68dcf69c3'
-const qomswapFees = async ({ dailyVolume, dailyFees, fetchOptions }: { dailyVolume: Balances, dailyFees: Balances, fetchOptions: FetchOptions }) => {
-  // Uniswap V2 fee switch: one sixth of swap fees (0.05% of volume) goes to the protocol
-  // when enabled; otherwise all fees stay with liquidity providers.
-  const feeTo = await fetchOptions.api.call({ target: QOMSWAP_FACTORY, abi: 'address:feeTo' })
-  const protocolShare = String(feeTo).toLowerCase() === '0x0000000000000000000000000000000000000000' ? 0 : 1 / 6
-  return {
-    dailyVolume,
-    dailyFees: dailyFees.clone(1, 'Token Swap Fees'),
-    dailyUserFees: dailyFees.clone(1, 'Token Swap Fees'),
-    dailyRevenue: dailyFees.clone(protocolShare, 'Protocol Fees'),
-    dailyProtocolRevenue: dailyFees.clone(protocolShare, 'Protocol Fees'),
-    dailyHoldersRevenue: dailyFees.clone(0, 'Protocol Fees'),
-    dailySupplySideRevenue: dailyFees.clone(1 - protocolShare, 'LP Fees'),
-  }
-}
-
 const configs: Record<string, Record<string, any>> = {
   "qomswap": {
-    // Factory from the QomSwap TVL adapter (DefiLlama-Adapters registries/uniswapV2.js, entry 'qomswap-qomx')
-    // scanLogsByTopic off: the getLogs override below needs targets and scans by Swap topic itself
-    [CHAIN.QOM_CHAIN]: { factory: QOMSWAP_FACTORY, start: '2026-11-24', fees: 0.003, userFeesRatio: 1, revenueRatio: 0, protocolRevenueRatio: 0, holdersRevenueRatio: 0, allowReadPairs: true, noStablePairs: true, scanLogsByTopic: false, customLogic: qomswapFees },
+    // 1/6 protocol share: _mintFee in https://scan.qomx.io/address/0x35e759b084d97919138Ac8CbC8182fE68dcf69c3, feeTo set since launch. QOMX has no price before start
+    [CHAIN.QOM_CHAIN]: { factory: '0x35e759b084d97919138Ac8CbC8182fE68dcf69c3', start: '2026-12-24', fees: 0.003, userFeesRatio: 1, revenueRatio: 1 / 6, protocolRevenueRatio: 1 / 6, holdersRevenueRatio: 0, allowReadPairs: true, noStablePairs: true },
   },
   "blotswap-v2": {
     // Factory: https://blot.wtf/docs/contracts, fee split: https://blot.wtf/docs/fees
@@ -1458,13 +1440,13 @@ const optionsMap: Record<string, any> = {
 
 const methodologyMap: Record<string, any> = {
   "qomswap": {
-    Volume: "Trading volume from Swap events emitted by pairs created by the QomSwap factory on QOM Chain.",
-    Fees: "Traders pay a 0.30% fee on each swap.",
-    UserFees: "Traders pay a 0.30% fee on each swap.",
-    Revenue: "One sixth of swap fees (0.05% of trading volume) accrues to the protocol while the factory protocol fee is enabled.",
-    ProtocolRevenue: "One sixth of swap fees accrues to the protocol while the factory protocol fee is enabled.",
-    HoldersRevenue: "This adapter does not attribute swap fees directly to token holders.",
-    SupplySideRevenue: "The remainder of swap fees accrues to liquidity providers: five sixths when the protocol fee is enabled, otherwise all swap fees.",
+    Volume: "Swap volume on QomSwap pairs on QOM Chain.",
+    Fees: "Traders pay a 0.3% fee on every swap.",
+    UserFees: "Traders pay a 0.3% fee on every swap.",
+    Revenue: "One sixth of the 0.3% swap fee (0.05% of volume), minted as LP tokens to the QomSwap feeTo address.",
+    ProtocolRevenue: "One sixth of the 0.3% swap fee (0.05% of volume), minted as LP tokens to the QomSwap feeTo address.",
+    SupplySideRevenue: "Five sixths of the 0.3% swap fee (0.25% of volume), kept by liquidity providers.",
+    HoldersRevenue: "No share of the swap fee goes to token holders.",
   },
   "blotswap-v2": {
     Volume: "Swap volume on BlotSwap V2 pairs on Ink.",
@@ -2793,20 +2775,6 @@ const ZILLIQA_LOG_CHUNK_BLOCKS = 30
 protocols['plunderswap'].adapter[CHAIN.ZILLIQA].fetch = async (options: FetchOptions) =>
   getUniV2LogAdapter(configs['plunderswap'][CHAIN.ZILLIQA])({ ...options, getLogs: getLogsByTopicScan(options, ZILLIQA_LOG_CHUNK_BLOCKS) })
 
-// QOM Chain limits eth_getLogs to 10,000 blocks. Scan the Swap topic once per 5,000-block chunk for its ~10 pairs
-// instead of one query per pair, leaving headroom for SDK block padding, and keep only pairs from the QomSwap factory.
-protocols['qomswap'].adapter[CHAIN.QOM_CHAIN].fetch = async (options: FetchOptions) =>
-  getUniV2LogAdapter(configs['qomswap'][CHAIN.QOM_CHAIN])({ ...options, getLogs: getLogsByTopicScan(options, 5000) })
-
-protocols['qomswap'].breakdownMethodology = {
-  Fees: { 'Token Swap Fees': "Trading fees paid by swappers." },
-  UserFees: { 'Token Swap Fees': "Trading fees paid by swappers." },
-  Revenue: { 'Protocol Fees': "Share of swap fees accrued by the protocol." },
-  ProtocolRevenue: { 'Protocol Fees': "Share of swap fees accrued by the protocol." },
-  HoldersRevenue: { 'Protocol Fees': "Swap fees distributed directly to token holders." },
-  SupplySideRevenue: { 'LP Fees': "Share of swap fees accrued by liquidity providers." },
-}
-
 // This contract's same-transaction round trips through this pool produce no net DAI trade.
 protocols['rocketswap-anubis'].adapter[CHAIN.ANUBI].fetch = async (options: FetchOptions) =>
   getUniV2LogAdapter(configs['rocketswap-anubis'][CHAIN.ANUBI])({
@@ -2924,6 +2892,16 @@ protocols['blotswap-v2'].breakdownMethodology = {
   HoldersRevenue: { 'Tokenholder fees': methodologyMap['blotswap-v2'].HoldersRevenue },
 }
 protocols['blotswap-v2'].skipBreakdownValidation = false
+
+protocols['qomswap'].breakdownMethodology = {
+  Fees: { 'Token Swap Fees': methodologyMap['qomswap'].Fees },
+  UserFees: { 'Trading fees': methodologyMap['qomswap'].UserFees },
+  Revenue: { 'Protocol fees': methodologyMap['qomswap'].Revenue },
+  ProtocolRevenue: { 'Protocol fees': methodologyMap['qomswap'].ProtocolRevenue },
+  SupplySideRevenue: { 'LP fees': methodologyMap['qomswap'].SupplySideRevenue },
+  HoldersRevenue: { 'Tokenholder fees': methodologyMap['qomswap'].HoldersRevenue },
+}
+protocols['qomswap'].skipBreakdownValidation = false
 
 export const { protocolList, getAdapter } = createFactoryExports(protocols)
 export const fees = createFactoryExports(feesProtocols)
