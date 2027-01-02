@@ -62,6 +62,14 @@ const poolAbis = {
 const swapEvent =
     "event SwapExecuted(address recipient, bool xToY, uint256 dx, uint256 dy, uint256 fee)";
 
+// https://github.com/Lunarbase-Lab/LunarBaseIntegrations/blob/main/mainnet/diamond-v2.json
+const V2_CORE = "0x00008A130e1a6B9195c17818cACF5d9990AA1B99";
+const V2_START_BLOCK = 139262175;
+const v2SwapEvent =
+    "event SwapExecuted(address indexed router, address indexed assetIn, address indexed assetOut, bool exactIn, uint256 amountIn, uint256 amountOut, int256 edgeCash, uint256 treasuryFee, uint256 partnerFee, uint32 partnerFeeRemainderAfter)";
+
+const v2Token = (asset: string) => asset.toLowerCase() === ADDRESSES.GAS_TOKEN_2 ? ADDRESSES.bsc.WBNB : asset;
+
 const toBigIntOrZero = (value: any): bigint => {
     if (value === null || value === undefined) return 0n;
     if (typeof value === "bigint") return value;
@@ -81,14 +89,14 @@ const fetch = async (options: FetchOptions) => {
     const dailyProtocolRevenue = options.createBalances();
     const toBlock = await options.getToBlock();
 
-    const result = {
+    const result = () => ({
         dailyVolume,
         dailyFees,
-        dailyUserFees: dailyFees,
+        dailyUserFees: dailyFees.clone(),
         dailySupplySideRevenue,
         dailyProtocolRevenue,
-        dailyRevenue: dailyProtocolRevenue,
-    };
+        dailyRevenue: dailyProtocolRevenue.clone(),
+    });
 
     const POOLS = POOLS_BY_CHAIN[options.chain as keyof typeof POOLS_BY_CHAIN] ?? [];
     const POOL_ADDRESSES = POOLS.map(({ address }) => address);
@@ -97,7 +105,7 @@ const fetch = async (options: FetchOptions) => {
         .map(({ address }) => address);
 
     if (POOL_ADDRESSES.length === 0) {
-        return result;
+        return result();
     }
 
     const swapLogs = await options.getLogs({
@@ -181,36 +189,49 @@ const fetch = async (options: FetchOptions) => {
             // Book it as supply-side (liquidity-provider) revenue.
             dailySupplySideRevenue.add(feeToken, feeBig, METRIC.SWAP_FEES);
         }
-
     }
 
-    return result;
+    if (options.chain === CHAIN.BSC && toBlock >= V2_START_BLOCK) {
+        // The shared V2 contract emits one SwapExecuted per swap across all pairs.
+        const logs = await options.getLogs({ target: V2_CORE, eventAbi: v2SwapEvent, toBlock });
+        for (const { assetIn, assetOut, amountIn, treasuryFee, partnerFee } of logs) {
+            dailyVolume.add(v2Token(assetIn), amountIn);
+
+            // Both fees are in the output asset. PartnerFeeTaken repeats the partner share.
+            const feeToken = v2Token(assetOut);
+            dailyFees.add(feeToken, BigInt(treasuryFee) + BigInt(partnerFee), METRIC.SWAP_FEES);
+            dailyProtocolRevenue.add(feeToken, treasuryFee, METRIC.SWAP_FEES);
+            dailySupplySideRevenue.add(feeToken, partnerFee, METRIC.SWAP_FEES);
+        }
+    }
+
+    return result();
 };
 
 const methodology = {
-    Volume: "Total value of tokens swapped through LunarBase's pools.",
-    Fees: "The spread charged on each swap.",
-    UserFees: "The spread paid by traders on each swap.",
-    SupplySideRevenue: "Swap spreads earned by the market makers that fill orders in the dark pools, plus the liquidity-provider share of the legacy pool's fee.",
-    Revenue: "The protocol's cut: the treasury share of the legacy pool's fee (currently 0). Dark-pool spreads go to the market makers that provide inventory, not the protocol.",
-    ProtocolRevenue: "The protocol's cut: the treasury share of the legacy pool's fee (currently 0). Dark-pool spreads go to the market makers that provide inventory, not the protocol.",
+    Volume: "Value of the input asset for each swap across LunarBase V1 and V2 pools.",
+    Fees: "V1 swap spreads plus V2 treasury and partner fees charged in the output asset.",
+    UserFees: "Traders pay the V1 spread or the combined V2 treasury and partner fees.",
+    SupplySideRevenue: "Market makers and liquidity providers earn V1 spreads net of the legacy treasury share, and integrators earn V2 partner fees.",
+    Revenue: "The protocol earns the legacy treasury share and V2 treasury fees.",
+    ProtocolRevenue: "The protocol earns the legacy treasury share and V2 treasury fees.",
 };
 
 const breakdownMethodology = {
     Fees: {
-        [METRIC.SWAP_FEES]: "Spread charged on each swap.",
+        [METRIC.SWAP_FEES]: methodology.Fees,
     },
     UserFees: {
-        [METRIC.SWAP_FEES]: "Spread paid by traders on each swap.",
+        [METRIC.SWAP_FEES]: methodology.UserFees,
     },
     SupplySideRevenue: {
-        [METRIC.SWAP_FEES]: "Swap spreads paid to the market makers / liquidity providers that supply the pools.",
+        [METRIC.SWAP_FEES]: methodology.SupplySideRevenue,
     },
     ProtocolRevenue: {
-        [METRIC.SWAP_FEES]: "Treasury share of the legacy pool's swap fee (currently 0).",
+        [METRIC.SWAP_FEES]: methodology.ProtocolRevenue,
     },
     Revenue: {
-        [METRIC.SWAP_FEES]: "Treasury share of the legacy pool's swap fee (currently 0).",
+        [METRIC.SWAP_FEES]: methodology.Revenue,
     },
 };
 
