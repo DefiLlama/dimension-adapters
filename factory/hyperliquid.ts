@@ -733,6 +733,17 @@ const builderConfigs: Record<string, BuilderConfig> = {
     extraReturnFields: { dailyHoldersRevenue: "0" },
     breakdownFees: true,
   },
+  "mirafinance-perps": {
+    // Mira (https://mirafinance.xyz) curates Hyperliquid strategies and runs them non-custodially from each user's own account.
+    addresses: ["0xa5a8b2a1bc43dc95d0fa152b2ca4ac7bc814fbf6"],
+    start: "2026-06-29", // first day with fills for this builder code
+    methodology: {
+      Volume: "Notional volume of Hyperliquid perpetual trades executed through Mira with its builder code.",
+      Fees: "Builder code fees paid on Hyperliquid perpetual trades executed through Mira; excludes Hyperliquid's own trading fees.",
+    },
+    // Affiliates earn a share of the fees on referred users' trades, which the builder data doesn't show.
+    extraReturnFields: { dailyRevenue: undefined, dailyProtocolRevenue: undefined },
+  },
   "metamask-perps": {
     // MetaMask routes perps through two builder addresses: the original one, and the one set as
     // MM_PERPS_HL_BUILDER_ADDRESS_MAINNET in metamask-extension's builds.yml. The second one's first builder_fills file
