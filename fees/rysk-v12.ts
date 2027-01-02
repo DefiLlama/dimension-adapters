@@ -3,11 +3,7 @@ import { CHAIN } from "../helpers/chains";
 import { METRIC } from "../helpers/metrics";
 
 // Contracts from https://docs.rysk.finance/resources/important-contracts
-// Fee formula published for market makers: MIN(0.01 * UnderlyingPrice, 0.125 * OptionPrice) * Quantity
-// https://docs.rysk.finance/rysk-v12-earn/protocol-and-product/makers-how-to-integrate-in-the-rfq
-// Verified implementations:
-// HyperEVM: https://repo.sourcify.dev/999/0x19F1E31395d6Bea34bB8ace81B5d7861aA8B1C76
-// Ethereum: https://repo.sourcify.dev/1/0xeedb88400b1b14380192b217aa226004705863d0
+// Fee formula: https://docs.rysk.finance/rysk-v12-earn/protocol-and-product/makers-how-to-integrate-in-the-rfq
 const INITIAL_FEE_RECIPIENT = "0xfb69f38eae27705720eb4aabb04be9edbec5b555";
 
 const chainConfig: Record<string, { rysk: string; mMarket: string; start: string; feeRecipientFromBlock?: number }> = {
@@ -15,8 +11,7 @@ const chainConfig: Record<string, { rysk: string; mMarket: string; start: string
     rysk: "0x8C8bcb6D2c0E31c5789253EcC8431cA6209B4E35",
     mMarket: "0x691a5fc3a81a144e36c6C4fBCa1fC82843c80d0d",
     start: "2025-08-07",
-    // feeRecipient() is not set before block 21891256 (2025-12-15 08:06:22 UTC);
-    // until then fees were sent to INITIAL_FEE_RECIPIENT.
+    // feeRecipient() returns the zero address before this block; fees went to INITIAL_FEE_RECIPIENT
     feeRecipientFromBlock: 21891256,
   },
   [CHAIN.ETHEREUM]: {
@@ -63,20 +58,20 @@ const adapter: SimpleAdapter = {
   fetch,
   adapter: chainConfig,
   methodology: {
-    Fees: "Trading fees sent to the Rysk feeRecipient on Rysk V12 option trades. Excludes option premiums paid to sellers and seller gas reimbursements sent to gasFeeRecipient.",
-    Revenue: "All trading fees go to the Rysk feeRecipient.",
-    ProtocolRevenue: "All trading fees go to the Rysk feeRecipient.",
-    SupplySideRevenue: "Trades do not split the fee with option sellers or liquidity providers; option premiums go to sellers and are not counted as fees.",
+    Fees: "Trading fees market makers pay on top of the premium when they buy covered calls and cash-secured puts, set at the lower of 1% of the underlying asset's price or 12.5% of the option's price, per option. Excludes the premiums paid to option sellers and the gas charge taken from some sellers.",
+    Revenue: "All trading fees paid by market makers on option trades, kept by Rysk.",
+    ProtocolRevenue: "All trading fees paid by market makers on option trades, sent to Rysk's fee wallet.",
+    SupplySideRevenue: "Option sellers and market makers receive no share of the trading fees. The premiums sellers earn are not counted as fees.",
   },
   breakdownMethodology: {
     Fees: {
-      [METRIC.TRADING_FEES]: "Trading fees on Rysk V12 covered call and cash-secured put trades.",
+      [METRIC.TRADING_FEES]: "Fees market makers pay on top of the premium on covered call and cash-secured put trades.",
     },
     Revenue: {
-      [REVENUE_LABEL]: "All trading fees go to the Rysk feeRecipient.",
+      [REVENUE_LABEL]: "Trading fees paid by market makers on option trades, kept in full by Rysk.",
     },
     ProtocolRevenue: {
-      [REVENUE_LABEL]: "All trading fees go to the Rysk feeRecipient.",
+      [REVENUE_LABEL]: "Trading fees paid by market makers on option trades, collected in Rysk's fee wallet.",
     },
   },
 };
