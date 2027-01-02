@@ -30,7 +30,14 @@ const config: any = {
   [CHAIN.BLAST]: {},
   [CHAIN.KLAYTN]: {},
   [CHAIN.OPTIMISM]: {},
-  [CHAIN.POLYGON]: {},
+  [CHAIN.POLYGON]: {
+    // Courtyard's wallets. It bought its cards back from users with Seaport offers, and the 6% fee came out of its own offer and went back to it
+    same_owner_wallets: [
+      '0xf0f4f0b48be34920afef4ed883cd3c947d7ffacc', // buyer until April 2025
+      '0x66dbff2ce099d19b4e8c5dc8b254ec7aeaf5e642', // buyer from April 2025
+      '0x732134d7f99b90c704d736b360db45425073380f', // fee recipient, e.g. 0x97b50c1ebd4cf7f13021bf8fc41923bc10ca2cfdb585cf342cea0926d1edd118
+    ],
+  },
   [CHAIN.ZORA]: {},
   [CHAIN.HYPERLIQUID]: {},
   [CHAIN.ROBINHOOD]: {},
@@ -41,8 +48,9 @@ const fetch = async ({ createBalances, getLogs, chain, }: FetchOptions) => {
   const dailyFees = createBalances()
   const dailyRevenue = createBalances()
   const dailySupplySideRevenue = createBalances()
-  const { seaports = defaultSeaports, fees_collectors = defaltFeeCollectors } = config[chain]
+  const { seaports = defaultSeaports, fees_collectors = defaltFeeCollectors, same_owner_wallets = [] } = config[chain]
   const feeCollectorSet = new Set(fees_collectors.map((i: any) => i.toLowerCase()));
+  const sameOwnerSet = new Set(same_owner_wallets.map((i: any) => i.toLowerCase()));
 
   const logs = await getLogs({ targets: seaports, eventAbi: event_order_fulfilled, })
 
@@ -58,6 +66,7 @@ const fetch = async ({ createBalances, getLogs, chain, }: FetchOptions) => {
     recipients.forEach((consideration: any) => {
       if (!isOfferFill && consideration.recipient === biggestValue.recipient) return; // this is sent to the NFT owner, doesn't include fees
       if (consideration.recipient.toLowerCase() === log.recipient.toLowerCase()) return; // the fulfiller's own proceeds, e.g. a private sale matched as an offer
+      if (isOfferFill && sameOwnerSet.has(log.offerer.toLowerCase()) && sameOwnerSet.has(consideration.recipient.toLowerCase())) return; // a fee the buyer pays to itself
       if (feeCollectorSet.has(consideration.recipient.toLowerCase())) {
         dailyFees.add(consideration.token, consideration.amount, METRIC.TRADING_FEES)
         dailyRevenue.add(consideration.token, consideration.amount, 'Trading Fees To OpenSea')
@@ -77,10 +86,10 @@ const fetch = async ({ createBalances, getLogs, chain, }: FetchOptions) => {
 const seaportConfig = { fetch, start: '2022-06-12', }
 
 const methodology = {
-  Fees: 'Marketplace fees, creator royalties and third-party fees paid in the native token or ERC20s on NFT trades filled through Seaport, on listings and on accepted offers.',
+  Fees: 'Marketplace fees, creator royalties and third-party fees paid in the native token or ERC20s on NFT trades filled through Seaport, on listings and on accepted offers. The fee on Courtyard card buybacks on Polygon is left out, because Courtyard pays it to itself.',
   Revenue: 'Marketplace fees paid to OpenSea fee collectors.',
   ProtocolRevenue: 'Marketplace fees paid to OpenSea fee collectors.',
-  SupplySideRevenue: 'Fees paid to other recipients on the order: creator royalties, and fees of other marketplaces that use Seaport.',
+  SupplySideRevenue: 'Fees paid to other recipients on the order: creator royalties, and fees of other marketplaces that use Seaport. The fee Courtyard pays to itself on its card buybacks on Polygon is left out.',
 }
 
 const breakdownMethodology = {
