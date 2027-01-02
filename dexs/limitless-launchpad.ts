@@ -13,6 +13,9 @@ const SOLD = "CDCBD2CA600BC00A";
 const ROBINHOOD_FACTORIES = ["0xfe69f2fc2d52d970a0880cef66ee7ddf79dfefc0", "0xEF51dB657C3224887458d06516A0083036B51c24"];
 const ROBINHOOD_FROM_BLOCK = 82866696;
 
+// https://basescan.org/address/0x09c9fb02d857889ce750d89b8d094688a1b48ea3
+const BASE_FACTORY = "0x09c9fb02d857889ce750d89b8d094688a1b48ea3";
+
 const LAUNCHED_EVENT = "event Launched(address indexed creator, address indexed token, address indexed curve)";
 const BOUGHT_EVENT = "event Bought(address indexed buyer, uint256 ethIn, uint256 tokensOut, uint256 platformFee, uint256 creatorFee)";
 const SOLD_EVENT = "event Sold(address indexed seller, uint256 tokensIn, uint256 ethOut, uint256 platformFee, uint256 creatorFee)";
@@ -78,7 +81,25 @@ const fetchSolana = async (options: FetchOptions) => {
   return result();
 };
 
+// The factory appends tokens and sets curveForToken in the launch transaction.
+// Use the window-end registry, including same-hour launches, without rescanning millions of Base blocks.
+async function getBaseCurves(api: FetchOptions["api"]): Promise<string[]> {
+  const count = Number(await api.call({ target: BASE_FACTORY, abi: "uint256:launchCount" }));
+  if (count === 0) return [];
+  const tokens = await api.multiCall({
+    target: BASE_FACTORY,
+    abi: "function tokens(uint256) view returns (address)",
+    calls: Array.from({ length: count }, (_, i) => i),
+  });
+  return api.multiCall({
+    target: BASE_FACTORY,
+    abi: "function curveForToken(address) view returns (address)",
+    calls: tokens,
+  });
+}
+
 async function getCurves(options: FetchOptions): Promise<string[]> {
+  if (options.chain === CHAIN.BASE) return getBaseCurves(options.api);
   const logs = await options.getLogs({ targets: ROBINHOOD_FACTORIES, fromBlock: ROBINHOOD_FROM_BLOCK, eventAbi: LAUNCHED_EVENT, cacheInCloud: true });
   return logs.map((log: any) => log.curve);
 }
@@ -95,9 +116,10 @@ async function getHookFeeLogs(options: FetchOptions, curves: string[]) {
   return options.getLogs({ targets: hooks, eventAbi: FEES_ACCRUED_EVENT });
 }
 
-const fetchRobinhood = async (options: FetchOptions) => {
+const fetchEvm = async (options: FetchOptions) => {
   const { dailyVolume, addFees, result } = createMetrics(options, ADDRESSES.null);
   const curves = await getCurves(options);
+  if (!curves.length) return result();
 
   const buys = await options.getLogs({ targets: curves, eventAbi: BOUGHT_EVENT });
   for (const log of buys) {
@@ -123,41 +145,42 @@ const fetchRobinhood = async (options: FetchOptions) => {
   return result();
 };
 
+// Standard Base curve split: https://limitless.buzz/base/terms. The events give the actual amounts.
 const methodology = {
   Volume:
-    "Buys and sells on Limitless Launchpad bonding curves, in SOL on Solana and ETH on Robinhood Chain, fees included. Trading in the DEX pools tokens move to after graduation is excluded.",
+    "Buys and sells on Limitless Launchpad bonding curves, in SOL on Solana and ETH on Robinhood Chain and Base, fees included. Trading in the DEX pools tokens move to after graduation is excluded.",
   Fees:
-    "Trading fees paid by traders on Limitless Launchpad bonding curves (1.25% on Solana, 1% on Robinhood Chain), plus the ETH fees the launchpad's Uniswap v4 hook takes on graduated Robinhood Chain pools.",
+    "Trading fees paid by traders on Limitless Launchpad bonding curves (1.25% on Solana, 1% on Robinhood Chain and Base), plus the ETH fees the launchpad's Uniswap v4 hook takes on graduated pools on Robinhood Chain and Base.",
   UserFees:
-    "Trading fees paid by traders on Limitless Launchpad bonding curves and on graduated Robinhood Chain pools through the launchpad's hook.",
+    "Trading fees paid by traders on Limitless Launchpad bonding curves and on graduated pools on Robinhood Chain and Base through the launchpad's hook.",
   Revenue:
-    "The protocol treasury's share of bonding-curve trading fees (0.75% of trades on Solana, 0.20% on Robinhood Chain) and of the ETH hook fees on graduated Robinhood Chain pools.",
+    "The protocol treasury's share of bonding-curve trading fees (0.75% of trades on Solana, 0.20% on Robinhood Chain and Base) and of the ETH hook fees on graduated pools on Robinhood Chain and Base.",
   ProtocolRevenue:
-    "The protocol treasury's share of bonding-curve trading fees (0.75% of trades on Solana, 0.20% on Robinhood Chain) and of the ETH hook fees on graduated Robinhood Chain pools.",
+    "The protocol treasury's share of bonding-curve trading fees (0.75% of trades on Solana, 0.20% on Robinhood Chain and Base) and of the ETH hook fees on graduated pools on Robinhood Chain and Base.",
   SupplySideRevenue:
-    "The token creators' share of bonding-curve trading fees (0.50% of trades on Solana plus any rewards fee, 0.80% on Robinhood Chain) and of the ETH hook fees on graduated Robinhood Chain pools.",
+    "The token creators' share of bonding-curve trading fees (0.50% of trades on Solana plus any rewards fee, 0.80% on Robinhood Chain and Base) and of the ETH hook fees on graduated pools on Robinhood Chain and Base.",
 };
 
 const breakdownMethodology = {
   Fees: {
     [CURVE_LABELS.fees]: "Trading fees charged on Limitless Launchpad bonding-curve buys and sells.",
-    [HOOK_LABELS.fees]: "ETH fees taken by the Limitless Launchpad Uniswap v4 hook on graduated Robinhood Chain pools.",
+    [HOOK_LABELS.fees]: "ETH fees taken by the Limitless Launchpad Uniswap v4 hook on graduated pools on Robinhood Chain and Base.",
   },
   UserFees: {
     [CURVE_LABELS.fees]: "Trading fees paid by traders on Limitless Launchpad bonding-curve buys and sells.",
-    [HOOK_LABELS.fees]: "ETH fees paid by traders through the Limitless Launchpad Uniswap v4 hook on graduated Robinhood Chain pools.",
+    [HOOK_LABELS.fees]: "ETH fees paid by traders through the Limitless Launchpad Uniswap v4 hook on graduated pools on Robinhood Chain and Base.",
   },
   Revenue: {
     [CURVE_LABELS.protocol]: "Protocol treasury share of bonding-curve trading fees.",
-    [HOOK_LABELS.protocol]: "Protocol treasury share of the ETH hook fees on graduated Robinhood Chain pools.",
+    [HOOK_LABELS.protocol]: "Protocol treasury share of the ETH hook fees on graduated pools on Robinhood Chain and Base.",
   },
   ProtocolRevenue: {
     [CURVE_LABELS.protocol]: "Protocol treasury share of bonding-curve trading fees.",
-    [HOOK_LABELS.protocol]: "Protocol treasury share of the ETH hook fees on graduated Robinhood Chain pools.",
+    [HOOK_LABELS.protocol]: "Protocol treasury share of the ETH hook fees on graduated pools on Robinhood Chain and Base.",
   },
   SupplySideRevenue: {
     [CURVE_LABELS.creators]: "Token creator share of bonding-curve trading fees, plus the rewards fee on Solana.",
-    [HOOK_LABELS.creators]: "Token creator share of the ETH hook fees on graduated Robinhood Chain pools.",
+    [HOOK_LABELS.creators]: "Token creator share of the ETH hook fees on graduated pools on Robinhood Chain and Base.",
   },
 };
 
@@ -166,7 +189,9 @@ const adapter: SimpleAdapter = {
   pullHourly: true,
   adapter: {
     [CHAIN.SOLANA]: { fetch: fetchSolana, start: "2026-11-17" },
-    [CHAIN.ROBINHOOD]: { fetch: fetchRobinhood, start: "2026-11-17" },
+    [CHAIN.ROBINHOOD]: { fetch: fetchEvm, start: "2026-11-17" },
+    // First launch and buy: https://basescan.org/tx/0x4421df4401c1996c80a0110f1f9ebaf96cf93b7835dd4912785900d4af02326d
+    [CHAIN.BASE]: { fetch: fetchEvm, start: "2026-12-16" },
   },
   dependencies: [Dependencies.ALLIUM],
   methodology,
