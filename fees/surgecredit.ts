@@ -53,10 +53,10 @@ const adapter: SimpleAdapter = {
   fetch,
   start: '2026-03-20',
   methodology: {
-    Fees: 'Borrow interest paid by borrowers on Bitcoin-collateralised USDC loans.',
+    Fees: 'Interest paid by borrowers on USDC drawn from Bitcoin-backed credit lines.',
     Revenue: 'Protocol reserve share of borrow interest (reserveRateBps), from the protocolCut field of the InterestAccrued event.',
     ProtocolRevenue: 'Protocol reserve share of borrow interest (reserveRateBps), from the protocolCut field of the InterestAccrued event.',
-    SupplySideRevenue: 'Borrow interest distributed to USDC liquidity providers (LPs), from the lenderCut field of the InterestAccrued event.',
+    SupplySideRevenue: 'Borrow interest paid to lenders who supply USDC, from the lenderCut field of the InterestAccrued event.',
   },
   breakdownMethodology: {
     Fees: {
@@ -69,7 +69,7 @@ const adapter: SimpleAdapter = {
       [METRIC.BORROW_INTEREST]: 'Protocol reserve share of borrow interest, from the protocolCut field of the InterestAccrued event.',
     },
     SupplySideRevenue: {
-      [METRIC.BORROW_INTEREST]: 'Borrow interest distributed to USDC liquidity providers (LPs), from the lenderCut field of the InterestAccrued event.',
+      [METRIC.BORROW_INTEREST]: 'Borrow interest paid to lenders who supply USDC, from the lenderCut field of the InterestAccrued event.',
     },
   },
 }
