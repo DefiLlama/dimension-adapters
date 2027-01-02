@@ -1,35 +1,33 @@
+import * as sdk from '@defillama/sdk';
 import { Dependencies, FetchOptions, FetchResultV2 } from '../../adapters/types';
 import { CHAIN } from '../../helpers/chains';
 import { METRIC } from '../../helpers/metrics';
 import { getETHReceived } from '../../helpers/token';
 import { getConfig } from '../../helpers/cache';
 
-const PKSTR_TOKEN = '0xc50673EDb3A7b94E8CAD8a7d4E0cD68864E33eDF'
+const PKSTR_TOKEN = '0xc50673edb3a7b94e8cad8a7d4e0cd68864e33edf'
 
 async function fetch(options: FetchOptions): Promise<FetchResultV2> {
   const commonTokenTreasuryRevenue = options.createBalances();
   const pkstrTokenTreasuryRevenue = options.createBalances();
 
-  const strategies: { name: string, id: string, hook: string, poolId: string, tokenAddress: string, collection: string }[] = [];
-  const strategiesres = await getConfig('token-works/strategies', 'https://www.nftstrategy.fun/api/strategies');
+  const strategies = await getConfig('token-works/strategies', 'https://www.nftstrategy.fun/api/strategies');
+  const tokens = new Set<string>(strategies.map((strategy: any) => strategy.tokenContract.toLowerCase()));
+  const commonTokens = Array.from(tokens).filter(token => token !== PKSTR_TOKEN)
 
-  for (const strategy of strategiesres) {
-    strategies.push({
-      id: strategy.id,
-      name: strategy.collectionName,
-      hook: strategy.hook,
-      poolId: strategy.poolId,
-      tokenAddress: strategy.tokenContract,
-      collection: strategy.collection
-    });
-  }
-
-  const tokens = new Set(strategies.map(strategy => strategy.tokenAddress));
-  const commonTokens = Array.from(tokens).filter(token => token != PKSTR_TOKEN)
+  // Only the hooks send the swap tax, other ETH comes mostly from selling the NFTs and tokens a strategy holds
+  // Latest block, because tokens launched after the run date have no code at its block
+  const hooks: string[] = await sdk.api2.abi.multiCall({
+    chain: options.chain,
+    abi: 'address:hookAddress',
+    calls: [...commonTokens, PKSTR_TOKEN],
+  });
+  const fromSenders = Array.from(new Set(hooks));
 
   // Get ETH received by common tokens (10% tax on swaps)
   await getETHReceived({
     targets: commonTokens,
+    fromSenders,
     balances: commonTokenTreasuryRevenue,
     options
   });
@@ -37,13 +35,14 @@ async function fetch(options: FetchOptions): Promise<FetchResultV2> {
   // Get ETH received by PKSTR token (10% tax on swaps)
   await getETHReceived({
     targets: [PKSTR_TOKEN],
+    fromSenders,
     balances: pkstrTokenTreasuryRevenue,
     options
   });
   commonTokenTreasuryRevenue.resizeBy(1.25) // to adjust for 80% fee receieved in contract address
   pkstrTokenTreasuryRevenue.resizeBy(1.25)
 
-  // Total fees = all ETH received by all token contracts
+  // Total fees = swap tax received by all token contracts
   const dailyFees = options.createBalances();
   dailyFees.addBalances(commonTokenTreasuryRevenue, METRIC.SWAP_FEES);
   dailyFees.addBalances(pkstrTokenTreasuryRevenue, METRIC.SWAP_FEES);
@@ -79,7 +78,7 @@ export default {
   chains: [CHAIN.ETHEREUM],
   dependencies: [Dependencies.ALLIUM],
   methodology: {
-    Fees: '10% buy/sell tax collected from strategy tokens trading from main uni-v4 pools',
+    Fees: '10% buy/sell tax (higher on buys right after launch) collected from strategy tokens trading from main uni-v4 pools. The ETH a strategy gets from selling the NFTs or tokens it holds is not counted. The tax a strategy pays when it buys back its own token is counted.',
     Revenue: '10% of PKSTR token tax goes to token-works team and 80% is used to buy CryptoPunks for the protocol.',
     ProtocolRevenue: '10% of PKSTR token tax goes to token-works team and 80% is used to buy CryptoPunks for the protocol.',
     SupplySideRevenue: '10% of token tax is distributed to NFT creators as royalties and 10% of the PKSTR tax is gifted to FundingWorks NFT holders.',
